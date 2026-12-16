@@ -5,9 +5,10 @@ import { Blade } from "../ui";
 
 /** Network Watcher-style connection troubleshoot: pick source, destination, protocol and port. */
 export function Troubleshoot({ fixedSource }: { fixedSource?: string }) {
-  const { topology: t, setLastTest } = useStore();
+  const { topology: t, setLastTest, markVisited } = useStore();
   // Default to two ordinary machines (not appliances), so the first test is a meaningful one.
-  const hosts = t.vms.filter((v) => !v.ipForwarding);
+  const applianceIps = new Set(t.routeTables.flatMap((r) => r.routes.map((x) => x.nextHopIp)).filter(Boolean));
+  const hosts = t.vms.filter((v) => !v.ipForwarding && !applianceIps.has(v.privateIp));
   const initialSrc = fixedSource ?? hosts[0]?.id ?? t.vms[0]?.id ?? "";
   const [src, setSrc] = useState(initialSrc);
   const [dst, setDst] = useState((hosts.find((v) => v.id !== initialSrc) ?? t.vms.find((v) => v.id !== initialSrc))?.privateIp ?? "");
@@ -17,6 +18,7 @@ export function Troubleshoot({ fixedSource }: { fixedSource?: string }) {
   const run = () => {
     const result = walk(t, { sourceVmId: src, destinationIp: dst, protocol, port: protocol === "Icmp" ? undefined : port });
     setTrace(result);
+    markVisited(`test:${src}:${dst}`);
     const name = t.vms.find((v) => v.id === src)?.name ?? src;
     setLastTest({ sourceVmId: src, destinationIp: dst, label: `${name} → ${dst} ${protocol === "Icmp" ? "ICMP" : `TCP ${port}`}`, trace: result });
   };

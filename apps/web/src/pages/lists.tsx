@@ -2,6 +2,7 @@ import { peeringState, validate } from "@packetwalk/engine";
 import { href, useStore } from "../store";
 import { Blade, Cmd, Status } from "../ui";
 import { TopologyMap } from "./topology";
+import { LabCard } from "../guide";
 
 export const TYPES = {
   vnets: { title: "Virtual networks", type: "Virtual network", icon: "i-vnet" },
@@ -50,12 +51,7 @@ export function HomePage() {
       <div className="commandbar">
         <Cmd onClick={() => { if (confirm("Reset the lab to the starting template? Your changes will be lost.")) reset(); }}>Reset lab</Cmd>
       </div>
-      <div className="panel challenge">
-        <h3>Challenge</h3>
-        <p>web01 in spoke 1 can't reach app02 in spoke 2 on TCP 443. Make it work through the hub appliance nva01, then prove it with Connection troubleshoot.</p>
-        <p className="hint">Hint: peering isn't transitive. Look at route tables, the peerings' settings and nva01's network interface.</p>
-        <a className="cmd primary" href={href("troubleshoot")}>Open Connection troubleshoot</a>
-      </div>
+      <LabCard />
       <h2 className="section-title">Topology <a className="small-link" href={href("topology")}>Open full map</a></h2>
       <TopologyMap compact />
       <div className="tiles">

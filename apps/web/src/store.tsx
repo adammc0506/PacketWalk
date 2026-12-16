@@ -10,6 +10,11 @@ interface Store {
   /** The last connection test, drawn on the topology map. */
   lastTest: LastTest | null;
   setLastTest: (t: LastTest | null) => void;
+  /** Guided walkthrough on or off, and the pages the learner has opened (for "read this" steps). */
+  guided: boolean;
+  setGuided: (on: boolean) => void;
+  visited: string[];
+  markVisited: (route: string) => void;
 }
 
 export interface LastTest {
@@ -21,6 +26,17 @@ export interface LastTest {
 
 const Ctx = createContext<Store | null>(null);
 const KEY = "packetwalk.topology.v1";
+const GUIDE_KEY = "packetwalk.guide.v1";
+
+function loadGuide(): { guided: boolean; visited: string[] } {
+  try {
+    const raw = localStorage.getItem(GUIDE_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch {
+    /* ignore */
+  }
+  return { guided: false, visited: [] };
+}
 
 function load(): Topology {
   try {
@@ -35,6 +51,16 @@ function load(): Topology {
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [topology, setTopology] = useState<Topology>(load);
   const [lastTest, setLastTest] = useState<LastTest | null>(null);
+  const [guide, setGuide] = useState(loadGuide);
+  useEffect(() => {
+    try {
+      localStorage.setItem(GUIDE_KEY, JSON.stringify(guide));
+    } catch {
+      /* ignore */
+    }
+  }, [guide]);
+  const setGuided = (on: boolean) => setGuide((g) => ({ ...g, guided: on }));
+  const markVisited = (route: string) => setGuide((g) => (g.visited.includes(route) ? g : { ...g, visited: [...g.visited, route] }));
   useEffect(() => {
     try {
       localStorage.setItem(KEY, JSON.stringify(topology));
@@ -50,8 +76,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return assignIps(draft);
     });
   };
-  const reset = () => { setLastTest(null); setTopology(hubAndSpoke()); };
-  return <Ctx.Provider value={{ topology, update, reset, lastTest, setLastTest }}>{children}</Ctx.Provider>;
+  const reset = () => { setLastTest(null); setGuide((g) => ({ ...g, visited: [] })); setTopology(hubAndSpoke()); };
+  return (
+    <Ctx.Provider value={{ topology, update, reset, lastTest, setLastTest, guided: guide.guided, setGuided, visited: guide.visited, markVisited }}>
+      {children}
+    </Ctx.Provider>
+  );
 }
 
 export function useStore(): Store {

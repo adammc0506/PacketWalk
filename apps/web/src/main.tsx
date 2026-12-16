@@ -8,6 +8,7 @@ import { NsgPage } from "./pages/nsg";
 import { RouteTablePage } from "./pages/routeTable";
 import { TroubleshootPage } from "./pages/troubleshoot";
 import { TopologyPage } from "./pages/topology";
+import { GuideBar } from "./guide";
 import "./styles.css";
 
 function Page({ route }: { route: string[] }) {
@@ -59,8 +60,13 @@ const NAV: { to: string; label: string; icon: string; key: string }[] = [
 
 function Shell() {
   const route = useRoute();
+  const { markVisited } = useStore();
   const [open, setOpen] = useState(false);
-  useEffect(() => setOpen(false), [route.join("/")]);
+  useEffect(() => {
+    setOpen(false);
+    if (route.length) markVisited(route.join("/"));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [route.join("/")]);
   return (
     <div className="shell">
       <header className="topbar">
@@ -75,7 +81,10 @@ function Shell() {
           ))}
           <p className="nav-note">Simulated in your browser. Not affiliated with Microsoft.</p>
         </nav>
-        <main className="main"><Page route={route} /></main>
+        <main className="main">
+          <GuideBar onHome={route.length === 0} />
+          <Page route={route} />
+        </main>
       </div>
     </div>
   );

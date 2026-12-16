@@ -204,3 +204,28 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 .path-caption { margin: 8px 4px 2px; font-size: 13px; }
 .path-caption.ok { color: var(--good); } .path-caption.bad { color: var(--bad); }
 .small-link { font-size: 12px; font-weight: 400; margin-left: 8px; }
+
+/* Labs and guided mode */
+.lab-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.segmented { display: inline-flex; border: 1px solid var(--line-strong); border-radius: 4px; overflow: hidden; }
+.segmented button { font: inherit; background: var(--surface); color: var(--text); border: 0; padding: 4px 14px; cursor: pointer; }
+.segmented button + button { border-left: 1px solid var(--line-strong); }
+.segmented button[aria-pressed="true"] { background: var(--accent); color: #fff; }
+.progress { height: 6px; background: var(--line); border-radius: 3px; margin: 8px 0 14px; overflow: hidden; }
+.progress .bar { height: 100%; background: var(--good); transition: width 0.3s; }
+.steps { list-style: none; margin: 0; padding: 0; }
+.steps li { display: flex; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+.steps li:first-child { border-top: 0; }
+.steps .mark { width: 24px; height: 24px; border-radius: 50%; flex: none; display: grid; place-items: center; font-size: 12px; font-weight: 700; border: 1.5px solid var(--line-strong); color: var(--text-2); }
+.steps li.done .mark { background: var(--good); border-color: var(--good); color: #fff; }
+.steps li.done > div > strong { color: var(--text-2); text-decoration: line-through; font-weight: 400; }
+.steps li.current .mark { border-color: var(--accent); color: var(--accent); }
+.steps li.current { background: var(--accent-soft); margin: 0 -16px; padding: 10px 16px; }
+.steps p { margin: 6px 0; }
+.steps .why { color: var(--text-2); font-size: 13px; }
+.guidebar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; background: var(--accent-soft); border-bottom: 1px solid var(--line); padding: 8px 20px; font-size: 13px; }
+.guide-count { font-weight: 700; color: var(--accent); white-space: nowrap; }
+.guide-text { flex: 1; min-width: 200px; }
+.guide-actions { display: flex; gap: 14px; white-space: nowrap; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+@media (max-width: 760px) { .guidebar { padding: 8px 12px; } }

@@ -8,8 +8,9 @@ function peer(a: string, an: string, b: string, bn: string): PeeringLink[] {
 }
 
 /**
- * Hub and spoke with an NVA in the hub. Route tables exist but aren't attached yet, and the
- * peerings don't allow forwarded traffic, so spoke-to-spoke fails until the learner fixes it.
+ * Hub and spoke with an NVA in the hub. Route tables exist but aren't attached yet, the NVA's
+ * IP forwarding is off, and the peerings don't allow forwarded traffic, so spoke-to-spoke
+ * fails until the learner fixes it.
  */
 export function hubAndSpoke(): Topology {
   return assignIps({
@@ -25,7 +26,7 @@ export function hubAndSpoke(): Topology {
       { id: "rt-spoke2", name: "rt-spoke2", routes: [{ name: "to-spoke1", prefix: "10.1.0.0/16", nextHopType: "VirtualAppliance", nextHopIp: "10.0.1.4" }] },
     ],
     vms: [
-      { id: "vm-nva01", name: "nva01", os: "Linux", subnetId: "snet-hub-nva", ipForwarding: true },
+      { id: "vm-nva01", name: "nva01", os: "Linux", subnetId: "snet-hub-nva", ipForwarding: false },
       { id: "vm-web01", name: "web01", os: "Windows", subnetId: "snet-spoke1-web", listeners: [{ protocol: "Tcp", port: 80 }] },
       { id: "vm-app02", name: "app02", os: "Linux", subnetId: "snet-spoke2-app", listeners: [{ protocol: "Tcp", port: 443 }] },
     ],
