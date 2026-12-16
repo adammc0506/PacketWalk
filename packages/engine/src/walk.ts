@@ -1,8 +1,9 @@
 // The packet walk: one flow, followed hop by hop through the checks Azure applies,
 // stopping at the first that fails and naming it. Nothing is transmitted.
 
+import { evaluateFirewall, isPrivateIp, firewallByPrivateIp, firewallByPublicIp, firewallPrivateIp, firewalls } from "./firewall";
 import { cidrContains } from "./ip";
-import { findSubnet, link, vmByIp } from "./model";
+import { findSubnet, link, vnetOfIp } from "./model";
 import { evaluateNsg, type Flow } from "./nsg";
 import { lookupRoute } from "./routes";
 import type { Direction, Protocol, Topology, Vm } from "./types";
@@ -11,17 +12,25 @@ export type Verdict = "pass" | "fail" | "info";
 export type Symptom = "reply" | "timeout" | "refused";
 
 export interface TraceStep {
-  kind: "nsg" | "route" | "peering" | "appliance" | "host" | "listener" | "return" | "internet";
+  kind: "nsg" | "route" | "peering" | "appliance" | "firewall" | "host" | "listener" | "return" | "internet";
   resource: string;
   detail: string;
   verdict: Verdict;
 }
 
+/** Use as sourceVmId to send from a simulated client on the internet. */
+export const INTERNET_SOURCE = "internet";
+export const DEFAULT_INTERNET_IP = "198.51.100.10";
+
 export interface WalkRequest {
   sourceVmId: string;
+  /** For the internet source: the client's public IP. */
+  sourceIp?: string;
   destinationIp: string;
   protocol: Protocol;
   port?: number;
+  /** Host name for HTTP(S), used by firewall application rules. */
+  fqdn?: string;
 }
 
 export interface Trace {
@@ -30,43 +39,102 @@ export interface Trace {
   /** One sentence, shown in the terminal and explain panel. */
   summary: string;
   steps: TraceStep[];
-  /** VMs that forwarded the traffic (appliances), in order. */
+  /** VMs and firewalls that forwarded the traffic, in order. */
   hops: string[];
+  /** The flow as it arrived at the destination (after any NAT). */
+  delivered?: Flow;
+}
+
+/** Anything with an IP the walk can arrive at: a test VM, or a firewall seen as a node. */
+interface Node extends Vm {
+  firewall?: boolean;
+}
+
+function nodeByIp(t: Topology, ip: string): Node | undefined {
+  const vm = t.vms.find((v) => v.privateIp === ip);
+  if (vm) return vm;
+  const fw = firewallByPrivateIp(t, ip);
+  return fw ? fwNode(t, fw.id) : undefined;
+}
+
+function fwNode(t: Topology, id: string): Node | undefined {
+  const fw = firewalls(t).find((f) => f.id === id);
+  if (!fw) return undefined;
+  return { id: fw.id, name: fw.name, subnetId: fw.subnetId, privateIp: firewallPrivateIp(t, fw), ipForwarding: true, firewall: true };
+}
+
+/** Where a firewall rewrote the source: replies must come back through it. */
+interface Nat {
+  node: Node;
+  originalSrc: string;
 }
 
 const MAX_HOPS = 16;
 
 export function walk(t: Topology, req: WalkRequest): Trace {
   const steps: TraceStep[] = [];
-  const src = t.vms.find((v) => v.id === req.sourceVmId);
-  if (!src?.privateIp) return end(false, "timeout", "Source machine has no IP address.", steps, []);
-  const flow: Flow = { srcIp: src.privateIp, dstIp: req.destinationIp, protocol: req.protocol, port: req.port };
+  const nats: Nat[] = [];
+  let flow: Flow;
+  let fwd: ForwardResult;
 
-  const fwd = forward(t, src, flow, steps);
+  if (req.sourceVmId === INTERNET_SOURCE) {
+    flow = { srcIp: req.sourceIp || DEFAULT_INTERNET_IP, dstIp: req.destinationIp, protocol: req.protocol, port: req.port, fqdn: req.fqdn };
+    const fw = firewallByPublicIp(t, flow.dstIp);
+    if (!fw) {
+      steps.push({ kind: "internet", resource: flow.dstIp, detail: "No public IP in the lab has this address.", verdict: "fail" });
+      return end(false, "timeout", `Nothing in the lab answers at ${flow.dstIp}.`, steps, []);
+    }
+    steps.push({ kind: "internet", resource: `Internet client ${flow.srcIp}`, detail: `Arrives at ${fw.name}'s public IP ${fw.publicIp}.`, verdict: "pass" });
+    const d = evaluateFirewall(t, fw, flow);
+    steps.push({ kind: "firewall", resource: fw.name, detail: d.log, verdict: d.action === "Allow" ? "pass" : "fail" });
+    if (d.action !== "Allow" || !d.translated) return end(false, "timeout", `${fw.name} dropped it: no DNAT rule matches.`, steps, []);
+    const node = fwNode(t, fw.id)!;
+    nats.push({ node, originalSrc: flow.srcIp });
+    flow = { ...flow, srcIp: node.privateIp!, dstIp: d.translated.ip, port: d.translated.port };
+    steps.push({ kind: "firewall", resource: fw.name, detail: `DNAT to ${flow.dstIp}:${flow.port}; source SNATed to ${flow.srcIp} so replies come back through the firewall.`, verdict: "pass" });
+    fwd = forward(t, node, flow, steps, [fw.id], nats);
+  } else {
+    const src = t.vms.find((v) => v.id === req.sourceVmId);
+    if (!src?.privateIp) return end(false, "timeout", "Source machine has no IP address.", steps, []);
+    flow = { srcIp: src.privateIp, dstIp: req.destinationIp, protocol: req.protocol, port: req.port, fqdn: req.fqdn };
+    fwd = forward(t, src, flow, steps, [], nats);
+  }
   if (!fwd.ok) return end(false, fwd.symptom, fwd.summary, steps, fwd.hops);
   if (fwd.internet) return end(true, "reply", fwd.summary, steps, fwd.hops);
 
   // Return path: NSGs are stateful so replies pass them, but routing must bring the reply
   // back through the same stateful appliances, or the appliance drops it.
+  // Each NAT splits the reply into legs: to the translated source, then on to the original.
   const target = fwd.target!;
-  const back = returnHops(t, target, flow.srcIp);
-  if (back.error) {
-    steps.push({ kind: "return", resource: target.name, detail: back.error, verdict: "fail" });
-    return end(false, "timeout", `The reply can't get back: ${back.error}`, steps, fwd.hops);
+  const final = fwd.flow;
+  const legs: { from: Node; to: string }[] = [{ from: target, to: final.srcIp }];
+  for (const n of [...nats].reverse()) legs.push({ from: n.node, to: n.originalSrc });
+  const backHops: string[] = [];
+  for (const leg of legs) {
+    if (leg.from.firewall && !vnetOfIp(t, leg.to)) continue; // back out to the internet client
+    const back = returnHops(t, leg.from, leg.to);
+    if (back.error) {
+      steps.push({ kind: "return", resource: leg.from.name, detail: back.error, verdict: "fail" });
+      return end(false, "timeout", `The reply can't get back: ${back.error}`, steps, fwd.hops);
+    }
+    backHops.push(...back.hops);
   }
-  const fwdSet = [...fwd.hops].sort().join(",");
-  const backSet = [...back.hops].sort().join(",");
+  backHops.push(...nats.map((n) => n.node.id));
+  const fwdSet = [...new Set(fwd.hops)].sort().join(",");
+  const backSet = [...new Set(backHops)].sort().join(",");
   if (fwdSet !== backSet) {
-    const name = (id: string) => t.vms.find((v) => v.id === id)?.name ?? id;
-    const detail = `Request went via ${fwd.hops.map(name).join(", ") || "no appliance"}, reply returns via ${back.hops.map(name).join(", ") || "no appliance"}. A stateful appliance drops traffic it only sees one direction of.`;
+    const name = (id: string) => t.vms.find((v) => v.id === id)?.name ?? firewalls(t).find((f) => f.id === id)?.name ?? id;
+    const uniq = (h: string[]) => [...new Set(h)].map(name).join(", ") || "no appliance";
+    const detail = `Request went via ${uniq(fwd.hops)}, reply returns via ${uniq(backHops)}. A stateful appliance drops traffic it only sees one direction of.`;
     steps.push({ kind: "return", resource: target.name, detail, verdict: "fail" });
     return end(false, "timeout", "Asymmetric routing: the reply takes a different path.", steps, fwd.hops);
   }
   steps.push({ kind: "return", resource: target.name, detail: "Reply follows the same path back; NSGs allow it as return traffic.", verdict: "pass" });
+  const shown = req.sourceVmId === INTERNET_SOURCE ? `${req.destinationIp} (${target.name}, ${final.dstIp})` : `${target.name} (${final.dstIp})`;
   const summary = flow.protocol === "Icmp"
-    ? `Echo reply from ${target.name} (${flow.dstIp}).`
-    : `${flow.protocol.toUpperCase()} connection to ${target.name} (${flow.dstIp}) on port ${flow.port} succeeded.`;
-  return end(true, "reply", summary, steps, fwd.hops);
+    ? `Echo reply from ${shown}.`
+    : `${flow.protocol.toUpperCase()} connection to ${shown} on port ${req.port} succeeded.`;
+  return { ...end(true, "reply", summary, steps, fwd.hops), delivered: final };
 }
 
 interface ForwardResult {
@@ -74,14 +142,17 @@ interface ForwardResult {
   symptom: Symptom;
   summary: string;
   hops: string[];
-  target?: Vm;
+  target?: Node;
   internet?: boolean;
+  /** The flow after any NAT on the way. */
+  flow: Flow;
 }
 
-function forward(t: Topology, src: Vm, flow: Flow, steps: TraceStep[]): ForwardResult {
+function forward(t: Topology, src: Node, startFlow: Flow, steps: TraceStep[], startHops: string[], nats: Nat[]): ForwardResult {
   let from = src;
-  const hops: string[] = [];
-  const fail = (symptom: Symptom, summary: string): ForwardResult => ({ ok: false, symptom, summary, hops });
+  let flow = { ...startFlow };
+  const hops: string[] = [...startHops];
+  const fail = (symptom: Symptom, summary: string): ForwardResult => ({ ok: false, symptom, summary, hops, flow });
 
   for (let i = 0; i < MAX_HOPS; i++) {
     const loc = findSubnet(t, from.subnetId);
@@ -101,16 +172,21 @@ function forward(t: Topology, src: Vm, flow: Flow, steps: TraceStep[]): ForwardR
         steps.push({ kind: "route", resource: route.name, detail: "Gateways are not simulated yet.", verdict: "fail" });
         return fail("timeout", "Next hop is a gateway, which isn't simulated yet.");
       case "Internet": {
+        if (from.firewall) {
+          const fw = firewalls(t).find((f) => f.id === from.id)!;
+          steps.push({ kind: "internet", resource: fw.name, detail: `Leaves Azure from the firewall's public IP ${fw.publicIp}.`, verdict: "pass" });
+          return { ok: true, symptom: "reply", summary: `Reached ${flow.dstIp} on the internet through ${fw.name} (simulated).`, hops, internet: true, flow };
+        }
         if (!loc.subnet.defaultOutboundAccess) {
           steps.push({ kind: "internet", resource: loc.subnet.name, detail: "Private subnet with no outbound method (no NAT Gateway, public IP or firewall SNAT).", verdict: "fail" });
           return fail("timeout", "No outbound internet: the subnet is private and has no outbound method.");
         }
         steps.push({ kind: "internet", resource: loc.subnet.name, detail: "Leaves Azure through default outbound access.", verdict: "pass" });
-        return { ok: true, symptom: "reply", summary: `Reached ${flow.dstIp} on the internet (simulated).`, hops, internet: true };
+        return { ok: true, symptom: "reply", summary: `Reached ${flow.dstIp} on the internet (simulated).`, hops, internet: true, flow };
       }
       case "VnetLocal":
       case "VNetPeering": {
-        const target = vmByIp(t, flow.dstIp);
+        const target = nodeByIp(t, flow.dstIp);
         if (!target) {
           steps.push({ kind: "host", resource: flow.dstIp, detail: "No machine has this address.", verdict: "fail" });
           return fail("timeout", `Nothing is listening at ${flow.dstIp}.`);
@@ -121,7 +197,7 @@ function forward(t: Topology, src: Vm, flow: Flow, steps: TraceStep[]): ForwardR
       }
       case "VirtualAppliance": {
         const nextIp = route.nextHopIp ?? "";
-        const appliance = vmByIp(t, nextIp);
+        const appliance = nodeByIp(t, nextIp);
         if (!appliance) {
           steps.push({ kind: "appliance", resource: nextIp || "(no IP)", detail: "Nothing has the route's next-hop IP.", verdict: "fail" });
           return fail("timeout", `Next-hop appliance ${nextIp} doesn't exist.`);
@@ -134,13 +210,32 @@ function forward(t: Topology, src: Vm, flow: Flow, steps: TraceStep[]): ForwardR
         if (!peeringAllows(t, from, appliance, flow, steps)) return fail("timeout", lastFail(steps));
         if (!checkNsgs(t, appliance, flow, "Inbound", steps)) return fail("timeout", lastFail(steps));
         if (appliance.privateIp === flow.dstIp) return deliver(appliance, flow, steps, hops);
-        if (!appliance.ipForwarding) {
-          steps.push({ kind: "appliance", resource: appliance.name, detail: "IP forwarding is off on its NIC, so it drops traffic not addressed to it.", verdict: "fail" });
-          return fail("timeout", `${appliance.name} has IP forwarding off.`);
-        }
         if (hops.includes(appliance.id)) {
           steps.push({ kind: "appliance", resource: appliance.name, detail: "Traffic came back to an appliance it already passed: routing loop.", verdict: "fail" });
           return fail("timeout", "Routing loop.");
+        }
+        if (appliance.firewall) {
+          const fw = firewalls(t).find((f) => f.id === appliance.id)!;
+          const d = evaluateFirewall(t, fw, flow);
+          steps.push({ kind: "firewall", resource: fw.name, detail: d.log, verdict: d.action === "Allow" ? "pass" : "fail" });
+          if (d.action !== "Allow") {
+            const why = d.kind === "Default" ? "no rule allows it (deny by default)" : `rule ${d.rule} in ${d.collection} denies it`;
+            return fail("timeout", `${fw.name} dropped it: ${why}.`);
+          }
+          hops.push(appliance.id);
+          if (d.snat) {
+            const isInternet = !vnetOfIp(t, flow.dstIp) && !isPrivateIp(flow.dstIp);
+            const newSrc = isInternet ? fw.publicIp : appliance.privateIp!;
+            nats.push({ node: appliance, originalSrc: flow.srcIp });
+            steps.push({ kind: "firewall", resource: fw.name, detail: `SNAT: source ${flow.srcIp} becomes ${newSrc}${d.kind === "Application" ? " (application rules always SNAT)" : ""}.`, verdict: "info" });
+            flow = { ...flow, srcIp: newSrc };
+          }
+          from = appliance;
+          continue;
+        }
+        if (!appliance.ipForwarding) {
+          steps.push({ kind: "appliance", resource: appliance.name, detail: "IP forwarding is off on its NIC, so it drops traffic not addressed to it.", verdict: "fail" });
+          return fail("timeout", `${appliance.name} has IP forwarding off.`);
         }
         steps.push({ kind: "appliance", resource: appliance.name, detail: "Forwards the traffic (IP forwarding on).", verdict: "pass" });
         hops.push(appliance.id);
@@ -152,26 +247,32 @@ function forward(t: Topology, src: Vm, flow: Flow, steps: TraceStep[]): ForwardR
   return fail("timeout", "Too many hops: probable routing loop.");
 }
 
-function deliver(target: Vm, flow: Flow, steps: TraceStep[], hops: string[]): ForwardResult {
+function deliver(target: Node, flow: Flow, steps: TraceStep[], hops: string[]): ForwardResult {
+  if (target.firewall) {
+    steps.push({ kind: "firewall", resource: target.name, detail: "Azure Firewall doesn't answer connections to its own private IP; it only filters traffic passing through.", verdict: "fail" });
+    return { ok: false, symptom: "timeout", summary: `${target.name} doesn't answer on its own address.`, hops, flow };
+  }
   if (flow.protocol === "Icmp") {
     if (target.blocksIcmp) {
       steps.push({ kind: "listener", resource: target.name, detail: "The OS firewall blocks ICMP echo.", verdict: "fail" });
-      return { ok: false, symptom: "timeout", summary: `${target.name}'s OS firewall blocks ping.`, hops };
+      return { ok: false, symptom: "timeout", summary: `${target.name}'s OS firewall blocks ping.`, hops, flow };
     }
     steps.push({ kind: "listener", resource: target.name, detail: "Answers ICMP echo.", verdict: "pass" });
-    return { ok: true, symptom: "reply", summary: "", hops, target };
+    return { ok: true, symptom: "reply", summary: "", hops, target, flow };
   }
   const open = target.listeners?.some((l) => l.protocol === flow.protocol && l.port === flow.port);
   if (!open) {
     steps.push({ kind: "listener", resource: target.name, detail: `Nothing listens on ${flow.protocol.toUpperCase()} ${flow.port}.`, verdict: "fail" });
-    return { ok: false, symptom: "refused", summary: `Connection refused: ${target.name} has nothing on port ${flow.port}.`, hops };
+    return { ok: false, symptom: "refused", summary: `Connection refused: ${target.name} has nothing on port ${flow.port}.`, hops, flow };
   }
   steps.push({ kind: "listener", resource: target.name, detail: `Listening on ${flow.protocol.toUpperCase()} ${flow.port}.`, verdict: "pass" });
-  return { ok: true, symptom: "reply", summary: "", hops, target };
+  return { ok: true, symptom: "reply", summary: "", hops, target, flow };
 }
 
 /** Outbound: NIC NSG then subnet NSG. Inbound: subnet NSG then NIC NSG. */
-function checkNsgs(t: Topology, vm: Vm, flow: Flow, direction: Direction, steps: TraceStep[]): boolean {
+function checkNsgs(t: Topology, vm: Node, flow: Flow, direction: Direction, steps: TraceStep[]): boolean {
+  // NSGs are disabled on AzureFirewallSubnet (the platform protects the firewall itself).
+  if (vm.firewall) return true;
   const loc = findSubnet(t, vm.subnetId)!;
   const subnetNsg = loc.subnet.nsgId ? t.nsgs.find((n) => n.id === loc.subnet.nsgId) : undefined;
   const nicNsg = vm.nicNsgId ? t.nsgs.find((n) => n.id === vm.nicNsgId) : undefined;
@@ -207,24 +308,24 @@ function peeringAllows(t: Topology, from: Vm, to: Vm, flow: Flow, steps: TraceSt
 }
 
 /** Routing-only walk for the reply, collecting the appliances it passes. */
-function returnHops(t: Topology, from: Vm, dstIp: string): { hops: string[]; error?: string } {
+function returnHops(t: Topology, from: Node, dstIp: string): { hops: string[]; error?: string } {
   const hops: string[] = [];
   const reply: Flow = { srcIp: from.privateIp!, dstIp, protocol: "Tcp" };
   const crossing = (a: Vm, b: Vm): string | undefined => {
     const scratch: TraceStep[] = [];
     return peeringAllows(t, a, b, reply, scratch) ? undefined : `reply blocked: ${scratch[scratch.length - 1].detail}`;
   };
-  let at = from;
+  let at: Node = from;
   for (let i = 0; i < MAX_HOPS; i++) {
     const route = lookupRoute(t, at.subnetId, dstIp);
     if (!route || route.nextHopType === "None") return { hops, error: `no route from ${at.name} back to ${dstIp}` };
     if (route.nextHopType === "VnetLocal" || route.nextHopType === "VNetPeering") {
-      const origin = vmByIp(t, dstIp);
+      const origin = nodeByIp(t, dstIp);
       const err = origin ? crossing(at, origin) : undefined;
       return err ? { hops, error: err } : { hops };
     }
     if (route.nextHopType !== "VirtualAppliance") return { hops, error: `reply route from ${at.name} points to ${route.nextHopType}` };
-    const app = vmByIp(t, route.nextHopIp ?? "");
+    const app = nodeByIp(t, route.nextHopIp ?? "");
     if (!app || !app.ipForwarding) return { hops, error: `reply next hop ${route.nextHopIp} can't forward` };
     const err = crossing(at, app);
     if (err) return { hops, error: err };

@@ -244,3 +244,16 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 .code:focus { outline: 2px solid var(--accent); }
 .cmd-msg { flex-basis: 100%; margin: 6px 0 0; }
 .banner ul { margin: 6px 0 0; padding-left: 18px; }
+.i-fw { background: #b3261e; } .i-fw::before { content: "▥"; font-size: 1.2em; }
+.i-fwp { background: #7a2e8c; } .i-fwp::before { content: "≣"; font-size: 1.2em; }
+.panel.sub { margin: 10px 0 0; background: var(--bg, #faf9f8); }
+.panel.sub h4 { margin: 0 0 8px; font-size: 14px; }
+.lab-head .link { margin-left: auto; }
+.small { font-size: 12px; }
+.lab-picker { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+.lab-chip { border: 1px solid #c8c6c4; background: #fff; border-radius: 6px; padding: 8px 12px; cursor: pointer; font: inherit; text-align: left; }
+.lab-chip.active { border-color: #0f6cbd; background: #ebf3fc; }
+.lab-num { display: block; font-size: 11px; color: #605e5c; text-transform: uppercase; letter-spacing: .04em; }
+.vm-box.fw { fill: #fde7e9; stroke: #b3261e; }
+.internet-box { fill: #f3f2f1; stroke: #8a8886; stroke-dasharray: 4 3; }
+.form-grid > p { grid-column: 1 / -1; margin: 4px 0 8px; }

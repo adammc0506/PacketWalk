@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { assignIps, validate, type Topology, type Trace } from "@packetwalk/engine";
-import { hubAndSpoke } from "./templates";
+import { labById } from "./labs";
 
 interface Store {
   topology: Topology;
@@ -20,6 +20,12 @@ interface Store {
   setGuided: (on: boolean) => void;
   visited: string[];
   markVisited: (route: string) => void;
+  /** The lab in progress; starting another replaces the topology with its template. */
+  labId: string;
+  startLab: (id: string) => void;
+  /** Firewall log lines from tests in this session, newest first. */
+  fwLog: { at: string; firewall: string; line: string; allowed: boolean }[];
+  addFwLog: (entries: { firewall: string; line: string; allowed: boolean }[]) => void;
 }
 
 export interface LastTest {
@@ -33,7 +39,9 @@ const Ctx = createContext<Store | null>(null);
 const KEY = "packetwalk.topology.v1";
 const GUIDE_KEY = "packetwalk.guide.v1";
 
-function loadGuide(): { guided: boolean; visited: string[] } {
+interface GuideState { guided: boolean; visited: string[]; labId?: string }
+
+function loadGuide(): GuideState {
   try {
     const raw = localStorage.getItem(GUIDE_KEY);
     if (raw) return JSON.parse(raw);
@@ -43,20 +51,30 @@ function loadGuide(): { guided: boolean; visited: string[] } {
   return { guided: false, visited: [] };
 }
 
+/** Fill in collections added after a topology was saved, so older saves keep working. */
+function normalise(t: Topology): Topology {
+  return { ...t, firewalls: t.firewalls ?? [], firewallPolicies: t.firewallPolicies ?? [] };
+}
+
 function load(): Topology {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) return JSON.parse(raw) as Topology;
+    if (raw) return normalise(JSON.parse(raw) as Topology);
   } catch {
     /* storage unavailable: start fresh */
   }
-  return hubAndSpoke();
+  return labById(loadGuide().labId).template();
 }
 
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [topology, setTopology] = useState<Topology>(load);
   const [lastTest, setLastTest] = useState<LastTest | null>(null);
-  const [guide, setGuide] = useState(loadGuide);
+  const [guide, setGuide] = useState<GuideState>(loadGuide);
+  const [fwLog, setFwLog] = useState<Store["fwLog"]>([]);
+  const addFwLog = (entries: { firewall: string; line: string; allowed: boolean }[]) => {
+    const at = new Date().toLocaleTimeString();
+    setFwLog((l) => [...entries.map((e) => ({ ...e, at })).reverse(), ...l].slice(0, 200));
+  };
   useEffect(() => {
     try {
       localStorage.setItem(GUIDE_KEY, JSON.stringify(guide));
@@ -92,9 +110,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setTopology(after);
     return [];
   };
-  const reset = () => { setLastTest(null); setGuide((g) => ({ ...g, visited: [] })); setTopology(hubAndSpoke()); };
+  const labId = labById(guide.labId).id;
+  const reset = () => { setLastTest(null); setFwLog([]); setGuide((g) => ({ ...g, visited: [] })); setTopology(labById(labId).template()); };
+  const startLab = (id: string) => { setLastTest(null); setFwLog([]); setGuide((g) => ({ ...g, labId: id, visited: [] })); setTopology(labById(id).template()); };
   return (
-    <Ctx.Provider value={{ topology, update, tryUpdate, reset, lastTest, setLastTest, guided: guide.guided, setGuided, visited: guide.visited, markVisited }}>
+    <Ctx.Provider value={{ topology, update, tryUpdate, reset, lastTest, setLastTest, guided: guide.guided, setGuided, visited: guide.visited, markVisited, labId, startLab, fwLog, addFwLog }}>
       {children}
     </Ctx.Provider>
   );
@@ -118,4 +138,4 @@ export function useRoute(): string[] {
   return parts;
 }
 
-export const href = (...parts: string[]) => `#/${parts.join("/")}`;
+export { href } from "./nav";

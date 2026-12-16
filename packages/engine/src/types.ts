@@ -94,14 +94,81 @@ export interface Vm {
   blocksIcmp?: boolean;
 }
 
+// ---- Azure Firewall (Standard) with a Firewall Policy ----
+// Learn: https://learn.microsoft.com/azure/firewall/policy-rule-sets
+// Policy -> rule collection groups -> rule collections (one type each, one action) -> rules.
+
+export type FwNetProtocol = "Tcp" | "Udp" | "Icmp" | "Any";
+
+export interface FirewallNetworkRule {
+  name: string;
+  protocols: FwNetProtocol[];
+  /** IPs, CIDRs or "*". */
+  sourceAddresses: string[];
+  destinationAddresses: string[];
+  /** "*", "443" or "1000-2000". */
+  destinationPorts: string[];
+}
+
+export interface FirewallApplicationRule {
+  name: string;
+  sourceAddresses: string[];
+  protocols: { type: "Http" | "Https"; port: number }[];
+  /** "www.example.com", "*.example.com" or "*". */
+  targetFqdns: string[];
+}
+
+export interface FirewallNatRule {
+  name: string;
+  sourceAddresses: string[];
+  protocols: ("Tcp" | "Udp")[];
+  /** One of the firewall's public IPs. */
+  destinationAddress: string;
+  destinationPort: number;
+  translatedAddress: string;
+  translatedPort: number;
+}
+
+export type FirewallRuleCollection =
+  | { kind: "Dnat"; name: string; priority: number; rules: FirewallNatRule[] }
+  | { kind: "Network"; name: string; priority: number; action: Access; rules: FirewallNetworkRule[] }
+  | { kind: "Application"; name: string; priority: number; action: Access; rules: FirewallApplicationRule[] };
+
+export interface RuleCollectionGroup {
+  name: string;
+  priority: number;
+  collections: FirewallRuleCollection[];
+}
+
+export interface FirewallPolicy {
+  id: string;
+  name: string;
+  ruleCollectionGroups: RuleCollectionGroup[];
+}
+
+export interface Firewall {
+  id: string;
+  name: string;
+  /** Must be the VNet's AzureFirewallSubnet. */
+  subnetId: string;
+  /** Left empty, the engine uses the subnet's first usable address (.4), as Azure does. */
+  privateIp?: string;
+  /** Standard SKU static public IP (simulated). */
+  publicIp: string;
+  policyId?: string;
+}
+
 export interface Topology {
   vnets: VNet[];
   peerings: PeeringLink[];
   nsgs: Nsg[];
   routeTables: RouteTable[];
   vms: Vm[];
+  /** Optional so topologies saved before firewalls existed still load. */
+  firewalls?: Firewall[];
+  firewallPolicies?: FirewallPolicy[];
 }
 
 export function emptyTopology(): Topology {
-  return { vnets: [], peerings: [], nsgs: [], routeTables: [], vms: [] };
+  return { vnets: [], peerings: [], nsgs: [], routeTables: [], vms: [], firewalls: [], firewallPolicies: [] };
 }

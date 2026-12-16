@@ -1,6 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from "react";
 import { useStore } from "../store";
-import { newId } from "../templates";
+import { defaultGroups, newId } from "../templates";
 import type { TypeKey } from "./lists";
 
 /** Shared create panel: runs a validated update and shows Azure-style errors if it's refused. */
@@ -31,7 +31,61 @@ export function CreateForm({ kind, onClose }: { kind: TypeKey; onClose: () => vo
   if (kind === "vnets") return <CreateVnet onClose={onClose} />;
   if (kind === "vms") return <CreateVm onClose={onClose} />;
   if (kind === "nsgs") return <CreateNamed onClose={onClose} kind="nsgs" />;
+  if (kind === "firewalls") return <CreateFirewall onClose={onClose} />;
+  if (kind === "fwpolicies") return <CreatePolicy onClose={onClose} />;
   return <CreateNamed onClose={onClose} kind="routetables" />;
+}
+
+function CreatePolicy({ onClose }: { onClose: () => void }) {
+  const { topology: t, tryUpdate } = useStore();
+  const [name, setName] = useState(`afwp-${(t.firewallPolicies?.length ?? 0) + 1}`);
+  return (
+    <CreatePanel title="Create firewall policy" onClose={onClose} apply={() => tryUpdate((d) => {
+      (d.firewallPolicies ??= []).push({ id: newId("afwp"), name: name.trim(), ruleCollectionGroups: defaultGroups() });
+    })}>
+      <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
+      <p className="hint">Starts with the three default rule collection groups (DNAT 100, network 200, application 300) and no rules, so everything is denied.</p>
+    </CreatePanel>
+  );
+}
+
+function CreateFirewall({ onClose }: { onClose: () => void }) {
+  const { topology: t, tryUpdate } = useStore();
+  const [vnetId, setVnetId] = useState(t.vnets[0]?.id ?? "");
+  const vnet = t.vnets.find((v) => v.id === vnetId);
+  const hasSubnet = !!vnet?.subnets.some((s) => s.name === "AzureFirewallSubnet");
+  const octets = vnet?.addressSpaces[0]?.split(".") ?? ["10", "0"];
+  const [range, setRange] = useState("");
+  const [name, setName] = useState(`afw-${(t.firewalls?.length ?? 0) + 1}`);
+  const policies = t.firewallPolicies ?? [];
+  const [policyId, setPolicyId] = useState(policies[0]?.id ?? "new");
+  const [policyName, setPolicyName] = useState(`afwp-${policies.length + 1}`);
+  const used = new Set((t.firewalls ?? []).map((f) => f.publicIp));
+  const pip = [...Array(200).keys()].map((i) => `203.0.113.${i + 10}`).find((ip) => !used.has(ip)) ?? "203.0.113.250";
+  if (!t.vnets.length) return <div className="panel"><p>Create a virtual network first.</p><button className="cmd" type="button" onClick={onClose}>Close</button></div>;
+  const suggested = `${octets[0]}.${octets[1]}.250.0/26`;
+  return (
+    <CreatePanel title="Create firewall (Standard)" onClose={onClose} apply={() => tryUpdate((d) => {
+      const v = d.vnets.find((x) => x.id === vnetId)!;
+      let sn = v.subnets.find((s) => s.name === "AzureFirewallSubnet");
+      if (!sn) { sn = { id: newId("snet"), name: "AzureFirewallSubnet", prefix: (range || suggested).trim() }; v.subnets.push(sn); }
+      let pid = policyId;
+      if (pid === "new") { pid = newId("afwp"); (d.firewallPolicies ??= []).push({ id: pid, name: policyName.trim(), ruleCollectionGroups: defaultGroups() }); }
+      (d.firewalls ??= []).push({ id: newId("afw"), name: name.trim(), subnetId: sn.id, publicIp: pip, policyId: pid });
+    })}>
+      <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
+      <label>Virtual network<select value={vnetId} onChange={(e) => setVnetId(e.target.value)}>{t.vnets.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label>
+      {!hasSubnet && <label>AzureFirewallSubnet range (/26 or larger)<input className="mono" value={range} placeholder={suggested} onChange={(e) => setRange(e.target.value)} /></label>}
+      <label>Firewall policy
+        <select value={policyId} onChange={(e) => setPolicyId(e.target.value)}>
+          {policies.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          <option value="new">Create new…</option>
+        </select>
+      </label>
+      {policyId === "new" && <label>New policy name<input value={policyName} onChange={(e) => setPolicyName(e.target.value)} required /></label>}
+      <p className="hint">Gets a new Standard public IP ({pip}, simulated) and the first usable address in AzureFirewallSubnet as its private IP.{!hasSubnet ? " The subnet is created for you." : ""}</p>
+    </CreatePanel>
+  );
 }
 
 function CreateVnet({ onClose }: { onClose: () => void }) {

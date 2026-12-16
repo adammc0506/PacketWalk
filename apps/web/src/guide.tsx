@@ -1,16 +1,37 @@
 import { lookupRoute, effectiveRoutes } from "@packetwalk/engine";
 import { useEffect, useRef, useState } from "react";
-import { HUB_AND_SPOKE_LAB as LAB, progress } from "./labs";
+import { LABS, labById, progress } from "./labs";
 import { href, useStore } from "./store";
+
+function useLab() {
+  const { labId } = useStore();
+  return labById(labId);
+}
 
 function useProgress() {
   const { topology: t, lastTest, visited } = useStore();
-  return progress(LAB, { t, lastTest, visited });
+  return progress(useLab(), { t, lastTest, visited });
+}
+
+/** Choose a lab. Starting one replaces the current network with that lab's starting point. */
+export function LabPicker() {
+  const { labId, startLab } = useStore();
+  return (
+    <div className="lab-picker" role="group" aria-label="Labs">
+      {LABS.map((l, i) => (
+        <button key={l.id} type="button" aria-pressed={l.id === labId} className={l.id === labId ? "lab-chip active" : "lab-chip"}
+          onClick={() => { if (l.id !== labId && confirm(`Start "${l.title}"? This replaces your current network with the lab's starting point.`)) startLab(l.id); }}>
+          <span className="lab-num">Lab {i + 1}</span> {l.title}
+        </button>
+      ))}
+    </div>
+  );
 }
 
 /** The lab card on Home: Challenge (goal only) or Guided (step list). */
 export function LabCard() {
   const { guided, setGuided } = useStore();
+  const LAB = useLab();
   const p = useProgress();
   return (
     <div className="panel challenge">
@@ -34,7 +55,7 @@ export function LabCard() {
           <div className="progress" aria-label={`${p.count} of ${LAB.steps.length} steps done`}>
             <div className="bar" style={{ width: `${(p.count / LAB.steps.length) * 100}%` }} />
           </div>
-          {p.complete && <div className="banner ok"><strong>Lab complete.</strong> web01 reaches app02 through the hub appliance, and back.</div>}
+          {p.complete && <div className="banner ok"><strong>Lab complete.</strong> {LAB.doneText}</div>}
           <ol className="steps">
             {LAB.steps.map((s, i) => {
               const state = p.done[i] ? "done" : i === p.current ? "current" : "todo";
@@ -66,6 +87,7 @@ export function LabCard() {
 /** A slim bar on every other page showing the current guided step. */
 export function GuideBar({ onHome }: { onHome: boolean }) {
   const { guided, setGuided } = useStore();
+  const LAB = useLab();
   const p = useProgress();
   // When a step ticks, keep its "why" on screen so the learner sees what the change achieved.
   const [justDone, setJustDone] = useState<number | null>(null);
@@ -90,7 +112,7 @@ export function GuideBar({ onHome }: { onHome: boolean }) {
       {step ? (
         <span className="guide-text"><strong>{step.title}:</strong> {step.todo}</span>
       ) : (
-        <span className="guide-text">web01 reaches app02 through the hub appliance. Well done.</span>
+        <span className="guide-text">{LAB.doneText} Well done.</span>
       )}
       <span className="guide-actions">
         {step && !window.location.hash.endsWith(step.link.replace(/^#/, "")) && <a href={step.link}>Go there</a>}
@@ -106,6 +128,7 @@ export function GuideBar({ onHome }: { onHome: boolean }) {
 export function RouteQuestion({ subnetId }: { subnetId: string }) {
   const { topology: t, guided, visited, markVisited } = useStore();
   const [picked, setPicked] = useState<string | null>(null);
+  const LAB = useLab();
   const p = useProgress();
   if (!guided || LAB.steps[p.current]?.id !== "read-routes" || visited.includes("answer:read-routes")) return null;
   const active = effectiveRoutes(t, subnetId).filter((r) => r.state === "Active");

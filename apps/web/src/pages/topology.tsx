@@ -1,4 +1,4 @@
-import { peeringState, type Topology, type VNet } from "@packetwalk/engine";
+import { firewallPrivateIp, peeringState, type Topology, type VNet } from "@packetwalk/engine";
 import { href, useStore, type LastTest } from "../store";
 import { Blade } from "../ui";
 
@@ -12,6 +12,16 @@ const VM_H = 34;
 const PAD = 12;
 
 interface Box { x: number; y: number; w: number; h: number }
+
+/** Things drawn inside subnets: test VMs and firewalls. */
+interface Device { id: string; name: string; subnetId: string; ip?: string; kind: "vm" | "nva" | "fw"; to: string }
+
+function devices(t: Topology): Device[] {
+  return [
+    ...t.vms.map((v) => ({ id: v.id, name: v.name, subnetId: v.subnetId, ip: v.privateIp, kind: v.ipForwarding ? ("nva" as const) : ("vm" as const), to: href("vms", v.id) })),
+    ...(t.firewalls ?? []).map((f) => ({ id: f.id, name: f.name, subnetId: f.subnetId, ip: firewallPrivateIp(t, f), kind: "fw" as const, to: href("firewalls", f.id) })),
+  ];
+}
 interface Layout {
   width: number;
   height: number;
@@ -21,7 +31,7 @@ interface Layout {
 }
 
 function subnetHeight(t: Topology, subnetId: string): number {
-  const n = Math.max(1, t.vms.filter((v) => v.subnetId === subnetId).length);
+  const n = Math.max(1, devices(t).filter((v) => v.subnetId === subnetId).length);
   return SUB_HEAD + n * VM_H + 8;
 }
 
@@ -54,7 +64,7 @@ export function layout(t: Topology): Layout {
       for (const s of v.subnets) {
         const sh = subnetHeight(t, s.id);
         L.subnets.set(s.id, { x: x + PAD, y: sy, w: VW - 2 * PAD, h: sh });
-        t.vms.filter((m) => m.subnetId === s.id).forEach((m, i) => {
+        devices(t).filter((m) => m.subnetId === s.id).forEach((m, i) => {
           L.vms.set(m.id, { x: x + PAD + 10, y: sy + SUB_HEAD + i * VM_H, w: VW - 2 * PAD - 20, h: VM_H - 6 });
         });
         sy += sh + 10;
@@ -135,7 +145,7 @@ export function TopologyMap({ compact = false }: { compact?: boolean }) {
                     </a>
                     {nsg && <a href={href("nsgs", nsg.id)}><rect x={sb.x + sb.w - 52} y={sb.y + 6} width="44" height="16" rx="8" className="chip-nsg" /><text x={sb.x + sb.w - 30} y={sb.y + 18} className="chip-text">NSG</text></a>}
                     {rt && <a href={href("routetables", rt.id)}><rect x={sb.x + sb.w - (nsg ? 104 : 52)} y={sb.y + 6} width="44" height="16" rx="8" className="chip-rt" /><text x={sb.x + sb.w - (nsg ? 82 : 30)} y={sb.y + 18} className="chip-text">UDR</text></a>}
-                    {!t.vms.some((m) => m.subnetId === s.id) && <text x={sb.x + 12} y={sb.y + SUB_HEAD + 18} className="vm-empty">No machines</text>}
+                    {!devices(t).some((m) => m.subnetId === s.id) && <text x={sb.x + 12} y={sb.y + SUB_HEAD + 18} className="vm-empty">No machines</text>}
                   </g>
                 );
               })}
@@ -143,14 +153,15 @@ export function TopologyMap({ compact = false }: { compact?: boolean }) {
             </g>
           );
         })}
-        {t.vms.map((m) => {
+        {devices(t).map((m) => {
           const b = L.vms.get(m.id);
           if (!b) return null;
+          const tag = m.kind === "nva" ? "NVA · " : m.kind === "fw" ? "Firewall · " : "";
           return (
-            <a key={m.id} href={href("vms", m.id)}>
-              <rect x={b.x} y={b.y} width={b.w} height={b.h} rx="5" className={m.ipForwarding ? "vm-box nva" : "vm-box"} />
+            <a key={m.id} href={m.to}>
+              <rect x={b.x} y={b.y} width={b.w} height={b.h} rx="5" className={m.kind === "vm" ? "vm-box" : `vm-box ${m.kind}`} />
               <text x={b.x + 10} y={b.y + 18} className="vm-name">{m.name}</text>
-              <text x={b.x + b.w - 10} y={b.y + 18} className="vm-ip" textAnchor="end">{m.ipForwarding ? "NVA · " : ""}{m.privateIp}</text>
+              <text x={b.x + b.w - 10} y={b.y + 18} className="vm-ip" textAnchor="end">{tag}{m.ip}</text>
             </a>
           );
         })}
@@ -168,7 +179,9 @@ export function TopologyMap({ compact = false }: { compact?: boolean }) {
 
 function PathOverlay({ t, L, test }: { t: Topology; L: Layout; test: LastTest }) {
   const ids = [test.sourceVmId, ...test.trace.hops];
-  const dst = t.vms.find((v) => v.privateIp === test.destinationIp);
+  // After DNAT the real destination is the translated address.
+  const dstIp = test.trace.delivered?.dstIp ?? test.destinationIp;
+  const dst = devices(t).find((v) => v.ip === dstIp);
   const reached = test.trace.ok || test.trace.symptom === "refused";
   if (dst && (reached || !ids.includes(dst.id))) ids.push(dst.id);
   const pts = ids.map((id) => L.vms.get(id)).filter(Boolean).map((b) => centre(b!));

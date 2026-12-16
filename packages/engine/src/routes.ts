@@ -48,6 +48,14 @@ export function effectiveRoutes(t: Topology, subnetId: string): EffectiveRoute[]
     }
     routes.push({ source: "User", state: "Active", prefix: r.prefix, nextHopType: r.nextHopType, nextHopIp: r.nextHopIp, name: `${table!.name}/${r.name}` });
   }
+  // Learn (virtual-networks-udr-overview): "Azure removed the routes for the 10.0.0.0/8, 192.168.0.0/16,
+  // and 100.64.0.0/10 address prefixes ... when the UDR for the 0.0.0.0/0 address prefix was added."
+  // Shown here as Invalid, as the portal's effective routes do, so learners see why they lost.
+  if (table?.routes.some((r) => r.prefix === "0.0.0.0/0")) {
+    for (const sys of routes) {
+      if (sys.source === "Default" && sys.nextHopType === "None") sys.state = "Invalid";
+    }
+  }
   return routes;
 }
 

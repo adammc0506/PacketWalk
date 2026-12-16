@@ -30,7 +30,41 @@ export function hubAndSpoke(): Topology {
       { id: "vm-web01", name: "web01", os: "Windows", subnetId: "snet-spoke1-web", listeners: [{ protocol: "Tcp", port: 80 }] },
       { id: "vm-app02", name: "app02", os: "Linux", subnetId: "snet-spoke2-app", listeners: [{ protocol: "Tcp", port: 443 }] },
     ],
+    firewalls: [],
+    firewallPolicies: [],
   });
+}
+
+/** Learn: a new policy starts with three default rule collection groups (policy-rule-sets). */
+export function defaultGroups() {
+  return [
+    { name: "DefaultDnatRuleCollectionGroup", priority: 100, collections: [] },
+    { name: "DefaultNetworkRuleCollectionGroup", priority: 200, collections: [] },
+    { name: "DefaultApplicationRuleCollectionGroup", priority: 300, collections: [] },
+  ];
+}
+
+/**
+ * Lab 2 start: the hub-and-spoke from lab 1, working, with spokes default-routed to the NVA.
+ * Azure Firewall afw-hub is already deployed beside it with an empty policy.
+ */
+export function firewallLab(): Topology {
+  const t = hubAndSpoke();
+  const hub = t.vnets.find((v) => v.id === "vnet-hub")!;
+  hub.subnets.push({ id: "snet-hub-afw", name: "AzureFirewallSubnet", prefix: "10.0.2.0/26" });
+  for (const v of t.vnets) for (const s of v.subnets) {
+    if (s.id === "snet-spoke1-web") s.routeTableId = "rt-spoke1";
+    if (s.id === "snet-spoke2-app") s.routeTableId = "rt-spoke2";
+  }
+  t.peerings = t.peerings.map((p) => ({ ...p, allowForwardedTraffic: true }));
+  t.vms = t.vms.map((v) => (v.id === "vm-nva01" ? { ...v, ipForwarding: true } : v));
+  t.routeTables = [
+    { id: "rt-spoke1", name: "rt-spoke1", routes: [{ name: "default", prefix: "0.0.0.0/0", nextHopType: "VirtualAppliance", nextHopIp: "10.0.1.4" }] },
+    { id: "rt-spoke2", name: "rt-spoke2", routes: [{ name: "default", prefix: "0.0.0.0/0", nextHopType: "VirtualAppliance", nextHopIp: "10.0.1.4" }] },
+  ];
+  t.firewalls = [{ id: "afw-hub", name: "afw-hub", subnetId: "snet-hub-afw", publicIp: "203.0.113.10", policyId: "afwp-hub" }];
+  t.firewallPolicies = [{ id: "afwp-hub", name: "afwp-hub", ruleCollectionGroups: defaultGroups() }];
+  return t;
 }
 
 export function newId(prefix: string): string {

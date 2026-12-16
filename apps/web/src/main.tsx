@@ -9,6 +9,7 @@ import { RouteTablePage } from "./pages/routeTable";
 import { TroubleshootPage } from "./pages/troubleshoot";
 import { TopologyPage } from "./pages/topology";
 import { ExportPage } from "./pages/export";
+import { FirewallPage, FirewallPolicyPage } from "./pages/firewall";
 import { GuideBar } from "./guide";
 import "./styles.css";
 
@@ -24,6 +25,8 @@ function Page({ route }: { route: string[] }) {
   if (kind === "vnets") return <VnetPage id={id} tab={tab} />;
   if (kind === "vms") return <VmPage id={id} tab={tab} />;
   if (kind === "nsgs") return <NsgPage id={id} tab={tab} />;
+  if (kind === "firewalls") return <FirewallPage id={id} tab={tab} />;
+  if (kind === "fwpolicies") return <FirewallPolicyPage id={id} tab={tab} />;
   return <RouteTablePage id={id} tab={tab} />;
 }
 
@@ -35,6 +38,8 @@ function Search() {
     ...t.vms.map((v) => ({ to: href("vms", v.id), name: v.name, type: "Virtual machine" })),
     ...t.nsgs.map((v) => ({ to: href("nsgs", v.id), name: v.name, type: "Network security group" })),
     ...t.routeTables.map((v) => ({ to: href("routetables", v.id), name: v.name, type: "Route table" })),
+    ...(t.firewalls ?? []).map((v) => ({ to: href("firewalls", v.id), name: v.name, type: "Firewall" })),
+    ...(t.firewallPolicies ?? []).map((v) => ({ to: href("fwpolicies", v.id), name: v.name, type: "Firewall policy" })),
   ];
   const hits = q ? all.filter((r) => r.name.toLowerCase().includes(q.toLowerCase())).slice(0, 8) : [];
   return (
@@ -57,6 +62,8 @@ const NAV: { to: string; label: string; icon: string; key: string }[] = [
   { to: href("vms"), label: "Virtual machines", icon: "i-vm", key: "vms" },
   { to: href("nsgs"), label: "Network security groups", icon: "i-nsg", key: "nsgs" },
   { to: href("routetables"), label: "Route tables", icon: "i-rt", key: "routetables" },
+  { to: href("firewalls"), label: "Firewalls", icon: "i-fw", key: "firewalls" },
+  { to: href("fwpolicies"), label: "Firewall policies", icon: "i-fwp", key: "fwpolicies" },
   { to: href("troubleshoot"), label: "Connection troubleshoot", icon: "i-watch", key: "troubleshoot" },
   { to: href("export"), label: "Export template", icon: "i-code", key: "export" },
 ];

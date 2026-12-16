@@ -4,13 +4,16 @@ import { CreateForm } from "./create";
 import { href, useStore } from "../store";
 import { Blade, Cmd, Status } from "../ui";
 import { TopologyMap } from "./topology";
-import { LabCard } from "../guide";
+import { LabCard, LabPicker } from "../guide";
+import { firewallPrivateIp } from "@packetwalk/engine";
 
 export const TYPES = {
   vnets: { title: "Virtual networks", type: "Virtual network", icon: "i-vnet" },
   vms: { title: "Virtual machines", type: "Virtual machine", icon: "i-vm" },
   nsgs: { title: "Network security groups", type: "Network security group", icon: "i-nsg" },
   routetables: { title: "Route tables", type: "Route table", icon: "i-rt" },
+  firewalls: { title: "Firewalls", type: "Firewall", icon: "i-fw" },
+  fwpolicies: { title: "Firewall policies", type: "Firewall policy", icon: "i-fwp" },
 } as const;
 export type TypeKey = keyof typeof TYPES;
 
@@ -21,6 +24,8 @@ export function ListPage({ kind }: { kind: TypeKey | "all" }) {
     ...t.vms.map((v) => ({ kind: "vms" as const, id: v.id, name: v.name, detail: v.privateIp ?? "" })),
     ...t.nsgs.map((n) => ({ kind: "nsgs" as const, id: n.id, name: n.name, detail: `${n.rules.length} custom rules` })),
     ...t.routeTables.map((r) => ({ kind: "routetables" as const, id: r.id, name: r.name, detail: `${r.routes.length} routes` })),
+    ...(t.firewalls ?? []).map((f) => ({ kind: "firewalls" as const, id: f.id, name: f.name, detail: `${firewallPrivateIp(t, f) ?? ""} · ${f.publicIp}` })),
+    ...(t.firewallPolicies ?? []).map((p) => ({ kind: "fwpolicies" as const, id: p.id, name: p.name, detail: `${p.ruleCollectionGroups.reduce((n, g) => n + g.collections.length, 0)} rule collections` })),
   ];
   const list = kind === "all" ? all : all.filter((r) => r.kind === kind);
   const meta = kind === "all" ? { title: "All resources", icon: "i-all" } : TYPES[kind];
@@ -52,12 +57,14 @@ export function ListPage({ kind }: { kind: TypeKey | "all" }) {
 export function HomePage() {
   const { topology: t, reset } = useStore();
   const issues = validate(t);
+  const counts: Record<TypeKey, number> = { vnets: t.vnets.length, vms: t.vms.length, nsgs: t.nsgs.length, routetables: t.routeTables.length, firewalls: t.firewalls?.length ?? 0, fwpolicies: t.firewallPolicies?.length ?? 0 };
   const pairs = t.peerings.filter((p) => p.localVnetId < p.remoteVnetId);
   return (
-    <Blade crumbs={[]} title="Hub-and-spoke lab" type="Your lab: everything runs in this browser and is saved here" icon="i-all">
+    <Blade crumbs={[]} title="PacketWalk labs" type="Your lab: everything runs in this browser and is saved here" icon="i-all">
       <div className="commandbar">
         <Cmd onClick={() => { if (confirm("Reset the lab to the starting template? Your changes will be lost.")) reset(); }}>Reset lab</Cmd>
       </div>
+      <LabPicker />
       <LabCard />
       <h2 className="section-title">Topology <a className="small-link" href={href("topology")}>Open full map</a></h2>
       <TopologyMap compact />
@@ -65,7 +72,7 @@ export function HomePage() {
         {(Object.keys(TYPES) as TypeKey[]).map((k) => (
           <a key={k} className="tile" href={href(k)}>
             <span className={`res-icon ${TYPES[k].icon}`} aria-hidden />
-            <span className="tile-count">{k === "vnets" ? t.vnets.length : k === "vms" ? t.vms.length : k === "nsgs" ? t.nsgs.length : t.routeTables.length}</span>
+            <span className="tile-count">{counts[k]}</span>
             <span>{TYPES[k].title}</span>
           </a>
         ))}

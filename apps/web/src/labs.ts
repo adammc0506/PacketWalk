@@ -1,6 +1,7 @@
-import type { Topology } from "@packetwalk/engine";
+import { evaluateFirewall, INTERNET_SOURCE, type Topology } from "@packetwalk/engine";
 import type { LastTest } from "./store";
-import { href } from "./store";
+import { href } from "./nav";
+import { firewallLab, hubAndSpoke } from "./templates";
 
 export interface LabContext {
   t: Topology;
@@ -25,6 +26,9 @@ export interface Lab {
   title: string;
   goal: string;
   hint: string;
+  /** Shown when every step is done. */
+  doneText: string;
+  template: () => Topology;
   steps: LabStep[];
 }
 
@@ -37,6 +41,8 @@ export const HUB_AND_SPOKE_LAB: Lab = {
   title: "Spoke to spoke through a hub appliance",
   goal: "web01 in spoke 1 can't reach app02 in spoke 2 on TCP 443. Make it work through the hub appliance nva01, then prove it with Connection troubleshoot.",
   hint: "Peering isn't transitive. Look at route tables, the peerings' settings and nva01's network interface.",
+  doneText: "web01 reaches app02 through the hub appliance, and back.",
+  template: hubAndSpoke,
   steps: [
     {
       id: "see-failure",
@@ -112,6 +118,101 @@ export const HUB_AND_SPOKE_LAB: Lab = {
     },
   ],
 };
+
+const fwOf = (t: Topology) => t.firewalls?.find((f) => f.id === "afw-hub");
+const defaultVia = (t: Topology, rt: string, ip: string) => t.routeTables.find((r) => r.id === rt)?.routes.some((r) => r.prefix === "0.0.0.0/0" && r.nextHopType === "VirtualAppliance" && r.nextHopIp === ip);
+
+export const FIREWALL_LAB: Lab = {
+  id: "firewall-vs-nva",
+  title: "Swap the hub NVA for Azure Firewall",
+  goal: "Spoke-to-spoke traffic flows through nva01 today. Move both spokes onto Azure Firewall afw-hub, allow web01 to reach app02 on TCP 443, then publish app02 to the internet on the firewall's public IP, port 8443.",
+  hint: "Azure Firewall denies everything until a rule allows it. Spokes reach it with a 0.0.0.0/0 route to its private IP, 10.0.2.4. Inbound uses a DNAT rule.",
+  doneText: "Both spokes route through Azure Firewall, spoke-to-spoke is allowed by a network rule, and app02 is published with DNAT.",
+  template: firewallLab,
+  steps: [
+    {
+      id: "nva-baseline",
+      title: "See the NVA path working",
+      todo: "Run Connection troubleshoot from web01 to 10.2.1.4 on TCP 443. It passes through nva01.",
+      why: "An NVA forwards anything once IP forwarding is on; filtering is up to the software inside it. That's the baseline you're replacing.",
+      link: href("troubleshoot"),
+      linkLabel: "Open Connection troubleshoot",
+      done: (c) => c.visited.includes("test:vm-web01:10.2.1.4"),
+    },
+    {
+      id: "rt1-to-fw",
+      title: "Point spoke 1 at the firewall",
+      todo: "In rt-spoke1, replace the default route so 0.0.0.0/0 goes to Virtual appliance 10.0.2.4 (afw-hub's private IP). Delete the old route, then add the new one.",
+      why: "Azure Firewall is used as a next hop exactly like an NVA: a UDR to its private IP. It always gets the first usable address in AzureFirewallSubnet, .4.",
+      link: href("routetables", "rt-spoke1", "routes"),
+      linkLabel: "Open rt-spoke1 routes",
+      done: (c) => !!defaultVia(c.t, "rt-spoke1", "10.0.2.4"),
+    },
+    {
+      id: "rt2-to-fw",
+      title: "Point spoke 2 at the firewall",
+      todo: "Do the same in rt-spoke2: 0.0.0.0/0 to Virtual appliance 10.0.2.4.",
+      why: "Network rules don't SNAT private destinations, so app02's replies must also go through the firewall. Otherwise the firewall sees only one direction and drops the flow.",
+      link: href("routetables", "rt-spoke2", "routes"),
+      linkLabel: "Open rt-spoke2 routes",
+      done: (c) => !!defaultVia(c.t, "rt-spoke2", "10.0.2.4"),
+    },
+    {
+      id: "see-deny",
+      title: "See deny by default",
+      todo: "Test web01 to 10.2.1.4 on TCP 443 again. This time afw-hub drops it.",
+      why: "Unlike an NVA, Azure Firewall denies all traffic unless a rule allows it. The trace shows the firewall log line: no rule matched.",
+      link: href("troubleshoot"),
+      linkLabel: "Open Connection troubleshoot",
+      done: (c) => testedWebToApp(c) && !c.lastTest!.trace.ok && c.lastTest!.trace.steps.some((s) => s.kind === "firewall" && s.verdict === "fail"),
+    },
+    {
+      id: "network-rule",
+      title: "Allow spoke 1 to spoke 2 with a network rule",
+      todo: "In policy afwp-hub, Network rules: add an Allow rule collection with a rule from 10.1.0.0/16 to 10.2.0.0/16, TCP, port 443.",
+      why: "Network rules match on IP, protocol and port (layer 4). They're processed after DNAT and before application rules, by rule collection group priority, then rule collection priority.",
+      link: href("fwpolicies", "afwp-hub", "network"),
+      linkLabel: "Open afwp-hub network rules",
+      done: (c) => {
+        const fw = fwOf(c.t);
+        return !!fw && evaluateFirewall(c.t, fw, { srcIp: "10.1.1.4", dstIp: "10.2.1.4", protocol: "Tcp", port: 443 }).action === "Allow";
+      },
+    },
+    {
+      id: "prove-fw",
+      title: "Prove spoke to spoke works through the firewall",
+      todo: "Test web01 to 10.2.1.4 on TCP 443 once more, then open afw-hub's Logs.",
+      why: "The path now goes through afw-hub, and the log names the rule that allowed it. No IP forwarding switch was needed: the firewall is built to forward.",
+      link: href("troubleshoot"),
+      linkLabel: "Open Connection troubleshoot",
+      done: (c) => testedWebToApp(c) && !!c.lastTest?.trace.ok && c.lastTest.trace.hops.includes("afw-hub"),
+    },
+    {
+      id: "dnat",
+      title: "Publish app02 with DNAT",
+      todo: "In afwp-hub, DNAT rules: add a rule collection with a rule from * to 203.0.113.10 port 8443, TCP, translated to 10.2.1.4 port 443.",
+      why: "DNAT rules are processed first and only for traffic to the firewall's public IP. A matching DNAT rule also lets the translated traffic through.",
+      link: href("fwpolicies", "afwp-hub", "dnat"),
+      linkLabel: "Open afwp-hub DNAT rules",
+      done: (c) => {
+        const fw = fwOf(c.t);
+        return !!fw && evaluateFirewall(c.t, fw, { srcIp: "198.51.100.10", dstIp: "203.0.113.10", protocol: "Tcp", port: 8443 }).translated?.ip === "10.2.1.4";
+      },
+    },
+    {
+      id: "test-inbound",
+      title: "Test from the internet",
+      todo: "In Connection troubleshoot pick the Internet as the source and test 203.0.113.10 on TCP 8443.",
+      why: "Inbound DNAT traffic is also SNATed to a firewall private IP, so app02 replies to the firewall and the flow stays symmetric even without special routes.",
+      link: href("troubleshoot"),
+      linkLabel: "Open Connection troubleshoot",
+      done: (c) => c.lastTest?.sourceVmId === INTERNET_SOURCE && c.lastTest.destinationIp === "203.0.113.10" && c.lastTest.trace.ok,
+    },
+  ],
+};
+
+export const LABS: Lab[] = [HUB_AND_SPOKE_LAB, FIREWALL_LAB];
+export const labById = (id: string | undefined) => LABS.find((l) => l.id === id) ?? LABS[0];
 
 export function progress(lab: Lab, c: LabContext) {
   const done = lab.steps.map((s) => s.done(c));

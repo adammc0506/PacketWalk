@@ -75,3 +75,27 @@ describe("Terraform export", () => {
     for (const r of refs) expect(declared.has(r), r).toBe(true);
   });
 });
+
+describe("firewall export", () => {
+  it("emits public IP, policy, rule collection groups and firewall in both languages", async () => {
+    const { toBicep, toTerraform } = await import("../src/index");
+    const { hubAndSpoke } = await import("./fixtures");
+    const t = hubAndSpoke();
+    t.vnets[0].subnets.push({ id: "fw-sn", name: "AzureFirewallSubnet", prefix: "10.0.2.0/26" });
+    t.firewalls = [{ id: "fw", name: "afw-hub", subnetId: "fw-sn", publicIp: "203.0.113.10", policyId: "p" }];
+    t.firewallPolicies = [{ id: "p", name: "afwp-hub", ruleCollectionGroups: [{ name: "rcg", priority: 200, collections: [
+      { kind: "Dnat", name: "dnat", priority: 100, rules: [{ name: "web", sourceAddresses: ["*"], protocols: ["Tcp"], destinationAddress: "203.0.113.10", destinationPort: 8443, translatedAddress: "10.2.1.4", translatedPort: 443 }] },
+      { kind: "Network", name: "net", priority: 200, action: "Allow", rules: [{ name: "n", protocols: ["Tcp"], sourceAddresses: ["10.1.0.0/16"], destinationAddresses: ["10.2.0.0/16"], destinationPorts: ["443"] }] },
+      { kind: "Application", name: "app", priority: 300, action: "Allow", rules: [{ name: "a", sourceAddresses: ["*"], protocols: [{ type: "Https", port: 443 }], targetFqdns: ["*.example.com"] }] },
+    ] }] }];
+    const b = toBicep(t);
+    expect(b).toContain("'Microsoft.Network/azureFirewalls@2024-05-01'");
+    expect(b).toContain("destinationAddresses: [ pip_afw_hub.properties.ipAddress ]");
+    expect(b).toContain("ruleType: 'ApplicationRule'");
+    const tf = toTerraform(t);
+    expect(tf).toContain('resource "azurerm_firewall" "afw_hub"');
+    expect(tf).toContain("destination_address = azurerm_public_ip.pip_afw_hub.ip_address");
+    expect(tf).toContain('sku_name            = "AZFW_VNet"');
+    expect(tf).toContain("translated_port     = 443");
+  });
+});

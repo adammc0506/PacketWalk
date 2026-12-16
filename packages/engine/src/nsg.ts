@@ -20,6 +20,8 @@ export interface Flow {
   dstIp: string;
   protocol: Protocol;
   port?: number;
+  /** Host name the client asked for (HTTP Host / TLS SNI). Application rules match on it. */
+  fqdn?: string;
 }
 
 /**

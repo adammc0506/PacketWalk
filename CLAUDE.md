@@ -30,16 +30,18 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
 - Guided/Challenge hub-and-spoke lab. Export template (Bicep, Terraform azurerm 4).
 - Create/delete VNets, subnets, VMs, NSGs, route tables, peerings. Edits go through
   `tryUpdate`, which refuses any change that adds validation errors (like an Azure deployment).
+- Azure Firewall (Standard) + Firewall Policy: DNAT/network/application rule collections, deny by
+  default, SNAT rules, inbound DNAT from an "Internet client" source, firewall log, map, IaC export.
+  A 0.0.0.0/0 UDR now invalidates the private-range None routes (Learn udr-overview).
+- Lab picker; lab 2 "Swap the hub NVA for Azure Firewall" (`firewallLab()` template).
 
 ## Next, in order
 
-1. Azure Firewall resource: AzureFirewallSubnet, private/public IP, policy with DNAT, network and
-   application rule collections, deny by default, SNAT; firewall log. Lab comparing it with an NVA.
-2. Terminal on test machines: ping, Test-NetConnection, curl, nslookup, tracert, ipconfig.
-3. DNS: Azure DNS, private DNS zones and links, storage account, private endpoints.
-4. Identity: dummy tenant, devices, Intune compliance, Conditional Access, RBAC.
-5. Template gallery, quick-build text, paste-back IaC import, more labs.
-6. v2 items from the requirements doc (App Gateway/WAF, LB, NAT GW, VPN/ExpressRoute, Route Server,
+1. Terminal on test machines: ping, Test-NetConnection, curl, nslookup, tracert, ipconfig.
+2. DNS: Azure DNS, private DNS zones and links, storage account, private endpoints.
+3. Identity: dummy tenant, devices, Intune compliance, Conditional Access, RBAC.
+4. Template gallery, quick-build text, paste-back IaC import, more labs.
+5. v2 items from the requirements doc (App Gateway/WAF, LB, NAT GW, VPN/ExpressRoute, Route Server,
    Private Resolver, Front Door, governance/landing zone).
 
 ## Needs a human

@@ -1,8 +1,9 @@
 // Infrastructure-as-code export: the lab as Bicep or Terraform (azurerm 4.x) that deploys
 // the same network. Test machines become a NIC plus a small VM.
 
+import { firewalls, policies } from "./firewall";
 import { findSubnet } from "./model";
-import type { NsgRule, Topology, Vm } from "./types";
+import type { FirewallRuleCollection, NsgRule, Topology, Vm } from "./types";
 
 /** Symbol for a resource: its name made safe, prefixed by type unless the name already starts with it. */
 const ident = (prefix: string, name: string) => {
@@ -101,7 +102,78 @@ export function toBicep(t: Topology): string {
   }
 
   for (const vm of t.vms) L.push(...bicepVm(t, vm, NET));
+  L.push(...bicepFirewalls(t, NET));
   return L.join("\n") + "\n";
+}
+
+const ipProto = (p: string) => (p === "Any" ? "Any" : p.toUpperCase());
+
+/** Rule collections in ARM shape. DNAT destinations point at the deployed public IP. */
+function bicepCollection(t: Topology, policyId: string, c: FirewallRuleCollection): string[] {
+  const L: string[] = ["      {"];
+  const list = (xs: string[]) => `[ ${xs.map(q).join(", ")} ]`;
+  if (c.kind === "Dnat") {
+    L.push("        ruleCollectionType: 'FirewallPolicyNatRuleCollection'", `        name: ${q(c.name)}`, `        priority: ${c.priority}`, "        action: { type: 'DNAT' }", "        rules: [");
+    for (const r of c.rules) {
+      const fw = firewalls(t).find((f) => f.policyId === policyId && f.publicIp === r.destinationAddress);
+      const dest = fw ? `${ident("pip", fw.name)}.properties.ipAddress` : q(r.destinationAddress);
+      L.push("          {", "            ruleType: 'NatRule'", `            name: ${q(r.name)}`, `            ipProtocols: ${list(r.protocols.map(ipProto))}`);
+      L.push(`            sourceAddresses: ${list(r.sourceAddresses)}`, `            destinationAddresses: [ ${dest} ]`, `            destinationPorts: [ ${q(String(r.destinationPort))} ]`);
+      L.push(`            translatedAddress: ${q(r.translatedAddress)}`, `            translatedPort: ${q(String(r.translatedPort))}`, "          }");
+    }
+  } else if (c.kind === "Network") {
+    L.push("        ruleCollectionType: 'FirewallPolicyFilterRuleCollection'", `        name: ${q(c.name)}`, `        priority: ${c.priority}`, `        action: { type: ${q(c.action)} }`, "        rules: [");
+    for (const r of c.rules) {
+      L.push("          {", "            ruleType: 'NetworkRule'", `            name: ${q(r.name)}`, `            ipProtocols: ${list(r.protocols.map(ipProto))}`);
+      L.push(`            sourceAddresses: ${list(r.sourceAddresses)}`, `            destinationAddresses: ${list(r.destinationAddresses)}`, `            destinationPorts: ${list(r.destinationPorts)}`, "          }");
+    }
+  } else {
+    L.push("        ruleCollectionType: 'FirewallPolicyFilterRuleCollection'", `        name: ${q(c.name)}`, `        priority: ${c.priority}`, `        action: { type: ${q(c.action)} }`, "        rules: [");
+    for (const r of c.rules) {
+      L.push("          {", "            ruleType: 'ApplicationRule'", `            name: ${q(r.name)}`, `            sourceAddresses: ${list(r.sourceAddresses)}`);
+      L.push(`            protocols: [ ${r.protocols.map((p) => `{ protocolType: ${q(p.type)}, port: ${p.port} }`).join(", ")} ]`, `            targetFqdns: ${list(r.targetFqdns)}`, "          }");
+    }
+  }
+  L.push("        ]", "      }");
+  return L;
+}
+
+function bicepFirewalls(t: Topology, NET: string): string[] {
+  const L: string[] = [];
+  for (const fw of firewalls(t)) {
+    L.push("", "// Azure assigns the public address at deployment; the simulator's address is only for the lab.");
+    L.push(`resource ${ident("pip", fw.name)} 'Microsoft.Network/publicIPAddresses@${NET}' = {`, `  name: ${q(`${fw.name}-pip`)}`, "  location: location");
+    L.push("  sku: { name: 'Standard' }", "  properties: { publicIPAllocationMethod: 'Static' }", "}");
+  }
+  for (const p of policies(t)) {
+    const pol = ident("afwp", p.name);
+    L.push("", `resource ${pol} 'Microsoft.Network/firewallPolicies@${NET}' = {`, `  name: ${q(p.name)}`, "  location: location", "  properties: {", "    sku: { tier: 'Standard' }", "    threatIntelMode: 'Alert'", "  }", "}");
+    let prev: string | undefined;
+    for (const g of [...p.ruleCollectionGroups].sort((a, b) => a.priority - b.priority)) {
+      const sym = ident("rcg", `${p.name}_${g.name}`);
+      L.push("", `resource ${sym} 'Microsoft.Network/firewallPolicies/ruleCollectionGroups@${NET}' = {`, `  parent: ${pol}`, `  name: ${q(g.name)}`);
+      // Groups in one policy can't be written at the same time, so deploy them one after another.
+      if (prev) L.push(`  dependsOn: [ ${prev} ]`);
+      L.push("  properties: {", `    priority: ${g.priority}`, "    ruleCollections: [");
+      for (const c of g.collections) L.push(...bicepCollection(t, p.id, c));
+      L.push("    ]", "  }", "}");
+      prev = sym;
+    }
+  }
+  for (const fw of firewalls(t)) {
+    const loc = findSubnet(t, fw.subnetId);
+    if (!loc) continue;
+    const p = policies(t).find((x) => x.id === fw.policyId);
+    const rcgs = p ? p.ruleCollectionGroups.map((g) => ident("rcg", `${p.name}_${g.name}`)) : [];
+    L.push("", `resource ${ident("afw", fw.name)} 'Microsoft.Network/azureFirewalls@${NET}' = {`, `  name: ${q(fw.name)}`, "  location: location");
+    if (rcgs.length) L.push(`  dependsOn: [ ${rcgs.join(", ")} ]`);
+    L.push("  properties: {", "    sku: { name: 'AZFW_VNet', tier: 'Standard' }");
+    if (p) L.push(`    firewallPolicy: { id: ${ident("afwp", p.name)}.id }`);
+    L.push("    ipConfigurations: [", "      {", "        name: 'ipconfig1'", "        properties: {");
+    L.push(`          subnet: { id: resourceId('Microsoft.Network/virtualNetworks/subnets', ${ident("vnet", loc.vnet.name)}.name, 'AzureFirewallSubnet') }`);
+    L.push(`          publicIPAddress: { id: ${ident("pip", fw.name)}.id }`, "        }", "      }", "    ]", "  }", "}");
+  }
+  return L;
 }
 
 function bicepVm(t: Topology, vm: Vm, NET: string): string[] {
@@ -219,5 +291,64 @@ export function toTerraform(t: Topology): string {
     L.push(`  network_interface_ids = [azurerm_network_interface.${nic}.id]`, "", "  os_disk {", '    caching              = "ReadWrite"', '    storage_account_type = "StandardSSD_LRS"', "  }");
     L.push("", "  source_image_reference {", `    publisher = ${tq(img.publisher)}`, `    offer     = ${tq(img.offer)}`, `    sku       = ${tq(img.sku)}`, '    version   = "latest"', "  }", "}");
   }
+  L.push(...terraformFirewalls(t, RGL));
   return L.join("\n") + "\n";
+}
+
+function terraformFirewalls(t: Topology, RGL: string[]): string[] {
+  const L: string[] = [];
+  const list = (xs: string[]) => `[${xs.map(tq).join(", ")}]`;
+  for (const fw of firewalls(t)) {
+    L.push("", "# Azure assigns the public address at deployment; the simulator's address is only for the lab.");
+    L.push(`resource "azurerm_public_ip" "${ident("pip", fw.name)}" {`, `  name                = ${tq(`${fw.name}-pip`)}`, ...RGL, '  allocation_method   = "Static"', '  sku                 = "Standard"', "}");
+  }
+  for (const p of policies(t)) {
+    const pol = ident("afwp", p.name);
+    L.push("", `resource "azurerm_firewall_policy" "${pol}" {`, `  name                = ${tq(p.name)}`, ...RGL, '  sku                 = "Standard"', "}");
+    let prev: string | undefined;
+    for (const g of [...p.ruleCollectionGroups].sort((a, b) => a.priority - b.priority)) {
+      const sym = ident("rcg", `${p.name}_${g.name}`);
+      L.push("", `resource "azurerm_firewall_policy_rule_collection_group" "${sym}" {`, `  name               = ${tq(g.name)}`, `  firewall_policy_id = azurerm_firewall_policy.${pol}.id`, `  priority           = ${g.priority}`);
+      if (prev) L.push(`  depends_on         = [azurerm_firewall_policy_rule_collection_group.${prev}]`);
+      for (const c of g.collections) {
+        if (c.kind === "Dnat") {
+          L.push("", "  nat_rule_collection {", `    name     = ${tq(c.name)}`, `    priority = ${c.priority}`, '    action   = "Dnat"');
+          for (const r of c.rules) {
+            const fw = firewalls(t).find((f) => f.policyId === p.id && f.publicIp === r.destinationAddress);
+            const dest = fw ? `azurerm_public_ip.${ident("pip", fw.name)}.ip_address` : tq(r.destinationAddress);
+            L.push("    rule {", `      name                = ${tq(r.name)}`, `      protocols           = ${list(r.protocols.map(ipProto))}`, `      source_addresses    = ${list(r.sourceAddresses)}`);
+            L.push(`      destination_address = ${dest}`, `      destination_ports   = [${tq(String(r.destinationPort))}]`, `      translated_address  = ${tq(r.translatedAddress)}`, `      translated_port     = ${r.translatedPort}`, "    }");
+          }
+          L.push("  }");
+        } else if (c.kind === "Network") {
+          L.push("", "  network_rule_collection {", `    name     = ${tq(c.name)}`, `    priority = ${c.priority}`, `    action   = ${tq(c.action)}`);
+          for (const r of c.rules) {
+            L.push("    rule {", `      name                  = ${tq(r.name)}`, `      protocols             = ${list(r.protocols.map(ipProto))}`, `      source_addresses      = ${list(r.sourceAddresses)}`);
+            L.push(`      destination_addresses = ${list(r.destinationAddresses)}`, `      destination_ports     = ${list(r.destinationPorts)}`, "    }");
+          }
+          L.push("  }");
+        } else {
+          L.push("", "  application_rule_collection {", `    name     = ${tq(c.name)}`, `    priority = ${c.priority}`, `    action   = ${tq(c.action)}`);
+          for (const r of c.rules) {
+            L.push("    rule {", `      name              = ${tq(r.name)}`, `      source_addresses  = ${list(r.sourceAddresses)}`, `      destination_fqdns = ${list(r.targetFqdns)}`);
+            for (const pr of r.protocols) L.push("      protocols {", `        type = ${tq(pr.type)}`, `        port = ${pr.port}`, "      }");
+            L.push("    }");
+          }
+          L.push("  }");
+        }
+      }
+      L.push("}");
+      prev = sym;
+    }
+  }
+  for (const fw of firewalls(t)) {
+    const loc = findSubnet(t, fw.subnetId);
+    if (!loc) continue;
+    const p = policies(t).find((x) => x.id === fw.policyId);
+    const sn = ident("snet", `${loc.vnet.name}_${loc.subnet.name}`);
+    L.push("", `resource "azurerm_firewall" "${ident("afw", fw.name)}" {`, `  name                = ${tq(fw.name)}`, ...RGL, '  sku_name            = "AZFW_VNet"', '  sku_tier            = "Standard"');
+    if (p) L.push(`  firewall_policy_id  = azurerm_firewall_policy.${ident("afwp", p.name)}.id`);
+    L.push("", "  ip_configuration {", '    name                 = "ipconfig1"', `    subnet_id            = azurerm_subnet.${sn}.id`, `    public_ip_address_id = azurerm_public_ip.${ident("pip", fw.name)}.id`, "  }", "}");
+  }
+  return L;
 }
