@@ -1,0 +1,95 @@
+import { useState, type FormEvent, type ReactNode } from "react";
+import { useStore } from "../store";
+import { newId } from "../templates";
+import type { TypeKey } from "./lists";
+
+/** Shared create panel: runs a validated update and shows Azure-style errors if it's refused. */
+function CreatePanel({ title, onClose, apply, children }: { title: string; onClose: () => void; apply: () => string[]; children: ReactNode }) {
+  const [errors, setErrors] = useState<string[]>([]);
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const errs = apply();
+    if (errs.length) setErrors(errs);
+    else onClose();
+  };
+  return (
+    <form className="panel" onSubmit={submit}>
+      <h3>{title}</h3>
+      {errors.length > 0 && (
+        <div className="banner bad" role="alert">
+          <strong>Validation failed.</strong> Nothing was created.
+          <ul>{errors.map((e) => <li key={e}>{e}</li>)}</ul>
+        </div>
+      )}
+      <div className="form-grid">{children}</div>
+      <div className="actions"><button className="cmd primary" type="submit">Create</button><button className="cmd" type="button" onClick={onClose}>Cancel</button></div>
+    </form>
+  );
+}
+
+export function CreateForm({ kind, onClose }: { kind: TypeKey; onClose: () => void }) {
+  if (kind === "vnets") return <CreateVnet onClose={onClose} />;
+  if (kind === "vms") return <CreateVm onClose={onClose} />;
+  if (kind === "nsgs") return <CreateNamed onClose={onClose} kind="nsgs" />;
+  return <CreateNamed onClose={onClose} kind="routetables" />;
+}
+
+function CreateVnet({ onClose }: { onClose: () => void }) {
+  const { topology: t, tryUpdate } = useStore();
+  // Suggest the next free 10.x.0.0/16, so the default never overlaps.
+  const used = new Set(t.vnets.flatMap((v) => v.addressSpaces.map((a) => a.split(".")[1])));
+  const x = [...Array(250).keys()].find((i) => !used.has(String(i))) ?? 250;
+  const [name, setName] = useState(`vnet-${t.vnets.length + 1}`);
+  const [space, setSpace] = useState(`10.${x}.0.0/16`);
+  const [subnet, setSubnet] = useState("snet-default");
+  const [prefix, setPrefix] = useState(`10.${x}.1.0/24`);
+  return (
+    <CreatePanel title="Create virtual network" onClose={onClose} apply={() => tryUpdate((d) => {
+      d.vnets.push({ id: newId("vnet"), name: name.trim(), addressSpaces: [space.trim()], subnets: subnet ? [{ id: newId("snet"), name: subnet.trim(), prefix: prefix.trim() }] : [] });
+    })}>
+      <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
+      <label>IPv4 address space<input className="mono" value={space} onChange={(e) => setSpace(e.target.value)} required /></label>
+      <label>First subnet name<input value={subnet} onChange={(e) => setSubnet(e.target.value)} /></label>
+      <label>First subnet range<input className="mono" value={prefix} onChange={(e) => setPrefix(e.target.value)} /></label>
+    </CreatePanel>
+  );
+}
+
+function CreateVm({ onClose }: { onClose: () => void }) {
+  const { topology: t, tryUpdate } = useStore();
+  const subnets = t.vnets.flatMap((v) => v.subnets.map((s) => ({ id: s.id, label: `${v.name} / ${s.name} (${s.prefix})` })));
+  const [name, setName] = useState(`vm${String(t.vms.length + 1).padStart(2, "0")}`);
+  const [os, setOs] = useState<"Linux" | "Windows">("Linux");
+  const [subnetId, setSubnetId] = useState(subnets[0]?.id ?? "");
+  const [ip, setIp] = useState("");
+  const [ports, setPorts] = useState("80,443");
+  if (!subnets.length) return <div className="panel"><p>Create a virtual network with a subnet first.</p><button className="cmd" type="button" onClick={onClose}>Close</button></div>;
+  return (
+    <CreatePanel title="Create virtual machine (test machine)" onClose={onClose} apply={() => tryUpdate((d) => {
+      d.vms.push({
+        id: newId("vm"), name: name.trim(), os, subnetId, privateIp: ip.trim() || undefined,
+        listeners: ports.split(",").map((p) => Number(p.trim())).filter((p) => p > 0 && p < 65536).map((port) => ({ protocol: "Tcp" as const, port })),
+      });
+    })}>
+      <label>Virtual machine name<input value={name} onChange={(e) => setName(e.target.value)} required maxLength={64} /></label>
+      <label>Image<select value={os} onChange={(e) => setOs(e.target.value as "Linux" | "Windows")}><option>Linux</option><option>Windows</option></select></label>
+      <label>Virtual network / subnet<select value={subnetId} onChange={(e) => setSubnetId(e.target.value)}>{subnets.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}</select></label>
+      <label>Private IP (blank = dynamic)<input className="mono" value={ip} onChange={(e) => setIp(e.target.value)} placeholder="next free address" /></label>
+      <label>Listening TCP ports<input className="mono" value={ports} onChange={(e) => setPorts(e.target.value)} /></label>
+    </CreatePanel>
+  );
+}
+
+function CreateNamed({ onClose, kind }: { onClose: () => void; kind: "nsgs" | "routetables" }) {
+  const { topology: t, tryUpdate } = useStore();
+  const isNsg = kind === "nsgs";
+  const [name, setName] = useState(isNsg ? `nsg-${t.nsgs.length + 1}` : `rt-${t.routeTables.length + 1}`);
+  return (
+    <CreatePanel title={isNsg ? "Create network security group" : "Create route table"} onClose={onClose} apply={() => tryUpdate((d) => {
+      if (isNsg) d.nsgs.push({ id: newId("nsg"), name: name.trim(), rules: [] });
+      else d.routeTables.push({ id: newId("rt"), name: name.trim(), routes: [] });
+    })}>
+      <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
+    </CreatePanel>
+  );
+}

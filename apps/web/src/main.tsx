@@ -20,7 +20,7 @@ function Page({ route }: { route: string[] }) {
   if (kind === "export") return <ExportPage />;
   if (kind === "all") return <ListPage kind="all" />;
   if (!(kind in TYPES)) return <HomePage />;
-  if (!id) return <ListPage kind={kind as TypeKey} />;
+  if (!id) return <ListPage key={kind} kind={kind as TypeKey} />;
   if (kind === "vnets") return <VnetPage id={id} tab={tab} />;
   if (kind === "vms") return <VmPage id={id} tab={tab} />;
   if (kind === "nsgs") return <NsgPage id={id} tab={tab} />;

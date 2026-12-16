@@ -61,3 +61,23 @@ describe("validation", () => {
     expect(messages(t).some((m) => m.includes("outside the VNet"))).toBe(true);
   });
 });
+
+describe("validation of new resources", () => {
+  it("reports malformed and misaligned ranges instead of crashing", () => {
+    const t = hubAndSpoke();
+    t.vnets[0].subnets.push({ id: "x", name: "snet-bad", prefix: "10.0.2.5/24" });
+    t.vnets[1].addressSpaces = ["banana"];
+    const m = validate(t).map((i) => i.message).join(" | ");
+    expect(m).toContain("use 10.0.2.0/24");
+    expect(m).toContain("isn't a valid address range");
+  });
+
+  it("rejects duplicate names and a second peering to the same VNet", () => {
+    const t = hubAndSpoke();
+    t.vnets.push({ id: "dup", name: "VNET-HUB", addressSpaces: ["10.9.0.0/16"], subnets: [] });
+    t.peerings.push({ id: "again", name: "hub-to-spoke1-again", localVnetId: "hub", remoteVnetId: "spoke1" });
+    const m = validate(t).map((i) => i.message).join(" | ");
+    expect(m).toContain("already called");
+    expect(m).toContain("one peering to each virtual network");
+  });
+});

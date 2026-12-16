@@ -1,11 +1,16 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { assignIps, type Topology, type Trace } from "@packetwalk/engine";
+import { assignIps, validate, type Topology, type Trace } from "@packetwalk/engine";
 import { hubAndSpoke } from "./templates";
 
 interface Store {
   topology: Topology;
   /** Apply an edit to a copy of the topology; IPs are re-assigned for any new VMs. */
   update: (edit: (draft: Topology) => void) => void;
+  /**
+   * Like update, but checked the way Azure checks a deployment: if the edit introduces new
+   * configuration errors, nothing changes and the errors are returned.
+   */
+  tryUpdate: (edit: (draft: Topology) => void) => string[];
   reset: () => void;
   /** The last connection test, drawn on the topology map. */
   lastTest: LastTest | null;
@@ -76,9 +81,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return assignIps(draft);
     });
   };
+  const tryUpdate = (edit: (draft: Topology) => void): string[] => {
+    const before = new Set(validate(topology).filter((i) => i.severity === "error").map((i) => `${i.resource}: ${i.message}`));
+    const draft = structuredClone(topology);
+    edit(draft);
+    const after = assignIps(draft);
+    const added = validate(after).filter((i) => i.severity === "error").map((i) => `${i.resource}: ${i.message}`).filter((m) => !before.has(m));
+    if (added.length) return added;
+    setLastTest(null);
+    setTopology(after);
+    return [];
+  };
   const reset = () => { setLastTest(null); setGuide((g) => ({ ...g, visited: [] })); setTopology(hubAndSpoke()); };
   return (
-    <Ctx.Provider value={{ topology, update, reset, lastTest, setLastTest, guided: guide.guided, setGuided, visited: guide.visited, markVisited }}>
+    <Ctx.Provider value={{ topology, update, tryUpdate, reset, lastTest, setLastTest, guided: guide.guided, setGuided, visited: guide.visited, markVisited }}>
       {children}
     </Ctx.Provider>
   );

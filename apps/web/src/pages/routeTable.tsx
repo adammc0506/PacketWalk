@@ -1,7 +1,7 @@
 import type { NextHopType, Route } from "@packetwalk/engine";
 import { useState } from "react";
 import { href, useStore } from "../store";
-import { Blade, Cmd, Empty, Essentials, Status } from "../ui";
+import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status } from "../ui";
 
 const MENU = [
   { key: "overview", label: "Overview" },
@@ -10,15 +10,18 @@ const MENU = [
 ];
 
 export function RouteTablePage({ id, tab = "overview" }: { id: string; tab?: string }) {
-  const { topology: t, update } = useStore();
+  const { topology: t, update, tryUpdate } = useStore();
   const rt = t.routeTables.find((r) => r.id === id);
+  const [routeErrors, setRouteErrors] = useState<string[]>([]);
   const [adding, setAdding] = useState(false);
   if (!rt) return <Empty>Route table not found.</Empty>;
   const crumbs = [{ label: "Route tables", to: href("routetables") }, { label: rt.name }];
   const subnets = t.vnets.flatMap((v) => v.subnets.filter((s) => s.routeTableId === id).map((s) => ({ vnet: v, subnet: s })));
 
   return (
-    <Blade crumbs={crumbs} title={rt.name} type="Route table" icon="i-rt" menu={MENU} active={tab} base={["routetables", id]}>
+    <Blade crumbs={crumbs} title={rt.name} type="Route table" icon="i-rt" menu={MENU} active={tab} base={["routetables", id]}
+      commands={<DeleteCmd what={rt.name} back={href("routetables")} onDelete={() => update((d) => { d.routeTables = d.routeTables.filter((x) => x.id !== id); })}
+        blocker={() => (subnets.length ? `${rt.name} is attached to ${subnets.length} subnet(s). Disassociate it first, as Azure requires.` : null)} />}>
       {tab === "overview" && (
         <Essentials rows={[
           ["Routes", rt.routes.length],
@@ -30,7 +33,8 @@ export function RouteTablePage({ id, tab = "overview" }: { id: string; tab?: str
       {tab === "routes" && (
         <>
           <div className="commandbar"><Cmd onClick={() => setAdding(true)}>+ Add</Cmd></div>
-          {adding && <RouteForm onCancel={() => setAdding(false)} onSave={(r) => { update((d) => { d.routeTables.find((x) => x.id === id)!.routes.push(r); }); setAdding(false); }} />}
+          {routeErrors.length > 0 && <div className="banner bad" role="alert"><strong>Validation failed.</strong><ul>{routeErrors.map((e) => <li key={e}>{e}</li>)}</ul></div>}
+          {adding && <RouteForm onCancel={() => { setAdding(false); setRouteErrors([]); }} onSave={(r) => { const errs = tryUpdate((d) => { d.routeTables.find((x) => x.id === id)!.routes.push(r); }); setRouteErrors(errs); if (!errs.length) setAdding(false); }} />}
           <div className="grid-wrap">
             <table className="grid">
               <thead><tr><th>Name</th><th>Address prefix</th><th>Next hop type</th><th>Next hop IP address</th><th /></tr></thead>

@@ -1,7 +1,7 @@
 import { DEFAULT_RULES, type Direction, type NsgRule } from "@packetwalk/engine";
 import { useState } from "react";
 import { href, useStore } from "../store";
-import { Blade, Cmd, Empty, Essentials, Status } from "../ui";
+import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status } from "../ui";
 
 const MENU = [
   { key: "overview", label: "Overview" },
@@ -19,7 +19,9 @@ export function NsgPage({ id, tab = "overview" }: { id: string; tab?: string }) 
   const nics = t.vms.filter((m) => m.nicNsgId === id);
 
   return (
-    <Blade crumbs={crumbs} title={nsg.name} type="Network security group" icon="i-nsg" menu={MENU} active={tab} base={["nsgs", id]}>
+    <Blade crumbs={crumbs} title={nsg.name} type="Network security group" icon="i-nsg" menu={MENU} active={tab} base={["nsgs", id]}
+      commands={<DeleteCmd what={nsg.name} back={href("nsgs")} onDelete={() => update((d) => { d.nsgs = d.nsgs.filter((x) => x.id !== id); })}
+        blocker={() => (subnets.length || nics.length ? `${nsg.name} is in use by ${subnets.length} subnet(s) and ${nics.length} network interface(s). Disassociate it first, as Azure requires.` : null)} />}>
       {tab === "overview" && (
         <Essentials rows={[
           ["Custom rules", nsg.rules.length],
@@ -40,9 +42,10 @@ export function NsgPage({ id, tab = "overview" }: { id: string; tab?: string }) 
 }
 
 function Rules({ id, direction }: { id: string; direction: Direction }) {
-  const { topology: t, update } = useStore();
+  const { topology: t, update, tryUpdate } = useStore();
   const nsg = t.nsgs.find((n) => n.id === id);
   const [adding, setAdding] = useState(false);
+  const [errors, setErrors] = useState<string[]>([]);
   const custom = nsg!.rules.filter((r) => r.direction === direction).sort((a, b) => a.priority - b.priority);
   const defaults = DEFAULT_RULES.filter((r) => r.direction === direction);
   const remove = (name: string) => update((d) => { const n = d.nsgs.find((x) => x.id === id)!; n.rules = n.rules.filter((r) => !(r.name === name && r.direction === direction)); });
@@ -57,7 +60,8 @@ function Rules({ id, direction }: { id: string; direction: Direction }) {
   return (
     <>
       <div className="commandbar"><Cmd onClick={() => setAdding(true)}>+ Add</Cmd></div>
-      {adding && <RuleForm direction={direction} onCancel={() => setAdding(false)} onSave={(r) => { update((d) => { d.nsgs.find((x) => x.id === id)!.rules.push(r); }); setAdding(false); }} />}
+      {errors.length > 0 && <div className="banner bad" role="alert"><strong>Validation failed.</strong><ul>{errors.map((x) => <li key={x}>{x}</li>)}</ul></div>}
+        {adding && <RuleForm direction={direction} onCancel={() => { setAdding(false); setErrors([]); }} onSave={(r) => { const errs = tryUpdate((d) => { d.nsgs.find((x) => x.id === id)!.rules.push(r); }); setErrors(errs); if (!errs.length) setAdding(false); }} />}
       <div className="grid-wrap">
         <table className="grid">
           <thead><tr><th>Priority</th><th>Name</th><th>Port</th><th>Protocol</th><th>Source</th><th>Destination</th><th>Action</th><th /></tr></thead>

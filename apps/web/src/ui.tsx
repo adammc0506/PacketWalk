@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { href } from "./store";
 
 export interface Crumb { label: string; to?: string }
@@ -100,4 +100,22 @@ export function Cmd({ onClick, children, primary }: { onClick: () => void; child
 
 export function Empty({ children }: { children: ReactNode }) {
   return <p className="empty">{children}</p>;
+}
+
+/**
+ * "Delete" command. `blocker` returns why Azure would refuse (resource in use), or null.
+ * Confirms first, then deletes and goes back to the list.
+ */
+export function DeleteCmd({ what, blocker, onDelete, back }: { what: string; blocker: () => string | null; onDelete: () => void; back: string }) {
+  const [msg, setMsg] = useState<string | null>(null);
+  return (
+    <>
+      <Cmd onClick={() => {
+        const why = blocker();
+        if (why) { setMsg(why); return; }
+        if (confirm(`Delete ${what}? This can't be undone (Reset lab restores the template).`)) { onDelete(); window.location.hash = back; }
+      }}>Delete</Cmd>
+      {msg && <div className="banner bad cmd-msg" role="alert">{msg} <button type="button" className="link" onClick={() => setMsg(null)}>Dismiss</button></div>}
+    </>
+  );
 }

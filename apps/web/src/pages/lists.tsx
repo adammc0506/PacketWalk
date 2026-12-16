@@ -1,4 +1,6 @@
 import { peeringState, validate } from "@packetwalk/engine";
+import { useState } from "react";
+import { CreateForm } from "./create";
 import { href, useStore } from "../store";
 import { Blade, Cmd, Status } from "../ui";
 import { TopologyMap } from "./topology";
@@ -22,8 +24,13 @@ export function ListPage({ kind }: { kind: TypeKey | "all" }) {
   ];
   const list = kind === "all" ? all : all.filter((r) => r.kind === kind);
   const meta = kind === "all" ? { title: "All resources", icon: "i-all" } : TYPES[kind];
+  const [creating, setCreating] = useState(false);
   return (
     <Blade crumbs={[{ label: meta.title }]} title={meta.title} type="Resources in this lab" icon={meta.icon}>
+      {kind !== "all" && (
+        <div className="commandbar"><Cmd onClick={() => setCreating(true)}>+ Create</Cmd></div>
+      )}
+      {kind !== "all" && creating && <CreateForm key={kind} kind={kind} onClose={() => setCreating(false)} />}
       <div className="grid-wrap">
         <table className="grid">
           <thead><tr><th>Name</th><th>Type</th><th>Details</th></tr></thead>

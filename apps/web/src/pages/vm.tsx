@@ -1,6 +1,6 @@
 import { effectiveRoutes, findSubnet } from "@packetwalk/engine";
 import { href, useStore } from "../store";
-import { Blade, Empty, Essentials, Status, Toggle } from "../ui";
+import { Blade, DeleteCmd, Empty, Essentials, Status, Toggle } from "../ui";
 import { Troubleshoot } from "./troubleshoot";
 import { RouteQuestion } from "../guide";
 
@@ -21,7 +21,8 @@ export function VmPage({ id, tab = "overview" }: { id: string; tab?: string }) {
   const subnetNsg = t.nsgs.find((n) => n.id === loc?.subnet.nsgId);
 
   return (
-    <Blade crumbs={crumbs} title={vm.name} type="Virtual machine (test machine)" icon="i-vm" menu={MENU} active={tab} base={["vms", id]}>
+    <Blade crumbs={crumbs} title={vm.name} type="Virtual machine (test machine)" icon="i-vm" menu={MENU} active={tab} base={["vms", id]}
+      commands={<DeleteCmd what={vm.name} back={href("vms")} blocker={() => null} onDelete={() => update((d) => { d.vms = d.vms.filter((x) => x.id !== id); })} />}>
       {tab === "overview" && (
         <Essentials rows={[
           ["Status", <Status value="Running" />],

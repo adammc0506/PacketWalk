@@ -1,0 +1,47 @@
+# PacketWalk: working notes for whoever builds next
+
+PacketWalk is a free, open-source, browser-only simulator for learning Azure networking.
+Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static assets; every push to
+`main` deploys via Workers Builds in about two minutes). The full requirements live in the
+"Azure networking lab platform — requirements" doc; this file is the short version.
+
+## Rules
+
+- Lightweight: everything is data plus pure functions in the browser. No servers, no emulated VMs.
+- Full capability: aim for Azure's real behaviour and limits. When unsure of a rule, check
+  Microsoft Learn and cite it in a code comment. A wrong rule teaches people the wrong thing.
+- Own branding only: portal-like layout, but no Microsoft logos, icons or claims of affiliation.
+- Before every push: `npm run typecheck && npm test && npm run build` must pass.
+- After a push, check the live site (wait ~2 minutes) and fix anything broken straight away.
+- Commit author: `PacketWalk <noreply@packetwalk.dev>`.
+
+## Layout
+
+- `packages/engine`: model (`types.ts`), IP maths, NSGs, effective routes, packet walk (`walk.ts`),
+  validation, Bicep/Terraform export (`iac.ts`). Unit tests in `packages/engine/test`.
+- `apps/web`: React + Vite portal-style UI. `store.tsx` (topology in localStorage), `pages/*`,
+  `guide.tsx` + `labs.ts` (guided labs), `pages/topology.tsx` (SVG map).
+
+## Done
+
+- M0 skeleton and deploy; M1 engine core (VNets, peering, NSGs, UDRs, NVAs, asymmetric routing,
+  forwarded-traffic on both directions, VirtualNetwork tag incl. UDR prefixes).
+- Portal-style UI, editing of existing resources, Connection troubleshoot, topology map with test path.
+- Guided/Challenge hub-and-spoke lab. Export template (Bicep, Terraform azurerm 4).
+- Create/delete VNets, subnets, VMs, NSGs, route tables, peerings. Edits go through
+  `tryUpdate`, which refuses any change that adds validation errors (like an Azure deployment).
+
+## Next, in order
+
+1. Azure Firewall resource: AzureFirewallSubnet, private/public IP, policy with DNAT, network and
+   application rule collections, deny by default, SNAT; firewall log. Lab comparing it with an NVA.
+2. Terminal on test machines: ping, Test-NetConnection, curl, nslookup, tracert, ipconfig.
+3. DNS: Azure DNS, private DNS zones and links, storage account, private endpoints.
+4. Identity: dummy tenant, devices, Intune compliance, Conditional Access, RBAC.
+5. Template gallery, quick-build text, paste-back IaC import, more labs.
+6. v2 items from the requirements doc (App Gateway/WAF, LB, NAT GW, VPN/ExpressRoute, Route Server,
+   Private Resolver, Front Door, governance/landing zone).
+
+## Needs a human
+
+- Buying a domain. Real-Azure validation of exported templates. Anything auto mode blocks.
