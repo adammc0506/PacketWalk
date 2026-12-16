@@ -1,0 +1,82 @@
+import type { NextHopType, Route } from "@packetwalk/engine";
+import { useState } from "react";
+import { href, useStore } from "../store";
+import { Blade, Cmd, Empty, Essentials, Status } from "../ui";
+
+const MENU = [
+  { key: "overview", label: "Overview" },
+  { key: "routes", label: "Routes", group: "Settings" },
+  { key: "subnets", label: "Subnets", group: "Settings" },
+];
+
+export function RouteTablePage({ id, tab = "overview" }: { id: string; tab?: string }) {
+  const { topology: t, update } = useStore();
+  const rt = t.routeTables.find((r) => r.id === id);
+  const [adding, setAdding] = useState(false);
+  if (!rt) return <Empty>Route table not found.</Empty>;
+  const crumbs = [{ label: "Route tables", to: href("routetables") }, { label: rt.name }];
+  const subnets = t.vnets.flatMap((v) => v.subnets.filter((s) => s.routeTableId === id).map((s) => ({ vnet: v, subnet: s })));
+
+  return (
+    <Blade crumbs={crumbs} title={rt.name} type="Route table" icon="i-rt" menu={MENU} active={tab} base={["routetables", id]}>
+      {tab === "overview" && (
+        <Essentials rows={[
+          ["Routes", rt.routes.length],
+          ["Associated subnets", subnets.length ? subnets.map((s) => `${s.vnet.name}/${s.subnet.name}`).join(", ") : "None"],
+          ["Propagate gateway routes", rt.disableBgpRoutePropagation ? "No" : "Yes"],
+          ["Provisioning state", <Status value="Succeeded" />],
+        ]} />
+      )}
+      {tab === "routes" && (
+        <>
+          <div className="commandbar"><Cmd onClick={() => setAdding(true)}>+ Add</Cmd></div>
+          {adding && <RouteForm onCancel={() => setAdding(false)} onSave={(r) => { update((d) => { d.routeTables.find((x) => x.id === id)!.routes.push(r); }); setAdding(false); }} />}
+          <div className="grid-wrap">
+            <table className="grid">
+              <thead><tr><th>Name</th><th>Address prefix</th><th>Next hop type</th><th>Next hop IP address</th><th /></tr></thead>
+              <tbody>
+                {rt.routes.map((r) => (
+                  <tr key={r.name}>
+                    <td>{r.name}</td><td className="mono">{r.prefix}</td><td>{r.nextHopType}</td><td className="mono">{r.nextHopIp ?? "—"}</td>
+                    <td><button type="button" className="link" onClick={() => update((d) => { const x = d.routeTables.find((y) => y.id === id)!; x.routes = x.routes.filter((y) => y.name !== r.name); })}>Delete</button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+      {tab === "subnets" && (
+        subnets.length ? (
+          <div className="grid-wrap"><table className="grid"><thead><tr><th>Name</th><th>Address range</th><th>Virtual network</th></tr></thead>
+            <tbody>{subnets.map(({ vnet, subnet }) => <tr key={subnet.id}><td>{subnet.name}</td><td className="mono">{subnet.prefix}</td><td><a href={href("vnets", vnet.id, "subnets")}>{vnet.name}</a></td></tr>)}</tbody>
+          </table></div>
+        ) : <Empty>Not associated with any subnet yet. A route table does nothing until it's attached to a subnet: open a virtual network's Subnets page to attach it.</Empty>
+      )}
+    </Blade>
+  );
+}
+
+function RouteForm({ onSave, onCancel }: { onSave: (r: Route) => void; onCancel: () => void }) {
+  const [r, setR] = useState<Route>({ name: "route-new", prefix: "0.0.0.0/0", nextHopType: "VirtualAppliance", nextHopIp: "" });
+  return (
+    <form className="panel" onSubmit={(e) => { e.preventDefault(); onSave({ ...r, nextHopIp: r.nextHopType === "VirtualAppliance" ? r.nextHopIp : undefined }); }}>
+      <h3>Add route</h3>
+      <div className="form-grid">
+        <label>Route name<input value={r.name} onChange={(e) => setR({ ...r, name: e.target.value })} required /></label>
+        <label>Destination IP addresses/CIDR ranges<input className="mono" value={r.prefix} onChange={(e) => setR({ ...r, prefix: e.target.value })} required /></label>
+        <label>Next hop type
+          <select value={r.nextHopType} onChange={(e) => setR({ ...r, nextHopType: e.target.value as NextHopType })}>
+            <option value="VirtualAppliance">Virtual appliance</option>
+            <option value="VirtualNetworkGateway">Virtual network gateway</option>
+            <option value="VnetLocal">Virtual network</option>
+            <option value="Internet">Internet</option>
+            <option value="None">None</option>
+          </select>
+        </label>
+        {r.nextHopType === "VirtualAppliance" && <label>Next hop address<input className="mono" value={r.nextHopIp ?? ""} onChange={(e) => setR({ ...r, nextHopIp: e.target.value })} required /></label>}
+      </div>
+      <div className="actions"><button className="cmd primary" type="submit">Add</button><button className="cmd" type="button" onClick={onCancel}>Cancel</button></div>
+    </form>
+  );
+}
