@@ -6,3 +6,4 @@ export * from "./nsg";
 export * from "./routes";
 export * from "./walk";
 export * from "./validate";
+export * from "./iac";

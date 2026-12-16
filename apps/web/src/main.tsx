@@ -8,6 +8,7 @@ import { NsgPage } from "./pages/nsg";
 import { RouteTablePage } from "./pages/routeTable";
 import { TroubleshootPage } from "./pages/troubleshoot";
 import { TopologyPage } from "./pages/topology";
+import { ExportPage } from "./pages/export";
 import { GuideBar } from "./guide";
 import "./styles.css";
 
@@ -16,6 +17,7 @@ function Page({ route }: { route: string[] }) {
   if (!kind) return <HomePage />;
   if (kind === "troubleshoot") return <TroubleshootPage />;
   if (kind === "topology") return <TopologyPage />;
+  if (kind === "export") return <ExportPage />;
   if (kind === "all") return <ListPage kind="all" />;
   if (!(kind in TYPES)) return <HomePage />;
   if (!id) return <ListPage kind={kind as TypeKey} />;
@@ -56,6 +58,7 @@ const NAV: { to: string; label: string; icon: string; key: string }[] = [
   { to: href("nsgs"), label: "Network security groups", icon: "i-nsg", key: "nsgs" },
   { to: href("routetables"), label: "Route tables", icon: "i-rt", key: "routetables" },
   { to: href("troubleshoot"), label: "Connection troubleshoot", icon: "i-watch", key: "troubleshoot" },
+  { to: href("export"), label: "Export template", icon: "i-code", key: "export" },
 ];
 
 function Shell() {
