@@ -63,8 +63,10 @@ export function walk(t: Topology, req: WalkRequest): Trace {
     return end(false, "timeout", "Asymmetric routing: the reply takes a different path.", steps, fwd.hops);
   }
   steps.push({ kind: "return", resource: target.name, detail: "Reply follows the same path back; NSGs allow it as return traffic.", verdict: "pass" });
-  const what = flow.protocol === "Icmp" ? "Echo reply" : `${flow.protocol} ${flow.port} connected`;
-  return end(true, "reply", `${what} from ${target.name} (${flow.dstIp}).`, steps, fwd.hops);
+  const summary = flow.protocol === "Icmp"
+    ? `Echo reply from ${target.name} (${flow.dstIp}).`
+    : `${flow.protocol.toUpperCase()} connection to ${target.name} (${flow.dstIp}) on port ${flow.port} succeeded.`;
+  return end(true, "reply", summary, steps, fwd.hops);
 }
 
 interface ForwardResult {
@@ -161,10 +163,10 @@ function deliver(target: Vm, flow: Flow, steps: TraceStep[], hops: string[]): Fo
   }
   const open = target.listeners?.some((l) => l.protocol === flow.protocol && l.port === flow.port);
   if (!open) {
-    steps.push({ kind: "listener", resource: target.name, detail: `Nothing listens on ${flow.protocol} ${flow.port}.`, verdict: "fail" });
+    steps.push({ kind: "listener", resource: target.name, detail: `Nothing listens on ${flow.protocol.toUpperCase()} ${flow.port}.`, verdict: "fail" });
     return { ok: false, symptom: "refused", summary: `Connection refused: ${target.name} has nothing on port ${flow.port}.`, hops };
   }
-  steps.push({ kind: "listener", resource: target.name, detail: `Listening on ${flow.protocol} ${flow.port}.`, verdict: "pass" });
+  steps.push({ kind: "listener", resource: target.name, detail: `Listening on ${flow.protocol.toUpperCase()} ${flow.port}.`, verdict: "pass" });
   return { ok: true, symptom: "reply", summary: "", hops, target };
 }
 

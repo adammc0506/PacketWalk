@@ -160,8 +160,8 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 @media (max-width: 760px) {
   .menu-btn { display: block; }
   .pill { display: none; }
-  .sidenav { position: fixed; top: 40px; bottom: 0; left: 0; z-index: 9; transform: translateX(-100%); transition: transform 0.15s; box-shadow: 4px 0 16px rgba(0,0,0,0.2); }
-  .sidenav.open { transform: none; }
+  .sidenav { position: fixed; top: 40px; bottom: 0; left: 0; z-index: 9; transform: translateX(-100%); transition: transform 0.15s; }
+  .sidenav.open { transform: none; box-shadow: 4px 0 16px rgba(0,0,0,0.2); }
   .blade { padding: 10px 12px 32px; }
   .blade-body.with-menu { grid-template-columns: 1fr; }
   .res-menu { display: flex; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); padding: 0; margin-bottom: 12px; }
