@@ -1,0 +1,11 @@
+{
+  // PacketWalk: static assets only for now (no Worker code), served free on workers.dev.
+  // The Worker name must match the name of the Worker in the Cloudflare dashboard.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "packetwalk",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./apps/web/dist",
+    "not_found_handling": "single-page-application"
+  }
+}

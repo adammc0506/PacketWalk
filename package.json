@@ -1,0 +1,21 @@
+{
+  "name": "packetwalk",
+  "private": true,
+  "description": "PacketWalk: free hands-on labs for Azure networking. Not affiliated with Microsoft.",
+  "license": "MIT",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build -w @packetwalk/web",
+    "dev": "npm run dev -w @packetwalk/web",
+    "test": "npm run test -w @packetwalk/engine",
+    "typecheck": "tsc -p packages/engine && tsc -p apps/web --noEmit",
+    "deploy": "npm run build && wrangler deploy"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0",
+    "wrangler": "^4.0.0"
+  }
+}
