@@ -34,14 +34,18 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   default, SNAT rules, inbound DNAT from an "Internet client" source, firewall log, map, IaC export.
   A 0.0.0.0/0 UDR now invalidates the private-range None routes (Learn udr-overview).
 - Lab picker; lab 2 "Swap the hub NVA for Azure Firewall" (`firewallLab()` template).
+- Terminal tab on every VM (`terminal.ts` + `pages/terminal.tsx`): ping, Test-NetConnection/tnc,
+  curl (with --resolve), nc -zv, nslookup, tracert/traceroute, ipconfig, ip addr, hostname, help.
+  OS-specific commands; Azure-provided DNS resolves VM names in the same VNet only. Tests run from
+  the terminal go through `recordTest` in the store, like Connection troubleshoot (map, labs, logs).
 
 ## Next, in order
 
-1. Terminal on test machines: ping, Test-NetConnection, curl, nslookup, tracert, ipconfig.
-2. DNS: Azure DNS, private DNS zones and links, storage account, private endpoints.
-3. Identity: dummy tenant, devices, Intune compliance, Conditional Access, RBAC.
-4. Template gallery, quick-build text, paste-back IaC import, more labs.
-5. v2 items from the requirements doc (App Gateway/WAF, LB, NAT GW, VPN/ExpressRoute, Route Server,
+1. DNS: Azure DNS, private DNS zones and links, storage account, private endpoints.
+   When DNS lands, extend `resolveName` in terminal.ts to use private DNS zones linked to the VNet.
+2. Identity: dummy tenant, devices, Intune compliance, Conditional Access, RBAC.
+3. Template gallery, quick-build text, paste-back IaC import, more labs.
+4. v2 items from the requirements doc (App Gateway/WAF, LB, NAT GW, VPN/ExpressRoute, Route Server,
    Private Resolver, Front Door, governance/landing zone).
 
 ## Needs a human

@@ -5,7 +5,7 @@ import { Blade } from "../ui";
 
 /** Network Watcher-style connection troubleshoot: pick source, destination, protocol and port. */
 export function Troubleshoot({ fixedSource }: { fixedSource?: string }) {
-  const { topology: t, setLastTest, markVisited, addFwLog } = useStore();
+  const { topology: t, recordTest } = useStore();
   // Default to two ordinary machines (not appliances), so the first test is a meaningful one.
   const applianceIps = new Set(t.routeTables.flatMap((r) => r.routes.map((x) => x.nextHopIp)).filter(Boolean));
   const hosts = t.vms.filter((v) => !v.ipForwarding && !applianceIps.has(v.privateIp));
@@ -22,19 +22,8 @@ export function Troubleshoot({ fixedSource }: { fixedSource?: string }) {
     const d = dst.trim();
     const result = walk(t, { sourceVmId: src, destinationIp: d, protocol, port: protocol === "Icmp" ? undefined : port, fqdn: fqdn.trim() || undefined });
     setTrace(result);
-    markVisited(`test:${src}:${d}`);
-    // Outcomes are recorded too, so lab steps stay ticked after later edits clear the last test.
-    if (result.ok) {
-      markVisited(`pass:${src}:${d}`);
-      result.hops.forEach((h) => markVisited(`pass-via:${h}:${src}:${d}`));
-    } else {
-      const failed = [...result.steps].reverse().find((x) => x.verdict === "fail");
-      if (failed) markVisited(`fail-at:${failed.kind}:${src}:${d}`);
-    }
-    const fws = new Set((t.firewalls ?? []).map((f) => f.name));
-    addFwLog(result.steps.filter((x) => x.kind === "firewall" && fws.has(x.resource) && x.detail.startsWith("AZFW")).map((x) => ({ firewall: x.resource, line: x.detail, allowed: x.verdict === "pass" })));
     const name = fromInternet ? "Internet" : t.vms.find((v) => v.id === src)?.name ?? src;
-    setLastTest({ sourceVmId: src, destinationIp: d, label: `${name} → ${d} ${protocol === "Icmp" ? "ICMP" : `${protocol.toUpperCase()} ${port}`}`, trace: result });
+    recordTest(src, d, `${name} → ${d} ${protocol === "Icmp" ? "ICMP" : `${protocol.toUpperCase()} ${port}`}`, result);
   };
 
   return (

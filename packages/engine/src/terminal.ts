@@ -1,0 +1,225 @@
+// Terminal on a test machine: familiar commands whose output comes from the packet walk.
+// Nothing is sent anywhere; every answer is computed from the topology.
+
+import { firewallPrivateIp, firewalls } from "./firewall";
+import { findSubnet } from "./model";
+import type { Topology, Vm } from "./types";
+import { walk, type Trace } from "./walk";
+import { isIp } from "./validate";
+
+export interface CommandResult {
+  lines: string[];
+  /** The connection test behind the command, if any (for the map and lab checks). */
+  trace?: Trace;
+  destinationIp?: string;
+  clear?: boolean;
+}
+
+const AZURE_DNS = "168.63.129.16";
+
+/**
+ * Azure-provided name resolution: VM names resolve only inside the same virtual network
+ * (Learn: virtual-networks-name-resolution-for-vms-and-role-instances, "Can't resolve across
+ * different VNets"). Names can be bare or <name>.internal.cloudapp.net.
+ */
+export function resolveName(t: Topology, from: Vm, name: string): string | undefined {
+  const host = name.toLowerCase().replace(/\.internal\.cloudapp\.net\.?$/, "");
+  const myVnet = findSubnet(t, from.subnetId)?.vnet.id;
+  const hit = t.vms.find((v) => v.name.toLowerCase() === host && findSubnet(t, v.subnetId)?.vnet.id === myVnet);
+  return hit?.privateIp;
+}
+
+function nameOf(t: Topology, ip: string): string | undefined {
+  return t.vms.find((v) => v.privateIp === ip)?.name ?? firewalls(t).find((f) => f.publicIp === ip)?.name;
+}
+
+/** Split a command line, keeping "quoted strings" together. */
+function tokens(line: string): string[] {
+  return (line.match(/"[^"]*"|\S+/g) ?? []).map((s) => s.replace(/^"|"$/g, ""));
+}
+
+function flag(args: string[], ...names: string[]): string | undefined {
+  const i = args.findIndex((a) => names.some((n) => a.toLowerCase() === n.toLowerCase()));
+  return i >= 0 ? args[i + 1] : undefined;
+}
+
+export const COMMANDS: { name: string; usage: string; os?: "Windows" | "Linux" }[] = [
+  { name: "ping", usage: "ping <host>" },
+  { name: "Test-NetConnection", usage: "Test-NetConnection <host> [-Port <n>]", os: "Windows" },
+  { name: "tnc", usage: "tnc <host> [-Port <n>] (alias of Test-NetConnection)", os: "Windows" },
+  { name: "curl", usage: "curl [-v] [--resolve name:port:ip] http(s)://<host>[:port]/" },
+  { name: "nc", usage: "nc -zv <host> <port>", os: "Linux" },
+  { name: "nslookup", usage: "nslookup <name>" },
+  { name: "tracert", usage: "tracert <host>", os: "Windows" },
+  { name: "traceroute", usage: "traceroute <host>", os: "Linux" },
+  { name: "ipconfig", usage: "ipconfig", os: "Windows" },
+  { name: "ip", usage: "ip addr", os: "Linux" },
+  { name: "hostname", usage: "hostname" },
+  { name: "clear", usage: "clear (or cls)" },
+  { name: "help", usage: "help" },
+];
+
+export function runCommand(t: Topology, vmId: string, line: string): CommandResult {
+  const vm = t.vms.find((v) => v.id === vmId);
+  if (!vm?.privateIp) return { lines: ["This machine has no IP address."] };
+  const win = vm.os === "Windows";
+  const [cmdRaw, ...args] = tokens(line.trim());
+  if (!cmdRaw) return { lines: [] };
+  const cmd = cmdRaw.toLowerCase();
+  const loc = findSubnet(t, vm.subnetId)!;
+
+  const target = (host: string | undefined): { ip?: string; error?: string } => {
+    if (!host) return { error: "Missing host." };
+    if (isIp(host)) return { ip: host };
+    const ip = resolveName(t, vm, host);
+    return ip ? { ip } : { error: host };
+  };
+
+  switch (cmd) {
+    case "help":
+      return { lines: ["Commands on this simulated machine:", ...COMMANDS.filter((c) => !c.os || c.os === (win ? "Windows" : "Linux")).map((c) => `  ${c.usage}`), "Names resolve with Azure-provided DNS: only VMs in this virtual network."] };
+    case "clear":
+    case "cls":
+      return { lines: [], clear: true };
+    case "hostname":
+      return { lines: [vm.name] };
+    case "ipconfig": {
+      if (!win) return { lines: [`${cmdRaw}: command not found (try ip addr)`] };
+      const mask = maskOf(loc.subnet.prefix);
+      return { lines: ["", "Windows IP Configuration", "", "Ethernet adapter Ethernet:", "", "   Connection-specific DNS Suffix  . : internal.cloudapp.net", `   IPv4 Address. . . . . . . . . . . : ${vm.privateIp}`, `   Subnet Mask . . . . . . . . . . . : ${mask}`, `   Default Gateway . . . . . . . . . : ${gatewayOf(loc.subnet.prefix)}`, ""] };
+    }
+    case "ip": {
+      if (win) return { lines: [`'ip' is not recognized as an internal or external command (try ipconfig)`] };
+      const bits = loc.subnet.prefix.split("/")[1];
+      return { lines: ["1: lo: <LOOPBACK,UP> mtu 65536", "    inet 127.0.0.1/8 scope host lo", "2: eth0: <BROADCAST,MULTICAST,UP> mtu 1500", `    inet ${vm.privateIp}/${bits} brd ${broadcastOf(loc.subnet.prefix)} scope global eth0`] };
+    }
+    case "nslookup": {
+      const name = args[0];
+      if (!name) return { lines: ["Usage: nslookup <name>"] };
+      const ip = isIp(name) ? undefined : resolveName(t, vm, name);
+      const head = [`Server:  ${win ? "UnKnown" : AZURE_DNS}`, `Address:  ${AZURE_DNS}${win ? "" : "#53"}`, ""];
+      if (isIp(name)) {
+        const n = t.vms.find((v) => v.privateIp === name && findSubnet(t, v.subnetId)?.vnet.id === loc.vnet.id);
+        return { lines: n ? [...head, `${name.split(".").reverse().join(".")}.in-addr.arpa  name = ${n.name}.internal.cloudapp.net`] : [...head, `** server can't find ${name}: NXDOMAIN`] };
+      }
+      if (!ip) {
+        const elsewhere = t.vms.find((v) => v.name.toLowerCase() === name.toLowerCase().replace(/\.internal\.cloudapp\.net\.?$/, ""));
+        const hint = elsewhere ? [`(${elsewhere.name} exists in another virtual network. Azure-provided DNS only resolves names within one virtual network; use a private DNS zone linked to both.)`] : [];
+        return { lines: [...head, `** server can't find ${name}: NXDOMAIN`, ...hint] };
+      }
+      const fqdn = name.includes(".") ? name : `${name}.internal.cloudapp.net`;
+      return { lines: [...head, "Non-authoritative answer:", `Name:    ${fqdn}`, `Address: ${ip}`] };
+    }
+    case "ping": {
+      const host = args.find((a) => !a.startsWith("-") && !/^\d+$/.test(a)) ?? args[args.length - 1];
+      const r = target(host);
+      if (r.error) return { lines: win ? [`Ping request could not find host ${r.error}. Please check the name and try again.`] : [`ping: ${r.error}: Name or service not known`] };
+      const tr = walk(t, { sourceVmId: vm.id, destinationIp: r.ip!, protocol: "Icmp" });
+      return { trace: tr, destinationIp: r.ip, lines: win ? pingWin(r.ip!, tr, t) : pingLinux(host!, r.ip!, tr, t) };
+    }
+    case "test-netconnection":
+    case "tnc": {
+      if (!win) return { lines: [`${cmdRaw}: command not found (it's a Windows PowerShell cmdlet; try nc -zv)`] };
+      const host = args.find((a, i) => !a.startsWith("-") && !(args[i - 1] ?? "").startsWith("-"));
+      const portArg = flag(args, "-Port");
+      const r = target(host);
+      if (r.error) return { lines: [`WARNING: Name resolution of ${r.error} failed`, "", `ComputerName   : ${r.error}`, "RemoteAddress  :", "PingSucceeded  : False"] };
+      if (!portArg) {
+        const tr = walk(t, { sourceVmId: vm.id, destinationIp: r.ip!, protocol: "Icmp" });
+        return { trace: tr, destinationIp: r.ip, lines: [...(tr.ok ? [] : [`WARNING: Ping to ${r.ip} failed with status: TimedOut`, ""]), `ComputerName           : ${host}`, `RemoteAddress          : ${r.ip}`, "InterfaceAlias         : Ethernet", `SourceAddress          : ${vm.privateIp}`, `PingSucceeded          : ${tr.ok ? "True" : "False"}`, ...(tr.ok ? ["PingReplyDetails (RTT) : 1 ms"] : []), ...why(tr)] };
+      }
+      const port = Number(portArg);
+      const tr = walk(t, { sourceVmId: vm.id, destinationIp: r.ip!, protocol: "Tcp", port });
+      return { trace: tr, destinationIp: r.ip, lines: [...(tr.ok ? [] : [`WARNING: TCP connect to (${r.ip} : ${port}) failed`, ""]), `ComputerName     : ${host}`, `RemoteAddress    : ${r.ip}`, `RemotePort       : ${port}`, "InterfaceAlias   : Ethernet", `SourceAddress    : ${vm.privateIp}`, `TcpTestSucceeded : ${tr.ok ? "True" : "False"}`, ...why(tr)] };
+    }
+    case "nc": {
+      if (win) return { lines: ["'nc' is not recognized as an internal or external command (try Test-NetConnection)"] };
+      const rest = args.filter((a) => !a.startsWith("-"));
+      const [host, portStr] = rest;
+      const r = target(host);
+      if (r.error || !portStr) return { lines: [r.error ? `nc: getaddrinfo for host "${r.error}" port ${portStr ?? ""}: Name or service not known` : "usage: nc -zv <host> <port>"] };
+      const port = Number(portStr);
+      const tr = walk(t, { sourceVmId: vm.id, destinationIp: r.ip!, protocol: "Tcp", port });
+      const line1 = tr.ok ? `Connection to ${host} ${port} port [tcp/*] succeeded!` : tr.symptom === "refused" ? `nc: connect to ${host} port ${port} (tcp) failed: Connection refused` : `nc: connect to ${host} port ${port} (tcp) timed out: Operation now in progress`;
+      return { trace: tr, destinationIp: r.ip, lines: [line1, ...why(tr)] };
+    }
+    case "curl": {
+      const verbose = args.includes("-v");
+      const resolveArg = flag(args, "--resolve");
+      const url = args.find((a) => /^https?:\/\//i.test(a)) ?? args.find((a) => !a.startsWith("-") && a !== resolveArg);
+      if (!url) return { lines: ["curl: try 'curl http://<host>/'"] };
+      const m = /^(?:(https?):\/\/)?([^/:]+)(?::(\d+))?/i.exec(url);
+      if (!m) return { lines: [`curl: (3) URL rejected: Malformed input`] };
+      const scheme = (m[1] ?? "http").toLowerCase();
+      const host = m[2];
+      const port = Number(m[3] ?? (scheme === "https" ? 443 : 80));
+      // --resolve name:port:ip pins a name to an address, as real curl does.
+      let ip: string | undefined;
+      if (resolveArg) {
+        const [rn, rp, rip] = resolveArg.split(":");
+        if (rn?.toLowerCase() === host.toLowerCase() && Number(rp) === port && isIp(rip ?? "")) ip = rip;
+      }
+      ip ??= isIp(host) ? host : resolveName(t, vm, host);
+      if (!ip) return { lines: [`curl: (6) Could not resolve host: ${host}`, "(Azure-provided DNS only knows VM names in this virtual network. For other names use --resolve name:port:ip.)"] };
+      const fqdn = isIp(host) ? undefined : host;
+      const tr = walk(t, { sourceVmId: vm.id, destinationIp: ip, protocol: "Tcp", port, fqdn });
+      const pre = verbose ? [`*   Trying ${ip}:${port}...`] : [];
+      if (!tr.ok) {
+        const err = tr.symptom === "refused" ? `curl: (7) Failed to connect to ${host} port ${port}: Connection refused` : `curl: (28) Failed to connect to ${host} port ${port} after 21000 ms: Timeout was reached`;
+        return { trace: tr, destinationIp: ip, lines: [...pre, err, ...why(tr)] };
+      }
+      const servedBy = tr.delivered ? nameOf(t, tr.delivered.dstIp) : undefined;
+      const listener = t.vms.find((v) => v.privateIp === tr.delivered?.dstIp)?.listeners?.find((l) => l.port === tr.delivered?.port);
+      const body = listener?.body ?? `Hello from ${servedBy ?? ip} (simulated web server)`;
+      const v = verbose ? [...pre, `* Connected to ${host} (${ip}) port ${port}`, `> GET / HTTP/1.1`, `> Host: ${host}`, ">", "< HTTP/1.1 200 OK", "<"] : [];
+      return { trace: tr, destinationIp: ip, lines: [...v, body] };
+    }
+    case "tracert":
+    case "traceroute": {
+      if (win !== (cmd === "tracert")) return { lines: [win ? "'traceroute' is not recognized (try tracert)" : "tracert: command not found (try traceroute)"] };
+      const host = args.find((a) => !a.startsWith("-"));
+      const r = target(host);
+      if (r.error) return { lines: [win ? `Unable to resolve target system name ${r.error}.` : `${r.error}: Name or service not known`] };
+      const tr = walk(t, { sourceVmId: vm.id, destinationIp: r.ip!, protocol: "Icmp" });
+      // Azure's routing isn't hop-visible: only appliances (VMs and firewalls that forward) show up.
+      const hopIps = tr.hops.map((id) => t.vms.find((v) => v.id === id)?.privateIp ?? (() => { const f = firewalls(t).find((x) => x.id === id); return f ? firewallPrivateIp(t, f) : undefined; })() ?? "?");
+      const hopLines = hopIps.map((ip, i) => (win ? `  ${i + 1}     1 ms     1 ms     1 ms  ${ip}` : ` ${i + 1}  ${ip}  1.012 ms  0.987 ms  1.001 ms`));
+      const n = hopLines.length + 1;
+      const last = tr.ok ? (win ? `  ${n}     1 ms     1 ms     1 ms  ${r.ip}` : ` ${n}  ${r.ip}  1.204 ms  1.150 ms  1.190 ms`) : (win ? `  ${n}     *        *        *     Request timed out.` : ` ${n}  * * *`);
+      const head = win ? [`Tracing route to ${r.ip} over a maximum of 30 hops`, ""] : [`traceroute to ${host} (${r.ip}), 30 hops max, 60 byte packets`];
+      return { trace: tr, destinationIp: r.ip, lines: [...head, ...hopLines, last, ...(win ? ["", "Trace complete."] : []), "(Azure doesn't show its own routing as hops; only appliances that forward traffic appear.)", ...why(tr)] };
+    }
+    default:
+      return { lines: [win ? `'${cmdRaw}' is not recognized as an internal or external command. Type help.` : `${cmdRaw}: command not found. Type help.`] };
+  }
+}
+
+/** The simulator's explanation, shown under a failure. */
+function why(tr: Trace): string[] {
+  return tr.ok ? [] : ["", `# PacketWalk: ${tr.summary}`];
+}
+
+function pingWin(ip: string, tr: Trace, t: Topology): string[] {
+  const ttl = t.vms.find((v) => v.privateIp === ip)?.os === "Windows" ? 128 : 64;
+  const reply = tr.ok ? `Reply from ${ip}: bytes=32 time=1ms TTL=${ttl}` : "Request timed out.";
+  return [`Pinging ${ip} with 32 bytes of data:`, reply, reply, reply, reply, "", `Ping statistics for ${ip}:`, `    Packets: Sent = 4, Received = ${tr.ok ? 4 : 0}, Lost = ${tr.ok ? 0 : 4} (${tr.ok ? 0 : 100}% loss),`, ...why(tr)];
+}
+
+function pingLinux(host: string, ip: string, tr: Trace, t: Topology): string[] {
+  const ttl = t.vms.find((v) => v.privateIp === ip)?.os === "Windows" ? 128 : 64;
+  const replies = tr.ok ? [1, 2, 3, 4].map((i) => `64 bytes from ${ip}: icmp_seq=${i} ttl=${ttl} time=1.0${i} ms`) : [];
+  return [`PING ${host} (${ip}) 56(84) bytes of data.`, ...replies, "", `--- ${host} ping statistics ---`, `4 packets transmitted, ${tr.ok ? 4 : 0} received, ${tr.ok ? 0 : 100}% packet loss`, ...why(tr)];
+}
+
+function parse(prefix: string) {
+  const [ip, bits] = prefix.split("/");
+  const n = ip.split(".").reduce((a, o) => (a << 8) + Number(o), 0) >>> 0;
+  const mask = Number(bits) === 0 ? 0 : (0xffffffff << (32 - Number(bits))) >>> 0;
+  return { net: (n & mask) >>> 0, mask };
+}
+const dotted = (n: number) => [24, 16, 8, 0].map((s) => (n >>> s) & 255).join(".");
+const maskOf = (p: string) => dotted(parse(p).mask);
+/** Azure answers on the subnet's first address (.1) as the default gateway. */
+const gatewayOf = (p: string) => dotted(parse(p).net + 1);
+const broadcastOf = (p: string) => { const { net, mask } = parse(p); return dotted((net | (~mask >>> 0)) >>> 0); };
+

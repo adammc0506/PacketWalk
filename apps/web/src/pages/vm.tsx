@@ -2,12 +2,14 @@ import { effectiveRoutes, findSubnet } from "@packetwalk/engine";
 import { href, useStore } from "../store";
 import { Blade, DeleteCmd, Empty, Essentials, Status, Toggle } from "../ui";
 import { Troubleshoot } from "./troubleshoot";
+import { Terminal } from "./terminal";
 import { RouteQuestion } from "../guide";
 
 const MENU = [
   { key: "overview", label: "Overview" },
   { key: "networking", label: "Networking", group: "Networking" },
   { key: "routes", label: "Effective routes", group: "Networking" },
+  { key: "terminal", label: "Terminal", group: "Help" },
   { key: "troubleshoot", label: "Connection troubleshoot", group: "Help" },
 ];
 
@@ -23,6 +25,7 @@ export function VmPage({ id, tab = "overview" }: { id: string; tab?: string }) {
   return (
     <Blade crumbs={crumbs} title={vm.name} type="Virtual machine (test machine)" icon="i-vm" menu={MENU} active={tab} base={["vms", id]}
       commands={<DeleteCmd what={vm.name} back={href("vms")} blocker={() => null} onDelete={() => update((d) => { d.vms = d.vms.filter((x) => x.id !== id); })} />}>
+      {tab === "terminal" && <Terminal key={id} vmId={id} />}
       {tab === "overview" && (
         <Essentials rows={[
           ["Status", <Status value="Running" />],

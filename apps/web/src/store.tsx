@@ -26,6 +26,8 @@ interface Store {
   /** Firewall log lines from tests in this session, newest first. */
   fwLog: { at: string; firewall: string; line: string; allowed: boolean }[];
   addFwLog: (entries: { firewall: string; line: string; allowed: boolean }[]) => void;
+  /** Record a connection test from troubleshoot or the terminal: map path, lab progress, firewall log. */
+  recordTest: (sourceVmId: string, destinationIp: string, label: string, trace: Trace) => void;
 }
 
 export interface LastTest {
@@ -110,11 +112,25 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setTopology(after);
     return [];
   };
+  const recordTest = (src: string, d: string, label: string, result: Trace) => {
+    const marks = [`test:${src}:${d}`];
+    // Outcomes are recorded too, so lab steps stay ticked after later edits clear the last test.
+    if (result.ok) {
+      marks.push(`pass:${src}:${d}`, ...result.hops.map((h) => `pass-via:${h}:${src}:${d}`));
+    } else {
+      const failed = [...result.steps].reverse().find((x) => x.verdict === "fail");
+      if (failed) marks.push(`fail-at:${failed.kind}:${src}:${d}`);
+    }
+    setGuide((g) => ({ ...g, visited: [...g.visited, ...marks.filter((m) => !g.visited.includes(m))] }));
+    const fws = new Set((topology.firewalls ?? []).map((f) => f.name));
+    addFwLog(result.steps.filter((x) => x.kind === "firewall" && fws.has(x.resource) && x.detail.startsWith("AZFW")).map((x) => ({ firewall: x.resource, line: x.detail, allowed: x.verdict === "pass" })));
+    setLastTest({ sourceVmId: src, destinationIp: d, label, trace: result });
+  };
   const labId = labById(guide.labId).id;
   const reset = () => { setLastTest(null); setFwLog([]); setGuide((g) => ({ ...g, visited: [] })); setTopology(labById(labId).template()); };
   const startLab = (id: string) => { setLastTest(null); setFwLog([]); setGuide((g) => ({ ...g, labId: id, visited: [] })); setTopology(labById(id).template()); };
   return (
-    <Ctx.Provider value={{ topology, update, tryUpdate, reset, lastTest, setLastTest, guided: guide.guided, setGuided, visited: guide.visited, markVisited, labId, startLab, fwLog, addFwLog }}>
+    <Ctx.Provider value={{ topology, update, tryUpdate, reset, lastTest, setLastTest, guided: guide.guided, setGuided, visited: guide.visited, markVisited, labId, startLab, fwLog, addFwLog, recordTest }}>
       {children}
     </Ctx.Provider>
   );

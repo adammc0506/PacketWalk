@@ -8,3 +8,4 @@ export * from "./walk";
 export * from "./validate";
 export * from "./iac";
 export * from "./firewall";
+export * from "./terminal";

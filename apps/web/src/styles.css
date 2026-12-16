@@ -258,3 +258,10 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 .internet-box { fill: #f3f2f1; stroke: #8a8886; stroke-dasharray: 4 3; }
 .form-grid > p { grid-column: 1 / -1; margin: 4px 0 8px; }
 .row-actions { white-space: nowrap; } .row-actions .link + .link { margin-left: 12px; }
+.term { background: #1b1b1b; color: #e6e6e6; font: 13px/1.45 ui-monospace, "Cascadia Mono", Consolas, monospace; border-radius: 6px; padding: 12px; min-height: 260px; max-height: 60vh; overflow: auto; white-space: pre-wrap; word-break: break-word; cursor: text; }
+.term-prompt { color: #7fd1ff; margin-right: 6px; }
+.term-note { color: #f4c86a; }
+.term-line { display: flex; align-items: center; }
+.term-input { flex: 1; background: transparent; border: 0; color: inherit; font: inherit; outline: none; padding: 0; min-width: 0; }
+.term-examples { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+.chip { border: 1px solid #c8c6c4; background: #fff; border-radius: 14px; padding: 4px 10px; font: 12px ui-monospace, Consolas, monospace; cursor: pointer; }
