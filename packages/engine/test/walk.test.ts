@@ -94,6 +94,17 @@ describe("packet walk", () => {
     expect(walk(t, { sourceVmId: "web", destinationIp: "10.0.1.4", protocol: "Icmp" }).ok).toBe(true);
   });
 
+  it("VirtualNetwork tag includes UDR prefixes, so default rules allow spoke-to-spoke via the NVA", () => {
+    const t = withSpokeRouting(hubAndSpoke());
+    t.nsgs.push({ id: "nsg", name: "nsg-app2", rules: [] });
+    t.vnets[2].subnets[0].nsgId = "nsg";
+    // Spoke 1 isn't peered with spoke 2, but rt-spoke2 has a 10.1.0.0/16 route, so AllowVnetInBound matches.
+    expect(walk(t, { sourceVmId: "web", destinationIp: "10.2.1.4", protocol: "Icmp" }).ok).toBe(true);
+    // Without that route, traffic from spoke 1 is not VirtualNetwork and DenyAllInBound applies.
+    t.routeTables[1].routes = [];
+    expect(walk(t, { sourceVmId: "web", destinationIp: "10.2.1.4", protocol: "Icmp" }).summary).toContain("DenyAllInBound");
+  });
+
   it("detects asymmetric routing through a stateful appliance", () => {
     const t: Topology = assignIps({
       vnets: [{ id: "v", name: "vnet", addressSpaces: ["10.0.0.0/16"], subnets: [

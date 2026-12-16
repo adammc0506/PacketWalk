@@ -1,7 +1,7 @@
 // NSG evaluation: Azure's default rules, service tags, port ranges and priority order.
 
 import { cidrContains } from "./ip";
-import { peeredVnets, vnetOfIp } from "./model";
+import { findSubnet, peeredVnets, vnetOfIp } from "./model";
 import type { Direction, Nsg, NsgRule, Protocol, Topology } from "./types";
 
 export const DEFAULT_RULES: NsgRule[] = [
@@ -24,16 +24,20 @@ export interface Flow {
 
 /**
  * Does an address match an NSG source/destination field?
- * `contextVnetId` is the VNet whose NSG is being evaluated: the VirtualNetwork tag there
- * means that VNet's address space plus directly peered VNets.
+ * `contextSubnetId` is the subnet of the NIC being evaluated. There the VirtualNetwork tag means
+ * the VNet's address space, directly peered VNets, and prefixes used in the subnet's
+ * user-defined routes (so a 0.0.0.0/0 UDR makes the tag match everything, as in Azure).
  */
-export function addressMatches(t: Topology, field: string, ip: string, contextVnetId?: string): boolean {
+export function addressMatches(t: Topology, field: string, ip: string, contextSubnetId?: string): boolean {
   const f = field.trim();
   if (f === "*" || f === "Any") return true;
   if (f === "VirtualNetwork") {
-    if (!contextVnetId) return false;
-    const vnets = [t.vnets.find((v) => v.id === contextVnetId), ...peeredVnets(t, contextVnetId)].filter(Boolean);
-    return vnets.some((v) => v!.addressSpaces.some((c) => cidrContains(c, ip)));
+    const loc = contextSubnetId ? findSubnet(t, contextSubnetId) : undefined;
+    if (!loc) return false;
+    const spaces = [loc.vnet, ...peeredVnets(t, loc.vnet.id)].flatMap((v) => v.addressSpaces);
+    const table = loc.subnet.routeTableId ? t.routeTables.find((r) => r.id === loc.subnet.routeTableId) : undefined;
+    const udrPrefixes = table?.routes.map((r) => r.prefix) ?? [];
+    return [...spaces, ...udrPrefixes].some((c) => cidrContains(c, ip));
   }
   if (f === "Internet") {
     // Outside every VNet and every private range is treated as the internet.
@@ -67,14 +71,14 @@ export interface NsgDecision {
 }
 
 /** Evaluate one NSG for a flow in one direction. Lowest priority number wins. */
-export function evaluateNsg(t: Topology, nsg: Nsg, flow: Flow, direction: Direction, contextVnetId: string): NsgDecision {
+export function evaluateNsg(t: Topology, nsg: Nsg, flow: Flow, direction: Direction, contextSubnetId: string): NsgDecision {
   const rules = [...nsg.rules.filter((r) => r.direction === direction), ...DEFAULT_RULES.filter((r) => r.direction === direction)].sort(
     (a, b) => a.priority - b.priority,
   );
   for (const rule of rules) {
     if (rule.protocol !== "*" && rule.protocol !== flow.protocol) continue;
-    if (!addressMatches(t, rule.source, flow.srcIp, contextVnetId)) continue;
-    if (!addressMatches(t, rule.destination, flow.dstIp, contextVnetId)) continue;
+    if (!addressMatches(t, rule.source, flow.srcIp, contextSubnetId)) continue;
+    if (!addressMatches(t, rule.destination, flow.dstIp, contextSubnetId)) continue;
     if (!portMatches(rule.destinationPorts, flow.port, flow.protocol)) continue;
     return { access: rule.access, nsgName: nsg.name, rule };
   }

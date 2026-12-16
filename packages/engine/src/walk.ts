@@ -176,7 +176,7 @@ function checkNsgs(t: Topology, vm: Vm, flow: Flow, direction: Direction, steps:
   const order = direction === "Outbound" ? [["NIC", nicNsg], ["subnet", subnetNsg]] : [["subnet", subnetNsg], ["NIC", nicNsg]];
   for (const [where, nsg] of order as [string, typeof nicNsg][]) {
     if (!nsg) continue;
-    const d = evaluateNsg(t, nsg, flow, direction, loc.vnet.id);
+    const d = evaluateNsg(t, nsg, flow, direction, loc.subnet.id);
     const ok = d.access === "Allow";
     steps.push({ kind: "nsg", resource: `${nsg.name} (${where} of ${vm.name})`, detail: `${direction}: ${d.rule.name} (priority ${d.rule.priority}) → ${d.access}`, verdict: ok ? "pass" : "fail" });
     if (!ok) return false;
