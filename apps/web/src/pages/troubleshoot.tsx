@@ -23,6 +23,14 @@ export function Troubleshoot({ fixedSource }: { fixedSource?: string }) {
     const result = walk(t, { sourceVmId: src, destinationIp: d, protocol, port: protocol === "Icmp" ? undefined : port, fqdn: fqdn.trim() || undefined });
     setTrace(result);
     markVisited(`test:${src}:${d}`);
+    // Outcomes are recorded too, so lab steps stay ticked after later edits clear the last test.
+    if (result.ok) {
+      markVisited(`pass:${src}:${d}`);
+      result.hops.forEach((h) => markVisited(`pass-via:${h}:${src}:${d}`));
+    } else {
+      const failed = [...result.steps].reverse().find((x) => x.verdict === "fail");
+      if (failed) markVisited(`fail-at:${failed.kind}:${src}:${d}`);
+    }
     const fws = new Set((t.firewalls ?? []).map((f) => f.name));
     addFwLog(result.steps.filter((x) => x.kind === "firewall" && fws.has(x.resource) && x.detail.startsWith("AZFW")).map((x) => ({ firewall: x.resource, line: x.detail, allowed: x.verdict === "pass" })));
     const name = fromInternet ? "Internet" : t.vms.find((v) => v.id === src)?.name ?? src;

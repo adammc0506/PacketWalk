@@ -257,3 +257,4 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 .vm-box.fw { fill: #fde7e9; stroke: #b3261e; }
 .internet-box { fill: #f3f2f1; stroke: #8a8886; stroke-dasharray: 4 3; }
 .form-grid > p { grid-column: 1 / -1; margin: 4px 0 8px; }
+.row-actions { white-space: nowrap; } .row-actions .link + .link { margin-left: 12px; }

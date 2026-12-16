@@ -114,7 +114,7 @@ export const HUB_AND_SPOKE_LAB: Lab = {
       why: "A green result with the path through nva01 confirms the design: spoke to hub appliance to spoke, and back the same way.",
       link: href("troubleshoot"),
       linkLabel: "Open Connection troubleshoot",
-      done: (c) => testedWebToApp(c) && !!c.lastTest?.trace.ok && c.lastTest.trace.hops.includes("vm-nva01"),
+      done: (c) => c.visited.includes("pass-via:vm-nva01:vm-web01:10.2.1.4"),
     },
   ],
 };
@@ -142,7 +142,7 @@ export const FIREWALL_LAB: Lab = {
     {
       id: "rt1-to-fw",
       title: "Point spoke 1 at the firewall",
-      todo: "In rt-spoke1, replace the default route so 0.0.0.0/0 goes to Virtual appliance 10.0.2.4 (afw-hub's private IP). Delete the old route, then add the new one.",
+      todo: "In rt-spoke1, edit the default route so 0.0.0.0/0 goes to Virtual appliance 10.0.2.4 (afw-hub's private IP) instead of nva01.",
       why: "Azure Firewall is used as a next hop exactly like an NVA: a UDR to its private IP. It always gets the first usable address in AzureFirewallSubnet, .4.",
       link: href("routetables", "rt-spoke1", "routes"),
       linkLabel: "Open rt-spoke1 routes",
@@ -164,7 +164,7 @@ export const FIREWALL_LAB: Lab = {
       why: "Unlike an NVA, Azure Firewall denies all traffic unless a rule allows it. The trace shows the firewall log line: no rule matched.",
       link: href("troubleshoot"),
       linkLabel: "Open Connection troubleshoot",
-      done: (c) => testedWebToApp(c) && !c.lastTest!.trace.ok && c.lastTest!.trace.steps.some((s) => s.kind === "firewall" && s.verdict === "fail"),
+      done: (c) => c.visited.includes("fail-at:firewall:vm-web01:10.2.1.4"),
     },
     {
       id: "network-rule",
@@ -185,7 +185,7 @@ export const FIREWALL_LAB: Lab = {
       why: "The path now goes through afw-hub, and the log names the rule that allowed it. No IP forwarding switch was needed: the firewall is built to forward.",
       link: href("troubleshoot"),
       linkLabel: "Open Connection troubleshoot",
-      done: (c) => testedWebToApp(c) && !!c.lastTest?.trace.ok && c.lastTest.trace.hops.includes("afw-hub"),
+      done: (c) => c.visited.includes("pass-via:afw-hub:vm-web01:10.2.1.4"),
     },
     {
       id: "dnat",
@@ -206,7 +206,7 @@ export const FIREWALL_LAB: Lab = {
       why: "Inbound DNAT traffic is also SNATed to a firewall private IP, so app02 replies to the firewall and the flow stays symmetric even without special routes.",
       link: href("troubleshoot"),
       linkLabel: "Open Connection troubleshoot",
-      done: (c) => c.lastTest?.sourceVmId === INTERNET_SOURCE && c.lastTest.destinationIp === "203.0.113.10" && c.lastTest.trace.ok,
+      done: (c) => c.visited.includes(`pass:${INTERNET_SOURCE}:203.0.113.10`),
     },
   ],
 };

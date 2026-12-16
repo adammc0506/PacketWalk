@@ -237,13 +237,14 @@ function AddRule({ t, policyId, kind, onAdd }: { t: Topology; policyId: string; 
   const [open, setOpen] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
   const [name, setName] = useState("rule-1");
-  const [source, setSource] = useState(kind === "Dnat" ? "*" : "10.1.0.0/16");
+  // Neutral starting values: the learner fills in the addresses, so labs aren't solved by the form.
+  const [source, setSource] = useState("*");
   const [proto, setProto] = useState<FwNetProtocol>("Tcp");
-  const [dest, setDest] = useState(kind === "Dnat" ? pips[0] ?? "" : "10.2.0.0/16");
-  const [ports, setPorts] = useState(kind === "Dnat" ? "8443" : "443");
+  const [dest, setDest] = useState(kind === "Dnat" ? pips[0] ?? "" : "");
+  const [ports, setPorts] = useState("");
   const [appProto, setAppProto] = useState("Https:443");
-  const [fqdns, setFqdns] = useState("*.example.com");
-  const [toIp, setToIp] = useState("10.2.1.4");
+  const [fqdns, setFqdns] = useState("");
+  const [toIp, setToIp] = useState("");
   const [toPort, setToPort] = useState(443);
   if (!open) return <button type="button" className="cmd" onClick={() => setOpen(true)}>+ Add rule</button>;
   const save = () => {
@@ -262,14 +263,14 @@ function AddRule({ t, policyId, kind, onAdd }: { t: Topology; policyId: string; 
       {kind === "Network" && (
         <>
           <label>Protocol<select value={proto} onChange={(e) => setProto(e.target.value as FwNetProtocol)}><option value="Tcp">TCP</option><option value="Udp">UDP</option><option value="Icmp">ICMP</option><option value="Any">Any</option></select></label>
-          <label>Destination addresses<input className="mono" value={dest} onChange={(e) => setDest(e.target.value)} /></label>
-          {proto !== "Icmp" && <label>Destination ports<input className="mono" value={ports} onChange={(e) => setPorts(e.target.value)} placeholder="443, 8000-8080 or *" /></label>}
+          <label>Destination addresses<input className="mono" value={dest} onChange={(e) => setDest(e.target.value)} placeholder="10.2.0.0/16 or *" required /></label>
+          {proto !== "Icmp" && <label>Destination ports<input className="mono" value={ports} onChange={(e) => setPorts(e.target.value)} placeholder="443, 8000-8080 or *" required /></label>}
         </>
       )}
       {kind === "Application" && (
         <>
           <label>Protocol<select value={appProto} onChange={(e) => setAppProto(e.target.value)}><option value="Https:443">HTTPS:443</option><option value="Http:80">HTTP:80</option><option value="Http:80,Https:443">HTTP:80, HTTPS:443</option></select></label>
-          <label>Target FQDNs<input className="mono" value={fqdns} onChange={(e) => setFqdns(e.target.value)} placeholder="www.example.com, *.contoso.com" /></label>
+          <label>Target FQDNs<input className="mono" value={fqdns} onChange={(e) => setFqdns(e.target.value)} placeholder="www.example.com, *.contoso.com" required /></label>
         </>
       )}
       {kind === "Dnat" && (
@@ -278,8 +279,8 @@ function AddRule({ t, policyId, kind, onAdd }: { t: Topology; policyId: string; 
           <label>Destination (firewall public IP)
             {pips.length ? <select value={dest} onChange={(e) => setDest(e.target.value)}>{pips.map((p) => <option key={p}>{p}</option>)}</select> : <input className="mono" value={dest} onChange={(e) => setDest(e.target.value)} />}
           </label>
-          <label>Destination port<input className="mono" value={ports} onChange={(e) => setPorts(e.target.value)} /></label>
-          <label>Translated address<input className="mono" value={toIp} onChange={(e) => setToIp(e.target.value)} /></label>
+          <label>Destination port<input className="mono" value={ports} onChange={(e) => setPorts(e.target.value)} placeholder="8443" required /></label>
+          <label>Translated address<input className="mono" value={toIp} onChange={(e) => setToIp(e.target.value)} placeholder="private IP of the server" required /></label>
           <label>Translated port<input type="number" value={toPort} onChange={(e) => setToPort(Number(e.target.value))} /></label>
         </>
       )}
