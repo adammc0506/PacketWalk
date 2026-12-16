@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cidrContains, cidrsOverlap, nextFreeIp, usableAddresses } from "../src/index";
+import { cidrContains, cidrsOverlap, nextFreeIp, usableAddresses } from "../src/ip";
 
 describe("IP helpers", () => {
   it("first dynamic IP in a subnet is .4", () => {
