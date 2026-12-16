@@ -42,7 +42,7 @@ export function layout(t: Topology): Layout {
   const width = cols * VW + (cols - 1) * GAP_X + 48;
 
   const L: Layout = { width, height: 0, vnets: new Map(), subnets: new Map(), vms: new Map() };
-  let y = 56;
+  let y = 20;
   for (const row of rows) {
     const rowW = row.length * VW + (row.length - 1) * GAP_X;
     let x = (width - rowW) / 2;
@@ -90,8 +90,8 @@ export function TopologyMap({ compact = false }: { compact?: boolean }) {
     <div className={compact ? "topo compact" : "topo"}>
       <svg viewBox={`0 0 ${L.width} ${L.height}`} role="img" aria-label="Topology map of the lab's virtual networks, subnets and machines">
         <defs>
-          <marker id="arrow-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" className="path-ok-fill" /></marker>
-          <marker id="arrow-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" className="path-bad-fill" /></marker>
+          <marker id="arrow-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" className="path-ok-fill" /></marker>
+          <marker id="arrow-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" className="path-bad-fill" /></marker>
         </defs>
 
         {/* Peerings */}
@@ -174,7 +174,12 @@ function PathOverlay({ t, L, test }: { t: Topology; L: Layout; test: LastTest })
   const pts = ids.map((id) => L.vms.get(id)).filter(Boolean).map((b) => centre(b!));
   if (pts.length < 2) return null;
   const ok = test.trace.ok;
-  const d = pts.map((p, i) => `${i ? "L" : "M"}${p.x} ${p.y}`).join(" ");
+  // Stop the line just short of the destination so the arrowhead sits beside it, not over text.
+  const last = pts[pts.length - 1];
+  const prev = pts[pts.length - 2];
+  const len = Math.hypot(last.x - prev.x, last.y - prev.y) || 1;
+  const tip = { x: last.x - ((last.x - prev.x) / len) * 12, y: last.y - ((last.y - prev.y) / len) * 12 };
+  const d = [...pts.slice(0, -1), tip].map((p, i) => `${i ? "L" : "M"}${p.x} ${p.y}`).join(" ");
   return (
     <g className={ok ? "path ok" : "path bad"}>
       <path d={d} markerEnd={`url(#${ok ? "arrow-ok" : "arrow-bad"})`} />
