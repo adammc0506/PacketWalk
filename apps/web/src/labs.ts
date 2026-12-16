@@ -50,11 +50,11 @@ export const HUB_AND_SPOKE_LAB: Lab = {
     {
       id: "read-routes",
       title: "Read web01's effective routes",
-      todo: "Open web01's Effective routes and find the route that matches 10.2.1.4.",
+      todo: "Open web01's Effective routes and answer the question there: which route does 10.2.1.4 match?",
       why: "Spoke 1 is only peered with the hub, so it has no route to 10.2.0.0/16. The packet matches Azure's 10.0.0.0/8 system route, whose next hop is None, so it's dropped. Peering is not transitive.",
       link: href("vms", "vm-web01", "routes"),
       linkLabel: "Open web01's effective routes",
-      done: (c) => c.visited.includes("vms/vm-web01/routes"),
+      done: (c) => c.visited.includes("answer:read-routes"),
     },
     {
       id: "attach-rt1",

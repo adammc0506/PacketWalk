@@ -1,3 +1,5 @@
+import { lookupRoute, effectiveRoutes } from "@packetwalk/engine";
+import { useEffect, useRef, useState } from "react";
 import { HUB_AND_SPOKE_LAB as LAB, progress } from "./labs";
 import { href, useStore } from "./store";
 
@@ -65,9 +67,24 @@ export function LabCard() {
 export function GuideBar({ onHome }: { onHome: boolean }) {
   const { guided, setGuided } = useStore();
   const p = useProgress();
+  // When a step ticks, keep its "why" on screen so the learner sees what the change achieved.
+  const [justDone, setJustDone] = useState<number | null>(null);
+  const prev = useRef(p.count);
+  useEffect(() => {
+    if (p.count > prev.current) setJustDone(p.done.lastIndexOf(true));
+    prev.current = p.count;
+  }, [p.count]);
   if (!guided || onHome) return null;
   const step = p.complete ? null : LAB.steps[p.current];
+  const done = justDone !== null ? LAB.steps[justDone] : null;
   return (
+    <>
+    {done && (
+      <div className="guide-done" role="status">
+        <strong>✓ {done.title}.</strong> {done.why}
+        <button type="button" className="link" onClick={() => setJustDone(null)} aria-label="Dismiss">Dismiss</button>
+      </div>
+    )}
     <div className="guidebar" role="region" aria-label="Lab guide">
       <span className="guide-count">{p.complete ? "Lab complete" : `Step ${p.current + 1} of ${LAB.steps.length}`}</span>
       {step ? (
@@ -80,6 +97,33 @@ export function GuideBar({ onHome }: { onHome: boolean }) {
         <a href={href()}>Open guide</a>
         <button type="button" className="link" onClick={() => setGuided(false)}>Hide</button>
       </span>
+    </div>
+    </>
+  );
+}
+
+/** Step 2's check: pick the route that 10.2.1.4 matches from web01's effective routes. */
+export function RouteQuestion({ subnetId }: { subnetId: string }) {
+  const { topology: t, guided, visited, markVisited } = useStore();
+  const [picked, setPicked] = useState<string | null>(null);
+  const p = useProgress();
+  if (!guided || LAB.steps[p.current]?.id !== "read-routes" || visited.includes("answer:read-routes")) return null;
+  const active = effectiveRoutes(t, subnetId).filter((r) => r.state === "Active");
+  const right = lookupRoute(t, subnetId, "10.2.1.4");
+  const key = (r: { prefix: string; nextHopType: string }) => `${r.prefix} → ${r.nextHopType}`;
+  return (
+    <div className="panel question">
+      <h3>Question: which route does 10.2.1.4 (app02) match?</h3>
+      <div className="choices" role="radiogroup" aria-label="Routes">
+        {active.map((r) => (
+          <button key={key(r)} type="button" role="radio" aria-checked={picked === key(r)} className={picked === key(r) ? (key(r) === (right && key(right)) ? "choice right" : "choice wrong") : "choice"}
+            onClick={() => { setPicked(key(r)); if (right && key(r) === key(right)) setTimeout(() => markVisited("answer:read-routes"), 900); }}>
+            {r.prefix} → {r.nextHopType === "VNetPeering" ? "VNet peering" : r.nextHopType === "VnetLocal" ? "Virtual network" : r.nextHopType}
+          </button>
+        ))}
+      </div>
+      {picked && right && picked !== key(right) && <p className="bad-text">Not that one. Check which prefixes actually contain 10.2.1.4, then pick the longest.</p>}
+      {picked && right && picked === key(right) && <p className="good-text">Right: 10.0.0.0/8 is the longest prefix containing 10.2.1.4, and its next hop is None, so the traffic is dropped.</p>}
     </div>
   );
 }

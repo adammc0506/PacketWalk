@@ -2,6 +2,7 @@ import { effectiveRoutes, findSubnet } from "@packetwalk/engine";
 import { href, useStore } from "../store";
 import { Blade, Empty, Essentials, Status, Toggle } from "../ui";
 import { Troubleshoot } from "./troubleshoot";
+import { RouteQuestion } from "../guide";
 
 const MENU = [
   { key: "overview", label: "Overview" },
@@ -57,6 +58,7 @@ export function VmPage({ id, tab = "overview" }: { id: string; tab?: string }) {
       )}
       {tab === "routes" && (
         <>
+          <RouteQuestion subnetId={vm.subnetId} />
           <p className="hint">Routes in effect for this VM's network interface. Longest prefix wins; a user route replaces a system route with the same prefix.</p>
           <div className="grid-wrap">
             <table className="grid">
