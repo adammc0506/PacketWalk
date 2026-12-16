@@ -5,7 +5,7 @@ import { Blade } from "../ui";
 
 /** Network Watcher-style connection troubleshoot: pick source, destination, protocol and port. */
 export function Troubleshoot({ fixedSource }: { fixedSource?: string }) {
-  const { topology: t } = useStore();
+  const { topology: t, setLastTest } = useStore();
   // Default to two ordinary machines (not appliances), so the first test is a meaningful one.
   const hosts = t.vms.filter((v) => !v.ipForwarding);
   const initialSrc = fixedSource ?? hosts[0]?.id ?? t.vms[0]?.id ?? "";
@@ -14,7 +14,12 @@ export function Troubleshoot({ fixedSource }: { fixedSource?: string }) {
   const [protocol, setProtocol] = useState<Protocol>("Tcp");
   const [port, setPort] = useState(443);
   const [trace, setTrace] = useState<Trace | null>(null);
-  const run = () => setTrace(walk(t, { sourceVmId: src, destinationIp: dst, protocol, port: protocol === "Icmp" ? undefined : port }));
+  const run = () => {
+    const result = walk(t, { sourceVmId: src, destinationIp: dst, protocol, port: protocol === "Icmp" ? undefined : port });
+    setTrace(result);
+    const name = t.vms.find((v) => v.id === src)?.name ?? src;
+    setLastTest({ sourceVmId: src, destinationIp: dst, label: `${name} → ${dst} ${protocol === "Icmp" ? "ICMP" : `TCP ${port}`}`, trace: result });
+  };
 
   return (
     <div className="stack">
@@ -39,6 +44,7 @@ export function Troubleshoot({ fixedSource }: { fixedSource?: string }) {
         <div className="actions"><button className="cmd primary" type="submit">Run diagnostic test</button></div>
       </form>
       {trace && <TraceView trace={trace} />}
+      {trace && <p className="hint"><a href="#/topology">See this path on the topology map</a></p>}
     </div>
   );
 }

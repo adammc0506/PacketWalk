@@ -7,12 +7,14 @@ import { VmPage } from "./pages/vm";
 import { NsgPage } from "./pages/nsg";
 import { RouteTablePage } from "./pages/routeTable";
 import { TroubleshootPage } from "./pages/troubleshoot";
+import { TopologyPage } from "./pages/topology";
 import "./styles.css";
 
 function Page({ route }: { route: string[] }) {
   const [kind, id, tab] = route;
   if (!kind) return <HomePage />;
   if (kind === "troubleshoot") return <TroubleshootPage />;
+  if (kind === "topology") return <TopologyPage />;
   if (kind === "all") return <ListPage kind="all" />;
   if (!(kind in TYPES)) return <HomePage />;
   if (!id) return <ListPage kind={kind as TypeKey} />;
@@ -46,6 +48,7 @@ function Search() {
 
 const NAV: { to: string; label: string; icon: string; key: string }[] = [
   { to: href(), label: "Home", icon: "i-home", key: "" },
+  { to: href("topology"), label: "Topology", icon: "i-map", key: "topology" },
   { to: href("all"), label: "All resources", icon: "i-all", key: "all" },
   { to: href("vnets"), label: "Virtual networks", icon: "i-vnet", key: "vnets" },
   { to: href("vms"), label: "Virtual machines", icon: "i-vm", key: "vms" },

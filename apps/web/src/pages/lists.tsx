@@ -1,6 +1,7 @@
 import { peeringState, validate } from "@packetwalk/engine";
 import { href, useStore } from "../store";
 import { Blade, Cmd, Status } from "../ui";
+import { TopologyMap } from "./topology";
 
 export const TYPES = {
   vnets: { title: "Virtual networks", type: "Virtual network", icon: "i-vnet" },
@@ -55,6 +56,8 @@ export function HomePage() {
         <p className="hint">Hint: peering isn't transitive. Look at route tables, the peerings' settings and nva01's network interface.</p>
         <a className="cmd primary" href={href("troubleshoot")}>Open Connection troubleshoot</a>
       </div>
+      <h2 className="section-title">Topology <a className="small-link" href={href("topology")}>Open full map</a></h2>
+      <TopologyMap compact />
       <div className="tiles">
         {(Object.keys(TYPES) as TypeKey[]).map((k) => (
           <a key={k} className="tile" href={href(k)}>

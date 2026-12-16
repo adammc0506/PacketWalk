@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { assignIps, type Topology } from "@packetwalk/engine";
+import { assignIps, type Topology, type Trace } from "@packetwalk/engine";
 import { hubAndSpoke } from "./templates";
 
 interface Store {
@@ -7,6 +7,16 @@ interface Store {
   /** Apply an edit to a copy of the topology; IPs are re-assigned for any new VMs. */
   update: (edit: (draft: Topology) => void) => void;
   reset: () => void;
+  /** The last connection test, drawn on the topology map. */
+  lastTest: LastTest | null;
+  setLastTest: (t: LastTest | null) => void;
+}
+
+export interface LastTest {
+  sourceVmId: string;
+  destinationIp: string;
+  label: string;
+  trace: Trace;
 }
 
 const Ctx = createContext<Store | null>(null);
@@ -24,6 +34,7 @@ function load(): Topology {
 
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [topology, setTopology] = useState<Topology>(load);
+  const [lastTest, setLastTest] = useState<LastTest | null>(null);
   useEffect(() => {
     try {
       localStorage.setItem(KEY, JSON.stringify(topology));
@@ -31,13 +42,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       /* ignore */
     }
   }, [topology]);
-  const update = (edit: (draft: Topology) => void) =>
+  const update = (edit: (draft: Topology) => void) => {
+    setLastTest(null); // the network changed, so the old result no longer applies
     setTopology((t) => {
       const draft = structuredClone(t);
       edit(draft);
       return assignIps(draft);
     });
-  return <Ctx.Provider value={{ topology, update, reset: () => setTopology(hubAndSpoke()) }}>{children}</Ctx.Provider>;
+  };
+  const reset = () => { setLastTest(null); setTopology(hubAndSpoke()); };
+  return <Ctx.Provider value={{ topology, update, reset, lastTest, setLastTest }}>{children}</Ctx.Provider>;
 }
 
 export function useStore(): Store {
