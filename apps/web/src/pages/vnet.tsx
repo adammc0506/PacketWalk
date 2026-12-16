@@ -45,7 +45,7 @@ export function VnetPage({ id, tab = "overview" }: { id: string; tab?: string })
                     <td><a href={href("vnets", p.remoteVnetId)}>{t.vnets.find((v) => v.id === p.remoteVnetId)?.name}</a></td>
                     <td><Status value={peeringState(t, p.localVnetId, p.remoteVnetId) === "Connected" ? "Connected" : "Initiated"} /></td>
                     <td>
-                      <Toggle label="" checked={!!p.allowForwardedTraffic} onChange={(v) => update((d) => { d.peerings.find((x) => x.id === p.id)!.allowForwardedTraffic = v; })} />
+                      <Toggle label="" ariaLabel={`Allow forwarded traffic on ${p.name}`} checked={!!p.allowForwardedTraffic} onChange={(v) => update((d) => { d.peerings.find((x) => x.id === p.id)!.allowForwardedTraffic = v; })} />
                     </td>
                   </tr>
                 ))}

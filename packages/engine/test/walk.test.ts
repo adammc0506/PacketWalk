@@ -62,6 +62,15 @@ describe("packet walk", () => {
     expect(r.summary).toContain("forwarded traffic");
   });
 
+  it("the reply also needs forwarded traffic allowed on the original sender's peering", () => {
+    const t = withSpokeRouting(hubAndSpoke());
+    t.peerings = [...peer("hub", "spoke1"), ...peer("hub", "spoke2", { allowForwardedTraffic: true })];
+    const r = walk(t, { sourceVmId: "web", destinationIp: "10.2.1.4", protocol: "Icmp" });
+    expect(r.ok).toBe(false);
+    expect(r.summary).toContain("reply blocked");
+    expect(r.summary).toContain("vnet-spoke1");
+  });
+
   it("fails if the NVA has IP forwarding off", () => {
     const t = withSpokeRouting(hubAndSpoke());
     t.vms[0].ipForwarding = false;

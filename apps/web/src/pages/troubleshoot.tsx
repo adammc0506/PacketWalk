@@ -6,8 +6,11 @@ import { Blade } from "../ui";
 /** Network Watcher-style connection troubleshoot: pick source, destination, protocol and port. */
 export function Troubleshoot({ fixedSource }: { fixedSource?: string }) {
   const { topology: t } = useStore();
-  const [src, setSrc] = useState(fixedSource ?? t.vms[0]?.id ?? "");
-  const [dst, setDst] = useState(t.vms.find((v) => v.id !== (fixedSource ?? t.vms[0]?.id))?.privateIp ?? "");
+  // Default to two ordinary machines (not appliances), so the first test is a meaningful one.
+  const hosts = t.vms.filter((v) => !v.ipForwarding);
+  const initialSrc = fixedSource ?? hosts[0]?.id ?? t.vms[0]?.id ?? "";
+  const [src, setSrc] = useState(initialSrc);
+  const [dst, setDst] = useState((hosts.find((v) => v.id !== initialSrc) ?? t.vms.find((v) => v.id !== initialSrc))?.privateIp ?? "");
   const [protocol, setProtocol] = useState<Protocol>("Tcp");
   const [port, setPort] = useState(443);
   const [trace, setTrace] = useState<Trace | null>(null);

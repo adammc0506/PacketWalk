@@ -207,14 +207,25 @@ function peeringAllows(t: Topology, from: Vm, to: Vm, flow: Flow, steps: TraceSt
 /** Routing-only walk for the reply, collecting the appliances it passes. */
 function returnHops(t: Topology, from: Vm, dstIp: string): { hops: string[]; error?: string } {
   const hops: string[] = [];
+  const reply: Flow = { srcIp: from.privateIp!, dstIp, protocol: "Tcp" };
+  const crossing = (a: Vm, b: Vm): string | undefined => {
+    const scratch: TraceStep[] = [];
+    return peeringAllows(t, a, b, reply, scratch) ? undefined : `reply blocked: ${scratch[scratch.length - 1].detail}`;
+  };
   let at = from;
   for (let i = 0; i < MAX_HOPS; i++) {
     const route = lookupRoute(t, at.subnetId, dstIp);
     if (!route || route.nextHopType === "None") return { hops, error: `no route from ${at.name} back to ${dstIp}` };
-    if (route.nextHopType === "VnetLocal" || route.nextHopType === "VNetPeering") return { hops };
+    if (route.nextHopType === "VnetLocal" || route.nextHopType === "VNetPeering") {
+      const origin = vmByIp(t, dstIp);
+      const err = origin ? crossing(at, origin) : undefined;
+      return err ? { hops, error: err } : { hops };
+    }
     if (route.nextHopType !== "VirtualAppliance") return { hops, error: `reply route from ${at.name} points to ${route.nextHopType}` };
     const app = vmByIp(t, route.nextHopIp ?? "");
     if (!app || !app.ipForwarding) return { hops, error: `reply next hop ${route.nextHopIp} can't forward` };
+    const err = crossing(at, app);
+    if (err) return { hops, error: err };
     if (hops.includes(app.id)) return { hops, error: "routing loop on the way back" };
     hops.push(app.id);
     at = app;

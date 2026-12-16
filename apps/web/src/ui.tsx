@@ -83,10 +83,10 @@ export function Status({ value }: { value: string }) {
   return <span className={`status ${good ? "good" : bad ? "bad" : "neutral"}`}>{value}</span>;
 }
 
-export function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
+export function Toggle({ checked, onChange, label, ariaLabel }: { checked: boolean; onChange: (v: boolean) => void; label: string; ariaLabel?: string }) {
   return (
     <label className="toggle">
-      <input type="checkbox" role="switch" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <input type="checkbox" role="switch" aria-label={ariaLabel ?? label} checked={checked} onChange={(e) => onChange(e.target.checked)} />
       <span className="track" aria-hidden><span className="thumb" /></span>
       <span>{label}</span>
       <span className="state">{checked ? "Enabled" : "Disabled"}</span>
