@@ -149,3 +149,38 @@ describe("Directory validation", () => {
     expect(validate(t2).find((i) => i.message.startsWith("Identity not found"))?.severity).toBe("warning");
   });
 });
+
+describe("Visibility (read access)", () => {
+  it("users only see resources whose read action one of their roles allows", async () => {
+    const { canRead, visibleResources } = await import("../src/index");
+    const t = lab();
+    // Riley (Reader at the subscription) sees everything.
+    expect(visibleResources(t, "user-riley").size).toBe(visibleResources(t, undefined).size);
+    // Nora (Network Contributor via her group) sees networking but not VMs.
+    expect(canRead(t, "user-nora", "vnets", "hub")).toBe(true);
+    expect(canRead(t, "user-nora", "vms", t.vms[0].id)).toBe(false);
+    // Victor (VM Contributor) sees VMs, VNets and NSGs but not route tables.
+    expect(canRead(t, "user-victor", "vms", t.vms[0].id)).toBe(true);
+    expect(canRead(t, "user-victor", "vnets", "hub")).toBe(true);
+    t.routeTables.push({ id: "rtx", name: "rt-x", routes: [] });
+    t.nsgs.push({ id: "nsgx", name: "nsg-x", rules: [] });
+    expect(canRead(t, "user-victor", "nsgs", "nsgx")).toBe(true);
+    expect(canRead(t, "user-victor", "routetables", "rtx")).toBe(false);
+  });
+
+  it("an assignment scoped to one VNet shows only that VNet", async () => {
+    const { canRead, vnetByResourceId, readDeniedMessage } = await import("../src/index");
+    const t = lab();
+    const spoke = resourceScope(t, "vnets", "spoke1")!;
+    t.directory!.roleAssignments = t.directory!.roleAssignments.filter((a) => a.id !== "ra-netteam");
+    t.directory!.roleAssignments.push({ id: "s", principalId: "grp-network", roleDefinitionId: roleByName("Network Contributor").id, scope: spoke });
+    expect(canRead(t, "user-nora", "vnets", "spoke1")).toBe(true);
+    expect(canRead(t, "user-nora", "vnets", "hub")).toBe(false);
+    expect(vnetByResourceId(t, resourceScope(t, "vnets", "hub")!.toUpperCase())?.id).toBe("hub");
+    expect(readDeniedMessage(t, "user-nora", "vnets", "hub")).toContain("Microsoft.Network/virtualNetworks/read");
+    // Peering to the hub is refused: peer/action on the remote VNet is missing.
+    const after = clone(t);
+    after.peerings.push({ id: "n1", name: "spoke1-to-hub2", localVnetId: "spoke1", remoteVnetId: "hub" });
+    expect(authorizationErrors(t, after, "user-nora").join("\n")).toContain("virtualNetworks/peer/action");
+  });
+});

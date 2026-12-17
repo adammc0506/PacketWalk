@@ -1,4 +1,4 @@
-import { AZURE_DNS, findSubnet, peeredVnets, peeringState, validate, type PrivateEndpointNetworkPolicies, type Topology } from "@packetwalk/engine";
+import { AZURE_DNS, findSubnet, peeredVnets, peeringState, resourceScopeByName, validate, vnetByResourceId, type PrivateEndpointNetworkPolicies, type Topology } from "@packetwalk/engine";
 import { href, useStore } from "../store";
 import { newId } from "../templates";
 import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, Toggle, failTitle } from "../ui";
@@ -175,19 +175,27 @@ function Subnets({ t, vnetId, update, tryUpdate }: { t: Topology; vnetId: string
 }
 
 function AddPeering({ t, vnetId, tryUpdate, onClose }: { t: Topology; vnetId: string; tryUpdate: TryEdit; onClose: () => void }) {
+  const { canSee } = useStore();
   const local = t.vnets.find((v) => v.id === vnetId)!;
-  const candidates = t.vnets.filter((v) => v.id !== vnetId && !t.peerings.some((p) => p.localVnetId === vnetId && p.remoteVnetId === v.id));
+  const unpeered = t.vnets.filter((v) => v.id !== vnetId && !t.peerings.some((p) => p.localVnetId === vnetId && p.remoteVnetId === v.id));
+  // Learn (virtual-network-manage-peering): the list only holds VNets you can read; without read
+  // access you tick "I know my resource ID" and paste the remote VNet's resource ID.
+  const candidates = unpeered.filter((v) => canSee("vnets", v.id));
+  const [byId, setById] = useState(candidates.length === 0);
+  const [resourceId, setResourceId] = useState("");
   const [remoteId, setRemoteId] = useState(candidates[0]?.id ?? "");
-  const remote = t.vnets.find((v) => v.id === remoteId);
+  const remote = byId ? vnetByResourceId(t, resourceId) : t.vnets.find((v) => v.id === remoteId);
   const short = (n: string) => n.replace(/^vnet-/, "");
   const [fwdLocal, setFwdLocal] = useState(false);
   const [fwdRemote, setFwdRemote] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
-  if (!candidates.length) return <div className="panel"><p>{local.name} is already peered with every other virtual network.</p><button className="cmd" type="button" onClick={onClose}>Close</button></div>;
+  if (!unpeered.length) return <div className="panel"><p>{local.name} is already peered with every other virtual network.</p><button className="cmd" type="button" onClick={onClose}>Close</button></div>;
   return (
     <form className="panel" onSubmit={(e) => {
       e.preventDefault();
-      if (!remote) return;
+      if (!remote) { setErrors([byId ? `Resource ID '${resourceId.trim()}' isn't a virtual network in this lab. It looks like ${resourceScopeByName("vnets", "<name>")}.` : "Pick a remote virtual network."]); return; }
+      if (remote.id === local.id) { setErrors(["A virtual network can't be peered with itself."]); return; }
+      if (t.peerings.some((p) => p.localVnetId === local.id && p.remoteVnetId === remote.id)) { setErrors([`${local.name} is already peered with that virtual network.`]); return; }
       const errs = tryUpdate((d) => {
         d.peerings.push({ id: newId("peer"), name: `${short(local.name)}-to-${short(remote.name)}`, localVnetId: local.id, remoteVnetId: remote.id, allowForwardedTraffic: fwdLocal });
         d.peerings.push({ id: newId("peer"), name: `${short(remote.name)}-to-${short(local.name)}`, localVnetId: remote.id, remoteVnetId: local.id, allowForwardedTraffic: fwdRemote });
@@ -198,11 +206,18 @@ function AddPeering({ t, vnetId, tryUpdate, onClose }: { t: Topology; vnetId: st
       <h3>Add peering</h3>
       <p className="hint">Creates both links, like the portal does. Peering isn't transitive and the address spaces mustn't overlap.</p>
       {errors.length > 0 && <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong> Nothing was created.<ul>{errors.map((x) => <li key={x}>{x}</li>)}</ul></div>}
-      <label>Remote virtual network
-        <select value={remoteId} onChange={(e) => setRemoteId(e.target.value)}>{candidates.map((v) => <option key={v.id} value={v.id}>{v.name} ({v.addressSpaces.join(", ")})</option>)}</select>
-      </label>
+      <label className="inline-check"><input type="checkbox" checked={byId} onChange={(e) => setById(e.target.checked)} /> I know my resource ID</label>
+      {byId ? (
+        <label>Resource ID
+          <input className="mono" value={resourceId} onChange={(e) => setResourceId(e.target.value)} placeholder={resourceScopeByName("vnets", "vnet-name")} spellCheck={false} />
+        </label>
+      ) : candidates.length ? (
+        <label>Remote virtual network
+          <select value={remoteId} onChange={(e) => setRemoteId(e.target.value)}>{candidates.map((v) => <option key={v.id} value={v.id}>{v.name} ({v.addressSpaces.join(", ")})</option>)}</select>
+        </label>
+      ) : <p className="hint">You can't read any other virtual network, so none are listed. Use the remote network's resource ID.</p>}
       <Toggle label={`Allow forwarded traffic into ${local.name}`} checked={fwdLocal} onChange={setFwdLocal} />
-      <Toggle label={`Allow forwarded traffic into ${remote?.name ?? "the remote network"}`} checked={fwdRemote} onChange={setFwdRemote} />
+      <Toggle label={`Allow forwarded traffic into ${remote && (canSee("vnets", remote.id) || !byId) ? remote.name : "the remote network"}`} checked={fwdRemote} onChange={setFwdRemote} />
       <div className="actions"><button className="cmd primary" type="submit">Add</button><button className="cmd" type="button" onClick={onClose}>Cancel</button></div>
     </form>
   );

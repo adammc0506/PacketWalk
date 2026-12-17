@@ -93,7 +93,16 @@ function connector(a: Box, b: Box): { x1: number; y1: number; x2: number; y2: nu
 }
 
 export function TopologyMap({ compact = false }: { compact?: boolean }) {
-  const { topology: t, lastTest } = useStore();
+  const { topology: full, lastTest, canSee } = useStore();
+  // Only what the signed-in user can read is drawn, as ARM returns nothing else.
+  const t: Topology = {
+    ...full,
+    vnets: full.vnets.filter((v) => canSee("vnets", v.id)),
+    vms: full.vms.filter((v) => canSee("vms", v.id)),
+    firewalls: (full.firewalls ?? []).filter((f) => canSee("firewalls", f.id)),
+    privateEndpoints: (full.privateEndpoints ?? []).filter((p) => canSee("privateendpoints", p.id)),
+  };
+  const hidden = full.vnets.length - t.vnets.length + full.vms.length - t.vms.length + (full.firewalls ?? []).length - (t.firewalls ?? []).length + (full.privateEndpoints ?? []).length - (t.privateEndpoints ?? []).length;
   const L = layout(t);
   const pairs = t.peerings.filter((p) => p.localVnetId < p.remoteVnetId || !t.peerings.some((q) => q.localVnetId === p.remoteVnetId && q.remoteVnetId === p.localVnetId));
 
@@ -169,6 +178,7 @@ export function TopologyMap({ compact = false }: { compact?: boolean }) {
 
         {lastTest && <PathOverlay t={t} L={L} test={lastTest} />}
       </svg>
+      {hidden > 0 && <p className="hint">{hidden} resource{hidden === 1 ? " is" : "s are"} hidden: the signed-in user has no read access to {hidden === 1 ? "it" : "them"}.</p>}
       {lastTest && (
         <p className={lastTest.trace.ok ? "path-caption ok" : "path-caption bad"}>
           Last test, {lastTest.label}: {lastTest.trace.ok ? "reachable" : "failed"}. {lastTest.trace.summary}

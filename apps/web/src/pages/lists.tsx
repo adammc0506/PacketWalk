@@ -1,8 +1,8 @@
 import { peeringState, validate } from "@packetwalk/engine";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CreateForm } from "./create";
 import { href, useStore } from "../store";
-import { Blade, Cmd, Status } from "../ui";
+import { Blade, Cmd, Empty, Status } from "../ui";
 import { TopologyMap } from "./topology";
 import { LabCard, LabPicker } from "../guide";
 import { firewallPrivateIp } from "@packetwalk/engine";
@@ -21,8 +21,8 @@ export const TYPES = {
 export type TypeKey = keyof typeof TYPES;
 
 export function ListPage({ kind }: { kind: TypeKey | "all" }) {
-  const { topology: t } = useStore();
-  const all: { kind: TypeKey; id: string; name: string; detail: string }[] = [
+  const { topology: t, canSee, user, markVisited } = useStore();
+  const every: { kind: TypeKey; id: string; name: string; detail: string }[] = [
     ...t.vnets.map((v) => ({ kind: "vnets" as const, id: v.id, name: v.name, detail: v.addressSpaces.join(", ") })),
     ...t.vms.map((v) => ({ kind: "vms" as const, id: v.id, name: v.name, detail: v.privateIp ?? "" })),
     ...t.nsgs.map((n) => ({ kind: "nsgs" as const, id: n.id, name: n.name, detail: `${n.rules.length} custom rules` })),
@@ -33,7 +33,11 @@ export function ListPage({ kind }: { kind: TypeKey | "all" }) {
     ...(t.storageAccounts ?? []).map((s) => ({ kind: "storage" as const, id: s.id, name: s.name, detail: `${s.name}.blob.core.windows.net · public access ${s.publicNetworkAccess ?? "Enabled"}` })),
     ...(t.privateEndpoints ?? []).map((p) => ({ kind: "privateendpoints" as const, id: p.id, name: p.name, detail: `${p.privateIp ?? ""} → ${(t.storageAccounts ?? []).find((s) => s.id === p.storageAccountId)?.name ?? "(deleted)"} (${p.subresource})` })),
   ];
+  // ARM lists only the resources the caller can read.
+  const all = every.filter((r) => canSee(r.kind, r.id));
+  const hidden = every.length - all.length;
   const list = kind === "all" ? all : all.filter((r) => r.kind === kind);
+  useEffect(() => { if (user) markVisited(`seen:${kind}:${user.id}`); }, [kind, user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const meta = kind === "all" ? { title: "All resources", icon: "i-all" } : TYPES[kind];
   const [creating, setCreating] = useState(false);
   return (
@@ -56,15 +60,18 @@ export function ListPage({ kind }: { kind: TypeKey | "all" }) {
           </tbody>
         </table>
       </div>
+      {list.length === 0 && <Empty>No resources to display{hidden ? ` that ${user?.displayName} can read` : ""}.</Empty>}
+      {hidden > 0 && <p className="hint">Only resources {user?.displayName} has read access to are listed ({hidden} hidden in this lab). Roles are checked in Access control (IAM).</p>}
     </Blade>
   );
 }
 
 export function HomePage() {
-  const { topology: t, reset } = useStore();
+  const { topology: t, reset, canSee } = useStore();
   const issues = validate(t);
-  const counts: Record<TypeKey, number> = { vnets: t.vnets.length, vms: t.vms.length, nsgs: t.nsgs.length, routetables: t.routeTables.length, firewalls: t.firewalls?.length ?? 0, fwpolicies: t.firewallPolicies?.length ?? 0, dnszones: t.privateDnsZones?.length ?? 0, storage: t.storageAccounts?.length ?? 0, privateendpoints: t.privateEndpoints?.length ?? 0 };
-  const pairs = t.peerings.filter((p) => p.localVnetId < p.remoteVnetId);
+  const n = (k: TypeKey, xs: { id: string }[] | undefined) => (xs ?? []).filter((x) => canSee(k, x.id)).length;
+  const counts: Record<TypeKey, number> = { vnets: n("vnets", t.vnets), vms: n("vms", t.vms), nsgs: n("nsgs", t.nsgs), routetables: n("routetables", t.routeTables), firewalls: n("firewalls", t.firewalls), fwpolicies: n("fwpolicies", t.firewallPolicies), dnszones: n("dnszones", t.privateDnsZones), storage: n("storage", t.storageAccounts), privateendpoints: n("privateendpoints", t.privateEndpoints) };
+  const pairs = t.peerings.filter((p) => p.localVnetId < p.remoteVnetId && canSee("vnets", p.localVnetId) && canSee("vnets", p.remoteVnetId));
   return (
     <Blade crumbs={[]} title="PacketWalk labs" type="Your lab: everything runs in this browser and is saved here" icon="i-all">
       <div className="commandbar">

@@ -5,11 +5,13 @@ import { Blade } from "../ui";
 
 /** Network Watcher-style connection troubleshoot: pick source, destination, protocol and port. */
 export function Troubleshoot({ fixedSource }: { fixedSource?: string }) {
-  const { topology: t, recordTest } = useStore();
+  const { topology: t, recordTest, canSee } = useStore();
+  // The source is a VM resource, so only VMs the signed-in user can read are offered.
+  const sources = t.vms.filter((v) => canSee("vms", v.id));
   // Default to two ordinary machines (not appliances), so the first test is a meaningful one.
   const applianceIps = new Set(t.routeTables.flatMap((r) => r.routes.map((x) => x.nextHopIp)).filter(Boolean));
-  const hosts = t.vms.filter((v) => !v.ipForwarding && !applianceIps.has(v.privateIp));
-  const initialSrc = fixedSource ?? hosts[0]?.id ?? t.vms[0]?.id ?? "";
+  const hosts = sources.filter((v) => !v.ipForwarding && !applianceIps.has(v.privateIp));
+  const initialSrc = fixedSource ?? hosts[0]?.id ?? sources[0]?.id ?? INTERNET_SOURCE;
   const [src, setSrc] = useState(initialSrc);
   const [dst, setDst] = useState((hosts.find((v) => v.id !== initialSrc) ?? t.vms.find((v) => v.id !== initialSrc))?.privateIp ?? "");
   const [protocol, setProtocol] = useState<Protocol>("Tcp");
@@ -35,7 +37,7 @@ export function Troubleshoot({ fixedSource }: { fixedSource?: string }) {
           {!fixedSource && (
             <label>Source virtual machine
               <select value={src} onChange={(e) => { setSrc(e.target.value); if (e.target.value === INTERNET_SOURCE && pips[0]) setDst(pips[0].ip); }}>
-                {t.vms.map((v) => <option key={v.id} value={v.id}>{v.name} ({v.privateIp})</option>)}
+                {sources.map((v) => <option key={v.id} value={v.id}>{v.name} ({v.privateIp})</option>)}
                 <option value={INTERNET_SOURCE}>Internet client ({DEFAULT_INTERNET_IP})</option>
               </select>
             </label>
@@ -43,7 +45,7 @@ export function Troubleshoot({ fixedSource }: { fixedSource?: string }) {
           <label>Destination (IP address)
             <input className="mono" list="vm-ips" value={dst} onChange={(e) => setDst(e.target.value)} required />
             <datalist id="vm-ips">
-              {t.vms.map((v) => <option key={v.id} value={v.privateIp}>{v.name}</option>)}
+              {t.vms.filter((v) => canSee("vms", v.id)).map((v) => <option key={v.id} value={v.privateIp}>{v.name}</option>)}
               {pips.map((p) => <option key={p.ip} value={p.ip}>{p.name} public IP</option>)}
               {(t.privateEndpoints ?? []).filter((p) => p.privateIp).map((p) => <option key={p.id} value={p.privateIp}>{p.name} (private endpoint)</option>)}
             </datalist>

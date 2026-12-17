@@ -1,5 +1,5 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { assignIps, authorizationErrors, defaultDirectory, validate, type DirectoryUser, type Topology, type Trace } from "@packetwalk/engine";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { assignIps, authorizationErrors, defaultDirectory, validate, visibleResources, type DirectoryUser, type ResourceKind, type Topology, type Trace } from "@packetwalk/engine";
 import { labById } from "./labs";
 
 interface Store {
@@ -34,6 +34,8 @@ interface Store {
   /** AuthorizationFailed errors from the last refused edit made through `update`. */
   authErrors: string[];
   clearAuthErrors: () => void;
+  /** Whether the signed-in user can read a resource (ARM lists and opens only those). */
+  canSee: (kind: ResourceKind, id: string) => boolean;
 }
 
 export interface LastTest {
@@ -106,9 +108,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [authErrors, setAuthErrors] = useState<string[]>([]);
   const users = topology.directory?.users ?? [];
   const user = users.find((u) => u.id === guide.signedInAs) ?? users[0];
-  const signIn = (userId: string) => { setAuthErrors([]); setGuide((g) => ({ ...g, signedInAs: userId })); };
-  /** Like ARM: the caller's role assignments are checked before anything else. */
-  const authorize = (after: Topology) => (user ? authorizationErrors(current.current, after, user.id) : []);
+  const visible = useMemo(() => visibleResources(topology, user?.id), [topology, user?.id]);
+  const canSee = (kind: ResourceKind, id: string) => visible.has(`${kind}:${id}`);
+  const mark = (marks: string[]) => setGuide((g) => ({ ...g, visited: [...g.visited, ...marks.filter((m) => !g.visited.includes(m))] }));
+  const signIn = (userId: string) => { setAuthErrors([]); setGuide((g) => ({ ...g, signedInAs: userId, visited: g.visited.includes(`signin:${userId}`) ? g.visited : [...g.visited, `signin:${userId}`] })); };
+  /** Like ARM: the caller's role assignments are checked before anything else. Refused actions are recorded for labs. */
+  const authorize = (after: Topology) => {
+    const denied = user ? authorizationErrors(current.current, after, user.id) : [];
+    if (denied.length) mark(denied.map((e) => `denied:${/perform action '([^']+)'/.exec(e)?.[1] ?? ""}`));
+    return denied;
+  };
+  /** Lab marks for what the signed-in user created (e.g. who made a peering). */
+  const commitBy = (after: Topology) => {
+    const before = current.current;
+    const added = after.peerings.filter((p) => !before.peerings.some((q) => q.id === p.id));
+    if (user && added.length) mark(added.map((p) => `peered-by:${user.id}:${p.localVnetId}:${p.remoteVnetId}`));
+    commit(after);
+  };
   const update = (edit: (draft: Topology) => void) => {
     const draft = structuredClone(current.current);
     edit(draft);
@@ -117,7 +133,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (denied.length) { setAuthErrors(denied); return; }
     setAuthErrors([]);
     setLastTest(null); // the network changed, so the old result no longer applies
-    commit(after);
+    commitBy(after);
   };
   const tryUpdate = (edit: (draft: Topology) => void): string[] => {
     const before = new Set(validate(current.current).filter((i) => i.severity === "error").map((i) => `${i.resource}: ${i.message}`));
@@ -130,7 +146,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (added.length) return added;
     setAuthErrors([]);
     setLastTest(null);
-    commit(after);
+    commitBy(after);
     return [];
   };
   const recordTest = (src: string, d: string, label: string, result: Trace) => {
@@ -148,10 +164,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setLastTest({ sourceVmId: src, destinationIp: d, label, trace: result });
   };
   const labId = labById(guide.labId).id;
-  const reset = () => { setLastTest(null); setFwLog([]); setGuide((g) => ({ ...g, visited: [] })); setTopology(normalise(labById(labId).template())); };
-  const startLab = (id: string) => { setLastTest(null); setFwLog([]); setGuide((g) => ({ ...g, labId: id, visited: [] })); setTopology(normalise(labById(id).template())); };
+  const reset = () => { setLastTest(null); setFwLog([]); setGuide((g) => ({ ...g, visited: [], signedInAs: undefined })); setTopology(normalise(labById(labId).template())); };
+  const startLab = (id: string) => { setLastTest(null); setFwLog([]); setGuide((g) => ({ ...g, labId: id, visited: [], signedInAs: undefined })); setTopology(normalise(labById(id).template())); };
   return (
-    <Ctx.Provider value={{ topology, update, tryUpdate, reset, lastTest, setLastTest, guided: guide.guided, setGuided, visited: guide.visited, markVisited, labId, startLab, fwLog, addFwLog, recordTest, user, signIn, authErrors, clearAuthErrors: () => setAuthErrors([]) }}>
+    <Ctx.Provider value={{ topology, update, tryUpdate, reset, lastTest, setLastTest, guided: guide.guided, setGuided, visited: guide.visited, markVisited, labId, startLab, fwLog, addFwLog, recordTest, user, signIn, authErrors, clearAuthErrors: () => setAuthErrors([]), canSee }}>
       {children}
     </Ctx.Provider>
   );

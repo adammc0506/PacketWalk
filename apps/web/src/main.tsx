@@ -40,9 +40,9 @@ function Page({ route }: { route: string[] }) {
 }
 
 function Search() {
-  const { topology: t } = useStore();
+  const { topology: t, canSee } = useStore();
   const [q, setQ] = useState("");
-  const all = [
+  const every = [
     ...t.vnets.map((v) => ({ to: href("vnets", v.id), name: v.name, type: "Virtual network" })),
     ...t.vms.map((v) => ({ to: href("vms", v.id), name: v.name, type: "Virtual machine" })),
     ...t.nsgs.map((v) => ({ to: href("nsgs", v.id), name: v.name, type: "Network security group" })),
@@ -53,6 +53,8 @@ function Search() {
     ...(t.storageAccounts ?? []).map((v) => ({ to: href("storage", v.id), name: v.name, type: "Storage account" })),
     ...(t.privateEndpoints ?? []).map((v) => ({ to: href("privateendpoints", v.id), name: v.name, type: "Private endpoint" })),
   ];
+  // Search only finds what the signed-in user can read.
+  const all = every.filter((r) => { const [, kind, id] = r.to.split("/"); return canSee(kind as TypeKey, id); });
   const hits = q ? all.filter((r) => r.name.toLowerCase().includes(q.toLowerCase())).slice(0, 8) : [];
   return (
     <div className="search">

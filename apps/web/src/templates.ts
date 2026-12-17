@@ -1,4 +1,4 @@
-import { assignIps, type PeeringLink, type Topology } from "@packetwalk/engine";
+import { assignIps, defaultDirectory, resourceScopeByName, type PeeringLink, type Topology } from "@packetwalk/engine";
 
 function peer(a: string, an: string, b: string, bn: string): PeeringLink[] {
   return [
@@ -102,4 +102,18 @@ export function customDnsLab(): Topology {
   t.vnets = t.vnets.map((v) => (v.id === "vnet-spoke1" ? { ...v, dnsServers: ["10.0.4.4"] } : v));
   t.privateDnsZones = t.privateDnsZones!.map((z) => (z.id === "pdz-blob" ? { ...z, links: [...z.links, { name: "link-vnet-spoke1", vnetId: "vnet-spoke1" }] } : z));
   return t;
+}
+
+/**
+ * Lab 5 start: lab 1's hub and spoke plus a new, unpeered vnet-spoke3 owned by the Network Team.
+ * The team's Network Contributor assignment is scoped to vnet-spoke3 only, so Nora can't read the
+ * hub and lacks virtualNetworks/peer/action on it (Learn virtual-network-manage-peering, Permissions).
+ */
+export function rbacLab(): Topology {
+  const t = hubAndSpoke();
+  t.vnets.push({ id: "vnet-spoke3", name: "vnet-spoke3", addressSpaces: ["10.3.0.0/16"], subnets: [{ id: "snet-spoke3-app", name: "snet-app", prefix: "10.3.1.0/24" }] });
+  const d = defaultDirectory();
+  d.roleAssignments = d.roleAssignments.map((a) => (a.id === "ra-netteam" ? { ...a, scope: resourceScopeByName("vnets", "vnet-spoke3") } : a));
+  t.directory = d;
+  return assignIps(t);
 }

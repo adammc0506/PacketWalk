@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { RESOURCE_TYPES, resourceScope, type ResourceKind } from "@packetwalk/engine";
+import { readDeniedMessage, RESOURCE_TYPES, resourceScope, type ResourceKind } from "@packetwalk/engine";
 import { href, useStore } from "./store";
 import { IamPanel } from "./pages/iam";
 
@@ -33,13 +33,25 @@ export function Blade(props: {
   base?: string[];
   children: ReactNode;
 }) {
-  const { topology } = useStore();
+  const { topology, canSee, user } = useStore();
   // Every resource blade gets "Access control (IAM)" after Overview, as in the portal.
   const kind = props.base?.length === 2 && props.base[0] in RESOURCE_TYPES ? (props.base[0] as ResourceKind) : undefined;
   const scope = kind ? resourceScope(topology, kind, props.base![1]) : undefined;
   const menu = scope && props.menu ? [props.menu[0], { key: "iam", label: "Access control (IAM)" }, ...props.menu.slice(1)] : props.menu;
   const iam = scope && props.active === "iam";
   props = { ...props, menu, commands: iam ? undefined : props.commands, children: iam ? <IamPanel scope={scope} /> : props.children };
+  // Without read access ARM returns AuthorizationFailed, and the portal shows "No access".
+  if (kind && scope && user && !canSee(kind, props.base![1])) {
+    props = {
+      ...props, menu: undefined, commands: undefined, active: undefined, type: "No access",
+      children: (
+        <div className="banner bad" role="alert">
+          <strong>You don't have access.</strong> {user.displayName} has no role that allows reading this resource. Ask someone with Owner or User Access Administrator to assign a role, or sign in as another user.
+          <p className="mono">{readDeniedMessage(topology, user.id, kind, props.base![1])}</p>
+        </div>
+      ),
+    };
+  }
   const groups = [...new Set((props.menu ?? []).map((m) => m.group ?? ""))];
   return (
     <div className="blade">

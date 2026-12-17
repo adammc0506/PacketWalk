@@ -493,3 +493,42 @@ export function directoryIssues(t: Topology): Issue[] {
   }
   return issues;
 }
+
+// ---- Visibility ----
+//
+// ARM only returns what the caller may read, so the portal lists, searches and opens only the
+// resources a user has `<type>/read` on (any role whose Actions match it, such as Reader's
+// `*/read` or Network Contributor's `Microsoft.Network/*`). Opening one you can't read shows
+// "(No access)" (Learn role-based-access-control/troubleshooting). The peering blade says the same:
+// "If you lack read access to the virtual network ... you want to peer with, select [I know my
+// resource ID]" (Learn virtual-network-manage-peering), because the remote VNet isn't listed.
+
+export const readAction = (kind: ResourceKind) => `${RESOURCE_TYPES[kind]}/read`;
+
+/** Can the user read this resource? No user (an empty tenant) sees everything. */
+export function canRead(t: Topology, userId: string | undefined, kind: ResourceKind, id: string): boolean {
+  if (!userId || !directoryOf(t).users.some((u) => u.id === userId)) return true;
+  const scope = resourceScope(t, kind, id);
+  return !!scope && checkAccess(t, userId, readAction(kind), scope).allowed;
+}
+
+/** Every resource the user can read, as `<kind>:<id>` keys. */
+export function visibleResources(t: Topology, userId: string | undefined): Set<string> {
+  const out = new Set<string>();
+  for (const kind of Object.keys(RESOURCE_TYPES) as ResourceKind[]) {
+    for (const r of collection(t, kind)) if (canRead(t, userId, kind, r.id)) out.add(`${kind}:${r.id}`);
+  }
+  return out;
+}
+
+/** The VNet whose ARM id is `resourceId` (case-insensitive), for "I know my resource ID". */
+export function vnetByResourceId(t: Topology, resourceId: string) {
+  const want = resourceId.trim().toLowerCase().replace(/\/$/, "");
+  return t.vnets.find((v) => resourceScopeByName("vnets", v.name).toLowerCase() === want);
+}
+
+/** The AuthorizationFailed text for a read the user isn't allowed, as the portal's "No access" shows. */
+export function readDeniedMessage(t: Topology, userId: string, kind: ResourceKind, id: string): string {
+  const user = directoryOf(t).users.find((u) => u.id === userId);
+  return `The client '${user?.userPrincipalName ?? userId}' with object id '${userId}' does not have authorization to perform action '${readAction(kind)}' over scope '${resourceScope(t, kind, id) ?? id}' or the scope is invalid.`;
+}

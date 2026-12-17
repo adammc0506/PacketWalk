@@ -1,7 +1,7 @@
-import { evaluateFirewall, INTERNET_SOURCE, resolveForVnet, storagePublicIp, type Topology } from "@packetwalk/engine";
+import { checkAccess, evaluateFirewall, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
 import type { LastTest } from "./store";
 import { href } from "./nav";
-import { customDnsLab, dnsLab, firewallLab, hubAndSpoke } from "./templates";
+import { customDnsLab, dnsLab, firewallLab, hubAndSpoke, rbacLab } from "./templates";
 
 export interface LabContext {
   t: Topology;
@@ -350,7 +350,71 @@ export const CUSTOM_DNS_LAB: Lab = {
   ],
 };
 
-export const LABS: Lab[] = [HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB];
+// Learn (virtual-network-manage-peering, Permissions): peering needs Network Contributor (or
+// virtualNetworkPeerings/write) and, on the remote network, virtualNetworks/peer/action; without
+// read access the remote VNet isn't listed and you use "I know my resource ID".
+const HUB_ID = resourceScopeByName("vnets", "vnet-hub");
+const noraCanPeerHub = (t: Topology) =>
+  checkAccess(t, "user-nora", "Microsoft.Network/virtualNetworks/peer/action", HUB_ID).allowed &&
+  checkAccess(t, "user-nora", "Microsoft.Network/virtualNetworks/virtualNetworkPeerings/write", `${HUB_ID}/virtualNetworkPeerings/hub-to-spoke3`).allowed;
+
+export const RBAC_LAB: Lab = {
+  id: "rbac-peering",
+  title: "Nora can't peer to the hub",
+  goal: "Nora Network runs the new vnet-spoke3 and needs it peered with vnet-hub. As Nora, the hub isn't even listed, and the peering is refused. Find out why, give her just enough access, and have Nora create the peering herself.",
+  hint: "A peering is two links. Creating one needs rights on your own VNet and peer/action on the remote one. Compare what Nora's role covers with what the hub needs.",
+  doneText: "Nora created the spoke 3 to hub peering herself, with a role scoped to the hub network rather than the whole resource group.",
+  template: rbacLab,
+  steps: [
+    {
+      id: "see-as-nora",
+      title: "Sign in as Nora and look around",
+      todo: "Use the account menu at the top right to sign in as Nora Network, then open Virtual networks.",
+      why: "ARM only returns resources you can read. Nora's Network Contributor role is assigned on vnet-spoke3 alone, so that's the only network she sees.",
+      link: href("vnets"),
+      linkLabel: "Open Virtual networks",
+      done: (c) => c.visited.includes("seen:vnets:user-nora"),
+    },
+    {
+      id: "try-peering",
+      title: "Try to peer spoke 3 with the hub",
+      todo: `As Nora, open vnet-spoke3, Peerings, + Add. Tick "I know my resource ID", paste ${HUB_ID} and select Add.`,
+      why: "The portal can't list a network you can't read, so you give its resource ID. ARM then checks virtualNetworkPeerings/write on both networks and virtualNetworks/peer/action on the remote one, and refuses with AuthorizationFailed.",
+      link: href("vnets", "vnet-spoke3", "peerings"),
+      linkLabel: "Open vnet-spoke3 peerings",
+      done: (c) => c.visited.includes("denied:Microsoft.Network/virtualNetworks/peer/action"),
+    },
+    {
+      id: "check-access",
+      title: "Check Nora's access to the hub as an admin",
+      todo: "Sign in as Lab Admin, open vnet-hub, Access control (IAM), and use Check access for Nora.",
+      why: "Check access lists every role that applies at this scope, inherited ones included. Nora has nothing on vnet-hub: her group's assignment sits on vnet-spoke3.",
+      link: href("vnets", "vnet-hub", "iam"),
+      linkLabel: "Open vnet-hub access control",
+      done: (c) => c.visited.includes("signin:user-admin") && c.visited.includes("vnets/vnet-hub/iam"),
+    },
+    {
+      id: "grant",
+      title: "Grant just enough access",
+      todo: "On vnet-hub's Access control (IAM), add a role assignment: Network Contributor for Nora Network (or the Network Team group), scoped to vnet-hub.",
+      why: "Least privilege: scoping the role to the hub network gives peer/action and peerings/write there without opening up the rest of the resource group. (A custom role with only those actions would be tighter still; custom roles aren't simulated yet.)",
+      link: href("vnets", "vnet-hub", "iam"),
+      linkLabel: "Open vnet-hub access control",
+      done: (c) => noraCanPeerHub(c.t),
+    },
+    {
+      id: "peer-as-nora",
+      title: "Peer it as Nora",
+      todo: "Sign in as Nora again, open vnet-spoke3, Peerings, + Add, pick vnet-hub (now listed) and select Add.",
+      why: "Role assignments apply straight away here (in Azure they can take a few minutes to propagate). Both links are created, so the peering shows Connected.",
+      link: href("vnets", "vnet-spoke3", "peerings"),
+      linkLabel: "Open vnet-spoke3 peerings",
+      done: (c) => peeringState(c.t, "vnet-spoke3", "vnet-hub") === "Connected" && c.visited.some((v) => v === "peered-by:user-nora:vnet-spoke3:vnet-hub" || v === "peered-by:user-nora:vnet-hub:vnet-spoke3"),
+    },
+  ],
+};
+
+export const LABS: Lab[] = [HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB];
 export const labById = (id: string | undefined) => LABS.find((l) => l.id === id) ?? LABS[0];
 
 export function progress(lab: Lab, c: LabContext) {
