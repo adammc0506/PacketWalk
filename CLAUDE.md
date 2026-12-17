@@ -12,7 +12,8 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   Microsoft Learn and cite it in a code comment. A wrong rule teaches people the wrong thing.
 - Own branding only: portal-like layout, but no Microsoft logos, icons or claims of affiliation.
 - Before every push: `npm run typecheck && npm test && npm run build` must pass.
-- After a push, check the live site (wait ~2 minutes) and fix anything broken straight away.
+- After a push, check the live site (wait ~2 minutes) and fix anything broken straight away. The host
+  is on the session allowlist, so curl and Playwright (headless Chromium) can open it; add `?v=N`.
 - Commit author: `PacketWalk <noreply@packetwalk.dev>`.
 
 ## Layout
@@ -66,7 +67,4 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
 
 ## Needs a human
 
-- Scheduled runs can't open the live site: the cloud session's network allowlist blocks
-  packetwalk.adammc0506.workers.dev and no browser is attached. Allow the host (claude.ai settings,
-  Capabilities) so runs can check the deploy; until then runs check the Workers Builds status on GitHub.
 - Buying a domain. Real-Azure validation of exported templates. Anything auto mode blocks.
