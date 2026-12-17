@@ -100,6 +100,12 @@ export interface Vm {
   /** Static IP; left empty, the engine assigns the next free address like Azure's dynamic allocation. */
   privateIp?: string;
   nicNsgId?: string;
+  /**
+   * NIC DNS servers (dnsSettings.dnsServers). Empty or absent means "Inherit from virtual network".
+   * Learn (virtual-network-network-interface, "Change DNS servers"): a custom setting "is assigned
+   * only to this NIC and overrides any DNS setting for the virtual network the NIC is assigned to".
+   */
+  nicDnsServers?: string[];
   /** Lets the NIC forward traffic not addressed to it, so the VM can act as an appliance (NVA). */
   ipForwarding?: boolean;
   listeners?: Listener[];

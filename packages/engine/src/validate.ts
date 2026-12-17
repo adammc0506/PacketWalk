@@ -79,6 +79,7 @@ export function validate(t: Topology): Issue[] {
     (v.dnsServers ?? []).forEach((d) => { if (!isIp(d)) bad.push({ severity: "error", resource: v.name, message: `DNS server ${d || "(empty)"} isn't a valid IP address.` }); });
   }
   for (const vm of t.vms) {
+    (vm.nicDnsServers ?? []).forEach((d) => { if (!isIp(d)) bad.push({ severity: "error", resource: vm.name, message: `NIC DNS server ${d || "(empty)"} isn't a valid IP address.` }); });
     if (vm.privateIp && !isIp(vm.privateIp)) bad.push({ severity: "error", resource: vm.name, message: `${vm.privateIp} isn't a valid IP address.` });
     const role = vm.dnsServer;
     (role?.forwarders ?? []).forEach((d) => { if (!isIp(d)) bad.push({ severity: "error", resource: vm.name, message: `Forwarder ${d || "(empty)"} isn't a valid IP address.` }); });
@@ -333,8 +334,15 @@ export function validate(t: Topology): Issue[] {
   }
   for (const vm of t.vms) {
     const vnetId = findSubnet(t, vm.subnetId)?.vnet.id;
+    if (!vnetId) continue;
+    for (const d of vm.nicDnsServers ?? []) {
+      if (d === AZURE_DNS || !isIp(d)) continue;
+      const at = dnsServerAt(t, vnetId, d);
+      if (!at.vm) warn(vm.name, `NIC DNS server ${d}: no simulated DNS server has that address, so queries to it time out.`);
+      else if (!at.reachable) warn(vm.name, `NIC DNS server ${at.vm.name} (${d}) isn't in this VM's virtual network or a directly peered one, so it can't be reached.`);
+    }
     const role = vm.dnsServer;
-    if (!role || !vnetId) continue;
+    if (!role) continue;
     for (const d of [...(role.forwarders ?? []), ...(role.conditionalForwarders ?? []).flatMap((c) => c.servers)]) {
       if (d === AZURE_DNS || d === vm.privateIp) continue;
       const at = dnsServerAt(t, vnetId, d);

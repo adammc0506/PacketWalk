@@ -70,16 +70,20 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   linked to hub and spoke 1, but spoke 1 uses dns01 (hub, no forwarders), so the spoke link is
   ignored; fix is a conditional forwarder for blob.core.windows.net to 168.63.129.16. The
   forwarder step is checked with `resolveForVnet`, so any working forwarder setup counts.
+- DNS part 7: NIC-level DNS servers (`Vm.nicDnsServers`, Learn virtual-network-network-interface:
+  a custom NIC setting overrides the VNet's). `vmDnsServers` / `vmDnsSource` / `vmUsesCustomDns`;
+  `resolveForVm` uses them (`resolveForVnet` stays per-VNet for the storage blade and lab checks).
+  VM Networking "DNS servers (network interface)" panel (Inherit / Custom), Essentials row, VNet
+  DNS tab lists VMs that override it, terminal ipconfig/resolv.conf/help, validation, Bicep
+  `dnsSettings`, Terraform `dns_servers`. Availability-set DNS inheritance isn't modelled.
 
 ## Next, in order
 
-1. DNS leftovers (small, one run at most): NIC-level DNS servers (they take precedence over the
-   VNet's, Learn) aren't modelled yet. Then move on to Identity.
-2. Identity: dummy tenant, devices, Intune compliance, Conditional Access, RBAC.
-3. Template gallery, quick-build text, paste-back IaC import, more labs. Include a Sandbox mode:
+1. Identity: dummy tenant, devices, Intune compliance, Conditional Access, RBAC.
+2. Template gallery, quick-build text, paste-back IaC import, more labs. Include a Sandbox mode:
    start from an empty network or a gallery template, no lab guide, Reset returns to that start,
    and sandbox work is saved separately so starting a lab doesn't wipe it.
-4. v2 items from the requirements doc (App Gateway/WAF, LB, NAT GW, VPN/ExpressRoute, Route Server,
+3. v2 items from the requirements doc (App Gateway/WAF, LB, NAT GW, VPN/ExpressRoute, Route Server,
    Private Resolver, Front Door, governance/landing zone).
 
 ## Needs a human

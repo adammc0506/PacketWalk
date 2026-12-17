@@ -196,6 +196,7 @@ function bicepVm(t: Topology, vm: Vm, NET: string): string[] {
   L.push(`  name: ${q(`${vm.name}-nic`)}`, "  location: location", "  properties: {");
   L.push(`    enableIPForwarding: ${vm.ipForwarding ? "true" : "false"}`);
   if (nsg) L.push(`    networkSecurityGroup: { id: ${ident("nsg", nsg.name)}.id }`);
+  if (vm.nicDnsServers?.length) L.push(`    dnsSettings: { dnsServers: [ ${vm.nicDnsServers.map(q).join(", ")} ] }`);
   L.push("    ipConfigurations: [", "      {", "        name: 'ipconfig1'", "        properties: {");
   L.push(`          subnet: { id: resourceId('Microsoft.Network/virtualNetworks/subnets', ${ident("vnet", loc.vnet.name)}.name, ${q(loc.subnet.name)}) }`);
   if (vm.privateIp) L.push("          privateIPAllocationMethod: 'Static'", `          privateIPAddress: ${q(vm.privateIp)}`);
@@ -287,7 +288,9 @@ export function toTerraform(t: Topology): string {
     const sn = ident("snet", `${loc.vnet.name}_${loc.subnet.name}`);
     if (vm.dnsServer) L.push("", `# ${vm.name} runs a DNS server: install the DNS role in the guest and set its forwarders${dnsRoleSummary(vm)}.`);
     L.push("", `resource "azurerm_network_interface" "${nic}" {`, `  name                  = ${tq(`${vm.name}-nic`)}`, ...RGL.map((x) => x.replace("=", "  =")));
-    L.push(`  ip_forwarding_enabled = ${vm.ipForwarding ? "true" : "false"}`, "", "  ip_configuration {", '    name                          = "ipconfig1"', `    subnet_id                     = azurerm_subnet.${sn}.id`);
+    L.push(`  ip_forwarding_enabled = ${vm.ipForwarding ? "true" : "false"}`);
+    if (vm.nicDnsServers?.length) L.push(`  dns_servers           = [${vm.nicDnsServers.map(tq).join(", ")}]`);
+    L.push("", "  ip_configuration {", '    name                          = "ipconfig1"', `    subnet_id                     = azurerm_subnet.${sn}.id`);
     if (vm.privateIp) L.push('    private_ip_address_allocation = "Static"', `    private_ip_address            = ${tq(vm.privateIp)}`);
     else L.push('    private_ip_address_allocation = "Dynamic"');
     L.push("  }", "}");

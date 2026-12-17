@@ -2,7 +2,7 @@
 // Nothing is sent anywhere; every answer is computed from the topology.
 
 import { firewallPrivateIp, firewalls } from "./firewall";
-import { AZURE_DNS, AZURE_SUFFIX, CUSTOM_DNS_SUFFIX, resolveForVm, usesCustomDns, vnetDnsServers } from "./dns";
+import { AZURE_DNS, AZURE_SUFFIX, CUSTOM_DNS_SUFFIX, resolveForVm, vmDnsServers, vmDnsSource, vmUsesCustomDns } from "./dns";
 import { findSubnet } from "./model";
 import { endpointByIp, storageByPublicIp } from "./privatelink";
 import type { Topology, Vm } from "./types";
@@ -77,8 +77,8 @@ export function runCommand(t: Topology, vmId: string, line: string): CommandResu
 
   switch (cmd) {
     case "help":
-      return { lines: ["Commands on this simulated machine:", ...COMMANDS.filter((c) => !c.os || c.os === (win ? "Windows" : "Linux")).map((c) => `  ${c.usage}`), usesCustomDns(t, loc.vnet.id)
-        ? `Names resolve through this virtual network's custom DNS servers (${vnetDnsServers(t, loc.vnet.id).join(", ")}).`
+      return { lines: ["Commands on this simulated machine:", ...COMMANDS.filter((c) => !c.os || c.os === (win ? "Windows" : "Linux")).map((c) => `  ${c.usage}`), vmUsesCustomDns(t, vm)
+        ? `Names resolve through ${vmDnsSource(t, vm) === "nic" ? "this network interface's" : "this virtual network's"} custom DNS servers (${vmDnsServers(t, vm).join(", ")}).`
         : "Names resolve through private DNS zones linked to this virtual network, then Azure-provided DNS (VM names in this virtual network only)."] };
     case "clear":
     case "cls":
@@ -88,15 +88,15 @@ export function runCommand(t: Topology, vmId: string, line: string): CommandResu
     case "cat": {
       if (win) return { lines: [`'cat' is not recognized as an internal or external command (try ipconfig /all)`] };
       if (args[0] !== "/etc/resolv.conf") return { lines: [`cat: ${args[0] ?? ""}: No such file or directory (only /etc/resolv.conf is simulated)`] };
-      const suffix = usesCustomDns(t, loc.vnet.id) ? CUSTOM_DNS_SUFFIX : AZURE_SUFFIX;
-      return { lines: ["# Generated from the DHCP lease", ...vnetDnsServers(t, loc.vnet.id).map((d) => `nameserver ${d}`), `search ${suffix}`] };
+      const suffix = vmUsesCustomDns(t, vm) ? CUSTOM_DNS_SUFFIX : AZURE_SUFFIX;
+      return { lines: ["# Generated from the DHCP lease", ...vmDnsServers(t, vm).map((d) => `nameserver ${d}`), `search ${suffix}`] };
     }
     case "ipconfig": {
       if (!win) return { lines: [`${cmdRaw}: command not found (try ip addr)`] };
       const mask = maskOf(loc.subnet.prefix);
       const all = args.some((a) => a.toLowerCase() === "/all");
-      const suffix = usesCustomDns(t, loc.vnet.id) ? CUSTOM_DNS_SUFFIX : AZURE_SUFFIX;
-      const [dns1, ...dnsRest] = vnetDnsServers(t, loc.vnet.id);
+      const suffix = vmUsesCustomDns(t, vm) ? CUSTOM_DNS_SUFFIX : AZURE_SUFFIX;
+      const [dns1, ...dnsRest] = vmDnsServers(t, vm);
       const dnsLines = all ? [`   DNS Servers . . . . . . . . . . . : ${dns1}`, ...dnsRest.map((d) => `                                       ${d}`)] : [];
       return { lines: ["", "Windows IP Configuration", "", "Ethernet adapter Ethernet:", "", `   Connection-specific DNS Suffix  . : ${suffix}`, `   IPv4 Address. . . . . . . . . . . : ${vm.privateIp}`, `   Subnet Mask . . . . . . . . . . . : ${mask}`, `   Default Gateway . . . . . . . . . : ${gatewayOf(loc.subnet.prefix)}`, ...dnsLines, ""] };
     }
@@ -108,10 +108,10 @@ export function runCommand(t: Topology, vmId: string, line: string): CommandResu
     case "nslookup": {
       const name = args[0];
       if (!name) return { lines: ["Usage: nslookup <name>"] };
-      const custom = usesCustomDns(t, loc.vnet.id);
+      const custom = vmUsesCustomDns(t, vm);
       const header = (server: string) => [`Server:  ${win || server !== AZURE_DNS ? "UnKnown" : server}`, `Address:  ${server}${win ? "" : "#53"}`, ""];
       if (isIp(name)) {
-        if (custom) return { lines: [...header(vnetDnsServers(t, loc.vnet.id)[0]), `** server can't find ${name}: NXDOMAIN`, "", "# PacketWalk: reverse lookups through custom DNS servers aren't simulated."] };
+        if (custom) return { lines: [...header(vmDnsServers(t, vm)[0]), `** server can't find ${name}: NXDOMAIN`, "", "# PacketWalk: reverse lookups through custom DNS servers aren't simulated."] };
         // Reverse lookups: Azure-provided DNS answers for VMs in the same VNet. Autoregistered
         // private zone records get no PTR (Learn: private-dns-autoregistration).
         const n = t.vms.find((v) => v.privateIp === name && findSubnet(t, v.subnetId)?.vnet.id === loc.vnet.id);

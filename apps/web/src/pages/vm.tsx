@@ -1,4 +1,4 @@
-import { AZURE_DNS, effectiveRoutes, findSubnet, type DnsServerRole, type Vm } from "@packetwalk/engine";
+import { AZURE_DNS, effectiveRoutes, findSubnet, peeredVnets, validate, vmDnsServers, vmDnsSource, type DnsServerRole, type Topology, type Vm } from "@packetwalk/engine";
 import { useState } from "react";
 import { href, useStore } from "../store";
 import { Blade, DeleteCmd, Empty, Essentials, Status, Toggle } from "../ui";
@@ -43,6 +43,7 @@ export function VmPage({ id, tab = "overview" }: { id: string; tab?: string }) {
             ["Network interface", `${vm.name}-nic`],
             ["Private IP", <span className="mono">{vm.privateIp}</span>],
             ["Subnet NSG", subnetNsg ? <a href={href("nsgs", subnetNsg.id)}>{subnetNsg.name}</a> : "None"],
+            ["DNS servers", <span><span className="mono">{vmDnsServers(t, vm).join(", ")}</span> ({{ nic: "set on this NIC", vnet: `inherited from ${loc?.vnet.name ?? "the virtual network"}`, azure: "Azure-provided, inherited" }[vmDnsSource(t, vm)]})</span>],
           ]} />
           <div className="panel">
             <h3>Network interface settings</h3>
@@ -60,6 +61,7 @@ export function VmPage({ id, tab = "overview" }: { id: string; tab?: string }) {
               })} />
             </label>
           </div>
+          <NicDns key={`nicdns-${id}`} t={t} vm={vm} tryUpdate={tryUpdate} />
           <DnsRole key={id} vm={vm} tryUpdate={tryUpdate} />
         </div>
       )}
@@ -90,6 +92,59 @@ export function VmPage({ id, tab = "overview" }: { id: string; tab?: string }) {
 
 type TryEdit = (e: (d: import("@packetwalk/engine").Topology) => void) => string[];
 const ips = (s: string) => s.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
+
+/**
+ * NIC "DNS servers" (dnsSettings.dnsServers). Learn (virtual-network-network-interface, "Change DNS
+ * servers"): "Inherit from virtual network" or "Custom"; a custom setting "is assigned only to this
+ * NIC and overrides any DNS setting for the virtual network the NIC is assigned to".
+ */
+function NicDns({ t, vm, tryUpdate }: { t: Topology; vm: Vm; tryUpdate: TryEdit }) {
+  const [custom, setCustom] = useState(!!vm.nicDnsServers?.length);
+  const [list, setList] = useState((vm.nicDnsServers ?? []).join("\n"));
+  const [errors, setErrors] = useState<string[]>([]);
+  const [saved, setSaved] = useState(false);
+  const vnet = findSubnet(t, vm.subnetId)?.vnet;
+  const reach = new Set(vnet ? [vnet.id, ...peeredVnets(t, vnet.id).map((v) => v.id)] : []);
+  const servers = t.vms.filter((m) => m.dnsServer && m.privateIp && m.id !== vm.id);
+  const warnings = validate(t).filter((i) => i.severity === "warning" && i.resource === vm.name && /NIC DNS server/.test(i.message));
+  const save = () => {
+    const list2 = custom ? ips(list) : [];
+    if (custom && !list2.length) { setErrors(["Add at least one DNS server IP address, or choose Inherit from virtual network."]); return; }
+    const errs = tryUpdate((d) => { const x = d.vms.find((v) => v.id === vm.id)!; if (list2.length) x.nicDnsServers = list2; else delete x.nicDnsServers; });
+    setErrors(errs);
+    setSaved(!errs.length);
+  };
+  const inherited = vnet?.dnsServers?.length ? `${vnet.name}'s custom DNS servers (${vnet.dnsServers.join(", ")})` : `${vnet?.name ?? "the virtual network"}'s setting: Azure-provided DNS (${AZURE_DNS})`;
+  return (
+    <form className="panel" onSubmit={(e) => { e.preventDefault(); save(); }}>
+      <h3>DNS servers (network interface)</h3>
+      {errors.length > 0 && <div className="banner bad" role="alert"><strong>Validation failed.</strong><ul>{errors.map((x) => <li key={x}>{x}</li>)}</ul></div>}
+      {saved && !errors.length && <div className="banner ok" role="status">Saved. In Azure the VM picks this up from DHCP (ipconfig /renew or a restart); here it applies straight away.</div>}
+      <fieldset className="plain">
+        <legend className="sr-only">NIC DNS servers</legend>
+        <label className="inline-check"><input type="radio" name={`nic-dns-${vm.id}`} checked={!custom} onChange={() => { setCustom(false); setSaved(false); }} /> Inherit from virtual network</label>
+        <label className="inline-check"><input type="radio" name={`nic-dns-${vm.id}`} checked={custom} onChange={() => { setCustom(true); setSaved(false); }} /> Custom</label>
+      </fieldset>
+      {!custom && <p className="hint">Uses {inherited}. {vnet && <a href={href("vnets", vnet.id, "dns")}>Change it on the virtual network</a>}</p>}
+      {custom && (
+        <>
+          <label>DNS server IP addresses (one per line, tried in order)
+            <textarea className="mono" rows={3} value={list} placeholder="10.0.1.10" onChange={(e) => { setList(e.target.value); setSaved(false); }} />
+          </label>
+          {servers.length > 0 && (
+            <p className="hint">DNS servers in this lab: {servers.map((m, i) => {
+              const where = findSubnet(t, m.subnetId)?.vnet;
+              return <span key={m.id}>{i > 0 && ", "}<a href={href("vms", m.id, "networking")}>{m.name}</a> <span className="mono">{m.privateIp}</span>{where && !reach.has(where.id) ? " (not reachable from here)" : ""}</span>;
+            })}. You can also add <span className="mono">{AZURE_DNS}</span>.</p>
+          )}
+        </>
+      )}
+      <p className="hint">A custom setting here applies only to this VM and overrides the virtual network's DNS servers. Other VMs in {vnet?.name ?? "the network"} keep the virtual network's setting.</p>
+      {warnings.map((w) => <div key={w.message} className="banner bad" role="note">{w.message}</div>)}
+      <div className="actions"><button className="cmd primary" type="submit">Save</button></div>
+    </form>
+  );
+}
 
 /**
  * The DNS server role inside the guest (Windows DNS, BIND...). Learn (private-dns-privatednszone):

@@ -198,6 +198,30 @@ export function vnetDnsServers(t: Topology, vnetId: string): string[] {
 
 export const usesCustomDns = (t: Topology, vnetId: string) => (t.vnets.find((v) => v.id === vnetId)?.dnsServers ?? []).some((s) => s.trim());
 
+/** The NIC's own DNS servers, if it doesn't inherit the VNet's. */
+const nicServers = (vm: Vm) => (vm.nicDnsServers ?? []).map((s) => s.trim()).filter(Boolean);
+
+/** Where a VM's DNS servers come from: its NIC (overrides), its VNet's custom list, or Azure-provided DNS. */
+export function vmDnsSource(t: Topology, vm: Vm): "nic" | "vnet" | "azure" {
+  if (nicServers(vm).length) return "nic";
+  const vnetId = findSubnet(t, vm.subnetId)?.vnet.id;
+  return vnetId && usesCustomDns(t, vnetId) ? "vnet" : "azure";
+}
+
+/**
+ * The DNS servers a VM gets from DHCP. Learn (virtual-network-network-interface): a NIC's custom
+ * DNS servers override the virtual network's; otherwise the NIC inherits the VNet's setting.
+ */
+export function vmDnsServers(t: Topology, vm: Vm): string[] {
+  const own = nicServers(vm);
+  if (own.length) return own;
+  const vnetId = findSubnet(t, vm.subnetId)?.vnet.id;
+  return vnetId ? vnetDnsServers(t, vnetId) : [AZURE_DNS];
+}
+
+/** The VM resolves through custom DNS servers (from its NIC or its VNet), so it gets the reddog suffix. */
+export const vmUsesCustomDns = (t: Topology, vm: Vm) => vmDnsSource(t, vm) !== "azure";
+
 /** A VM running a DNS server at this IP, if one is reachable from the VNet (same or directly peered). */
 export function dnsServerAt(t: Topology, fromVnetId: string, ip: string): { vm?: Vm; reachable: boolean } {
   const vm = t.vms.find((v) => v.privateIp === ip && v.dnsServer);
@@ -272,8 +296,10 @@ function serverResolve(t: Topology, server: Vm, name: string, path: string[], de
  * times out makes the client try the next), or through Azure-provided DNS when none are set.
  */
 export function resolveForVnet(t: Topology, vnetId: string, query: string): ClientDnsAnswer {
-  const servers = vnetDnsServers(t, vnetId);
-  const custom = usesCustomDns(t, vnetId);
+  return resolveWith(t, vnetId, vnetDnsServers(t, vnetId), usesCustomDns(t, vnetId), query);
+}
+
+function resolveWith(t: Topology, vnetId: string, servers: string[], custom: boolean, query: string): ClientDnsAnswer {
   let name = nameNorm(query);
   const path: string[] = [];
   // The guest appends its DNS suffix to a bare hostname.
@@ -297,8 +323,8 @@ export function resolveForVnet(t: Topology, vnetId: string, query: string): Clie
   return { name, ok: false, addresses: [], cnames: [], source: "none", server: servers[0], timedOut: true, path, reason: `None of this virtual network's DNS servers (${servers.join(", ")}) answered.` };
 }
 
-/** resolveForVnet for the VNet a VM is in. */
+/** Resolve a name as this VM does: through its NIC's DNS servers if set, else its VNet's. */
 export function resolveForVm(t: Topology, vm: Vm, query: string): ClientDnsAnswer | undefined {
   const vnetId = findSubnet(t, vm.subnetId)?.vnet.id;
-  return vnetId ? resolveForVnet(t, vnetId, query) : undefined;
+  return vnetId ? resolveWith(t, vnetId, vmDnsServers(t, vm), vmUsesCustomDns(t, vm), query) : undefined;
 }
