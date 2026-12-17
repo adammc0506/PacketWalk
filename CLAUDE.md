@@ -58,4 +58,7 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
 
 ## Needs a human
 
+- Scheduled runs can't open the live site: the cloud session's network allowlist blocks
+  packetwalk.adammc0506.workers.dev and no browser is attached. Allow the host (claude.ai settings,
+  Capabilities) so runs can check the deploy; until then runs check the Workers Builds status on GitHub.
 - Buying a domain. Real-Azure validation of exported templates. Anything auto mode blocks.
