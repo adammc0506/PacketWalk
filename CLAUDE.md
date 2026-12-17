@@ -54,12 +54,15 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
 - DNS part 3: lab 3 "The spoke can't resolve the private endpoint" (`dnsLab()` template; nslookup
   results are recorded as `dns:<vm>:<name>:<ips|nx>` visits). Private endpoints drawn on the map and
   offered as Connection troubleshoot destinations.
+- DNS part 4: link `resolutionPolicy` NxDomainRedirect ("Fallback to internet", Learn
+  private-dns-fallback). Only on privatelink.* zones (validation); an NXDOMAIN from the zone retries
+  the public name (`<acct>.blob...`) and answers the public endpoint, per link. Zone blade column,
+  create option, essentials row; Bicep link API 2024-06-01, Terraform `resolution_policy` (4.36.0+).
 
 ## Next, in order
 
-1. DNS, the rest: link `resolutionPolicy` NxDomainRedirect (valid on privatelink.* zones only; Learn
-   troubleshoot-private-dns-zone-override-nxdomain). Maybe custom DNS servers on a VNet (private
-   zones then aren't queried unless forwarded to 168.63.129.16).
+1. DNS, the rest: custom DNS servers on a VNet (`dhcpOptions.dnsServers`; private zones then aren't
+   queried unless that server forwards to 168.63.129.16). Optional: a lab step using fallback.
 2. Identity: dummy tenant, devices, Intune compliance, Conditional Access, RBAC.
 3. Template gallery, quick-build text, paste-back IaC import, more labs. Include a Sandbox mode:
    start from an empty network or a gallery template, no lab guide, Reset returns to that start,
