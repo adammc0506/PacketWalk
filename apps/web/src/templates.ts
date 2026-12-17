@@ -87,3 +87,19 @@ export function dnsLab(): Topology {
   t.privateDnsZones = [{ id: "pdz-blob", name: "privatelink.blob.core.windows.net", records: [], links: [{ name: "link-vnet-hub", vnetId: "vnet-hub" }] }];
   return t;
 }
+
+/**
+ * Lab 4 start: lab 3's private endpoint, with the privatelink zone linked to the hub AND spoke 1,
+ * but spoke 1 now uses a custom DNS server (dns01 in the hub) that has no forwarders, so it
+ * resolves from root hints and never asks Azure's private zones. Learn (private-dns-privatednszone):
+ * with custom DNS servers, zones linked to the client VNet aren't queried.
+ */
+export function customDnsLab(): Topology {
+  const t = dnsLab();
+  const hub = t.vnets.find((v) => v.id === "vnet-hub")!;
+  hub.subnets.push({ id: "snet-hub-dns", name: "snet-dns", prefix: "10.0.4.0/24" });
+  t.vms.push({ id: "vm-dns01", name: "dns01", os: "Windows", subnetId: "snet-hub-dns", privateIp: "10.0.4.4", dnsServer: {} });
+  t.vnets = t.vnets.map((v) => (v.id === "vnet-spoke1" ? { ...v, dnsServers: ["10.0.4.4"] } : v));
+  t.privateDnsZones = t.privateDnsZones!.map((z) => (z.id === "pdz-blob" ? { ...z, links: [...z.links, { name: "link-vnet-spoke1", vnetId: "vnet-spoke1" }] } : z));
+  return t;
+}

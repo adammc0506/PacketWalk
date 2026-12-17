@@ -1,7 +1,7 @@
-import { evaluateFirewall, INTERNET_SOURCE, storagePublicIp, type Topology } from "@packetwalk/engine";
+import { evaluateFirewall, INTERNET_SOURCE, resolveForVnet, storagePublicIp, type Topology } from "@packetwalk/engine";
 import type { LastTest } from "./store";
 import { href } from "./nav";
-import { dnsLab, firewallLab, hubAndSpoke } from "./templates";
+import { customDnsLab, dnsLab, firewallLab, hubAndSpoke } from "./templates";
 
 export interface LabContext {
   t: Topology;
@@ -279,7 +279,78 @@ export const DNS_LAB: Lab = {
   ],
 };
 
-export const LABS: Lab[] = [HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB];
+// Learn (private-dns-privatednszone, "Private DNS zone resolution"): a VNet that uses a custom
+// DNS server doesn't query the private zones linked to it; the DNS server must forward to
+// 168.63.129.16, which answers with the zones linked to the DNS server's own VNet.
+// Learn (private-endpoint-dns-integration, "Virtual network and on-premises workloads using a DNS
+// forwarder"): the forwarder needs a conditional forwarder for the public zone, such as
+// blob.core.windows.net, pointing at 168.63.129.16.
+export const CUSTOM_DNS_LAB: Lab = {
+  id: "custom-dns-forwarder",
+  title: "Custom DNS server forgets the private zone",
+  goal: "Spoke 1 now uses dns01 in the hub as its DNS server. The privatelink zone is linked to both the hub and spoke 1, yet web01 gets the storage account's public IP again. Find out why, fix dns01, and prove web01 reaches the blob endpoint privately.",
+  hint: "With custom DNS servers set, the zones linked to spoke 1 aren't asked at all. Follow the query: who does web01 ask, and where does that server send it?",
+  doneText: "dns01 forwards blob.core.windows.net to Azure DNS, so web01 resolves the private endpoint and connects over the peering.",
+  template: customDnsLab,
+  steps: [
+    {
+      id: "lookup-public",
+      title: "Look the name up from web01",
+      todo: `Open web01's Terminal and run nslookup ${BLOB}.`,
+      why: "The answer is the public IP even though the zone is linked to spoke 1. Note the Server line: web01 didn't ask Azure DNS.",
+      link: href("vms", "vm-web01", "terminal"),
+      linkLabel: "Open web01's terminal",
+      done: (c) => c.visited.includes(`dns:vm-web01:${BLOB}:${labPublicIp(c.t)}`),
+    },
+    {
+      id: "read-vnet-dns",
+      title: "Check spoke 1's DNS servers",
+      todo: "Open vnet-spoke1 and look at its DNS servers setting.",
+      why: "Spoke 1 hands out 10.0.4.4 (dns01) instead of Azure-provided DNS. Once a VNet uses custom DNS servers, the private zones linked to it are never queried, so the spoke 1 link does nothing here.",
+      link: href("vnets", "vnet-spoke1", "dns"),
+      linkLabel: "Open spoke 1's DNS servers",
+      done: (c) => c.visited.includes("vnets/vnet-spoke1/dns"),
+    },
+    {
+      id: "read-dns01",
+      title: "Look at dns01's DNS server role",
+      todo: "Open dns01's Networking page and look at its DNS server role.",
+      why: "dns01 has no forwarders, so it resolves everything from the internet's root hints. Public DNS only knows the public endpoint.",
+      link: href("vms", "vm-dns01", "networking"),
+      linkLabel: "Open dns01's networking",
+      done: (c) => c.visited.includes("vms/vm-dns01/networking"),
+    },
+    {
+      id: "add-forwarder",
+      title: "Forward blob names to Azure DNS",
+      todo: "On dns01 add a conditional forwarder for blob.core.windows.net to 168.63.129.16, and save.",
+      why: "168.63.129.16 is only reachable from inside Azure and answers with the zones linked to the asking server's VNet: dns01 is in the hub, which is linked to privatelink.blob.core.windows.net. Forward the public zone so the CNAME chase lands there too.",
+      link: href("vms", "vm-dns01", "networking"),
+      linkLabel: "Open dns01's networking",
+      done: (c) => resolveForVnet(c.t, "vnet-spoke1", BLOB).addresses.includes("10.0.3.4"),
+    },
+    {
+      id: "lookup-private",
+      title: "Resolve it again",
+      todo: `Run nslookup ${BLOB} from web01 once more.`,
+      why: "dns01 now sends the query to Azure DNS from the hub, and the hub's zone link answers with 10.0.3.4.",
+      link: href("vms", "vm-web01", "terminal"),
+      linkLabel: "Open web01's terminal",
+      done: (c) => c.visited.includes(`dns:vm-web01:${BLOB}:10.0.3.4`),
+    },
+    {
+      id: "curl-private",
+      title: "Connect privately",
+      todo: `Run curl https://${BLOB}/ from web01.`,
+      why: "Name resolution picked the private endpoint, and its /32 route in the peered spoke carries web01 straight to 10.0.3.4.",
+      link: href("vms", "vm-web01", "terminal"),
+      linkLabel: "Open web01's terminal",
+      done: (c) => c.visited.includes("pass:vm-web01:10.0.3.4"),
+    },
+  ],
+};
+
+export const LABS: Lab[] = [HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB];
 export const labById = (id: string | undefined) => LABS.find((l) => l.id === id) ?? LABS[0];
 
 export function progress(lab: Lab, c: LabContext) {

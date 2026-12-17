@@ -249,7 +249,8 @@ function serverResolve(t: Topology, server: Vm, name: string, path: string[], de
   }
 
   // Root hints: the server resolves on the internet, where only public names exist.
-  path.push(`${server.name} has no forwarder for this name, so it resolved it from the internet (root hints).`);
+  const hints = `${server.name} has no forwarder for this name, so it resolved it from the internet (root hints).`;
+  if (path[path.length - 1] !== hints) path.push(hints);
   const pub = publicDns(t, name);
   if (pub?.type === "CNAME") {
     // A recursive server chases the CNAME itself, so its forwarders apply to the target too.
