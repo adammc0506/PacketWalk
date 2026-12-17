@@ -251,6 +251,8 @@ export interface PrivateEndpoint {
   privateDnsZoneIds?: string[];
 }
 
+import type { Directory } from "./identity";
+
 export interface Topology {
   vnets: VNet[];
   peerings: PeeringLink[];
@@ -265,6 +267,8 @@ export interface Topology {
   /** Optional so topologies saved before private endpoints existed still load. */
   storageAccounts?: StorageAccount[];
   privateEndpoints?: PrivateEndpoint[];
+  /** The lab tenant: users, groups and Azure RBAC role assignments. Absent means the default tenant. */
+  directory?: Directory;
 }
 
 export function emptyTopology(): Topology {

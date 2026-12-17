@@ -1,7 +1,7 @@
 import { AZURE_DNS, findSubnet, peeredVnets, peeringState, validate, type PrivateEndpointNetworkPolicies, type Topology } from "@packetwalk/engine";
 import { href, useStore } from "../store";
 import { newId } from "../templates";
-import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, Toggle } from "../ui";
+import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, Toggle, failTitle } from "../ui";
 import { useState } from "react";
 
 const MENU = [
@@ -124,7 +124,7 @@ function Subnets({ t, vnetId, update, tryUpdate }: { t: Topology; vnetId: string
           if (!errs.length) setAdding(false);
         }}>
           <h3>Add subnet</h3>
-          {errors.length > 0 && <div className="banner bad" role="alert"><strong>Validation failed.</strong><ul>{errors.map((x) => <li key={x}>{x}</li>)}</ul></div>}
+          {errors.length > 0 && <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong><ul>{errors.map((x) => <li key={x}>{x}</li>)}</ul></div>}
           <p className="hint">Special names: AzureFirewallSubnet (/26 or larger), GatewaySubnet, AzureBastionSubnet (/26), RouteServerSubnet (/27).</p>
           <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
           <label>Subnet address range<input className="mono" placeholder="10.0.2.0/24" value={prefix} onChange={(e) => setPrefix(e.target.value)} required  /></label>
@@ -197,7 +197,7 @@ function AddPeering({ t, vnetId, tryUpdate, onClose }: { t: Topology; vnetId: st
     }}>
       <h3>Add peering</h3>
       <p className="hint">Creates both links, like the portal does. Peering isn't transitive and the address spaces mustn't overlap.</p>
-      {errors.length > 0 && <div className="banner bad" role="alert"><strong>Validation failed.</strong> Nothing was created.<ul>{errors.map((x) => <li key={x}>{x}</li>)}</ul></div>}
+      {errors.length > 0 && <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong> Nothing was created.<ul>{errors.map((x) => <li key={x}>{x}</li>)}</ul></div>}
       <label>Remote virtual network
         <select value={remoteId} onChange={(e) => setRemoteId(e.target.value)}>{candidates.map((v) => <option key={v.id} value={v.id}>{v.name} ({v.addressSpaces.join(", ")})</option>)}</select>
       </label>
@@ -234,7 +234,7 @@ function DnsServers({ t, vnetId, tryUpdate }: { t: Topology; vnetId: string; try
   return (
     <form className="panel" onSubmit={(e) => { e.preventDefault(); save(); }}>
       <h3>DNS servers</h3>
-      {errors.length > 0 && <div className="banner bad" role="alert"><strong>Validation failed.</strong><ul>{errors.map((x) => <li key={x}>{x}</li>)}</ul></div>}
+      {errors.length > 0 && <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong><ul>{errors.map((x) => <li key={x}>{x}</li>)}</ul></div>}
       {saved && !errors.length && <div className="banner ok" role="status">Saved. In Azure, VMs pick this up when they renew their DHCP lease (ipconfig /renew or a restart); here it applies straight away.</div>}
       <fieldset className="plain">
         <legend className="sr-only">DNS servers</legend>

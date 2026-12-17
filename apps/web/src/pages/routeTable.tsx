@@ -1,7 +1,7 @@
 import type { NextHopType, Route } from "@packetwalk/engine";
 import { useState } from "react";
 import { href, useStore } from "../store";
-import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status } from "../ui";
+import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, failTitle } from "../ui";
 
 const MENU = [
   { key: "overview", label: "Overview" },
@@ -34,7 +34,7 @@ export function RouteTablePage({ id, tab = "overview" }: { id: string; tab?: str
       {tab === "routes" && (
         <>
           <div className="commandbar"><Cmd onClick={() => { setEditing(null); setAdding(true); }}>+ Add</Cmd></div>
-          {routeErrors.length > 0 && <div className="banner bad" role="alert"><strong>Validation failed.</strong><ul>{routeErrors.map((e) => <li key={e}>{e}</li>)}</ul></div>}
+          {routeErrors.length > 0 && <div className="banner bad" role="alert"><strong>{failTitle(routeErrors)}</strong><ul>{routeErrors.map((e) => <li key={e}>{e}</li>)}</ul></div>}
           {editing && (() => {
             const current = rt.routes.find((r) => r.name === editing);
             return current ? <RouteForm key={editing} initial={current} title={`Edit route ${editing}`} onCancel={() => { setEditing(null); setRouteErrors([]); }} onSave={(r) => {

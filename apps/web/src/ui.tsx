@@ -1,5 +1,7 @@
 import { useState, type ReactNode } from "react";
-import { href } from "./store";
+import { RESOURCE_TYPES, resourceScope, type ResourceKind } from "@packetwalk/engine";
+import { href, useStore } from "./store";
+import { IamPanel } from "./pages/iam";
 
 export interface Crumb { label: string; to?: string }
 
@@ -31,6 +33,13 @@ export function Blade(props: {
   base?: string[];
   children: ReactNode;
 }) {
+  const { topology } = useStore();
+  // Every resource blade gets "Access control (IAM)" after Overview, as in the portal.
+  const kind = props.base?.length === 2 && props.base[0] in RESOURCE_TYPES ? (props.base[0] as ResourceKind) : undefined;
+  const scope = kind ? resourceScope(topology, kind, props.base![1]) : undefined;
+  const menu = scope && props.menu ? [props.menu[0], { key: "iam", label: "Access control (IAM)" }, ...props.menu.slice(1)] : props.menu;
+  const iam = scope && props.active === "iam";
+  props = { ...props, menu, commands: iam ? undefined : props.commands, children: iam ? <IamPanel scope={scope} /> : props.children };
   const groups = [...new Set((props.menu ?? []).map((m) => m.group ?? ""))];
   return (
     <div className="blade">
@@ -118,4 +127,9 @@ export function DeleteCmd({ what, blocker, onDelete, back }: { what: string; blo
       {msg && <div className="banner bad cmd-msg" role="alert">{msg} <button type="button" className="link" onClick={() => setMsg(null)}>Dismiss</button></div>}
     </>
   );
+}
+
+/** Banner title for refused edits: ARM checks authorization before it validates. */
+export function failTitle(errors: string[]): string {
+  return errors.some((e) => e.startsWith("AuthorizationFailed")) ? "Authorization failed." : "Validation failed.";
 }

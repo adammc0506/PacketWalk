@@ -1,7 +1,7 @@
 import { blobHost, BLOB_PRIVATELINK_ZONE, endpointPolicies, findSubnet, resolveForVnet, storagePublicIp } from "@packetwalk/engine";
 import { useState } from "react";
 import { href, useStore } from "../store";
-import { Blade, DeleteCmd, Empty, Essentials, Status } from "../ui";
+import { Blade, DeleteCmd, Empty, Essentials, Status, failTitle } from "../ui";
 
 const ST_MENU = [
   { key: "overview", label: "Overview" },
@@ -123,7 +123,7 @@ export function PrivateEndpointPage({ id, tab = "overview" }: { id: string; tab?
     <Blade crumbs={[{ label: "Private endpoints", to: href("privateendpoints") }, { label: pe.name }]} title={pe.name} type="Private endpoint" icon="i-pe" menu={PE_MENU} active={tab} base={["privateendpoints", id]}
       commands={<DeleteCmd what={pe.name} back={href("privateendpoints")} blocker={() => null}
         onDelete={() => update((d) => { d.privateEndpoints = (d.privateEndpoints ?? []).filter((p) => p.id !== id); })} />}>
-      {errors.length > 0 && <div className="banner bad" role="alert"><strong>Validation failed.</strong> Nothing was saved.<ul>{errors.map((e) => <li key={e}>{e}</li>)}</ul></div>}
+      {errors.length > 0 && <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong> Nothing was saved.<ul>{errors.map((e) => <li key={e}>{e}</li>)}</ul></div>}
       {tab === "overview" && (
         <>
           <Essentials rows={[

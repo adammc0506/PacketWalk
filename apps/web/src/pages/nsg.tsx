@@ -1,7 +1,7 @@
 import { DEFAULT_RULES, type Direction, type NsgRule } from "@packetwalk/engine";
 import { useState } from "react";
 import { href, useStore } from "../store";
-import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status } from "../ui";
+import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, failTitle } from "../ui";
 
 const MENU = [
   { key: "overview", label: "Overview" },
@@ -60,7 +60,7 @@ function Rules({ id, direction }: { id: string; direction: Direction }) {
   return (
     <>
       <div className="commandbar"><Cmd onClick={() => setAdding(true)}>+ Add</Cmd></div>
-      {errors.length > 0 && <div className="banner bad" role="alert"><strong>Validation failed.</strong><ul>{errors.map((x) => <li key={x}>{x}</li>)}</ul></div>}
+      {errors.length > 0 && <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong><ul>{errors.map((x) => <li key={x}>{x}</li>)}</ul></div>}
         {adding && <RuleForm direction={direction} onCancel={() => { setAdding(false); setErrors([]); }} onSave={(r) => { const errs = tryUpdate((d) => { d.nsgs.find((x) => x.id === id)!.rules.push(r); }); setErrors(errs); if (!errs.length) setAdding(false); }} />}
       <div className="grid-wrap">
         <table className="grid">

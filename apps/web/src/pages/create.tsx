@@ -5,7 +5,7 @@ import { defaultGroups, newId } from "../templates";
 import type { TypeKey } from "./lists";
 
 /** Shared create panel: runs a validated update and shows Azure-style errors if it's refused. */
-function CreatePanel({ title, onClose, apply, children }: { title: string; onClose: () => void; apply: () => string[]; children: ReactNode }) {
+export function CreatePanel({ title, onClose, apply, children, submit: submitLabel = "Create" }: { title: string; onClose: () => void; apply: () => string[]; children: ReactNode; submit?: string }) {
   const [errors, setErrors] = useState<string[]>([]);
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -18,12 +18,12 @@ function CreatePanel({ title, onClose, apply, children }: { title: string; onClo
       <h3>{title}</h3>
       {errors.length > 0 && (
         <div className="banner bad" role="alert">
-          <strong>Validation failed.</strong> Nothing was created.
+          <strong>{errors.some((e) => e.startsWith("AuthorizationFailed")) ? "Authorization failed." : "Validation failed."}</strong> Nothing was changed.
           <ul>{errors.map((e) => <li key={e}>{e}</li>)}</ul>
         </div>
       )}
       <div className="form-grid">{children}</div>
-      <div className="actions"><button className="cmd primary" type="submit">Create</button><button className="cmd" type="button" onClick={onClose}>Cancel</button></div>
+      <div className="actions"><button className="cmd primary" type="submit">{submitLabel}</button><button className="cmd" type="button" onClick={onClose}>Cancel</button></div>
     </form>
   );
 }

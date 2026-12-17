@@ -13,6 +13,7 @@ import { FirewallPage, FirewallPolicyPage } from "./pages/firewall";
 import { DnsZonePage } from "./pages/dns";
 import { PrivateEndpointPage, StoragePage } from "./pages/storage";
 import { GuideBar } from "./guide";
+import { AccountSwitcher, DirectoryPage, ResourceGroupPage, SubscriptionPage } from "./pages/iam";
 import "./styles.css";
 
 function Page({ route }: { route: string[] }) {
@@ -22,6 +23,9 @@ function Page({ route }: { route: string[] }) {
   if (kind === "topology") return <TopologyPage />;
   if (kind === "export") return <ExportPage />;
   if (kind === "all") return <ListPage kind="all" />;
+  if (kind === "subscription") return <SubscriptionPage tab={id} />;
+  if (kind === "resourcegroup") return <ResourceGroupPage tab={id} />;
+  if (kind === "directory") return <DirectoryPage tab={id} />;
   if (!(kind in TYPES)) return <HomePage />;
   if (!id) return <ListPage key={kind} kind={kind as TypeKey} />;
   if (kind === "vnets") return <VnetPage id={id} tab={tab} />;
@@ -75,13 +79,16 @@ const NAV: { to: string; label: string; icon: string; key: string }[] = [
   { to: href("dnszones"), label: "Private DNS zones", icon: "i-dns", key: "dnszones" },
   { to: href("storage"), label: "Storage accounts", icon: "i-st", key: "storage" },
   { to: href("privateendpoints"), label: "Private endpoints", icon: "i-pe", key: "privateendpoints" },
+  { to: href("subscription"), label: "Subscription", icon: "i-sub", key: "subscription" },
+  { to: href("resourcegroup"), label: "Resource group", icon: "i-rg", key: "resourcegroup" },
+  { to: href("directory"), label: "Directory (users)", icon: "i-dir", key: "directory" },
   { to: href("troubleshoot"), label: "Connection troubleshoot", icon: "i-watch", key: "troubleshoot" },
   { to: href("export"), label: "Export template", icon: "i-code", key: "export" },
 ];
 
 function Shell() {
   const route = useRoute();
-  const { markVisited } = useStore();
+  const { markVisited, authErrors, clearAuthErrors, user } = useStore();
   const [open, setOpen] = useState(false);
   useEffect(() => {
     setOpen(false);
@@ -94,6 +101,7 @@ function Shell() {
         <button className="menu-btn" aria-label="Open menu" aria-expanded={open} onClick={() => setOpen(!open)}>☰</button>
         <a className="brand" href={href()}><span className="logo" aria-hidden />PacketWalk <span className="pill">Preview</span></a>
         <Search />
+        <AccountSwitcher />
       </header>
       <div className="frame">
         <nav className={open ? "sidenav open" : "sidenav"} aria-label="Main">
@@ -104,6 +112,12 @@ function Shell() {
         </nav>
         <main className="main">
           <GuideBar onHome={route.length === 0} />
+          {authErrors.length > 0 && (
+            <div className="banner bad auth-banner" role="alert">
+              <strong>Authorization failed.</strong> {user?.displayName} doesn't have a role that allows this, so nothing changed. <button type="button" className="link" onClick={clearAuthErrors}>Dismiss</button>
+              <ul>{authErrors.map((e) => <li key={e} className="mono">{e}</li>)}</ul>
+            </div>
+          )}
           <Page route={route} />
         </main>
       </div>

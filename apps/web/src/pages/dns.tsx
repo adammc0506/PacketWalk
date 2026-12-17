@@ -1,7 +1,7 @@
 import { findSubnet, isPrivateLinkZone, zoneRecords, type DnsRecordSet, type DnsRecordType, type PrivateDnsVnetLink } from "@packetwalk/engine";
 import { useState } from "react";
 import { href, useStore } from "../store";
-import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status } from "../ui";
+import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, failTitle } from "../ui";
 
 const MENU = [
   { key: "overview", label: "Overview" },
@@ -11,7 +11,7 @@ const MENU = [
 
 function Errors({ errors }: { errors: string[] }) {
   if (!errors.length) return null;
-  return <div className="banner bad" role="alert"><strong>Validation failed.</strong> Nothing was saved.<ul>{errors.map((e) => <li key={e}>{e}</li>)}</ul></div>;
+  return <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong> Nothing was saved.<ul>{errors.map((e) => <li key={e}>{e}</li>)}</ul></div>;
 }
 
 export function DnsZonePage({ id, tab = "overview" }: { id: string; tab?: string }) {

@@ -1,5 +1,5 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { assignIps, validate, type Topology, type Trace } from "@packetwalk/engine";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { assignIps, authorizationErrors, defaultDirectory, validate, type DirectoryUser, type Topology, type Trace } from "@packetwalk/engine";
 import { labById } from "./labs";
 
 interface Store {
@@ -28,6 +28,12 @@ interface Store {
   addFwLog: (entries: { firewall: string; line: string; allowed: boolean }[]) => void;
   /** Record a connection test from troubleshoot or the terminal: map path, lab progress, firewall log. */
   recordTest: (sourceVmId: string, destinationIp: string, label: string, trace: Trace) => void;
+  /** The tenant user the portal acts as. Every edit is checked against their Azure RBAC roles. */
+  user: DirectoryUser | undefined;
+  signIn: (userId: string) => void;
+  /** AuthorizationFailed errors from the last refused edit made through `update`. */
+  authErrors: string[];
+  clearAuthErrors: () => void;
 }
 
 export interface LastTest {
@@ -41,7 +47,7 @@ const Ctx = createContext<Store | null>(null);
 const KEY = "packetwalk.topology.v1";
 const GUIDE_KEY = "packetwalk.guide.v1";
 
-interface GuideState { guided: boolean; visited: string[]; labId?: string }
+interface GuideState { guided: boolean; visited: string[]; labId?: string; signedInAs?: string }
 
 function loadGuide(): GuideState {
   try {
@@ -55,7 +61,7 @@ function loadGuide(): GuideState {
 
 /** Fill in collections added after a topology was saved, so older saves keep working. */
 function normalise(t: Topology): Topology {
-  return { ...t, firewalls: t.firewalls ?? [], firewallPolicies: t.firewallPolicies ?? [], privateDnsZones: t.privateDnsZones ?? [], storageAccounts: t.storageAccounts ?? [], privateEndpoints: t.privateEndpoints ?? [] };
+  return { ...t, directory: t.directory ?? defaultDirectory(), firewalls: t.firewalls ?? [], firewallPolicies: t.firewallPolicies ?? [], privateDnsZones: t.privateDnsZones ?? [], storageAccounts: t.storageAccounts ?? [], privateEndpoints: t.privateEndpoints ?? [] };
 }
 
 function load(): Topology {
@@ -65,7 +71,7 @@ function load(): Topology {
   } catch {
     /* storage unavailable: start fresh */
   }
-  return labById(loadGuide().labId).template();
+  return normalise(labById(loadGuide().labId).template());
 }
 
 export function StoreProvider({ children }: { children: ReactNode }) {
@@ -93,23 +99,38 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       /* ignore */
     }
   }, [topology]);
+  // Latest topology, so several edits in one event build on each other (as functional setState did).
+  const current = useRef(topology);
+  current.current = topology;
+  const commit = (t: Topology) => { current.current = t; setTopology(t); };
+  const [authErrors, setAuthErrors] = useState<string[]>([]);
+  const users = topology.directory?.users ?? [];
+  const user = users.find((u) => u.id === guide.signedInAs) ?? users[0];
+  const signIn = (userId: string) => { setAuthErrors([]); setGuide((g) => ({ ...g, signedInAs: userId })); };
+  /** Like ARM: the caller's role assignments are checked before anything else. */
+  const authorize = (after: Topology) => (user ? authorizationErrors(current.current, after, user.id) : []);
   const update = (edit: (draft: Topology) => void) => {
-    setLastTest(null); // the network changed, so the old result no longer applies
-    setTopology((t) => {
-      const draft = structuredClone(t);
-      edit(draft);
-      return assignIps(draft);
-    });
-  };
-  const tryUpdate = (edit: (draft: Topology) => void): string[] => {
-    const before = new Set(validate(topology).filter((i) => i.severity === "error").map((i) => `${i.resource}: ${i.message}`));
-    const draft = structuredClone(topology);
+    const draft = structuredClone(current.current);
     edit(draft);
     const after = assignIps(draft);
+    const denied = authorize(after);
+    if (denied.length) { setAuthErrors(denied); return; }
+    setAuthErrors([]);
+    setLastTest(null); // the network changed, so the old result no longer applies
+    commit(after);
+  };
+  const tryUpdate = (edit: (draft: Topology) => void): string[] => {
+    const before = new Set(validate(current.current).filter((i) => i.severity === "error").map((i) => `${i.resource}: ${i.message}`));
+    const draft = structuredClone(current.current);
+    edit(draft);
+    const after = assignIps(draft);
+    const denied = authorize(after);
+    if (denied.length) return denied;
     const added = validate(after).filter((i) => i.severity === "error").map((i) => `${i.resource}: ${i.message}`).filter((m) => !before.has(m));
     if (added.length) return added;
+    setAuthErrors([]);
     setLastTest(null);
-    setTopology(after);
+    commit(after);
     return [];
   };
   const recordTest = (src: string, d: string, label: string, result: Trace) => {
@@ -127,10 +148,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setLastTest({ sourceVmId: src, destinationIp: d, label, trace: result });
   };
   const labId = labById(guide.labId).id;
-  const reset = () => { setLastTest(null); setFwLog([]); setGuide((g) => ({ ...g, visited: [] })); setTopology(labById(labId).template()); };
-  const startLab = (id: string) => { setLastTest(null); setFwLog([]); setGuide((g) => ({ ...g, labId: id, visited: [] })); setTopology(labById(id).template()); };
+  const reset = () => { setLastTest(null); setFwLog([]); setGuide((g) => ({ ...g, visited: [] })); setTopology(normalise(labById(labId).template())); };
+  const startLab = (id: string) => { setLastTest(null); setFwLog([]); setGuide((g) => ({ ...g, labId: id, visited: [] })); setTopology(normalise(labById(id).template())); };
   return (
-    <Ctx.Provider value={{ topology, update, tryUpdate, reset, lastTest, setLastTest, guided: guide.guided, setGuided, visited: guide.visited, markVisited, labId, startLab, fwLog, addFwLog, recordTest }}>
+    <Ctx.Provider value={{ topology, update, tryUpdate, reset, lastTest, setLastTest, guided: guide.guided, setGuided, visited: guide.visited, markVisited, labId, startLab, fwLog, addFwLog, recordTest, user, signIn, authErrors, clearAuthErrors: () => setAuthErrors([]) }}>
       {children}
     </Ctx.Provider>
   );

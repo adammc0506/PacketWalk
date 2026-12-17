@@ -1,0 +1,495 @@
+// Identity part 1: a dummy tenant (users and groups) and Azure RBAC role assignments.
+// Learn (role-based-access-control/overview): scopes are parent-child (subscription > resource
+// group > resource) and assignments are inherited by child scopes; RBAC is additive (effective
+// permissions are the sum of all assignments); assignments are transitive for groups; the allowed
+// actions of a role are Actions minus NotActions. Deny assignments, conditions, data actions and
+// Microsoft Entra directory roles aren't modelled yet.
+
+import type { Topology } from "./types";
+import type { Issue } from "./validate";
+
+export interface DirectoryUser {
+  id: string;
+  displayName: string;
+  /** user@<tenant domain>. */
+  userPrincipalName: string;
+}
+
+export interface DirectoryGroup {
+  id: string;
+  displayName: string;
+  /** User or group ids. Nested groups are allowed and are transitive for RBAC. */
+  members: string[];
+}
+
+export interface RoleAssignment {
+  id: string;
+  /** A user or group id. If the principal is deleted the assignment stays ("Identity not found"). */
+  principalId: string;
+  /** A built-in role's definition id (GUID), as in ARM. */
+  roleDefinitionId: string;
+  /** ARM scope: /subscriptions/<id>, .../resourceGroups/<rg> or a resource id. */
+  scope: string;
+}
+
+export interface Directory {
+  tenantName: string;
+  /** Initial domain, e.g. packetwalklab.onmicrosoft.com. */
+  domain: string;
+  users: DirectoryUser[];
+  groups: DirectoryGroup[];
+  roleAssignments: RoleAssignment[];
+}
+
+export interface RoleDefinition {
+  id: string;
+  name: string;
+  description: string;
+  actions: string[];
+  notActions: string[];
+}
+
+// Built-in role definitions copied from Learn (role-based-access-control/built-in-roles/*).
+// Ids: built-in-roles index. Actions/NotActions: privileged, general, networking and compute pages.
+export const BUILT_IN_ROLES: RoleDefinition[] = [
+  {
+    id: "8e3af657-a8ff-443c-a75c-2fe8c4bcb635", name: "Owner",
+    description: "Grants full access to manage all resources, including the ability to assign roles in Azure RBAC.",
+    actions: ["*"], notActions: [],
+  },
+  {
+    id: "b24988ac-6180-42a0-ab88-20f7382dd24c", name: "Contributor",
+    description: "Grants full access to manage all resources, but does not allow you to assign roles in Azure RBAC, manage assignments in Azure Blueprints, or share image galleries.",
+    actions: ["*"],
+    notActions: [
+      "Microsoft.Authorization/*/Delete", "Microsoft.Authorization/*/Write", "Microsoft.Authorization/elevateAccess/Action",
+      "Microsoft.Blueprint/blueprintAssignments/write", "Microsoft.Blueprint/blueprintAssignments/delete", "Microsoft.Compute/galleries/share/action",
+      "Microsoft.Purview/consents/write", "Microsoft.Purview/consents/delete", "Microsoft.Resources/deploymentStacks/manageDenySetting/action",
+      "Microsoft.Subscription/cancel/action", "Microsoft.Subscription/enable/action",
+    ],
+  },
+  { id: "acdd72a7-3385-48ef-bd42-f606fba81ae7", name: "Reader", description: "View all resources, but does not allow you to make any changes.", actions: ["*/read"], notActions: [] },
+  {
+    id: "18d7d88d-d35e-4fb5-a5c3-7773c20a72d9", name: "User Access Administrator",
+    description: "Lets you manage user access to Azure resources.",
+    actions: ["*/read", "Microsoft.Authorization/*", "Microsoft.Support/*"], notActions: [],
+  },
+  {
+    id: "f58310d9-a9f6-439a-9e8d-f62e7b41a168", name: "Role Based Access Control Administrator",
+    description: "Manage access to Azure resources by assigning roles using Azure RBAC. This role does not allow you to manage access using other ways, such as Azure Policy.",
+    actions: ["Microsoft.Authorization/roleAssignments/write", "Microsoft.Authorization/roleAssignments/delete", "*/read", "Microsoft.Support/*"], notActions: [],
+  },
+  {
+    id: "4d97b98b-1d4f-4787-a291-c67834d212e7", name: "Network Contributor",
+    description: "Lets you manage networks, but not access to them.",
+    actions: [
+      "Microsoft.Authorization/*/read", "Microsoft.Insights/alertRules/*", "Microsoft.Network/*", "Microsoft.ResourceHealth/availabilityStatuses/read",
+      "Microsoft.Resources/deployments/*", "Microsoft.Resources/subscriptions/resourceGroups/read", "Microsoft.Support/*",
+    ],
+    notActions: [],
+  },
+  {
+    id: "b12aa53e-6015-4669-85d0-8515ebb3ae7f", name: "Private DNS Zone Contributor",
+    description: "Lets you manage private DNS zone resources, but not the virtual networks they are linked to.",
+    actions: [
+      "Microsoft.Insights/alertRules/*", "Microsoft.Resources/deployments/*", "Microsoft.Resources/subscriptions/resourceGroups/read", "Microsoft.Support/*",
+      "Microsoft.Network/privateDnsZones/*", "Microsoft.Network/privateDnsOperationResults/*", "Microsoft.Network/privateDnsOperationStatuses/*",
+      "Microsoft.Network/virtualNetworks/read", "Microsoft.Network/virtualNetworks/join/action", "Microsoft.Authorization/*/read",
+    ],
+    notActions: [],
+  },
+  {
+    // Learn (built-in-roles/compute): the Microsoft.Network, Microsoft.Compute/virtualMachines and
+    // Microsoft.Resources entries; disks, scale sets, backup and SQL VM entries are left out.
+    id: "9980e02c-c2be-4d73-94e8-173b1dc7cf3c", name: "Virtual Machine Contributor",
+    description: "Create and manage virtual machines. This role does not grant you management access to the virtual network or storage account the virtual machines are connected to, and does not allow you to assign roles in Azure RBAC.",
+    actions: [
+      "Microsoft.Authorization/*/read", "Microsoft.Compute/availabilitySets/*", "Microsoft.Compute/virtualMachines/*",
+      "Microsoft.Network/applicationGateways/backendAddressPools/join/action", "Microsoft.Network/loadBalancers/backendAddressPools/join/action",
+      "Microsoft.Network/loadBalancers/inboundNatPools/join/action", "Microsoft.Network/loadBalancers/inboundNatRules/join/action",
+      "Microsoft.Network/loadBalancers/probes/join/action", "Microsoft.Network/loadBalancers/read", "Microsoft.Network/locations/*",
+      "Microsoft.Network/networkInterfaces/*", "Microsoft.Network/networkSecurityGroups/join/action", "Microsoft.Network/networkSecurityGroups/read",
+      "Microsoft.Network/publicIPAddresses/join/action", "Microsoft.Network/publicIPAddresses/read", "Microsoft.Network/virtualNetworks/read",
+      "Microsoft.Network/virtualNetworks/subnets/join/action", "Microsoft.Resources/deployments/*", "Microsoft.Resources/subscriptions/resourceGroups/read",
+      "Microsoft.Storage/storageAccounts/read",
+    ],
+    notActions: [],
+  },
+];
+
+export const roleById = (id: string): RoleDefinition | undefined => BUILT_IN_ROLES.find((r) => r.id === id);
+export const roleByName = (name: string): RoleDefinition => BUILT_IN_ROLES.find((r) => r.name === name)!;
+
+// ---- Scopes ----
+
+/** The lab's one simulated subscription and resource group. */
+export const SUBSCRIPTION_ID = "00000000-0000-0000-0000-000000000000";
+export const SUBSCRIPTION_NAME = "PacketWalk Lab";
+export const RESOURCE_GROUP = "rg-packetwalk";
+export const SUBSCRIPTION_SCOPE = `/subscriptions/${SUBSCRIPTION_ID}`;
+export const RG_SCOPE = `${SUBSCRIPTION_SCOPE}/resourceGroups/${RESOURCE_GROUP}`;
+
+/** Resource kinds as used in the portal's routes, and their ARM resource types. */
+export const RESOURCE_TYPES = {
+  vnets: "Microsoft.Network/virtualNetworks",
+  vms: "Microsoft.Compute/virtualMachines",
+  nsgs: "Microsoft.Network/networkSecurityGroups",
+  routetables: "Microsoft.Network/routeTables",
+  firewalls: "Microsoft.Network/azureFirewalls",
+  fwpolicies: "Microsoft.Network/firewallPolicies",
+  dnszones: "Microsoft.Network/privateDnsZones",
+  storage: "Microsoft.Storage/storageAccounts",
+  privateendpoints: "Microsoft.Network/privateEndpoints",
+} as const;
+export type ResourceKind = keyof typeof RESOURCE_TYPES;
+
+function collection(t: Topology, kind: ResourceKind): { id: string; name: string }[] {
+  switch (kind) {
+    case "vnets": return t.vnets;
+    case "vms": return t.vms;
+    case "nsgs": return t.nsgs;
+    case "routetables": return t.routeTables;
+    case "firewalls": return t.firewalls ?? [];
+    case "fwpolicies": return t.firewallPolicies ?? [];
+    case "dnszones": return t.privateDnsZones ?? [];
+    case "storage": return t.storageAccounts ?? [];
+    case "privateendpoints": return t.privateEndpoints ?? [];
+  }
+}
+
+export const resourceScopeByName = (kind: ResourceKind, name: string) => `${RG_SCOPE}/providers/${RESOURCE_TYPES[kind]}/${name}`;
+
+/** The ARM id of a resource, or undefined if it doesn't exist. */
+export function resourceScope(t: Topology, kind: ResourceKind, id: string): string | undefined {
+  const r = collection(t, kind).find((x) => x.id === id);
+  return r ? resourceScopeByName(kind, r.name) : undefined;
+}
+
+/** Every scope that exists in the lab, broadest first. */
+export function allScopes(t: Topology): { scope: string; label: string; kind?: ResourceKind; id?: string }[] {
+  const out: { scope: string; label: string; kind?: ResourceKind; id?: string }[] = [
+    { scope: SUBSCRIPTION_SCOPE, label: `Subscription: ${SUBSCRIPTION_NAME}` },
+    { scope: RG_SCOPE, label: `Resource group: ${RESOURCE_GROUP}` },
+  ];
+  for (const kind of Object.keys(RESOURCE_TYPES) as ResourceKind[]) {
+    for (const r of collection(t, kind)) out.push({ scope: resourceScopeByName(kind, r.name), label: `${RESOURCE_TYPES[kind].split("/")[1]}: ${r.name}`, kind, id: r.id });
+  }
+  return out;
+}
+
+/** True when `outer` is `inner` or one of its parents. ARM ids are case-insensitive. */
+export function scopeContains(outer: string, inner: string): boolean {
+  const o = outer.toLowerCase().replace(/\/$/, "");
+  const i = inner.toLowerCase().replace(/\/$/, "");
+  return i === o || i.startsWith(`${o}/`);
+}
+
+export function scopeLevel(scope: string): "Subscription" | "Resource group" | "Resource" {
+  const s = scope.toLowerCase();
+  if (s === SUBSCRIPTION_SCOPE.toLowerCase()) return "Subscription";
+  if (!s.includes("/providers/")) return "Resource group";
+  return "Resource";
+}
+
+/** Short display name for a scope: the last segment of the id, as the portal shows it. */
+export function scopeName(scope: string): string {
+  if (scopeLevel(scope) === "Subscription") return SUBSCRIPTION_NAME;
+  return scope.split("/").filter(Boolean).pop() ?? scope;
+}
+
+// ---- Directory ----
+
+export function defaultDirectory(): Directory {
+  const domain = "packetwalklab.onmicrosoft.com";
+  return {
+    tenantName: "PacketWalk Lab",
+    domain,
+    users: [
+      { id: "user-admin", displayName: "Lab Admin", userPrincipalName: `admin@${domain}` },
+      { id: "user-nora", displayName: "Nora Network", userPrincipalName: `nora@${domain}` },
+      { id: "user-victor", displayName: "Victor VM", userPrincipalName: `victor@${domain}` },
+      { id: "user-riley", displayName: "Riley Reader", userPrincipalName: `riley@${domain}` },
+    ],
+    groups: [{ id: "grp-network", displayName: "Network Team", members: ["user-nora"] }],
+    roleAssignments: [
+      { id: "ra-admin-owner", principalId: "user-admin", roleDefinitionId: roleByName("Owner").id, scope: SUBSCRIPTION_SCOPE },
+      { id: "ra-netteam", principalId: "grp-network", roleDefinitionId: roleByName("Network Contributor").id, scope: RG_SCOPE },
+      { id: "ra-victor", principalId: "user-victor", roleDefinitionId: roleByName("Virtual Machine Contributor").id, scope: RG_SCOPE },
+      { id: "ra-riley", principalId: "user-riley", roleDefinitionId: roleByName("Reader").id, scope: SUBSCRIPTION_SCOPE },
+    ],
+  };
+}
+
+/** The topology's tenant; topologies saved before identity existed get the default tenant. */
+export function directoryOf(t: Topology): Directory {
+  return t.directory ?? defaultDirectory();
+}
+
+export type Principal = { kind: "User"; user: DirectoryUser } | { kind: "Group"; group: DirectoryGroup };
+
+export function findPrincipal(d: Directory, id: string): Principal | undefined {
+  const user = d.users.find((u) => u.id === id);
+  if (user) return { kind: "User", user };
+  const group = d.groups.find((g) => g.id === id);
+  return group ? { kind: "Group", group } : undefined;
+}
+
+export function principalName(d: Directory, id: string): string {
+  const p = findPrincipal(d, id);
+  return !p ? "Identity not found" : p.kind === "User" ? p.user.displayName : p.group.displayName;
+}
+
+/** The principal plus every group it belongs to, directly or through nested groups (transitive). */
+export function principalIds(d: Directory, id: string): string[] {
+  const out = new Set([id]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const g of d.groups) {
+      if (!out.has(g.id) && g.members.some((m) => out.has(m))) { out.add(g.id); grew = true; }
+    }
+  }
+  return [...out];
+}
+
+// ---- Access checks ----
+
+/** Does an action pattern (with * wildcards) match an operation? Case-insensitive, as in ARM. */
+export function actionMatches(pattern: string, action: string): boolean {
+  const re = new RegExp(`^${pattern.split("*").map((p) => p.replace(/[.+?^${}()|[\]\\/]/g, "\\$&")).join(".*")}$`, "i");
+  return re.test(action);
+}
+
+export function roleAllows(role: RoleDefinition, action: string): boolean {
+  return role.actions.some((a) => actionMatches(a, action)) && !role.notActions.some((a) => actionMatches(a, action));
+}
+
+export interface EffectiveAssignment {
+  assignment: RoleAssignment;
+  role: RoleDefinition | undefined;
+  /** Assigned to the principal itself, or through this group. */
+  viaGroupId?: string;
+  /** Assigned at a parent scope of the one asked about. */
+  inherited: boolean;
+}
+
+/** Role assignments that apply to a principal at a scope (its own, its groups', and inherited ones). */
+export function effectiveAssignments(t: Topology, principalId: string, scope: string): EffectiveAssignment[] {
+  const d = directoryOf(t);
+  const ids = principalIds(d, principalId);
+  return d.roleAssignments
+    .filter((a) => ids.includes(a.principalId) && scopeContains(a.scope, scope))
+    .map((a) => ({ assignment: a, role: roleById(a.roleDefinitionId), viaGroupId: a.principalId === principalId ? undefined : a.principalId, inherited: a.scope.toLowerCase() !== scope.toLowerCase() }));
+}
+
+/** All role assignments at a scope or inherited from its parents (the IAM blade's list). */
+export function assignmentsAtScope(t: Topology, scope: string): (RoleAssignment & { inherited: boolean })[] {
+  return directoryOf(t).roleAssignments
+    .filter((a) => scopeContains(a.scope, scope))
+    .map((a) => ({ ...a, inherited: a.scope.toLowerCase() !== scope.toLowerCase() }));
+}
+
+export interface AccessDecision {
+  allowed: boolean;
+  /** Assignments whose role includes the action. */
+  grantedBy: EffectiveAssignment[];
+}
+
+export function checkAccess(t: Topology, principalId: string, action: string, scope: string): AccessDecision {
+  const grantedBy = effectiveAssignments(t, principalId, scope).filter((e) => e.role && roleAllows(e.role, action));
+  return { allowed: grantedBy.length > 0, grantedBy };
+}
+
+// ---- Which operations an edit needs ----
+
+export interface RequiredAction {
+  action: string;
+  scope: string;
+}
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * The ARM operations a change from `before` to `after` performs, with the scope each one is
+ * checked at. Learn (virtual-network-manage-subnet, virtual-network-manage-peering, and
+ * permissions/networking): subnets/write for subnets, virtualNetworkPeerings/write on the local
+ * VNet plus virtualNetworks/peer/action on the remote one, and join/action on an NSG, route table,
+ * subnet, firewall policy or VNet that a resource is attached to. In-guest settings (listeners,
+ * OS firewall, the DNS server role) aren't ARM operations and need no role.
+ */
+export function requiredActions(before: Topology, after: Topology): RequiredAction[] {
+  const out: RequiredAction[] = [];
+  const need = (action: string, scope: string) => { if (!out.some((x) => x.action === action && x.scope === scope)) out.push({ action, scope }); };
+  const subnetScope = (t: Topology, subnetId: string) => {
+    for (const v of t.vnets) {
+      const s = v.subnets.find((x) => x.id === subnetId);
+      if (s) return `${resourceScopeByName("vnets", v.name)}/subnets/${s.name}`;
+    }
+    return undefined;
+  };
+  const joinSubnet = (t: Topology, subnetId: string | undefined) => { const s = subnetId && subnetScope(t, subnetId); if (s) need("Microsoft.Network/virtualNetworks/subnets/join/action", s); };
+  const join = (kind: ResourceKind, id: string | undefined) => { const s = id && resourceScope(after, kind, id); if (s) need(`${RESOURCE_TYPES[kind]}/join/action`, s); };
+
+  /** Generic add / change / delete of a top-level resource. Returns pairs that exist on both sides. */
+  function diff<T extends { id: string; name: string }>(kind: ResourceKind, a: T[], b: T[], strip: (x: T) => unknown = (x) => x): [T, T][] {
+    const type = RESOURCE_TYPES[kind];
+    const both: [T, T][] = [];
+    for (const x of a) {
+      const y = b.find((r) => r.id === x.id);
+      if (!y) need(`${type}/delete`, resourceScopeByName(kind, x.name));
+      else { both.push([x, y]); if (!same(strip(x), strip(y))) need(`${type}/write`, resourceScopeByName(kind, y.name)); }
+    }
+    for (const y of b) if (!a.some((r) => r.id === y.id)) need(`${type}/write`, resourceScopeByName(kind, y.name));
+    return both;
+  }
+
+  // Virtual networks and their subnets.
+  const vnets = diff("vnets", before.vnets, after.vnets, (v) => ({ ...v, subnets: undefined }));
+  for (const v of after.vnets) {
+    const old = vnets.find(([, y]) => y.id === v.id)?.[0];
+    for (const s of v.subnets) {
+      const o = old?.subnets.find((x) => x.id === s.id);
+      if (old && same(o, s)) continue;
+      if (old) need("Microsoft.Network/virtualNetworks/subnets/write", `${resourceScopeByName("vnets", v.name)}/subnets/${s.name}`);
+      if (s.nsgId && s.nsgId !== o?.nsgId) join("nsgs", s.nsgId);
+      if (s.routeTableId && s.routeTableId !== o?.routeTableId) join("routetables", s.routeTableId);
+    }
+    for (const o of old?.subnets ?? []) if (!v.subnets.some((s) => s.id === o.id)) need("Microsoft.Network/virtualNetworks/subnets/delete", `${resourceScopeByName("vnets", v.name)}/subnets/${o.name}`);
+  }
+
+  // Peerings are child resources of the local VNet.
+  const vnetName = (t: Topology, id: string) => t.vnets.find((v) => v.id === id)?.name;
+  const peeringScope = (t: Topology, p: { localVnetId: string; name: string }) => `${resourceScopeByName("vnets", vnetName(t, p.localVnetId) ?? "?")}/virtualNetworkPeerings/${p.name}`;
+  for (const p of before.peerings) {
+    const q = after.peerings.find((x) => x.id === p.id);
+    if (!q) { if (vnetName(after, p.localVnetId)) need("Microsoft.Network/virtualNetworks/virtualNetworkPeerings/delete", peeringScope(before, p)); }
+    else if (!same(p, q)) need("Microsoft.Network/virtualNetworks/virtualNetworkPeerings/write", peeringScope(after, q));
+  }
+  for (const q of after.peerings) {
+    if (before.peerings.some((x) => x.id === q.id)) continue;
+    need("Microsoft.Network/virtualNetworks/virtualNetworkPeerings/write", peeringScope(after, q));
+    const remote = resourceScope(after, "vnets", q.remoteVnetId);
+    if (remote) need("Microsoft.Network/virtualNetworks/peer/action", remote);
+  }
+
+  diff("nsgs", before.nsgs, after.nsgs);
+  diff("routetables", before.routeTables, after.routeTables);
+
+  // A VM and its NIC (<vm>-nic, as in the exported templates) are separate resources in ARM.
+  const nicFields = (v: Topology["vms"][number]) => ({ subnetId: v.subnetId, privateIp: v.privateIp, nicNsgId: v.nicNsgId, nicDnsServers: v.nicDnsServers, ipForwarding: v.ipForwarding });
+  const nicScope = (name: string) => `${RG_SCOPE}/providers/Microsoft.Network/networkInterfaces/${name}-nic`;
+  for (const v of before.vms) if (!after.vms.some((x) => x.id === v.id)) { need("Microsoft.Compute/virtualMachines/delete", resourceScopeByName("vms", v.name)); need("Microsoft.Network/networkInterfaces/delete", nicScope(v.name)); }
+  for (const v of after.vms) {
+    const o = before.vms.find((x) => x.id === v.id);
+    if (!o) need("Microsoft.Compute/virtualMachines/write", resourceScopeByName("vms", v.name));
+    else if (v.os !== o.os) need("Microsoft.Compute/virtualMachines/write", resourceScopeByName("vms", v.name));
+    if (!o || !same(nicFields(o), nicFields(v))) {
+      need("Microsoft.Network/networkInterfaces/write", nicScope(v.name));
+      if (!o || o.subnetId !== v.subnetId) joinSubnet(after, v.subnetId);
+      if (v.nicNsgId && v.nicNsgId !== o?.nicNsgId) join("nsgs", v.nicNsgId);
+    }
+  }
+
+  for (const [o, f] of diff("firewalls", before.firewalls ?? [], after.firewalls ?? [])) {
+    if (f.policyId && f.policyId !== o.policyId) join("fwpolicies", f.policyId);
+    if (f.subnetId !== o.subnetId) joinSubnet(after, f.subnetId);
+  }
+  for (const f of after.firewalls ?? []) if (!(before.firewalls ?? []).some((x) => x.id === f.id)) { join("fwpolicies", f.policyId); joinSubnet(after, f.subnetId); }
+  diff("fwpolicies", before.firewallPolicies ?? [], after.firewallPolicies ?? []);
+
+  // Private DNS zones: record sets and virtual network links are child resources.
+  const zones = diff("dnszones", before.privateDnsZones ?? [], after.privateDnsZones ?? [], (z) => ({ ...z, records: undefined, links: undefined }));
+  for (const z of after.privateDnsZones ?? []) {
+    const old = zones.find(([, y]) => y.id === z.id)?.[0];
+    const zs = resourceScopeByName("dnszones", z.name);
+    for (const r of z.records) {
+      const o = old?.records.find((x) => x.type === r.type && x.name === r.name);
+      if (old && !same(o, r)) need(`Microsoft.Network/privateDnsZones/${r.type}/write`, `${zs}/${r.type}/${r.name}`);
+    }
+    for (const o of old?.records ?? []) if (!z.records.some((x) => x.type === o.type && x.name === o.name)) need(`Microsoft.Network/privateDnsZones/${o.type}/delete`, `${zs}/${o.type}/${o.name}`);
+    for (const l of z.links) {
+      const o = old?.links.find((x) => x.name === l.name);
+      if (same(o, l)) continue;
+      need("Microsoft.Network/privateDnsZones/virtualNetworkLinks/write", `${zs}/virtualNetworkLinks/${l.name}`);
+      if (l.vnetId !== o?.vnetId) join("vnets", l.vnetId);
+    }
+    for (const o of old?.links ?? []) if (!z.links.some((x) => x.name === o.name)) need("Microsoft.Network/privateDnsZones/virtualNetworkLinks/delete", `${zs}/virtualNetworkLinks/${o.name}`);
+  }
+
+  diff("storage", before.storageAccounts ?? [], after.storageAccounts ?? []);
+  for (const [o, p] of diff("privateendpoints", before.privateEndpoints ?? [], after.privateEndpoints ?? [])) {
+    if (o.subnetId !== p.subnetId) joinSubnet(after, p.subnetId);
+  }
+  for (const p of after.privateEndpoints ?? []) {
+    const o = (before.privateEndpoints ?? []).find((x) => x.id === p.id);
+    if (!o) joinSubnet(after, p.subnetId);
+    for (const z of p.privateDnsZoneIds ?? []) if (!o?.privateDnsZoneIds?.includes(z)) join("dnszones", z);
+  }
+
+  // Role assignments.
+  const da = directoryOf(before).roleAssignments;
+  const db = directoryOf(after).roleAssignments;
+  for (const a of da) if (!db.some((x) => x.id === a.id)) need("Microsoft.Authorization/roleAssignments/delete", `${a.scope}/providers/Microsoft.Authorization/roleAssignments/${a.id}`);
+  for (const a of db) {
+    const o = da.find((x) => x.id === a.id);
+    if (!o || !same(o, a)) need("Microsoft.Authorization/roleAssignments/write", `${a.scope}/providers/Microsoft.Authorization/roleAssignments/${a.id}`);
+  }
+  return out;
+}
+
+/**
+ * Authorization errors for a change made by a user, in ARM's AuthorizationFailed wording.
+ * Learn (troubleshooting): "The client '...' with object id '...' does not have authorization to
+ * perform action '...' over scope '...' or the scope is invalid."
+ */
+export function authorizationErrors(before: Topology, after: Topology, userId: string): string[] {
+  const d = directoryOf(before);
+  const user = d.users.find((u) => u.id === userId);
+  if (!user) return [];
+  return requiredActions(before, after)
+    .filter((r) => !checkAccess(before, userId, r.action, r.scope).allowed)
+    .map((r) => `AuthorizationFailed: The client '${user.userPrincipalName}' with object id '${user.id}' does not have authorization to perform action '${r.action}' over scope '${r.scope}' or the scope is invalid.`);
+}
+
+// ---- Validation ----
+
+/**
+ * Tenant and role assignment checks. Learn / Microsoft Graph: a userPrincipalName must be unique
+ * and use one of the tenant's verified domains; ARM refuses a duplicate role assignment
+ * (RoleAssignmentExists). A deleted principal leaves its assignments behind as "Identity not found"
+ * (Learn troubleshooting), so that is a warning, not an error.
+ */
+export function directoryIssues(t: Topology): Issue[] {
+  if (!t.directory) return [];
+  const d = t.directory;
+  const issues: Issue[] = [];
+  const err = (resource: string, message: string) => issues.push({ severity: "error", resource, message });
+  const warn = (resource: string, message: string) => issues.push({ severity: "warning", resource, message });
+  const seen = new Set<string>();
+  for (const u of d.users) {
+    const upn = u.userPrincipalName.trim().toLowerCase();
+    if (!u.displayName.trim()) err(u.userPrincipalName || "user", "A user needs a display name.");
+    const [alias, domain, extra] = upn.split("@");
+    if (!alias || extra !== undefined || !/^[a-z0-9._'-]+$/.test(alias)) err(u.displayName, `${u.userPrincipalName || "(empty)"} isn't a valid user principal name like name@${d.domain}.`);
+    else if (domain !== d.domain.toLowerCase()) err(u.displayName, `The domain portion of ${u.userPrincipalName} is invalid. Use the tenant's domain, ${d.domain}.`);
+    if (seen.has(upn)) err(u.displayName, `Another user already has the user principal name ${u.userPrincipalName}.`);
+    seen.add(upn);
+  }
+  for (const g of d.groups) {
+    if (!g.displayName.trim()) err("group", "A group needs a name.");
+    if (g.members.includes(g.id)) err(g.displayName, "A group can't be a member of itself.");
+  }
+  const scopes = new Set(allScopes(t).map((s) => s.scope.toLowerCase()));
+  const keys = new Set<string>();
+  for (const a of d.roleAssignments) {
+    const role = roleById(a.roleDefinitionId);
+    const label = `Role assignment ${role?.name ?? a.roleDefinitionId} for ${principalName(d, a.principalId)}`;
+    if (!role) err(label, `Role definition ${a.roleDefinitionId} doesn't exist.`);
+    const key = `${a.principalId}|${a.roleDefinitionId}|${a.scope.toLowerCase()}`;
+    if (keys.has(key)) err(label, `RoleAssignmentExists: the role assignment already exists at ${scopeName(a.scope)}.`);
+    keys.add(key);
+    if (!scopes.has(a.scope.toLowerCase())) warn(label, `Its scope ${a.scope} no longer exists, so it grants nothing.`);
+    if (!findPrincipal(d, a.principalId)) warn(label, "Identity not found: the user or group was deleted. Remove the assignment.");
+  }
+  return issues;
+}

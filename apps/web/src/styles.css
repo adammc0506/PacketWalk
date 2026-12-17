@@ -278,3 +278,19 @@ textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 fieldset.plain { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 4px 20px; }
 .fwd-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; align-items: end; }
 @media (max-width: 560px) { .fwd-row { grid-template-columns: 1fr; } }
+
+/* Identity: subscription, resource group, directory, account menu */
+.i-sub { background: #a77a00; } .i-sub::before { content: "🔑"; font-size: 0.95em; }
+.i-rg { background: #3a6ea5; } .i-rg::before { content: "[ ]"; }
+.i-dir { background: #1f6f43; } .i-dir::before { content: "👤"; font-size: 0.95em; }
+.segmented button.active { background: var(--accent); color: #fff; }
+.account { flex: none; }
+.account select { font: inherit; font-size: 13px; background: rgba(255,255,255,0.12); color: #fff; border: 1px solid rgba(255,255,255,0.3); border-radius: 4px; padding: 3px 6px; max-width: 160px; }
+.account option { color: #000; }
+.upn { display: flex; align-items: center; gap: 4px; }
+.upn input { flex: 1; min-width: 0; }
+.inline-label { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 4px 0; }
+.inline-label select { width: auto; }
+.auth-banner { margin: 8px 20px 0; }
+.auth-banner ul { margin: 6px 0 0; padding-left: 18px; word-break: break-word; }
+@media (max-width: 760px) { .auth-banner { margin: 8px 12px 0; } .account select { max-width: 96px; } .search { min-width: 0; } }

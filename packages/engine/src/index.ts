@@ -11,3 +11,4 @@ export * from "./firewall";
 export * from "./terminal";
 export * from "./dns";
 export * from "./privatelink";
+export * from "./identity";

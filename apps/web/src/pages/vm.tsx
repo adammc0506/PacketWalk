@@ -1,7 +1,7 @@
 import { AZURE_DNS, effectiveRoutes, findSubnet, peeredVnets, validate, vmDnsServers, vmDnsSource, type DnsServerRole, type Topology, type Vm } from "@packetwalk/engine";
 import { useState } from "react";
 import { href, useStore } from "../store";
-import { Blade, DeleteCmd, Empty, Essentials, Status, Toggle } from "../ui";
+import { Blade, DeleteCmd, Empty, Essentials, Status, Toggle, failTitle } from "../ui";
 import { Troubleshoot } from "./troubleshoot";
 import { Terminal } from "./terminal";
 import { RouteQuestion } from "../guide";
@@ -118,7 +118,7 @@ function NicDns({ t, vm, tryUpdate }: { t: Topology; vm: Vm; tryUpdate: TryEdit 
   return (
     <form className="panel" onSubmit={(e) => { e.preventDefault(); save(); }}>
       <h3>DNS servers (network interface)</h3>
-      {errors.length > 0 && <div className="banner bad" role="alert"><strong>Validation failed.</strong><ul>{errors.map((x) => <li key={x}>{x}</li>)}</ul></div>}
+      {errors.length > 0 && <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong><ul>{errors.map((x) => <li key={x}>{x}</li>)}</ul></div>}
       {saved && !errors.length && <div className="banner ok" role="status">Saved. In Azure the VM picks this up from DHCP (ipconfig /renew or a restart); here it applies straight away.</div>}
       <fieldset className="plain">
         <legend className="sr-only">NIC DNS servers</legend>
@@ -170,7 +170,7 @@ function DnsRole({ vm, tryUpdate }: { vm: Vm; tryUpdate: TryEdit }) {
   return (
     <form className="panel" onSubmit={(e) => { e.preventDefault(); save(); }}>
       <h3>DNS server role (inside the VM)</h3>
-      {errors.length > 0 && <div className="banner bad" role="alert"><strong>Validation failed.</strong><ul>{errors.map((x) => <li key={x}>{x}</li>)}</ul></div>}
+      {errors.length > 0 && <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong><ul>{errors.map((x) => <li key={x}>{x}</li>)}</ul></div>}
       {saved && <div className="banner ok" role="status">Saved.</div>}
       <label className="inline-check"><input type="checkbox" checked={on} onChange={(e) => { setOn(e.target.checked); dirty(); }} /> This machine runs a DNS server</label>
       <p className="hint">Point a virtual network's DNS servers at {vm.privateIp ?? "this VM's IP"} to use it. It answers on UDP/TCP 53. That's ordinary VM traffic: NSGs (on the clients and on this VM) and route tables apply, so allow UDP 53 in from its clients. Its own forwards to 168.63.129.16 skip NSGs unless a rule targets the AzurePlatformDNS tag.</p>

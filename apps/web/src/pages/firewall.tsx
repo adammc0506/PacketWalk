@@ -11,13 +11,13 @@ import {
 } from "@packetwalk/engine";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { href, useStore } from "../store";
-import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status } from "../ui";
+import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, failTitle } from "../ui";
 
 const split = (s: string) => s.split(",").map((x) => x.trim()).filter(Boolean);
 
 function Errors({ errors }: { errors: string[] }) {
   if (!errors.length) return null;
-  return <div className="banner bad" role="alert"><strong>Validation failed.</strong> Nothing was saved.<ul>{errors.map((e) => <li key={e}>{e}</li>)}</ul></div>;
+  return <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong> Nothing was saved.<ul>{errors.map((e) => <li key={e}>{e}</li>)}</ul></div>;
 }
 
 // ------------------------------------------------------------------ Firewall
