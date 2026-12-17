@@ -38,11 +38,19 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   curl (with --resolve), nc -zv, nslookup, tracert/traceroute, ipconfig, ip addr, hostname, help.
   OS-specific commands; Azure-provided DNS resolves VM names in the same VNet only. Tests run from
   the terminal go through `recordTest` in the store, like Connection troubleshoot (map, labs, logs).
+- DNS part 1: private DNS zones (`dns.ts`, `pages/dns.tsx`): A/CNAME/wildcard record sets, virtual
+  network links, autoregistration (VM A records, one registration zone per VNet), validation from
+  Learn, Bicep/Terraform export. `resolveDns` is what every terminal command uses: linked zones first
+  (authoritative, NXDOMAIN on a miss, most specific zone wins, CNAMEs followed), then Azure-provided
+  VM names in the same VNet. Peering doesn't share zone links.
 
 ## Next, in order
 
-1. DNS: Azure DNS, private DNS zones and links, storage account, private endpoints.
-   When DNS lands, extend `resolveName` in terminal.ts to use private DNS zones linked to the VNet.
+1. DNS, the rest: storage account (public endpoint name `<acct>.blob.core.windows.net`), private
+   endpoints (NIC + IP in a subnet, privatelink.* zone group creating the A record, the public name
+   CNAME to privatelink), link `resolutionPolicy` NxDomainRedirect (valid on privatelink.* zones only),
+   then a DNS lab ("spoke can't resolve the private endpoint": zone linked to the hub only). Maybe custom
+   DNS servers on a VNet (private zones then aren't queried unless forwarded to 168.63.129.16).
 2. Identity: dummy tenant, devices, Intune compliance, Conditional Access, RBAC.
 3. Template gallery, quick-build text, paste-back IaC import, more labs.
 4. v2 items from the requirements doc (App Gateway/WAF, LB, NAT GW, VPN/ExpressRoute, Route Server,
