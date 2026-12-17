@@ -158,6 +158,37 @@ export interface Firewall {
   policyId?: string;
 }
 
+// ---- Azure Private DNS ----
+// Learn: https://learn.microsoft.com/azure/dns/private-dns-privatednszone
+// A private DNS zone is global; it answers only for virtual networks linked to it.
+
+export type DnsRecordType = "A" | "CNAME";
+
+export interface DnsRecordSet {
+  /** Relative name: "www", or "@" for the zone apex. */
+  name: string;
+  type: DnsRecordType;
+  /** Seconds. The portal's default is 3600 (1 hour). */
+  ttl?: number;
+  /** A: IPv4 addresses (up to 20). CNAME: exactly one target name. */
+  values: string[];
+}
+
+export interface PrivateDnsVnetLink {
+  name: string;
+  vnetId: string;
+  /** Autoregistration: VMs in the linked VNet get A records automatically. */
+  registrationEnabled?: boolean;
+}
+
+export interface PrivateDnsZone {
+  id: string;
+  /** The zone's DNS name, e.g. contoso.internal. */
+  name: string;
+  records: DnsRecordSet[];
+  links: PrivateDnsVnetLink[];
+}
+
 export interface Topology {
   vnets: VNet[];
   peerings: PeeringLink[];
@@ -167,8 +198,10 @@ export interface Topology {
   /** Optional so topologies saved before firewalls existed still load. */
   firewalls?: Firewall[];
   firewallPolicies?: FirewallPolicy[];
+  /** Optional so topologies saved before DNS existed still load. */
+  privateDnsZones?: PrivateDnsZone[];
 }
 
 export function emptyTopology(): Topology {
-  return { vnets: [], peerings: [], nsgs: [], routeTables: [], vms: [], firewalls: [], firewallPolicies: [] };
+  return { vnets: [], peerings: [], nsgs: [], routeTables: [], vms: [], firewalls: [], firewallPolicies: [], privateDnsZones: [] };
 }

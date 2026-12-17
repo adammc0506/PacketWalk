@@ -14,6 +14,7 @@ export const TYPES = {
   routetables: { title: "Route tables", type: "Route table", icon: "i-rt" },
   firewalls: { title: "Firewalls", type: "Firewall", icon: "i-fw" },
   fwpolicies: { title: "Firewall policies", type: "Firewall policy", icon: "i-fwp" },
+  dnszones: { title: "Private DNS zones", type: "Private DNS zone", icon: "i-dns" },
 } as const;
 export type TypeKey = keyof typeof TYPES;
 
@@ -26,6 +27,7 @@ export function ListPage({ kind }: { kind: TypeKey | "all" }) {
     ...t.routeTables.map((r) => ({ kind: "routetables" as const, id: r.id, name: r.name, detail: `${r.routes.length} routes` })),
     ...(t.firewalls ?? []).map((f) => ({ kind: "firewalls" as const, id: f.id, name: f.name, detail: `${firewallPrivateIp(t, f) ?? ""} · ${f.publicIp}` })),
     ...(t.firewallPolicies ?? []).map((p) => ({ kind: "fwpolicies" as const, id: p.id, name: p.name, detail: `${p.ruleCollectionGroups.reduce((n, g) => n + g.collections.length, 0)} rule collections` })),
+    ...(t.privateDnsZones ?? []).map((z) => ({ kind: "dnszones" as const, id: z.id, name: z.name, detail: `${z.records.length} record sets · ${z.links.length} links` })),
   ];
   const list = kind === "all" ? all : all.filter((r) => r.kind === kind);
   const meta = kind === "all" ? { title: "All resources", icon: "i-all" } : TYPES[kind];
@@ -57,7 +59,7 @@ export function ListPage({ kind }: { kind: TypeKey | "all" }) {
 export function HomePage() {
   const { topology: t, reset } = useStore();
   const issues = validate(t);
-  const counts: Record<TypeKey, number> = { vnets: t.vnets.length, vms: t.vms.length, nsgs: t.nsgs.length, routetables: t.routeTables.length, firewalls: t.firewalls?.length ?? 0, fwpolicies: t.firewallPolicies?.length ?? 0 };
+  const counts: Record<TypeKey, number> = { vnets: t.vnets.length, vms: t.vms.length, nsgs: t.nsgs.length, routetables: t.routeTables.length, firewalls: t.firewalls?.length ?? 0, fwpolicies: t.firewallPolicies?.length ?? 0, dnszones: t.privateDnsZones?.length ?? 0 };
   const pairs = t.peerings.filter((p) => p.localVnetId < p.remoteVnetId);
   return (
     <Blade crumbs={[]} title="PacketWalk labs" type="Your lab: everything runs in this browser and is saved here" icon="i-all">

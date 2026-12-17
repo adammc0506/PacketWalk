@@ -9,3 +9,4 @@ export * from "./validate";
 export * from "./iac";
 export * from "./firewall";
 export * from "./terminal";
+export * from "./dns";

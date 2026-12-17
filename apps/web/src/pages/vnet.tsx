@@ -29,6 +29,8 @@ export function VnetPage({ id, tab = "overview" }: { id: string; tab?: string })
           d.vnets = d.vnets.filter((v) => v.id !== id);
           // Peerings on both sides go too (Azure leaves the remote side Disconnected; here it's removed to keep the lab tidy).
           d.peerings = d.peerings.filter((p) => p.localVnetId !== id && p.remoteVnetId !== id);
+          // Its private DNS zone links go with it.
+          for (const z of d.privateDnsZones ?? []) z.links = z.links.filter((l) => l.vnetId !== id);
         })} />}>
       {tab === "overview" && (
         <Essentials rows={[

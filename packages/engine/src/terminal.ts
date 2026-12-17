@@ -2,6 +2,7 @@
 // Nothing is sent anywhere; every answer is computed from the topology.
 
 import { firewallPrivateIp, firewalls } from "./firewall";
+import { AZURE_DNS, resolveDns } from "./dns";
 import { findSubnet } from "./model";
 import type { Topology, Vm } from "./types";
 import { walk, type Trace } from "./walk";
@@ -15,18 +16,15 @@ export interface CommandResult {
   clear?: boolean;
 }
 
-const AZURE_DNS = "168.63.129.16";
-
 /**
- * Azure-provided name resolution: VM names resolve only inside the same virtual network
- * (Learn: virtual-networks-name-resolution-for-vms-and-role-instances, "Can't resolve across
- * different VNets"). Names can be bare or <name>.internal.cloudapp.net.
+ * Resolve a name for a VM: private DNS zones linked to its VNet first, then Azure-provided
+ * names in the same VNet (see dns.ts for the rules and Learn references).
  */
 export function resolveName(t: Topology, from: Vm, name: string): string | undefined {
-  const host = name.toLowerCase().replace(/\.internal\.cloudapp\.net\.?$/, "");
-  const myVnet = findSubnet(t, from.subnetId)?.vnet.id;
-  const hit = t.vms.find((v) => v.name.toLowerCase() === host && findSubnet(t, v.subnetId)?.vnet.id === myVnet);
-  return hit?.privateIp;
+  const vnetId = findSubnet(t, from.subnetId)?.vnet.id;
+  if (!vnetId) return undefined;
+  const a = resolveDns(t, vnetId, name);
+  return a.ok ? a.addresses[0] : undefined;
 }
 
 function nameOf(t: Topology, ip: string): string | undefined {
@@ -77,7 +75,7 @@ export function runCommand(t: Topology, vmId: string, line: string): CommandResu
 
   switch (cmd) {
     case "help":
-      return { lines: ["Commands on this simulated machine:", ...COMMANDS.filter((c) => !c.os || c.os === (win ? "Windows" : "Linux")).map((c) => `  ${c.usage}`), "Names resolve with Azure-provided DNS: only VMs in this virtual network."] };
+      return { lines: ["Commands on this simulated machine:", ...COMMANDS.filter((c) => !c.os || c.os === (win ? "Windows" : "Linux")).map((c) => `  ${c.usage}`), "Names resolve through private DNS zones linked to this virtual network, then Azure-provided DNS (VM names in this virtual network only)."] };
     case "clear":
     case "cls":
       return { lines: [], clear: true };
@@ -96,19 +94,21 @@ export function runCommand(t: Topology, vmId: string, line: string): CommandResu
     case "nslookup": {
       const name = args[0];
       if (!name) return { lines: ["Usage: nslookup <name>"] };
-      const ip = isIp(name) ? undefined : resolveName(t, vm, name);
       const head = [`Server:  ${win ? "UnKnown" : AZURE_DNS}`, `Address:  ${AZURE_DNS}${win ? "" : "#53"}`, ""];
       if (isIp(name)) {
+        // Reverse lookups: Azure-provided DNS answers for VMs in the same VNet. Autoregistered
+        // private zone records get no PTR (Learn: private-dns-autoregistration).
         const n = t.vms.find((v) => v.privateIp === name && findSubnet(t, v.subnetId)?.vnet.id === loc.vnet.id);
         return { lines: n ? [...head, `${name.split(".").reverse().join(".")}.in-addr.arpa  name = ${n.name}.internal.cloudapp.net`] : [...head, `** server can't find ${name}: NXDOMAIN`] };
       }
-      if (!ip) {
-        const elsewhere = t.vms.find((v) => v.name.toLowerCase() === name.toLowerCase().replace(/\.internal\.cloudapp\.net\.?$/, ""));
-        const hint = elsewhere ? [`(${elsewhere.name} exists in another virtual network. Azure-provided DNS only resolves names within one virtual network; use a private DNS zone linked to both.)`] : [];
-        return { lines: [...head, `** server can't find ${name}: NXDOMAIN`, ...hint] };
-      }
-      const fqdn = name.includes(".") ? name : `${name}.internal.cloudapp.net`;
-      return { lines: [...head, "Non-authoritative answer:", `Name:    ${fqdn}`, `Address: ${ip}`] };
+      const ans = resolveDns(t, loc.vnet.id, name);
+      if (!ans.ok) return { lines: [...head, `** server can't find ${ans.name}: NXDOMAIN`, ...(ans.reason ? ["", `# PacketWalk: ${ans.reason}`] : [])] };
+      const chain = ans.cnames.map(([from, to]) => (win ? `Aliases:  ${from}` : `${from}\tcanonical name = ${to}.`));
+      const final = ans.cnames.length ? ans.cnames[ans.cnames.length - 1][1] : ans.name;
+      const via = ans.source === "private-zone" ? [`# PacketWalk: answered by private DNS zone ${ans.zone}, linked to ${loc.vnet.name}.`] : [];
+      return { lines: win
+        ? [...head, "Non-authoritative answer:", `Name:    ${final}`, ...(ans.addresses.length > 1 ? [`Addresses:  ${ans.addresses.join("\n          ")}`] : [`Address:  ${ans.addresses[0]}`]), ...chain, ...(via.length ? ["", ...via] : [])]
+        : [...head, "Non-authoritative answer:", ...chain, ...ans.addresses.flatMap((ip) => [`Name:\t${final}`, `Address: ${ip}`]), ...(via.length ? ["", ...via] : [])] };
     }
     case "ping": {
       const host = args.find((a) => !a.startsWith("-") && !/^\d+$/.test(a)) ?? args[args.length - 1];
@@ -160,7 +160,10 @@ export function runCommand(t: Topology, vmId: string, line: string): CommandResu
         if (rn?.toLowerCase() === host.toLowerCase() && Number(rp) === port && isIp(rip ?? "")) ip = rip;
       }
       ip ??= isIp(host) ? host : resolveName(t, vm, host);
-      if (!ip) return { lines: [`curl: (6) Could not resolve host: ${host}`, "(Azure-provided DNS only knows VM names in this virtual network. For other names use --resolve name:port:ip.)"] };
+      if (!ip) {
+        const why = loc ? resolveDns(t, loc.vnet.id, host).reason : undefined;
+        return { lines: [`curl: (6) Could not resolve host: ${host}`, "", `# PacketWalk: ${why ?? "Name not found."} (Or pin it with --resolve name:port:ip.)`] };
+      }
       const fqdn = isIp(host) ? undefined : host;
       const tr = walk(t, { sourceVmId: vm.id, destinationIp: ip, protocol: "Tcp", port, fqdn });
       const pre = verbose ? [`*   Trying ${ip}:${port}...`] : [];

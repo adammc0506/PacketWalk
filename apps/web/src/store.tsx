@@ -55,7 +55,7 @@ function loadGuide(): GuideState {
 
 /** Fill in collections added after a topology was saved, so older saves keep working. */
 function normalise(t: Topology): Topology {
-  return { ...t, firewalls: t.firewalls ?? [], firewallPolicies: t.firewallPolicies ?? [] };
+  return { ...t, firewalls: t.firewalls ?? [], firewallPolicies: t.firewallPolicies ?? [], privateDnsZones: t.privateDnsZones ?? [] };
 }
 
 function load(): Topology {

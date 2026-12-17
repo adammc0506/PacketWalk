@@ -1,6 +1,7 @@
 // Infrastructure-as-code export: the lab as Bicep or Terraform (azurerm 4.x) that deploys
 // the same network. Test machines become a NIC plus a small VM.
 
+import { dnsZones } from "./dns";
 import { firewalls, policies } from "./firewall";
 import { findSubnet } from "./model";
 import type { FirewallRuleCollection, NsgRule, Topology, Vm } from "./types";
@@ -103,6 +104,7 @@ export function toBicep(t: Topology): string {
 
   for (const vm of t.vms) L.push(...bicepVm(t, vm, NET));
   L.push(...bicepFirewalls(t, NET));
+  L.push(...bicepDns(t));
   return L.join("\n") + "\n";
 }
 
@@ -292,6 +294,7 @@ export function toTerraform(t: Topology): string {
     L.push("", "  source_image_reference {", `    publisher = ${tq(img.publisher)}`, `    offer     = ${tq(img.offer)}`, `    sku       = ${tq(img.sku)}`, '    version   = "latest"', "  }", "}");
   }
   L.push(...terraformFirewalls(t, RGL));
+  L.push(...terraformDns(t));
   return L.join("\n") + "\n";
 }
 
@@ -349,6 +352,54 @@ function terraformFirewalls(t: Topology, RGL: string[]): string[] {
     L.push("", `resource "azurerm_firewall" "${ident("afw", fw.name)}" {`, `  name                = ${tq(fw.name)}`, ...RGL, '  sku_name            = "AZFW_VNet"', '  sku_tier            = "Standard"');
     if (p) L.push(`  firewall_policy_id  = azurerm_firewall_policy.${ident("afwp", p.name)}.id`);
     L.push("", "  ip_configuration {", '    name                 = "ipconfig1"', `    subnet_id            = azurerm_subnet.${sn}.id`, `    public_ip_address_id = azurerm_public_ip.${ident("pip", fw.name)}.id`, "  }", "}");
+  }
+  return L;
+}
+
+// ---------------------------------------------------------------- Private DNS
+// Zones and their links are global resources. Autoregistered VM records aren't exported:
+// Azure creates them itself once the link has registration enabled.
+
+const DNS_API = "2020-06-01";
+const recSym = (zone: string, type: string, name: string) => ident(`dns_${type.toLowerCase()}`, `${zone}_${name === "@" ? "apex" : name.replace(/\*/g, "wildcard")}`);
+
+function bicepDns(t: Topology): string[] {
+  const L: string[] = [];
+  for (const z of dnsZones(t)) {
+    const zs = ident("pdz", z.name);
+    L.push("", `resource ${zs} 'Microsoft.Network/privateDnsZones@${DNS_API}' = {`, `  name: ${q(z.name)}`, "  location: 'global'", "}");
+    for (const r of z.records) {
+      L.push("", `resource ${recSym(z.name, r.type, r.name)} 'Microsoft.Network/privateDnsZones/${r.type}@${DNS_API}' = {`, `  parent: ${zs}`, `  name: ${q(r.name)}`, "  properties: {", `    ttl: ${r.ttl ?? 3600}`);
+      if (r.type === "A") L.push(`    aRecords: [ ${r.values.map((v) => `{ ipv4Address: ${q(v)} }`).join(", ")} ]`);
+      else L.push(`    cnameRecord: { cname: ${q(r.values[0] ?? "")} }`);
+      L.push("  }", "}");
+    }
+    for (const l of z.links) {
+      const v = t.vnets.find((x) => x.id === l.vnetId);
+      if (!v) continue;
+      L.push("", `resource ${ident("pdzlink", `${z.name}_${l.name}`)} 'Microsoft.Network/privateDnsZones/virtualNetworkLinks@${DNS_API}' = {`, `  parent: ${zs}`, `  name: ${q(l.name)}`, "  location: 'global'", "  properties: {");
+      L.push(`    registrationEnabled: ${l.registrationEnabled ? "true" : "false"}`, `    virtualNetwork: { id: ${ident("vnet", v.name)}.id }`, "  }", "}");
+    }
+  }
+  return L;
+}
+
+function terraformDns(t: Topology): string[] {
+  const L: string[] = [];
+  for (const z of dnsZones(t)) {
+    const zs = ident("pdz", z.name);
+    L.push("", `resource "azurerm_private_dns_zone" "${zs}" {`, `  name                = ${tq(z.name)}`, "  resource_group_name = azurerm_resource_group.lab.name", "}");
+    for (const r of z.records) {
+      const common = [`  name                = ${tq(r.name)}`, `  zone_name           = azurerm_private_dns_zone.${zs}.name`, "  resource_group_name = azurerm_resource_group.lab.name", `  ttl                 = ${r.ttl ?? 3600}`];
+      if (r.type === "A") L.push("", `resource "azurerm_private_dns_a_record" "${recSym(z.name, r.type, r.name)}" {`, ...common, `  records             = [${r.values.map(tq).join(", ")}]`, "}");
+      else L.push("", `resource "azurerm_private_dns_cname_record" "${recSym(z.name, r.type, r.name)}" {`, ...common, `  record              = ${tq(r.values[0] ?? "")}`, "}");
+    }
+    for (const l of z.links) {
+      const v = t.vnets.find((x) => x.id === l.vnetId);
+      if (!v) continue;
+      L.push("", `resource "azurerm_private_dns_zone_virtual_network_link" "${ident("pdzlink", `${z.name}_${l.name}`)}" {`, `  name                  = ${tq(l.name)}`, "  resource_group_name   = azurerm_resource_group.lab.name");
+      L.push(`  private_dns_zone_name = azurerm_private_dns_zone.${zs}.name`, `  virtual_network_id    = azurerm_virtual_network.${ident("vnet", v.name)}.id`, `  registration_enabled  = ${l.registrationEnabled ? "true" : "false"}`, "}");
+    }
   }
   return L;
 }

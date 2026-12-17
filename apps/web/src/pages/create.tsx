@@ -33,6 +33,7 @@ export function CreateForm({ kind, onClose }: { kind: TypeKey; onClose: () => vo
   if (kind === "nsgs") return <CreateNamed onClose={onClose} kind="nsgs" />;
   if (kind === "firewalls") return <CreateFirewall onClose={onClose} />;
   if (kind === "fwpolicies") return <CreatePolicy onClose={onClose} />;
+  if (kind === "dnszones") return <CreateDnsZone onClose={onClose} />;
   return <CreateNamed onClose={onClose} kind="routetables" />;
 }
 
@@ -144,6 +145,29 @@ function CreateNamed({ onClose, kind }: { onClose: () => void; kind: "nsgs" | "r
       else d.routeTables.push({ id: newId("rt"), name: name.trim(), routes: [] });
     })}>
       <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
+    </CreatePanel>
+  );
+}
+
+function CreateDnsZone({ onClose }: { onClose: () => void }) {
+  const { topology: t, tryUpdate } = useStore();
+  const [name, setName] = useState((t.privateDnsZones ?? []).some((z) => z.name === "contoso.internal") ? "" : "contoso.internal");
+  const [vnetId, setVnetId] = useState("");
+  const [reg, setReg] = useState(false);
+  return (
+    <CreatePanel title="Create private DNS zone" onClose={onClose} apply={() => tryUpdate((d) => {
+      const v = d.vnets.find((x) => x.id === vnetId);
+      (d.privateDnsZones ??= []).push({ id: newId("pdz"), name: name.trim().toLowerCase().replace(/\.$/, ""), records: [], links: v ? [{ name: `link-${v.name}`, vnetId: v.id, registrationEnabled: reg || undefined }] : [] });
+    })}>
+      <label>Name<input className="mono" value={name} onChange={(e) => setName(e.target.value)} placeholder="contoso.internal" required /></label>
+      <label>Link to virtual network (optional)
+        <select value={vnetId} onChange={(e) => setVnetId(e.target.value)}>
+          <option value="">Don't link yet</option>
+          {t.vnets.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
+        </select>
+      </label>
+      {vnetId && <label className="inline-check"><input type="checkbox" checked={reg} onChange={(e) => setReg(e.target.checked)} /> Enable autoregistration</label>}
+      <p className="hint">Private DNS zones are global. A zone needs at least two labels, and only linked virtual networks can resolve its names.</p>
     </CreatePanel>
   );
 }

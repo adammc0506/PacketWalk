@@ -265,3 +265,6 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 .term-input { flex: 1; background: transparent; border: 0; color: inherit; font: inherit; outline: none; padding: 0; min-width: 0; }
 .term-examples { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
 .chip { border: 1px solid #c8c6c4; background: #fff; border-radius: 14px; padding: 4px 10px; font: 12px ui-monospace, Consolas, monospace; cursor: pointer; }
+.i-dns { background: #0b6a6a; } .i-dns::before { content: "◎"; font-size: 1.1em; }
+.inline-check { display: inline-flex; align-items: center; gap: 6px; flex-direction: row; }
+.inline-check input { display: inline-block; width: auto; margin: 0; }

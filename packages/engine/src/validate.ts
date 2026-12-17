@@ -3,6 +3,7 @@
 
 import { cidrContains, cidrsOverlap, intToIp, parseCidr } from "./ip";
 import { firewalls, isPrivateIp, policies } from "./firewall";
+import { dnsZones, RESERVED_ZONE_NAMES } from "./dns";
 import { findSubnet, link } from "./model";
 import type { Topology } from "./types";
 
@@ -218,6 +219,55 @@ export function validate(t: Topology): Issue[] {
         }
       }
     }
+  }
+  // ---- Private DNS ----
+  // Learn: private-dns-privatednszone ("Restrictions", "Limits"), dns-zones-records.
+  const zones = dnsZones(t);
+  named("private DNS zone", zones.map((z) => z.name));
+  const LABEL = /^[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?$/i;
+  const regZones = new Map<string, string[]>();
+  for (const z of zones) {
+    const labels = z.name.trim().replace(/\.$/, "").split(".");
+    if (labels.length < 2) err(z.name, "Single-label private DNS zones aren't supported; use at least two labels, like contoso.internal.");
+    else if (labels.length > 34) err(z.name, "A private DNS zone can have at most 34 labels.");
+    else if (!labels.every((l) => LABEL.test(l))) err(z.name, `${z.name} isn't a valid DNS name.`);
+    if (RESERVED_ZONE_NAMES.includes(z.name.trim().toLowerCase())) err(z.name, `${z.name} is a reserved name and can't be used for a private DNS zone.`);
+    duplicates(z.links.map((l) => l.name)).forEach((n) => err(`${z.name}/${n}`, `${z.name} already has a virtual network link called ${n}.`));
+    const linked = new Set<string>();
+    for (const l of z.links) {
+      const v = t.vnets.find((x) => x.id === l.vnetId);
+      if (!v) { err(`${z.name}/${l.name}`, "The link refers to a virtual network that doesn't exist."); continue; }
+      if (linked.has(l.vnetId)) err(`${z.name}/${l.name}`, `${v.name} is already linked to ${z.name}.`);
+      linked.add(l.vnetId);
+      if (l.registrationEnabled) regZones.set(l.vnetId, [...(regZones.get(l.vnetId) ?? []), z.name]);
+    }
+    // Learn limits: 100 links with autoregistration per zone.
+    if (z.links.filter((l) => l.registrationEnabled).length > 100) err(z.name, "A zone can have at most 100 virtual network links with autoregistration.");
+    const sets = new Map<string, string[]>();
+    for (const r of z.records) {
+      const at = `${z.name}/${r.name}`;
+      const rel = r.name.trim().toLowerCase();
+      const relOk = rel === "@" || rel.split(".").every((l, i) => (l === "*" && i === 0) || LABEL.test(l));
+      if (!relOk) err(at, `${r.name || "(empty)"} isn't a valid record name; use a relative name like www, * or @ for the zone apex.`);
+      sets.set(rel, [...(sets.get(rel) ?? []), r.type]);
+      if (r.ttl !== undefined && (!Number.isInteger(r.ttl) || r.ttl < 1 || r.ttl > 2147483647)) err(at, "TTL must be between 1 and 2,147,483,647 seconds.");
+      if (r.type === "A") {
+        if (!r.values.length) err(at, "An A record set needs at least one IP address.");
+        if (r.values.length > 20) err(at, "A record set can hold at most 20 records.");
+        r.values.forEach((v) => { if (!isIp(v)) err(at, `${v || "(empty)"} isn't a valid IPv4 address.`); });
+      } else {
+        if (r.values.length !== 1) err(at, "A CNAME record set holds exactly one record.");
+        if (rel === "@") err(at, "You can't create a CNAME record set at the zone apex (it holds the SOA and NS records).");
+      }
+    }
+    for (const [rel, types] of sets) {
+      if (types.length > 1 && types.includes("CNAME")) err(`${z.name}/${rel}`, `CNAME record sets can't coexist with other record sets with the same name (${rel}).`);
+      else duplicates(types).forEach((ty) => err(`${z.name}/${rel}`, `${z.name} already has a ${ty} record set called ${rel}.`));
+    }
+  }
+  // Learn limits: a virtual network can be linked to only one zone with autoregistration enabled.
+  for (const [vnetId, names] of regZones) {
+    if (names.length > 1) err(t.vnets.find((v) => v.id === vnetId)!.name, `A virtual network can have autoregistration on only one private DNS zone; it's on for ${names.join(" and ")}.`);
   }
   return issues;
 }
