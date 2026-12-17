@@ -11,6 +11,7 @@ import { TopologyPage } from "./pages/topology";
 import { ExportPage } from "./pages/export";
 import { FirewallPage, FirewallPolicyPage } from "./pages/firewall";
 import { DnsZonePage } from "./pages/dns";
+import { PrivateEndpointPage, StoragePage } from "./pages/storage";
 import { GuideBar } from "./guide";
 import "./styles.css";
 
@@ -29,6 +30,8 @@ function Page({ route }: { route: string[] }) {
   if (kind === "firewalls") return <FirewallPage id={id} tab={tab} />;
   if (kind === "fwpolicies") return <FirewallPolicyPage id={id} tab={tab} />;
   if (kind === "dnszones") return <DnsZonePage id={id} tab={tab} />;
+  if (kind === "storage") return <StoragePage id={id} tab={tab} />;
+  if (kind === "privateendpoints") return <PrivateEndpointPage id={id} tab={tab} />;
   return <RouteTablePage id={id} tab={tab} />;
 }
 
@@ -43,6 +46,8 @@ function Search() {
     ...(t.firewalls ?? []).map((v) => ({ to: href("firewalls", v.id), name: v.name, type: "Firewall" })),
     ...(t.firewallPolicies ?? []).map((v) => ({ to: href("fwpolicies", v.id), name: v.name, type: "Firewall policy" })),
     ...(t.privateDnsZones ?? []).map((v) => ({ to: href("dnszones", v.id), name: v.name, type: "Private DNS zone" })),
+    ...(t.storageAccounts ?? []).map((v) => ({ to: href("storage", v.id), name: v.name, type: "Storage account" })),
+    ...(t.privateEndpoints ?? []).map((v) => ({ to: href("privateendpoints", v.id), name: v.name, type: "Private endpoint" })),
   ];
   const hits = q ? all.filter((r) => r.name.toLowerCase().includes(q.toLowerCase())).slice(0, 8) : [];
   return (
@@ -68,6 +73,8 @@ const NAV: { to: string; label: string; icon: string; key: string }[] = [
   { to: href("firewalls"), label: "Firewalls", icon: "i-fw", key: "firewalls" },
   { to: href("fwpolicies"), label: "Firewall policies", icon: "i-fwp", key: "fwpolicies" },
   { to: href("dnszones"), label: "Private DNS zones", icon: "i-dns", key: "dnszones" },
+  { to: href("storage"), label: "Storage accounts", icon: "i-st", key: "storage" },
+  { to: href("privateendpoints"), label: "Private endpoints", icon: "i-pe", key: "privateendpoints" },
   { to: href("troubleshoot"), label: "Connection troubleshoot", icon: "i-watch", key: "troubleshoot" },
   { to: href("export"), label: "Export template", icon: "i-code", key: "export" },
 ];

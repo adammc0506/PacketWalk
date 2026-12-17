@@ -268,3 +268,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 .i-dns { background: #0b6a6a; } .i-dns::before { content: "◎"; font-size: 1.1em; }
 .inline-check { display: inline-flex; align-items: center; gap: 6px; flex-direction: row; }
 .inline-check input { display: inline-block; width: auto; margin: 0; }
+.i-st { background: #3b7a2a; } .i-st::before { content: "▤"; font-size: 1.05em; }
+.i-pe { background: #5c2e91; } .i-pe::before { content: "⇥"; font-size: 1.05em; }
+/* Long DNS names (privatelink zones, blob endpoints) must wrap on phones. */
+.panel code, .essentials dd, .hint code { overflow-wrap: anywhere; }

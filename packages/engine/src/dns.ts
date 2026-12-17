@@ -9,6 +9,7 @@
 // Zone links belong to one VNet: peering does not share them.
 
 import { findSubnet } from "./model";
+import { privateEndpoints, publicDns, storageAccounts } from "./privatelink";
 import type { DnsRecordSet, PrivateDnsZone, Topology } from "./types";
 
 export const AZURE_DNS = "168.63.129.16";
@@ -20,6 +21,8 @@ export const RESERVED_ZONE_NAMES = ["azclient.ms", "azure.com", "cloudapp.net", 
 export interface ShownRecord extends DnsRecordSet {
   /** Created by autoregistration for a VM; can't be edited here. */
   auto?: boolean;
+  /** Created by a private endpoint's DNS zone group (the endpoint's name); managed there. */
+  managedBy?: string;
 }
 
 export function dnsZones(t: Topology): PrivateDnsZone[] {
@@ -40,7 +43,18 @@ export function zoneRecords(t: Topology, zone: PrivateDnsZone): ShownRecord[] {
     .filter((vm) => vm.privateIp && regVnets.has(findSubnet(t, vm.subnetId)?.vnet.id ?? ""))
     .filter((vm) => !manual.some((r) => norm(r.name) === vm.name.toLowerCase()))
     .map((vm) => ({ name: vm.name.toLowerCase(), type: "A" as const, values: [vm.privateIp!], auto: true }));
-  return [...manual, ...auto];
+  // Learn (private-endpoint-dns): a private endpoint's DNS zone group writes an A record for the
+  // resource into each zone in the group. If two endpoints for one account share a zone, the
+  // first keeps the name (validation warns about it).
+  const fromEndpoints: ShownRecord[] = [];
+  for (const pe of privateEndpoints(t)) {
+    const sa = storageAccounts(t).find((s) => s.id === pe.storageAccountId);
+    if (!sa || !pe.privateIp || !pe.privateDnsZoneIds?.includes(zone.id)) continue;
+    const rel = sa.name.toLowerCase();
+    if ([...manual, ...auto, ...fromEndpoints].some((r) => norm(r.name) === rel)) continue;
+    fromEndpoints.push({ name: rel, type: "A", ttl: 10, values: [pe.privateIp], managedBy: pe.name });
+  }
+  return [...manual, ...auto, ...fromEndpoints];
 }
 
 /** Zones linked to a VNet, with the link. */
@@ -56,11 +70,13 @@ export interface DnsAnswer {
   /** CNAME steps followed, in order: [alias, target]. */
   cnames: [string, string][];
   /** Where the final answer came from. */
-  source: "private-zone" | "azure-provided" | "none";
+  source: "private-zone" | "azure-provided" | "public" | "none";
   /** The private zone that answered (or that answered NXDOMAIN). */
   zone?: string;
   /** Why it failed, in plain words. */
   reason?: string;
+  /** An explanation worth showing next to a successful answer. */
+  note?: string;
 }
 
 /** Find the record set for a relative name, falling back to wildcard sets ("*", "*.foo"). */
@@ -121,6 +137,20 @@ export function resolveDns(t: Topology, vnetId: string, query: string, depth = 0
   if (name.endsWith(`.${AZURE_SUFFIX}`)) return azureProvided(name.slice(0, -(AZURE_SUFFIX.length + 1)));
 
   const unlinked = dnsZones(t).find((z) => name === norm(z.name) || name.endsWith(`.${norm(z.name)}`));
+  // Not covered by a linked zone: Azure-provided DNS asks public DNS.
+  const pub = publicDns(t, name);
+  if (pub?.type === "CNAME") {
+    const next = resolveDns(t, vnetId, pub.target, depth + 1);
+    return { ...next, name, cnames: [[name, pub.target], ...next.cnames] };
+  }
+  if (pub?.type === "A") {
+    const note = unlinked
+      ? `Answered by public DNS with the public endpoint: private DNS zone ${unlinked.name} exists but isn't linked to this virtual network.`
+      : name.includes(".privatelink.")
+        ? "Answered by public DNS with the public endpoint: no privatelink private DNS zone is linked to this virtual network."
+        : `Answered by public DNS: ${pub.account.name} has no private endpoint, so this is its public endpoint.`;
+    return { name, ok: true, addresses: [pub.ip], cnames: [], source: "public", note };
+  }
   if (unlinked) return fail(`Private DNS zone ${unlinked.name} has this name but isn't linked to this virtual network. Add a virtual network link to the zone.`);
   return fail("No private DNS zone linked to this virtual network covers this name, and public internet names aren't simulated.");
 }

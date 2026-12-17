@@ -15,7 +15,14 @@ export interface Subnet {
   routeTableId?: string;
   /** Azure's "default outbound access". New VNets default to private subnets (false). */
   defaultOutboundAccess?: boolean;
+  /**
+   * Network policies for private endpoints in this subnet. Learn (disable-private-endpoint-network-policy):
+   * disabled by default, so NSGs and route-table overrides don't apply to private endpoints until enabled.
+   */
+  privateEndpointNetworkPolicies?: PrivateEndpointNetworkPolicies;
 }
+
+export type PrivateEndpointNetworkPolicies = "Disabled" | "Enabled" | "NetworkSecurityGroupEnabled" | "RouteTableEnabled";
 
 export interface VNet {
   id: string;
@@ -189,6 +196,30 @@ export interface PrivateDnsZone {
   links: PrivateDnsVnetLink[];
 }
 
+// ---- Storage accounts and private endpoints ----
+// Learn: https://learn.microsoft.com/azure/storage/common/storage-private-endpoints
+
+export interface StorageAccount {
+  id: string;
+  /** Globally unique, 3-24 lowercase letters and numbers; the blob endpoint is <name>.blob.core.windows.net. */
+  name: string;
+  /** Public network access. Default Enabled; Disabled leaves only private endpoints. */
+  publicNetworkAccess?: "Enabled" | "Disabled";
+}
+
+export interface PrivateEndpoint {
+  id: string;
+  name: string;
+  subnetId: string;
+  /** The endpoint NIC's IP; left empty, the next free address in the subnet. */
+  privateIp?: string;
+  storageAccountId: string;
+  /** Target sub-resource. Only blob is simulated so far. */
+  subresource: "blob";
+  /** Private DNS zone group: zones that get an A record for the endpoint. */
+  privateDnsZoneIds?: string[];
+}
+
 export interface Topology {
   vnets: VNet[];
   peerings: PeeringLink[];
@@ -200,8 +231,11 @@ export interface Topology {
   firewallPolicies?: FirewallPolicy[];
   /** Optional so topologies saved before DNS existed still load. */
   privateDnsZones?: PrivateDnsZone[];
+  /** Optional so topologies saved before private endpoints existed still load. */
+  storageAccounts?: StorageAccount[];
+  privateEndpoints?: PrivateEndpoint[];
 }
 
 export function emptyTopology(): Topology {
-  return { vnets: [], peerings: [], nsgs: [], routeTables: [], vms: [], firewalls: [], firewallPolicies: [], privateDnsZones: [] };
+  return { vnets: [], peerings: [], nsgs: [], routeTables: [], vms: [], firewalls: [], firewallPolicies: [], privateDnsZones: [], storageAccounts: [], privateEndpoints: [] };
 }

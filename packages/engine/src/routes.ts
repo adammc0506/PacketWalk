@@ -3,10 +3,11 @@
 
 import { cidrContains, parseCidr } from "./ip";
 import { findSubnet, peeredVnets } from "./model";
+import { endpointPolicies, privateEndpoints } from "./privatelink";
 import type { Cidr, NextHopType, Topology } from "./types";
 
 export type RouteSource = "Default" | "User";
-export type EffectiveNextHop = NextHopType | "VNetPeering";
+export type EffectiveNextHop = NextHopType | "VNetPeering" | "InterfaceEndpoint";
 
 export interface EffectiveRoute {
   source: RouteSource;
@@ -35,6 +36,15 @@ export function effectiveRoutes(t: Topology, subnetId: string): EffectiveRoute[]
       routes.push({ source: "Default", state: "Active", prefix: space, nextHopType: "VNetPeering", name: `Peering to ${peer.name}`, vnetId: peer.id });
     }
   }
+  // Each private endpoint adds a /32 system route (next hop InterfaceEndpoint) in its own VNet and
+  // in directly peered VNets. Learn (inspect-traffic-with-azure-firewall): "/32 system routes
+  // pointing to each private endpoint".
+  const reach = new Set([loc.vnet.id, ...peeredVnets(t, loc.vnet.id).map((v) => v.id)]);
+  for (const pe of privateEndpoints(t)) {
+    const at = findSubnet(t, pe.subnetId);
+    if (!pe.privateIp || !at || !reach.has(at.vnet.id)) continue;
+    routes.push({ source: "Default", state: "Active", prefix: `${pe.privateIp}/32`, nextHopType: "InterfaceEndpoint", name: `Private endpoint ${pe.name}`, vnetId: at.vnet.id });
+  }
   routes.push({ source: "Default", state: "Active", prefix: "0.0.0.0/0", nextHopType: "Internet", name: "Default internet" });
   for (const p of NONE_SYSTEM_ROUTES) {
     routes.push({ source: "Default", state: "Active", prefix: p, nextHopType: "None", name: "Private range" });
@@ -44,7 +54,19 @@ export function effectiveRoutes(t: Topology, subnetId: string): EffectiveRoute[]
   for (const r of table?.routes ?? []) {
     // A user route with the same prefix as a system route makes that system route Invalid.
     for (const sys of routes) {
-      if (sys.source === "Default" && sys.prefix === r.prefix) sys.state = "Invalid";
+      if (sys.source === "Default" && sys.prefix === r.prefix && sys.nextHopType !== "InterfaceEndpoint") sys.state = "Invalid";
+    }
+    // Learn (disable-private-endpoint-network-policy): with route-table network policies enabled on
+    // the endpoint's subnet, a UDR whose prefix is the endpoint VNet's address space or narrower
+    // overrides the /32 endpoint route. A wider UDR such as 0.0.0.0/0 doesn't.
+    for (const sys of routes) {
+      if (sys.nextHopType !== "InterfaceEndpoint") continue;
+      const ip = sys.prefix.split("/")[0];
+      const pe = privateEndpoints(t).find((p) => p.privateIp === ip);
+      const at = pe ? findSubnet(t, pe.subnetId) : undefined;
+      if (!at || !endpointPolicies(at.subnet).routeTable || !cidrContains(r.prefix, ip)) continue;
+      const space = at.vnet.addressSpaces.find((c) => cidrContains(c, ip));
+      if (space && parseCidr(r.prefix).prefix >= parseCidr(space).prefix) sys.state = "Invalid";
     }
     routes.push({ source: "User", state: "Active", prefix: r.prefix, nextHopType: r.nextHopType, nextHopIp: r.nextHopIp, name: `${table!.name}/${r.name}` });
   }

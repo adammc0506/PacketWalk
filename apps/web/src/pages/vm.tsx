@@ -71,7 +71,7 @@ export function VmPage({ id, tab = "overview" }: { id: string; tab?: string }) {
                 {effectiveRoutes(t, vm.subnetId).map((r, i) => (
                   <tr key={i} className={r.state === "Invalid" ? "dim" : ""}>
                     <td>{r.source}</td><td>{r.state}</td><td className="mono">{r.prefix}</td>
-                    <td>{r.nextHopType === "VNetPeering" ? "VNet peering" : r.nextHopType === "VnetLocal" ? "Virtual network" : r.nextHopType}</td>
+                    <td>{r.nextHopType === "VNetPeering" ? "VNet peering" : r.nextHopType === "VnetLocal" ? "Virtual network" : r.nextHopType === "InterfaceEndpoint" ? "Interface endpoint" : r.nextHopType}</td>
                     <td className="mono">{r.nextHopIp ?? "—"}</td>
                   </tr>
                 ))}

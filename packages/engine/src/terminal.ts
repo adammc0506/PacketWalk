@@ -4,6 +4,7 @@
 import { firewallPrivateIp, firewalls } from "./firewall";
 import { AZURE_DNS, resolveDns } from "./dns";
 import { findSubnet } from "./model";
+import { endpointByIp, storageByPublicIp } from "./privatelink";
 import type { Topology, Vm } from "./types";
 import { walk, type Trace } from "./walk";
 import { isIp } from "./validate";
@@ -28,7 +29,7 @@ export function resolveName(t: Topology, from: Vm, name: string): string | undef
 }
 
 function nameOf(t: Topology, ip: string): string | undefined {
-  return t.vms.find((v) => v.privateIp === ip)?.name ?? firewalls(t).find((f) => f.publicIp === ip)?.name;
+  return t.vms.find((v) => v.privateIp === ip)?.name ?? firewalls(t).find((f) => f.publicIp === ip)?.name ?? endpointByIp(t, ip)?.name ?? storageByPublicIp(t, ip)?.name;
 }
 
 /** Split a command line, keeping "quoted strings" together. */
@@ -105,7 +106,7 @@ export function runCommand(t: Topology, vmId: string, line: string): CommandResu
       if (!ans.ok) return { lines: [...head, `** server can't find ${ans.name}: NXDOMAIN`, ...(ans.reason ? ["", `# PacketWalk: ${ans.reason}`] : [])] };
       const chain = ans.cnames.map(([from, to]) => (win ? `Aliases:  ${from}` : `${from}\tcanonical name = ${to}.`));
       const final = ans.cnames.length ? ans.cnames[ans.cnames.length - 1][1] : ans.name;
-      const via = ans.source === "private-zone" ? [`# PacketWalk: answered by private DNS zone ${ans.zone}, linked to ${loc.vnet.name}.`] : [];
+      const via = ans.source === "private-zone" ? [`# PacketWalk: answered by private DNS zone ${ans.zone}, linked to ${loc.vnet.name}.`] : ans.note ? [`# PacketWalk: ${ans.note}`] : [];
       return { lines: win
         ? [...head, "Non-authoritative answer:", `Name:    ${final}`, ...(ans.addresses.length > 1 ? [`Addresses:  ${ans.addresses.join("\n          ")}`] : [`Address:  ${ans.addresses[0]}`]), ...chain, ...(via.length ? ["", ...via] : [])]
         : [...head, "Non-authoritative answer:", ...chain, ...ans.addresses.flatMap((ip) => [`Name:\t${final}`, `Address: ${ip}`]), ...(via.length ? ["", ...via] : [])] };
@@ -170,6 +171,19 @@ export function runCommand(t: Topology, vmId: string, line: string): CommandResu
       if (!tr.ok) {
         const err = tr.symptom === "refused" ? `curl: (7) Failed to connect to ${host} port ${port}: Connection refused` : `curl: (28) Failed to connect to ${host} port ${port} after 21000 ms: Timeout was reached`;
         return { trace: tr, destinationIp: ip, lines: [...pre, err, ...why(tr)] };
+      }
+      if (tr.service) {
+        // Only the connection is simulated, not the storage REST API.
+        const sv = tr.service;
+        const where = sv.via === "private-endpoint" ? `through private endpoint ${nameOf(t, tr.delivered?.dstIp ?? "") ?? ip}` : "through its public endpoint";
+        const status = sv.denied ? "403 This request is not authorized to perform this operation." : scheme === "http" ? "400 The account being accessed does not support http." : "200 OK";
+        const head = verbose ? [...pre, `* Connected to ${host} (${ip}) port ${port}`, `> GET / HTTP/1.1`, `> Host: ${host}`, ">", `< HTTP/1.1 ${status}`, "<"] : [];
+        const body = sv.denied
+          ? ['<?xml version="1.0" encoding="utf-8"?><Error><Code>AuthorizationFailure</Code><Message>This request is not authorized to perform this operation.</Message></Error>', "", `# PacketWalk: ${sv.denied}`]
+          : scheme === "http"
+            ? ["The account being accessed does not support http.", "", "# PacketWalk: secure transfer (HTTPS only) is on by default for storage accounts; use https://."]
+            : [`Connected to blob storage account ${sv.account} ${where}.`, "# PacketWalk: the connection is simulated; storage API responses aren't."];
+        return { trace: tr, destinationIp: ip, lines: [...head, ...body] };
       }
       const servedBy = tr.delivered ? nameOf(t, tr.delivered.dstIp) : undefined;
       const listener = t.vms.find((v) => v.privateIp === tr.delivered?.dstIp)?.listeners?.find((l) => l.port === tr.delivered?.port);

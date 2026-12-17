@@ -4,6 +4,7 @@
 import { dnsZones } from "./dns";
 import { firewalls, policies } from "./firewall";
 import { findSubnet } from "./model";
+import { privateEndpoints, storageAccounts } from "./privatelink";
 import type { FirewallRuleCollection, NsgRule, Topology, Vm } from "./types";
 
 /** Symbol for a resource: its name made safe, prefixed by type unless the name already starts with it. */
@@ -83,6 +84,7 @@ export function toBicep(t: Topology): string {
       const rt = t.routeTables.find((r) => r.id === s.routeTableId);
       L.push("      {", `        name: ${q(s.name)}`, "        properties: {", `          addressPrefix: ${q(s.prefix)}`);
       if (s.defaultOutboundAccess) L.push("          defaultOutboundAccess: true");
+      if (s.privateEndpointNetworkPolicies && s.privateEndpointNetworkPolicies !== "Disabled") L.push(`          privateEndpointNetworkPolicies: ${q(s.privateEndpointNetworkPolicies)}`);
       if (nsg) L.push(`          networkSecurityGroup: { id: ${ident("nsg", nsg.name)}.id }`);
       if (rt) L.push(`          routeTable: { id: ${ident("rt", rt.name)}.id }`);
       L.push("        }", "      }");
@@ -105,6 +107,7 @@ export function toBicep(t: Topology): string {
   for (const vm of t.vms) L.push(...bicepVm(t, vm, NET));
   L.push(...bicepFirewalls(t, NET));
   L.push(...bicepDns(t));
+  L.push(...bicepPrivateLink(t, NET));
   return L.join("\n") + "\n";
 }
 
@@ -256,6 +259,7 @@ export function toTerraform(t: Topology): string {
       L.push(`  virtual_network_name = azurerm_virtual_network.${vn}.name`, `  address_prefixes     = [${tq(s.prefix)}]`);
       if (s.defaultOutboundAccess) L.push("  default_outbound_access_enabled = true");
       else L.push("  default_outbound_access_enabled = false");
+      if (s.privateEndpointNetworkPolicies && s.privateEndpointNetworkPolicies !== "Disabled") L.push(`  private_endpoint_network_policies = ${tq(s.privateEndpointNetworkPolicies)}`);
       L.push("}");
       const nsg = t.nsgs.find((n) => n.id === s.nsgId);
       if (nsg) L.push("", `resource "azurerm_subnet_network_security_group_association" "${sn}" {`, `  subnet_id                 = azurerm_subnet.${sn}.id`, `  network_security_group_id = azurerm_network_security_group.${ident("nsg", nsg.name)}.id`, "}");
@@ -295,6 +299,7 @@ export function toTerraform(t: Topology): string {
   }
   L.push(...terraformFirewalls(t, RGL));
   L.push(...terraformDns(t));
+  L.push(...terraformPrivateLink(t, RGL));
   return L.join("\n") + "\n";
 }
 
@@ -400,6 +405,55 @@ function terraformDns(t: Topology): string[] {
       L.push("", `resource "azurerm_private_dns_zone_virtual_network_link" "${ident("pdzlink", `${z.name}_${l.name}`)}" {`, `  name                  = ${tq(l.name)}`, "  resource_group_name   = azurerm_resource_group.lab.name");
       L.push(`  private_dns_zone_name = azurerm_private_dns_zone.${zs}.name`, `  virtual_network_id    = azurerm_virtual_network.${ident("vnet", v.name)}.id`, `  registration_enabled  = ${l.registrationEnabled ? "true" : "false"}`, "}");
     }
+  }
+  return L;
+}
+
+// Storage accounts (StorageV2, Standard_LRS) and blob private endpoints with their DNS zone groups.
+// The zone group writes the A record itself, so those records aren't exported separately.
+
+function bicepPrivateLink(t: Topology, NET: string): string[] {
+  const L: string[] = [];
+  for (const sa of storageAccounts(t)) {
+    L.push("", `resource ${ident("st", sa.name)} 'Microsoft.Storage/storageAccounts@2023-05-01' = {`, `  name: ${q(sa.name)}`, "  location: location", "  sku: { name: 'Standard_LRS' }", "  kind: 'StorageV2'", "  properties: {");
+    L.push("    minimumTlsVersion: 'TLS1_2'", "    supportsHttpsTrafficOnly: true", `    publicNetworkAccess: ${q(sa.publicNetworkAccess ?? "Enabled")}`, "  }", "}");
+  }
+  for (const pe of privateEndpoints(t)) {
+    const loc = findSubnet(t, pe.subnetId);
+    const sa = storageAccounts(t).find((s) => s.id === pe.storageAccountId);
+    if (!loc || !sa) continue;
+    const sym = ident("pe", pe.name);
+    L.push("", `resource ${sym} 'Microsoft.Network/privateEndpoints@${NET}' = {`, `  name: ${q(pe.name)}`, "  location: location", "  properties: {");
+    L.push(`    subnet: { id: resourceId('Microsoft.Network/virtualNetworks/subnets', ${ident("vnet", loc.vnet.name)}.name, ${q(loc.subnet.name)}) }`);
+    L.push("    privateLinkServiceConnections: [", "      {", `        name: ${q(pe.name)}`, "        properties: {", `          privateLinkServiceId: ${ident("st", sa.name)}.id`, `          groupIds: [ ${q(pe.subresource)} ]`, "        }", "      }", "    ]");
+    if (pe.privateIp) L.push("    ipConfigurations: [", "      {", "        name: 'ipconfig1'", "        properties: {", `          groupId: ${q(pe.subresource)}`, `          memberName: ${q(pe.subresource)}`, `          privateIPAddress: ${q(pe.privateIp)}`, "        }", "      }", "    ]");
+    L.push("  }", "}");
+    const zones = (pe.privateDnsZoneIds ?? []).map((id) => dnsZones(t).find((z) => z.id === id)).filter((z) => !!z);
+    if (zones.length) {
+      L.push("", `resource ${ident("pdzg", pe.name)} 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@${NET}' = {`, `  parent: ${sym}`, "  name: 'default'", "  properties: {", "    privateDnsZoneConfigs: [");
+      for (const z of zones) L.push("      {", `        name: ${q(z.name.replace(/\./g, "-"))}`, `        properties: { privateDnsZoneId: ${ident("pdz", z.name)}.id }`, "      }");
+      L.push("    ]", "  }", "}");
+    }
+  }
+  return L;
+}
+
+function terraformPrivateLink(t: Topology, RGL: string[]): string[] {
+  const L: string[] = [];
+  for (const sa of storageAccounts(t)) {
+    L.push("", `resource "azurerm_storage_account" "${ident("st", sa.name)}" {`, `  name                          = ${tq(sa.name)}`, ...RGL.map((x) => x.replace("=", "          =")));
+    L.push('  account_tier                  = "Standard"', '  account_replication_type      = "LRS"', '  min_tls_version               = "TLS1_2"', `  public_network_access_enabled = ${sa.publicNetworkAccess === "Disabled" ? "false" : "true"}`, "}");
+  }
+  for (const pe of privateEndpoints(t)) {
+    const loc = findSubnet(t, pe.subnetId);
+    const sa = storageAccounts(t).find((s) => s.id === pe.storageAccountId);
+    if (!loc || !sa) continue;
+    L.push("", `resource "azurerm_private_endpoint" "${ident("pe", pe.name)}" {`, `  name                = ${tq(pe.name)}`, ...RGL, `  subnet_id           = azurerm_subnet.${ident("snet", `${loc.vnet.name}_${loc.subnet.name}`)}.id`);
+    L.push("", "  private_service_connection {", `    name                           = ${tq(pe.name)}`, `    private_connection_resource_id = azurerm_storage_account.${ident("st", sa.name)}.id`, `    subresource_names              = [${tq(pe.subresource)}]`, "    is_manual_connection           = false", "  }");
+    if (pe.privateIp) L.push("", "  ip_configuration {", '    name               = "ipconfig1"', `    private_ip_address = ${tq(pe.privateIp)}`, `    subresource_name   = ${tq(pe.subresource)}`, `    member_name        = ${tq(pe.subresource)}`, "  }");
+    const zones = (pe.privateDnsZoneIds ?? []).map((id) => dnsZones(t).find((z) => z.id === id)).filter((z) => !!z);
+    if (zones.length) L.push("", "  private_dns_zone_group {", '    name                 = "default"', `    private_dns_zone_ids = [${zones.map((z) => `azurerm_private_dns_zone.${ident("pdz", z.name)}.id`).join(", ")}]`, "  }");
+    L.push("}");
   }
   return L;
 }

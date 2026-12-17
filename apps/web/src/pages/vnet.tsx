@@ -1,4 +1,4 @@
-import { peeringState, type Topology } from "@packetwalk/engine";
+import { peeringState, type PrivateEndpointNetworkPolicies, type Topology } from "@packetwalk/engine";
 import { href, useStore } from "../store";
 import { newId } from "../templates";
 import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, Toggle } from "../ui";
@@ -20,11 +20,16 @@ export function VnetPage({ id, tab = "overview" }: { id: string; tab?: string })
   const crumbs = [{ label: "Virtual networks", to: href("vnets") }, { label: vnet.name }];
   const links = t.peerings.filter((p) => p.localVnetId === id);
   const vms = t.vms.filter((m) => vnet.subnets.some((s) => s.id === m.subnetId));
+  const pes = (t.privateEndpoints ?? []).filter((p) => vnet.subnets.some((s) => s.id === p.subnetId));
+  const devices = [
+    ...vms.map((m) => ({ id: m.id, name: m.name, to: href("vms", m.id), type: "Network interface", ip: m.privateIp, subnetId: m.subnetId })),
+    ...pes.map((p) => ({ id: p.id, name: `${p.name}.nic`, to: href("privateendpoints", p.id), type: "Private endpoint", ip: p.privateIp, subnetId: p.subnetId })),
+  ];
 
   return (
     <Blade crumbs={crumbs} title={vnet.name} type="Virtual network" icon="i-vnet" menu={MENU} active={tab} base={base}
       commands={<DeleteCmd what={`${vnet.name} and its peerings`} back={href("vnets")}
-        blocker={() => (vms.length ? `${vnet.name} has ${vms.length} connected device(s). Delete or move them first: Azure won't delete a virtual network with subnets in use.` : null)}
+        blocker={() => (devices.length ? `${vnet.name} has ${devices.length} connected device(s). Delete or move them first: Azure won't delete a virtual network with subnets in use.` : null)}
         onDelete={() => update((d) => {
           d.vnets = d.vnets.filter((v) => v.id !== id);
           // Peerings on both sides go too (Azure leaves the remote side Disconnected; here it's removed to keep the lab tidy).
@@ -37,7 +42,7 @@ export function VnetPage({ id, tab = "overview" }: { id: string; tab?: string })
           ["Address space", vnet.addressSpaces.join(", ")],
           ["Subnets", vnet.subnets.length],
           ["Peerings", links.length],
-          ["Connected devices", vms.length],
+          ["Connected devices", devices.length],
           ["Provisioning state", <Status value="Succeeded" />],
         ]} />
       )}
@@ -73,11 +78,11 @@ export function VnetPage({ id, tab = "overview" }: { id: string; tab?: string })
           <table className="grid">
             <thead><tr><th>Device</th><th>Type</th><th>IP address</th><th>Subnet</th></tr></thead>
             <tbody>
-              {vms.map((m) => (
+              {devices.map((m) => (
                 <tr key={m.id}>
-                  <td><a href={href("vms", m.id)}>{m.name}</a></td>
-                  <td>Network interface</td>
-                  <td className="mono">{m.privateIp}</td>
+                  <td><a href={m.to}>{m.name}</a></td>
+                  <td>{m.type}</td>
+                  <td className="mono">{m.ip}</td>
                   <td>{vnet.subnets.find((s) => s.id === m.subnetId)?.name}</td>
                 </tr>
               ))}
@@ -125,7 +130,7 @@ function Subnets({ t, vnetId, update, tryUpdate }: { t: Topology; vnetId: string
       )}
       <div className="grid-wrap">
         <table className="grid">
-          <thead><tr><th>Name</th><th>IPv4</th><th>Network security group</th><th>Route table</th><th /></tr></thead>
+          <thead><tr><th>Name</th><th>IPv4</th><th>Network security group</th><th>Route table</th><th>Private endpoint network policies</th><th /></tr></thead>
           <tbody>
             {vnet.subnets.map((s) => (
               <tr key={s.id}>
@@ -143,8 +148,17 @@ function Subnets({ t, vnetId, update, tryUpdate }: { t: Topology; vnetId: string
                     {t.routeTables.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
                   </select>
                 </td>
+                <td>
+                  <select aria-label={`Private endpoint network policies for ${s.name}`} value={s.privateEndpointNetworkPolicies ?? "Disabled"}
+                    onChange={(e) => update((d) => { const x = d.vnets.find((v) => v.id === vnetId)!.subnets.find((y) => y.id === s.id)!; x.privateEndpointNetworkPolicies = e.target.value === "Disabled" ? undefined : e.target.value as PrivateEndpointNetworkPolicies; })}>
+                    <option value="Disabled">Disabled</option>
+                    <option value="NetworkSecurityGroupEnabled">Network security groups</option>
+                    <option value="RouteTableEnabled">Route tables</option>
+                    <option value="Enabled">Both</option>
+                  </select>
+                </td>
                 <td><button type="button" className="link" onClick={() => {
-                  const inUse = t.vms.filter((m) => m.subnetId === s.id).length;
+                  const inUse = t.vms.filter((m) => m.subnetId === s.id).length + (t.privateEndpoints ?? []).filter((p) => p.subnetId === s.id).length;
                   if (inUse) { alert(`${s.name} has ${inUse} network interface(s) in it. Azure won't delete a subnet that's in use.`); return; }
                   if (confirm(`Delete subnet ${s.name}?`)) update((d) => { const v = d.vnets.find((x) => x.id === vnetId)!; v.subnets = v.subnets.filter((x) => x.id !== s.id); });
                 }}>Delete</button></td>

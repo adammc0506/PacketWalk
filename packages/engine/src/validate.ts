@@ -5,6 +5,7 @@ import { cidrContains, cidrsOverlap, intToIp, parseCidr } from "./ip";
 import { firewalls, isPrivateIp, policies } from "./firewall";
 import { dnsZones, RESERVED_ZONE_NAMES } from "./dns";
 import { findSubnet, link } from "./model";
+import { BLOB_PRIVATELINK_ZONE, privateEndpoints, storageAccounts } from "./privatelink";
 import type { Topology } from "./types";
 
 export interface Issue {
@@ -76,6 +77,9 @@ export function validate(t: Topology): Issue[] {
   }
   for (const vm of t.vms) {
     if (vm.privateIp && !isIp(vm.privateIp)) bad.push({ severity: "error", resource: vm.name, message: `${vm.privateIp} isn't a valid IP address.` });
+  }
+  for (const pe of privateEndpoints(t)) {
+    if (pe.privateIp && !isIp(pe.privateIp)) bad.push({ severity: "error", resource: pe.name, message: `${pe.privateIp} isn't a valid IP address.` });
   }
   if (bad.length) return bad;
 
@@ -154,6 +158,46 @@ export function validate(t: Topology): Issue[] {
     const other = ips.get(vm.privateIp);
     if (other) err(vm.name, `${vm.privateIp} is already used by ${other}.`);
     ips.set(vm.privateIp, vm.name);
+  }
+
+  // ---- Storage accounts and private endpoints ----
+  // Learn (storage-account-overview, "Storage account name"): 3-24 characters, lowercase letters and
+  // numbers only, unique across Azure (here: across the lab).
+  named("storage account", storageAccounts(t).map((s) => s.name));
+  for (const sa of storageAccounts(t)) {
+    if (!/^[a-z0-9]{3,24}$/.test(sa.name)) err(sa.name || "(storage account)", "Storage account names must be 3 to 24 characters, lowercase letters and numbers only.");
+  }
+  named("private endpoint", privateEndpoints(t).map((p) => p.name));
+  const zoneRegs = new Map<string, string>();
+  for (const pe of privateEndpoints(t)) {
+    const loc = findSubnet(t, pe.subnetId);
+    if (!loc) { err(pe.name, "The private endpoint's subnet doesn't exist."); continue; }
+    // GatewaySubnet, AzureFirewallSubnet, AzureBastionSubnet and RouteServerSubnet are dedicated to their service.
+    if (SPECIAL_SUBNETS[loc.subnet.name] !== undefined) err(pe.name, `Private endpoints can't be placed in ${loc.subnet.name}; it's reserved for its service.`);
+    const sa = storageAccounts(t).find((s) => s.id === pe.storageAccountId);
+    if (!sa) err(pe.name, "The private endpoint's storage account doesn't exist.");
+    if (!pe.privateIp) { err(pe.name, `Subnet ${loc.subnet.name} has no free addresses left.`); continue; }
+    if (!cidrContains(loc.subnet.prefix, pe.privateIp)) err(pe.name, `${pe.privateIp} is outside subnet ${loc.subnet.prefix}.`);
+    const net = parseCidr(loc.subnet.prefix);
+    const offset = parseCidr(`${pe.privateIp}/32`).network - net.network;
+    if (offset < 4 || offset === net.size - 1) err(pe.name, `${pe.privateIp} is one of the 5 addresses Azure reserves in each subnet.`);
+    const other = ips.get(pe.privateIp);
+    if (other) err(pe.name, `${pe.privateIp} is already used by ${other}.`);
+    ips.set(pe.privateIp, pe.name);
+    const ids = pe.privateDnsZoneIds ?? [];
+    if (new Set(ids).size !== ids.length) err(pe.name, "A DNS zone group can list each private DNS zone once.");
+    for (const zid of ids) {
+      const z = dnsZones(t).find((x) => x.id === zid);
+      if (!z) { err(pe.name, "The DNS zone group refers to a private DNS zone that doesn't exist."); continue; }
+      // Learn (private-endpoint-dns): the blob sub-resource's zone is privatelink.blob.core.windows.net.
+      if (z.name.toLowerCase() !== BLOB_PRIVATELINK_ZONE) warn(pe.name, `Blob private endpoints are found through ${BLOB_PRIVATELINK_ZONE}; a record in ${z.name} won't be used by the storage account's CNAME.`);
+      if (sa) {
+        const key = `${zid}:${sa.id}`;
+        const first = zoneRegs.get(key);
+        if (first) warn(pe.name, `${first} also registers ${sa.name} in ${z.name}. Both want the same A record; PacketWalk keeps ${first}'s address, so check which endpoint clients should reach.`);
+        else zoneRegs.set(key, pe.name);
+      }
+    }
   }
 
   // ---- Azure Firewall ----

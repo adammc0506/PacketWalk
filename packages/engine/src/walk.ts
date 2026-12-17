@@ -3,8 +3,9 @@
 
 import { evaluateFirewall, isPrivateIp, firewallByPrivateIp, firewallByPublicIp, firewallPrivateIp, firewalls } from "./firewall";
 import { cidrContains } from "./ip";
-import { findSubnet, link, vnetOfIp } from "./model";
+import { findSubnet, link, peeredVnets, vnetOfIp } from "./model";
 import { evaluateNsg, type Flow } from "./nsg";
+import { endpointByIp, endpointPolicies, storageAccounts, storageByPublicIp } from "./privatelink";
 import { lookupRoute } from "./routes";
 import type { Direction, Protocol, Topology, Vm } from "./types";
 
@@ -12,7 +13,7 @@ export type Verdict = "pass" | "fail" | "info";
 export type Symptom = "reply" | "timeout" | "refused";
 
 export interface TraceStep {
-  kind: "nsg" | "route" | "peering" | "appliance" | "firewall" | "host" | "listener" | "return" | "internet";
+  kind: "nsg" | "route" | "peering" | "appliance" | "firewall" | "host" | "listener" | "return" | "internet" | "service";
   resource: string;
   detail: string;
   verdict: Verdict;
@@ -43,16 +44,33 @@ export interface Trace {
   hops: string[];
   /** The flow as it arrived at the destination (after any NAT). */
   delivered?: Flow;
+  /** When the destination is a storage account: which endpoint answered, and any refusal at the service. */
+  service?: ServiceHit;
+}
+
+export interface ServiceHit {
+  account: string;
+  via: "private-endpoint" | "public";
+  /** Set when the connection opens but the service refuses requests (HTTP 403). */
+  denied?: string;
 }
 
 /** Anything with an IP the walk can arrive at: a test VM, or a firewall seen as a node. */
 interface Node extends Vm {
   firewall?: boolean;
+  /** A private endpoint: the storage account's name. */
+  endpoint?: string;
 }
 
 function nodeByIp(t: Topology, ip: string): Node | undefined {
   const vm = t.vms.find((v) => v.privateIp === ip);
   if (vm) return vm;
+  const pe = endpointByIp(t, ip);
+  if (pe) {
+    const sa = storageAccounts(t).find((x) => x.id === pe.storageAccountId);
+    // The blob service answers on HTTPS 443 and HTTP 80 (HTTP requests are then refused when secure transfer is required).
+    return { id: pe.id, name: pe.name, subnetId: pe.subnetId, privateIp: pe.privateIp, endpoint: sa?.name ?? "(deleted account)", listeners: [{ protocol: "Tcp", port: 443 }, { protocol: "Tcp", port: 80 }] };
+  }
   const fw = firewallByPrivateIp(t, ip);
   return fw ? fwNode(t, fw.id) : undefined;
 }
@@ -100,7 +118,7 @@ export function walk(t: Topology, req: WalkRequest): Trace {
     fwd = forward(t, src, flow, steps, [], nats);
   }
   if (!fwd.ok) return end(false, fwd.symptom, fwd.summary, steps, fwd.hops);
-  if (fwd.internet) return end(true, "reply", fwd.summary, steps, fwd.hops);
+  if (fwd.internet) return { ...end(true, "reply", fwd.summary, steps, fwd.hops), service: fwd.service };
 
   // Return path: NSGs are stateful so replies pass them, but routing must bring the reply
   // back through the same stateful appliances, or the appliance drops it.
@@ -125,7 +143,10 @@ export function walk(t: Topology, req: WalkRequest): Trace {
   if (fwdSet !== backSet) {
     const name = (id: string) => t.vms.find((v) => v.id === id)?.name ?? firewalls(t).find((f) => f.id === id)?.name ?? id;
     const uniq = (h: string[]) => [...new Set(h)].map(name).join(", ") || "no appliance";
-    const detail = `Request went via ${uniq(fwd.hops)}, reply returns via ${uniq(backHops)}. A stateful appliance drops traffic it only sees one direction of.`;
+    const pe = target.endpoint
+      ? " Private endpoints reply straight to the source address and ignore route tables, so an appliance in front of one must SNAT (Azure Firewall application rules always do)."
+      : "";
+    const detail = `Request went via ${uniq(fwd.hops)}, reply returns via ${uniq(backHops)}. A stateful appliance drops traffic it only sees one direction of.${pe}`;
     steps.push({ kind: "return", resource: target.name, detail, verdict: "fail" });
     return end(false, "timeout", "Asymmetric routing: the reply takes a different path.", steps, fwd.hops);
   }
@@ -134,7 +155,8 @@ export function walk(t: Topology, req: WalkRequest): Trace {
   const summary = flow.protocol === "Icmp"
     ? `Echo reply from ${shown}.`
     : `${flow.protocol.toUpperCase()} connection to ${shown} on port ${req.port} succeeded.`;
-  return { ...end(true, "reply", summary, steps, fwd.hops), delivered: final };
+  const service: ServiceHit | undefined = target.endpoint ? { account: target.endpoint, via: "private-endpoint" } : undefined;
+  return { ...end(true, "reply", summary, steps, fwd.hops), delivered: final, service };
 }
 
 interface ForwardResult {
@@ -146,6 +168,7 @@ interface ForwardResult {
   internet?: boolean;
   /** The flow after any NAT on the way. */
   flow: Flow;
+  service?: ServiceHit;
 }
 
 function forward(t: Topology, src: Node, startFlow: Flow, steps: TraceStep[], startHops: string[], nats: Nat[]): ForwardResult {
@@ -172,20 +195,33 @@ function forward(t: Topology, src: Node, startFlow: Flow, steps: TraceStep[], st
         steps.push({ kind: "route", resource: route.name, detail: "Gateways are not simulated yet.", verdict: "fail" });
         return fail("timeout", "Next hop is a gateway, which isn't simulated yet.");
       case "Internet": {
+        const sa = storageByPublicIp(t, flow.dstIp);
+        if (sa && flow.protocol === "Icmp") {
+          steps.push({ kind: "service", resource: sa.name, detail: "Azure Storage's public endpoint doesn't answer ping; test with TCP 443 instead.", verdict: "fail" });
+          return fail("timeout", `${sa.name}'s public endpoint doesn't answer ping.`);
+        }
+        const service = (): ServiceHit | undefined => {
+          if (!sa) return undefined;
+          // Learn (storage-private-endpoints): with public network access disabled only private endpoints get in.
+          const denied = sa.publicNetworkAccess === "Disabled" ? "Public network access is disabled on this storage account, so requests to its public endpoint get 403 AuthorizationFailure." : undefined;
+          steps.push({ kind: "service", resource: sa.name, detail: denied ?? `Reached ${sa.name}'s public endpoint (public network access is enabled).`, verdict: denied ? "fail" : "pass" });
+          return { account: sa.name, via: "public", denied };
+        };
         if (from.firewall) {
           const fw = firewalls(t).find((f) => f.id === from.id)!;
           steps.push({ kind: "internet", resource: fw.name, detail: `Leaves Azure from the firewall's public IP ${fw.publicIp}.`, verdict: "pass" });
-          return { ok: true, symptom: "reply", summary: `Reached ${flow.dstIp} on the internet through ${fw.name} (simulated).`, hops, internet: true, flow };
+          return { ok: true, symptom: "reply", summary: `Reached ${sa ? `${sa.name}'s public endpoint` : flow.dstIp} on the internet through ${fw.name} (simulated).`, hops, internet: true, flow, service: service() };
         }
         if (!loc.subnet.defaultOutboundAccess) {
           steps.push({ kind: "internet", resource: loc.subnet.name, detail: "Private subnet with no outbound method (no NAT Gateway, public IP or firewall SNAT).", verdict: "fail" });
           return fail("timeout", "No outbound internet: the subnet is private and has no outbound method.");
         }
         steps.push({ kind: "internet", resource: loc.subnet.name, detail: "Leaves Azure through default outbound access.", verdict: "pass" });
-        return { ok: true, symptom: "reply", summary: `Reached ${flow.dstIp} on the internet (simulated).`, hops, internet: true, flow };
+        return { ok: true, symptom: "reply", summary: `Reached ${sa ? `${sa.name}'s public endpoint` : flow.dstIp} on the internet (simulated).`, hops, internet: true, flow, service: service() };
       }
       case "VnetLocal":
-      case "VNetPeering": {
+      case "VNetPeering":
+      case "InterfaceEndpoint": {
         const target = nodeByIp(t, flow.dstIp);
         if (!target) {
           steps.push({ kind: "host", resource: flow.dstIp, detail: "No machine has this address.", verdict: "fail" });
@@ -248,6 +284,10 @@ function forward(t: Topology, src: Node, startFlow: Flow, steps: TraceStep[], st
 }
 
 function deliver(target: Node, flow: Flow, steps: TraceStep[], hops: string[]): ForwardResult {
+  if (target.endpoint && flow.protocol === "Icmp") {
+    steps.push({ kind: "listener", resource: target.name, detail: "Private endpoints carry only TCP and UDP, so ping never gets an answer. Test with TCP 443 (Test-NetConnection -Port 443, nc -zv or curl).", verdict: "fail" });
+    return { ok: false, symptom: "timeout", summary: `${target.name} is a private endpoint: it doesn't answer ping.`, hops, flow };
+  }
   if (target.firewall) {
     steps.push({ kind: "firewall", resource: target.name, detail: "Azure Firewall doesn't answer connections to its own private IP; it only filters traffic passing through.", verdict: "fail" });
     return { ok: false, symptom: "timeout", summary: `${target.name} doesn't answer on its own address.`, hops, flow };
@@ -274,7 +314,11 @@ function checkNsgs(t: Topology, vm: Node, flow: Flow, direction: Direction, step
   // NSGs are disabled on AzureFirewallSubnet (the platform protects the firewall itself).
   if (vm.firewall) return true;
   const loc = findSubnet(t, vm.subnetId)!;
-  const subnetNsg = loc.subnet.nsgId ? t.nsgs.find((n) => n.id === loc.subnet.nsgId) : undefined;
+  let subnetNsg = loc.subnet.nsgId ? t.nsgs.find((n) => n.id === loc.subnet.nsgId) : undefined;
+  if (vm.endpoint && subnetNsg && !endpointPolicies(loc.subnet).nsg) {
+    steps.push({ kind: "nsg", resource: `${subnetNsg.name} (subnet of ${vm.name})`, detail: `Not applied: network policies for private endpoints are disabled on ${loc.subnet.name}, so its NSG doesn't filter traffic to private endpoints.`, verdict: "info" });
+    subnetNsg = undefined;
+  }
   const nicNsg = vm.nicNsgId ? t.nsgs.find((n) => n.id === vm.nicNsgId) : undefined;
   const order = direction === "Outbound" ? [["NIC", nicNsg], ["subnet", subnetNsg]] : [["subnet", subnetNsg], ["NIC", nicNsg]];
   for (const [where, nsg] of order as [string, typeof nicNsg][]) {
@@ -315,6 +359,16 @@ function returnHops(t: Topology, from: Node, dstIp: string): { hops: string[]; e
     const scratch: TraceStep[] = [];
     return peeringAllows(t, a, b, reply, scratch) ? undefined : `reply blocked: ${scratch[scratch.length - 1].detail}`;
   };
+  // A private endpoint answers straight back to the source, whatever the route tables say
+  // (Learn inspect-traffic-with-azure-firewall: appliances in front of one must SNAT for symmetry).
+  if (from.endpoint) {
+    const own = findSubnet(t, from.subnetId)!.vnet;
+    const back = vnetOfIp(t, dstIp);
+    if (!back || (back.id !== own.id && !peeredVnets(t, own.id).some((v) => v.id === back.id))) return { hops, error: `${from.name} has no direct path back to ${dstIp}` };
+    const origin = nodeByIp(t, dstIp);
+    const err = origin ? crossing(from, origin) : undefined;
+    return err ? { hops, error: err } : { hops };
+  }
   let at: Node = from;
   for (let i = 0; i < MAX_HOPS; i++) {
     const route = lookupRoute(t, at.subnetId, dstIp);

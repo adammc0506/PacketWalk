@@ -33,7 +33,11 @@ export function DnsZonePage({ id, tab = "overview" }: { id: string; tab?: string
       commands={<DeleteCmd what={zone.name} back={href("dnszones")}
         // Learn (troubleshoot-private-dns-zone-deletion-migration-failure): deletion is rejected while any link exists.
         blocker={() => (zone.links.length ? `${zone.name} can not be deleted because it has virtual network links (${zone.links.length}). Delete the links first.` : null)}
-        onDelete={() => update((d) => { d.privateDnsZones = (d.privateDnsZones ?? []).filter((z) => z.id !== id); })} />}>
+        onDelete={() => update((d) => {
+          d.privateDnsZones = (d.privateDnsZones ?? []).filter((z) => z.id !== id);
+          // Private endpoint DNS zone groups lose the zone too.
+          for (const pe of d.privateEndpoints ?? []) if (pe.privateDnsZoneIds) pe.privateDnsZoneIds = pe.privateDnsZoneIds.filter((z) => z !== id);
+        })} />}>
       {tab === "overview" && (
         <>
           <Essentials rows={[
@@ -73,9 +77,9 @@ export function DnsZonePage({ id, tab = "overview" }: { id: string; tab?: string
               <tbody>
                 {records.map((r) => (
                   <tr key={`${r.type}:${r.name}:${r.auto ? "a" : "m"}`}>
-                    <td>{r.name}</td><td>{r.type}</td><td>{r.ttl ?? (r.auto ? "—" : 3600)}</td><td className="mono">{r.values.join(", ")}</td><td>{r.auto ? "True" : "False"}</td>
+                    <td>{r.name}</td><td>{r.type}</td><td>{r.ttl ?? (r.auto ? "—" : 3600)}</td><td className="mono">{r.values.join(", ")}{r.managedBy && <span className="hint"> (from private endpoint <a href={href("privateendpoints", t.privateEndpoints?.find((p) => p.name === r.managedBy)?.id ?? "")}>{r.managedBy}</a>)</span>}</td><td>{r.auto ? "True" : "False"}</td>
                     <td className="row-actions">
-                      {!r.auto && <>
+                      {!r.auto && !r.managedBy && <>
                         <button type="button" className="link" onClick={() => { setErrors([]); setForm({ edit: `${r.type}:${r.name}` }); }}>Edit</button>
                         <button type="button" className="link" onClick={() => update((d) => { const z = d.privateDnsZones!.find((x) => x.id === id)!; z.records = z.records.filter((x) => !(x.type === r.type && x.name === r.name)); })}>Delete</button>
                       </>}

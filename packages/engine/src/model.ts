@@ -56,17 +56,20 @@ export function peeredVnets(t: Topology, vnetId: string): VNet[] {
 }
 
 /**
- * Give every VM without a static IP the next free address in its subnet (from .4 up),
- * in list order, as Azure's dynamic allocation does. Returns a new topology.
+ * Give every VM and private endpoint without a static IP the next free address in its subnet
+ * (from .4 up), VMs first and then endpoints, in list order, as Azure's dynamic allocation does.
+ * Returns a new topology.
  */
 export function assignIps(t: Topology): Topology {
   const vms = t.vms.map((v) => ({ ...v }));
-  for (const vm of vms) {
-    if (vm.privateIp) continue;
-    const loc = findSubnet(t, vm.subnetId);
+  const pes = (t.privateEndpoints ?? []).map((p) => ({ ...p }));
+  const nics: { subnetId: string; privateIp?: string }[] = [...vms, ...pes];
+  for (const nic of nics) {
+    if (nic.privateIp) continue;
+    const loc = findSubnet(t, nic.subnetId);
     if (!loc) continue;
-    const used = vms.filter((o) => o.subnetId === vm.subnetId && o.privateIp).map((o) => o.privateIp!);
-    vm.privateIp = nextFreeIp(loc.subnet.prefix, used) ?? undefined;
+    const used = nics.filter((o) => o.subnetId === nic.subnetId && o.privateIp).map((o) => o.privateIp!);
+    nic.privateIp = nextFreeIp(loc.subnet.prefix, used) ?? undefined;
   }
-  return { ...t, vms };
+  return t.privateEndpoints ? { ...t, vms, privateEndpoints: pes } : { ...t, vms };
 }

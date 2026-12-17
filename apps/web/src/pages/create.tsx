@@ -1,4 +1,5 @@
 import { useState, type FormEvent, type ReactNode } from "react";
+import { BLOB_PRIVATELINK_ZONE, SPECIAL_SUBNETS } from "@packetwalk/engine";
 import { useStore } from "../store";
 import { defaultGroups, newId } from "../templates";
 import type { TypeKey } from "./lists";
@@ -34,6 +35,8 @@ export function CreateForm({ kind, onClose }: { kind: TypeKey; onClose: () => vo
   if (kind === "firewalls") return <CreateFirewall onClose={onClose} />;
   if (kind === "fwpolicies") return <CreatePolicy onClose={onClose} />;
   if (kind === "dnszones") return <CreateDnsZone onClose={onClose} />;
+  if (kind === "storage") return <CreateStorage onClose={onClose} />;
+  if (kind === "privateendpoints") return <CreatePrivateEndpoint onClose={onClose} />;
   return <CreateNamed onClose={onClose} kind="routetables" />;
 }
 
@@ -168,6 +171,75 @@ function CreateDnsZone({ onClose }: { onClose: () => void }) {
       </label>
       {vnetId && <label className="inline-check"><input type="checkbox" checked={reg} onChange={(e) => setReg(e.target.checked)} /> Enable autoregistration</label>}
       <p className="hint">Private DNS zones are global. A zone needs at least two labels, and only linked virtual networks can resolve its names.</p>
+    </CreatePanel>
+  );
+}
+
+function CreateStorage({ onClose }: { onClose: () => void }) {
+  const { topology: t, tryUpdate } = useStore();
+  const n = (t.storageAccounts?.length ?? 0) + 1;
+  const [name, setName] = useState(`stpacketwalk${String(n).padStart(2, "0")}`);
+  const [pna, setPna] = useState<"Enabled" | "Disabled">("Enabled");
+  return (
+    <CreatePanel title="Create storage account" onClose={onClose} apply={() => tryUpdate((d) => {
+      (d.storageAccounts ??= []).push({ id: newId("st"), name: name.trim(), publicNetworkAccess: pna === "Disabled" ? "Disabled" : undefined });
+    })}>
+      <label>Storage account name<input className="mono" value={name} onChange={(e) => setName(e.target.value)} required maxLength={24} /></label>
+      <p className="hint">3 to 24 lowercase letters and numbers. Blob endpoint: <code>{name.trim() || "name"}.blob.core.windows.net</code></p>
+      <label>Public network access
+        <select value={pna} onChange={(e) => setPna(e.target.value as "Enabled" | "Disabled")}>
+          <option value="Enabled">Enabled from all networks</option>
+          <option value="Disabled">Disabled (private endpoints only)</option>
+        </select>
+      </label>
+      <p className="hint">Simulated as StorageV2, Standard LRS, HTTPS only. Only the blob service is modelled.</p>
+    </CreatePanel>
+  );
+}
+
+function CreatePrivateEndpoint({ onClose }: { onClose: () => void }) {
+  const { topology: t, tryUpdate } = useStore();
+  const accounts = t.storageAccounts ?? [];
+  const subnets = t.vnets.flatMap((v) => v.subnets.filter((s) => SPECIAL_SUBNETS[s.name] === undefined).map((s) => ({ id: s.id, vnetId: v.id, label: `${v.name} / ${s.name} (${s.prefix})` })));
+  const [accountId, setAccountId] = useState(accounts[0]?.id ?? "");
+  const acct = accounts.find((a) => a.id === accountId);
+  const [name, setName] = useState(acct ? `pe-${acct.name}` : "pe-1");
+  const [subnetId, setSubnetId] = useState(subnets[0]?.id ?? "");
+  const [integrate, setIntegrate] = useState(true);
+  if (!accounts.length) return <div className="panel"><p>Create a storage account first: a private endpoint connects to a resource.</p><button className="cmd" type="button" onClick={onClose}>Close</button></div>;
+  if (!subnets.length) return <div className="panel"><p>Create a virtual network with a subnet first.</p><button className="cmd" type="button" onClick={onClose}>Close</button></div>;
+  const vnetId = subnets.find((s) => s.id === subnetId)?.vnetId;
+  const vnetName = t.vnets.find((v) => v.id === vnetId)?.name;
+  return (
+    <CreatePanel title="Create private endpoint" onClose={onClose} apply={() => tryUpdate((d) => {
+      let zoneIds: string[] = [];
+      if (integrate && vnetId) {
+        // As the portal does: use (or create) privatelink.blob.core.windows.net and link it to the endpoint's VNet.
+        const zones = (d.privateDnsZones ??= []);
+        let z = zones.find((x) => x.name.toLowerCase() === BLOB_PRIVATELINK_ZONE);
+        if (!z) { z = { id: newId("pdz"), name: BLOB_PRIVATELINK_ZONE, records: [], links: [] }; zones.push(z); }
+        if (!z.links.some((l) => l.vnetId === vnetId)) {
+          const v = d.vnets.find((x) => x.id === vnetId)!;
+          let ln = `link-${v.name}`;
+          while (z.links.some((l) => l.name === ln)) ln += "-1";
+          z.links.push({ name: ln, vnetId });
+        }
+        zoneIds = [z.id];
+      }
+      (d.privateEndpoints ??= []).push({ id: newId("pe"), name: name.trim(), subnetId, storageAccountId: accountId, subresource: "blob", privateDnsZoneIds: zoneIds.length ? zoneIds : undefined });
+    })}>
+      <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
+      <label>Resource (storage account)
+        <select value={accountId} onChange={(e) => { setAccountId(e.target.value); setName(`pe-${accounts.find((a) => a.id === e.target.value)?.name ?? "1"}`); }}>
+          {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+        </select>
+      </label>
+      <label>Target sub-resource<select value="blob" disabled><option value="blob">blob</option></select></label>
+      <label>Virtual network / subnet<select value={subnetId} onChange={(e) => setSubnetId(e.target.value)}>{subnets.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}</select></label>
+      <label className="inline-check"><input type="checkbox" checked={integrate} onChange={(e) => setIntegrate(e.target.checked)} /> Integrate with private DNS zone</label>
+      <p className="hint">{integrate
+        ? `Uses ${BLOB_PRIVATELINK_ZONE} (created if missing), links it to ${vnetName ?? "the endpoint's virtual network"} and adds a DNS zone group so the endpoint's A record is written for you. Other virtual networks still need their own link.`
+        : "Without a zone, clients keep resolving the storage name to its public endpoint until you add DNS yourself."} The endpoint gets the next free IP in the subnet.</p>
     </CreatePanel>
   );
 }
