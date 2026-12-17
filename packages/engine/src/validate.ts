@@ -147,6 +147,9 @@ export function validate(t: Topology): Issue[] {
       const key = `${r.direction}:${r.priority}`;
       if (seen.has(key)) err(`${nsg.name}/${r.name}`, `Another ${r.direction.toLowerCase()} rule already uses priority ${r.priority}.`);
       seen.add(key);
+      // Learn (service-tags-overview): AzurePlatformDNS is an outbound tag for the destination.
+      const usesDnsTag = (f: string) => f.split(",").some((x) => x.trim() === "AzurePlatformDNS");
+      if (usesDnsTag(r.source) || (r.direction === "Inbound" && usesDnsTag(r.destination))) warn(`${nsg.name}/${r.name}`, "AzurePlatformDNS only works as the destination of an outbound rule (it stands for Azure DNS, 168.63.129.16).");
     }
   }
 

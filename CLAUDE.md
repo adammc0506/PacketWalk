@@ -61,8 +61,7 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
 - DNS part 5: custom DNS servers. `VNet.dnsServers` (dhcpOptions) and a `Vm.dnsServer` role
   (forwarders + conditional forwarders; none = root hints, public names only). `resolveForVnet` /
   `resolveForVm` in dns.ts are what the terminal and storage blade use: servers tried in order
-  (unknown or unreachable = timeout; reachable = same or directly peered VNet, port 53 bypasses
-  NSGs per Learn), a forward to 168.63.129.16 answers with the DNS server's VNet's zone links,
+  (unknown or unreachable = timeout), a forward to 168.63.129.16 answers with the DNS server's VNet's zone links,
   public CNAMEs are chased through the server's own forwarders, bare hostnames get the
   reddog.microsoft.com suffix. VNet "DNS servers" tab, VM Networking "DNS server role" panel,
   `ipconfig /all`, `cat /etc/resolv.conf`, validation, Bicep `dhcpOptions`, Terraform `dns_servers`.
@@ -76,6 +75,14 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   VM Networking "DNS servers (network interface)" panel (Inherit / Custom), Essentials row, VNet
   DNS tab lists VMs that override it, terminal ipconfig/resolv.conf/help, validation, Bicep
   `dnsSettings`, Terraform `dns_servers`. Availability-set DNS inheritance isn't modelled.
+- DNS part 8: DNS and NSGs/UDRs like real Azure. Azure DNS (168.63.129.16) ignores NSGs and UDRs
+  (Learn what-is-ip-address-168-63-129-16, NSG overview "Azure platform considerations"): only an
+  outbound rule with destination `AzurePlatformDNS` counts (`platformDnsDecision` in nsg.ts, NIC
+  NSG then subnet NSG), for clients and for a DNS server's own forwards. Queries to a custom DNS
+  server VM are ordinary UDP 53: `resolveForVm` walks them (NSGs both ends, UDRs, NVAs), as do a
+  server's forwards to another DNS VM; a VM with the DNS role listens on 53. `resolveForVnet`
+  (no client VM) keeps the same-or-peered check. Validation warns on AzurePlatformDNS used inbound
+  or as a source. Learn's "port 53 bypasses the NSGs" sentence is treated as wrong (comment in dns.ts).
 
 ## Next, in order
 

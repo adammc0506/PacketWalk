@@ -300,7 +300,8 @@ function deliver(target: Node, flow: Flow, steps: TraceStep[], hops: string[]): 
     steps.push({ kind: "listener", resource: target.name, detail: "Answers ICMP echo.", verdict: "pass" });
     return { ok: true, symptom: "reply", summary: "", hops, target, flow };
   }
-  const open = target.listeners?.some((l) => l.protocol === flow.protocol && l.port === flow.port);
+  // A VM with the DNS server role answers DNS on UDP and TCP 53.
+  const open = target.listeners?.some((l) => l.protocol === flow.protocol && l.port === flow.port) || (!!target.dnsServer && flow.port === 53);
   if (!open) {
     steps.push({ kind: "listener", resource: target.name, detail: `Nothing listens on ${flow.protocol.toUpperCase()} ${flow.port}.`, verdict: "fail" });
     return { ok: false, symptom: "refused", summary: `Connection refused: ${target.name} has nothing on port ${flow.port}.`, hops, flow };

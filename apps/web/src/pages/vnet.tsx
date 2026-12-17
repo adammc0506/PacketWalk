@@ -255,7 +255,7 @@ function DnsServers({ t, vnetId, tryUpdate }: { t: Topology; vnetId: string; try
           {servers.length === 0 && <p className="hint">No VM runs a DNS server yet. Turn on the DNS server role on a VM's Networking tab.</p>}
         </>
       )}
-      <p className="hint">With custom DNS servers, Azure stops querying the private DNS zones linked to this virtual network for its VMs and gives them the placeholder DNS suffix reddog.microsoft.com. Private zones only resolve if the DNS server forwards to {AZURE_DNS}, and then it's the zones linked to the DNS server's own virtual network that answer.</p>
+      <p className="hint">With custom DNS servers, Azure stops querying the private DNS zones linked to this virtual network for its VMs and gives them the placeholder DNS suffix reddog.microsoft.com. Private zones only resolve if the DNS server forwards to {AZURE_DNS}, and then it's the zones linked to the DNS server's own virtual network that answer. Queries to a custom DNS server are normal UDP 53 traffic, so NSGs and route tables on the way can block them; queries to Azure DNS can only be blocked by an NSG rule using the AzurePlatformDNS tag.</p>
       {overrides.length > 0 && <p className="hint">Not used by {overrides.map((m, i) => <span key={m.id}>{i > 0 && ", "}<a href={href("vms", m.id, "networking")}>{m.name}</a></span>)}: {overrides.length === 1 ? "its network interface sets" : "their network interfaces set"} DNS servers, which override this setting.</p>}
       {warnings.map((w) => <div key={w.message} className="banner bad" role="note">{w.message}</div>)}
       <div className="actions"><button className="cmd primary" type="submit">Save</button></div>

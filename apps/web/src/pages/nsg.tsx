@@ -80,13 +80,14 @@ function RuleForm({ direction, onSave, onCancel }: { direction: Direction; onSav
       <h3>Add {direction.toLowerCase()} security rule</h3>
       <div className="form-grid">
         <label>Source<input className="mono" value={r.source} onChange={(e) => f("source", e.target.value)} placeholder="* , 10.1.0.0/16, VirtualNetwork, Internet" /></label>
-        <label>Destination<input className="mono" value={r.destination} onChange={(e) => f("destination", e.target.value)} /></label>
+        <label>Destination<input className="mono" value={r.destination} onChange={(e) => f("destination", e.target.value)} placeholder={direction === "Outbound" ? "* , 10.0.1.10, VirtualNetwork, AzurePlatformDNS" : "* , 10.0.1.0/24, VirtualNetwork"} /></label>
         <label>Destination port ranges<input className="mono" value={r.destinationPorts} onChange={(e) => f("destinationPorts", e.target.value)} /></label>
         <label>Protocol<select value={r.protocol} onChange={(e) => f("protocol", e.target.value as NsgRule["protocol"])}><option value="*">Any</option><option>Tcp</option><option>Udp</option><option>Icmp</option></select></label>
         <label>Action<select value={r.access} onChange={(e) => f("access", e.target.value as NsgRule["access"])}><option>Allow</option><option>Deny</option></select></label>
         <label>Priority<input type="number" min={100} max={4096} value={r.priority} onChange={(e) => f("priority", Number(e.target.value))} /></label>
         <label>Name<input value={r.name} onChange={(e) => f("name", e.target.value)} required /></label>
       </div>
+      {direction === "Outbound" && <p className="hint">Azure DNS (168.63.129.16) isn't affected by NSG rules, not even a deny-all, unless a rule's destination is the AzurePlatformDNS service tag. Traffic to a custom DNS server on a VM is filtered like any other traffic.</p>}
       <div className="actions"><button className="cmd primary" type="submit">Add</button><button className="cmd" type="button" onClick={onCancel}>Cancel</button></div>
     </form>
   );

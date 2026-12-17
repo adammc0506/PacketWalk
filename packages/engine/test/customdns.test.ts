@@ -66,7 +66,7 @@ describe("custom DNS servers on a VNet", () => {
     t.vms.push({ id: "dns2", name: "dns02", subnetId: "s2-app", privateIp: "10.2.1.10", dnsServer: {} });
     const a = resolveForVnet(t, "spoke1", "stlab01.blob.core.windows.net");
     expect(a).toMatchObject({ ok: true, server: "10.0.1.10", addresses: ["10.0.2.4"] });
-    expect(a.path[0]).toMatch(/dns02 isn't reachable/);
+    expect(a.path[0]).toMatch(/dns02 isn't in this VNet or a directly peered one/);
   });
 
   it("bare hostnames get the reddog.microsoft.com placeholder suffix and fail", () => {

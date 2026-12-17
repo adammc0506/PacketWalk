@@ -9,6 +9,8 @@
 // Zone links belong to one VNet: peering does not share them.
 
 import { findSubnet, peeredVnets } from "./model";
+import { platformDnsDecision } from "./nsg";
+import { walk, type Trace } from "./walk";
 import { blobHost, privateEndpoints, publicDns, storageAccounts, storagePublicIp } from "./privatelink";
 import type { DnsRecordSet, PrivateDnsZone, Topology, Vm } from "./types";
 
@@ -180,8 +182,14 @@ export function resolveDns(t: Topology, vnetId: string, query: string, depth = 0
 // - With custom DNS servers set, VMs get the non-functioning suffix reddog.microsoft.com instead
 //   of internal.cloudapp.net, so bare hostnames no longer resolve through Azure.
 // - DNS servers in a VNet can forward to Azure's recursive resolvers at 168.63.129.16.
-// - "After custom DNS servers are set on a network, the traffic through port 53 bypasses the NSGs
-//   of the subnet and the NIC", so only network reachability (same or peered VNet) is checked.
+// - NSGs and UDRs: queries to 168.63.129.16 skip them (only an outbound rule targeting the
+//   AzurePlatformDNS tag blocks them; see platformDnsDecision in nsg.ts). Queries to a custom DNS
+//   server are ordinary VM-to-VM traffic on UDP 53, so they go through the packet walk: NSGs on
+//   both NICs/subnets, UDRs, NVAs and firewalls all apply. Learn's name-resolution page does say
+//   NSGs are "firewalls for your DNS resolver endpoints" and to allow UDP/TCP 53 to them; its
+//   sentence that port 53 "bypasses the NSGs" once custom DNS is set contradicts the NSG
+//   overview, which exempts only the host virtual IPs (168.63.129.16, 169.254.169.254).
+// - Without a client VM (the per-VNet view), reachability is only "same or directly peered VNet".
 // - Changes reach a VM when it renews its DHCP lease (ipconfig /renew); the simulator applies
 //   them at once.
 // Learn (private-dns-privatednszone, "Private DNS zone resolution"): with a custom DNS server,
@@ -231,6 +239,25 @@ export function dnsServerAt(t: Topology, fromVnetId: string, ip: string): { vm?:
   return { vm, reachable };
 }
 
+/**
+ * Can `from` reach a DNS server at `ip` on UDP 53? With a source VM it's a real packet walk
+ * (NSGs, UDRs, appliances); otherwise the VNet-level check above.
+ */
+function reachDns(t: Topology, fromVnetId: string, ip: string, from?: Vm): { vm?: Vm; ok: boolean; why?: string; trace?: Trace } {
+  const at = dnsServerAt(t, fromVnetId, ip);
+  if (!at.vm) return { ok: false, why: "no simulated DNS server has that address." };
+  if (!from) return at.reachable ? { vm: at.vm, ok: true } : { vm: at.vm, ok: false, why: `${at.vm.name} isn't in this VNet or a directly peered one.` };
+  if (from.id === at.vm.id) return { vm: at.vm, ok: true };
+  const trace = walk(t, { sourceVmId: from.id, destinationIp: ip, protocol: "Udp", port: 53 });
+  return trace.ok ? { vm: at.vm, ok: true, trace } : { vm: at.vm, ok: false, why: `UDP 53 from ${from.name} to ${at.vm.name}: ${trace.summary}`, trace };
+}
+
+/** Why a VM can't use Azure DNS, if an NSG rule targeting AzurePlatformDNS blocks it. */
+function platformDnsBlock(t: Topology, vm: Vm | undefined): string | undefined {
+  const d = vm ? platformDnsDecision(t, vm) : undefined;
+  return d ? `${d.nsgName} rule ${d.rule.name} (priority ${d.rule.priority}) denies outbound traffic to AzurePlatformDNS, so ${vm!.name} can't reach 168.63.129.16.` : undefined;
+}
+
 export interface ClientDnsAnswer extends DnsAnswer {
   /** The DNS server that answered (or the first one tried, when none answered). */
   server: string;
@@ -238,6 +265,8 @@ export interface ClientDnsAnswer extends DnsAnswer {
   timedOut?: boolean;
   /** How the query travelled, in plain words: "dns01 forwarded to 168.63.129.16 (from hub)". */
   path: string[];
+  /** The packet walk from the client to the custom DNS server that answered or failed last. */
+  trace?: Trace;
 }
 
 const nameNorm = (n: string) => n.trim().toLowerCase().replace(/\.$/, "");
@@ -259,15 +288,17 @@ function serverResolve(t: Topology, server: Vm, name: string, path: string[], de
   if (targets.length) {
     for (const ip of targets) {
       if (ip === AZURE_DNS) {
+        const blocked = platformDnsBlock(t, server);
+        if (blocked) { path.push(`${server.name}'s ${rule} 168.63.129.16 timed out: ${blocked}`); continue; }
         path.push(`${server.name} sent it to 168.63.129.16 (${rule}), which answers for ${vnetName}: zones linked to ${vnetName} apply.`);
         return resolveDns(t, vnetId, name);
       }
-      const next = dnsServerAt(t, vnetId, ip);
-      if (next.vm && next.reachable) {
+      const next = reachDns(t, vnetId, ip, server);
+      if (next.vm && next.ok) {
         path.push(`${server.name} sent it to ${next.vm.name} (${ip}) (${rule}).`);
         return serverResolve(t, next.vm, name, path, depth + 1);
       }
-      path.push(`${server.name}'s ${rule} ${ip} didn't answer (${next.vm ? `${next.vm.name} isn't reachable from ${vnetName}` : "no simulated DNS server has that address"}).`);
+      path.push(`${server.name}'s ${rule} ${ip} didn't answer: ${next.why}`);
     }
     return fail(`${server.name} couldn't reach any server for its ${rule} (SERVFAIL).`);
   }
@@ -299,32 +330,36 @@ export function resolveForVnet(t: Topology, vnetId: string, query: string): Clie
   return resolveWith(t, vnetId, vnetDnsServers(t, vnetId), usesCustomDns(t, vnetId), query);
 }
 
-function resolveWith(t: Topology, vnetId: string, servers: string[], custom: boolean, query: string): ClientDnsAnswer {
+function resolveWith(t: Topology, vnetId: string, servers: string[], custom: boolean, query: string, client?: Vm): ClientDnsAnswer {
   let name = nameNorm(query);
   const path: string[] = [];
   // The guest appends its DNS suffix to a bare hostname.
   if (custom && name && !name.includes(".")) name = `${name}.${CUSTOM_DNS_SUFFIX}`;
+  let trace: Trace | undefined;
   for (const ip of servers) {
     if (ip === AZURE_DNS) {
+      const blocked = platformDnsBlock(t, client);
+      if (blocked) { path.push(`168.63.129.16 didn't answer: ${blocked}`); continue; }
       const a = resolveDns(t, vnetId, name);
       if (custom && !a.ok && a.name.endsWith(`.${CUSTOM_DNS_SUFFIX}`)) a.reason = `With custom DNS servers set, Azure gives VMs the placeholder suffix ${CUSTOM_DNS_SUFFIX}, so bare hostnames don't resolve. Use a full name.`;
       return { ...a, server: ip, path };
     }
-    const at = dnsServerAt(t, vnetId, ip);
-    if (!at.vm || !at.reachable) {
-      path.push(`${ip} didn't answer: ${at.vm ? `${at.vm.name} isn't reachable from this virtual network (it must be in this VNet or a directly peered one).` : "no simulated DNS server has that address."}`);
+    const at = reachDns(t, vnetId, ip, client);
+    trace = at.trace ?? trace;
+    if (!at.vm || !at.ok) {
+      path.push(`${ip} didn't answer: ${at.why}`);
       continue;
     }
     path.push(`Asked ${at.vm.name} (${ip}).`);
     const a = serverResolve(t, at.vm, name, path, 0);
     if (!a.ok && name.endsWith(`.${CUSTOM_DNS_SUFFIX}`)) a.reason = `With custom DNS servers set, Azure gives VMs the placeholder suffix ${CUSTOM_DNS_SUFFIX}, so the bare hostname became ${name}. Use a full name the DNS server knows.`;
-    return { ...a, server: ip, path };
+    return { ...a, server: ip, path, trace };
   }
-  return { name, ok: false, addresses: [], cnames: [], source: "none", server: servers[0], timedOut: true, path, reason: `None of this virtual network's DNS servers (${servers.join(", ")}) answered.` };
+  return { name, ok: false, addresses: [], cnames: [], source: "none", server: servers[0], timedOut: true, path, trace, reason: `None of the DNS servers (${servers.join(", ")}) answered.` };
 }
 
 /** Resolve a name as this VM does: through its NIC's DNS servers if set, else its VNet's. */
 export function resolveForVm(t: Topology, vm: Vm, query: string): ClientDnsAnswer | undefined {
   const vnetId = findSubnet(t, vm.subnetId)?.vnet.id;
-  return vnetId ? resolveWith(t, vnetId, vmDnsServers(t, vm), vmUsesCustomDns(t, vm), query) : undefined;
+  return vnetId ? resolveWith(t, vnetId, vmDnsServers(t, vm), vmUsesCustomDns(t, vm), query, vm) : undefined;
 }

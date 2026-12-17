@@ -53,7 +53,7 @@ export interface NsgRule {
   direction: Direction;
   access: Access;
   protocol: NsgProtocol;
-  /** CIDR, IP, "*" or a service tag: VirtualNetwork, Internet, AzureLoadBalancer. */
+  /** CIDR, IP, "*" or a service tag: VirtualNetwork, Internet, AzureLoadBalancer, AzurePlatformDNS. */
   source: string;
   sourcePorts?: string;
   destination: string;

@@ -173,7 +173,7 @@ function DnsRole({ vm, tryUpdate }: { vm: Vm; tryUpdate: TryEdit }) {
       {errors.length > 0 && <div className="banner bad" role="alert"><strong>Validation failed.</strong><ul>{errors.map((x) => <li key={x}>{x}</li>)}</ul></div>}
       {saved && <div className="banner ok" role="status">Saved.</div>}
       <label className="inline-check"><input type="checkbox" checked={on} onChange={(e) => { setOn(e.target.checked); dirty(); }} /> This machine runs a DNS server</label>
-      <p className="hint">Point a virtual network's DNS servers at {vm.privateIp ?? "this VM's IP"} to use it. It answers on UDP/TCP 53; Azure lets that traffic past NSGs once custom DNS servers are set.</p>
+      <p className="hint">Point a virtual network's DNS servers at {vm.privateIp ?? "this VM's IP"} to use it. It answers on UDP/TCP 53. That's ordinary VM traffic: NSGs (on the clients and on this VM) and route tables apply, so allow UDP 53 in from its clients. Its own forwards to 168.63.129.16 skip NSGs unless a rule targets the AzurePlatformDNS tag.</p>
       {on && (
         <>
           <label>Forwarders (for everything else; leave empty to use the internet's root hints)

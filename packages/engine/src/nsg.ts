@@ -46,6 +46,8 @@ export function addressMatches(t: Topology, field: string, ip: string, contextSu
     return !vnetOfIp(t, ip) && !PRIVATE_RANGES.some((c) => cidrContains(c, ip));
   }
   if (f === "AzureLoadBalancer") return ip === "168.63.129.16";
+  // Learn (service-tags-overview): AzurePlatformDNS is the default DNS service at 168.63.129.16.
+  if (f === "AzurePlatformDNS") return ip === "168.63.129.16";
   return f.split(",").some((part) => {
     const p = part.trim();
     return p.includes("/") ? cidrContains(p, ip) : p === ip;
@@ -86,4 +88,27 @@ export function evaluateNsg(t: Topology, nsg: Nsg, flow: Flow, direction: Direct
   }
   // Unreachable in practice: DenyAll* always matches.
   return { access: "Deny", nsgName: nsg.name, rule: DEFAULT_RULES[2] };
+}
+
+/**
+ * Can this VM reach Azure DNS (168.63.129.16) on port 53? Learn (what-is-ip-address-168-63-129-16
+ * and network-security-groups-overview, "Azure platform considerations"): DNS to the host's
+ * virtual IP "isn't subject to the configured network security groups unless targeted using the
+ * AzurePlatformDNS service tag", and it "isn't subject to user defined routes". So only outbound
+ * rules whose destination is AzurePlatformDNS count; the default rules and every other rule
+ * (even a deny-all) are skipped. Outbound, the NIC's NSG is evaluated before the subnet's.
+ */
+export function platformDnsDecision(t: Topology, vm: { subnetId: string; privateIp?: string; nicNsgId?: string }, protocol: "Udp" | "Tcp" = "Udp"): NsgDecision | undefined {
+  const loc = findSubnet(t, vm.subnetId);
+  if (!loc || !vm.privateIp) return undefined;
+  const flow: Flow = { srcIp: vm.privateIp, dstIp: "168.63.129.16", protocol, port: 53 };
+  const nsgs = [t.nsgs.find((n) => n.id === vm.nicNsgId), t.nsgs.find((n) => n.id === loc.subnet.nsgId)].filter((n): n is Nsg => !!n);
+  for (const nsg of nsgs) {
+    const rules = nsg.rules
+      .filter((r) => r.direction === "Outbound" && r.destination.split(",").some((d) => d.trim() === "AzurePlatformDNS"))
+      .sort((a, b) => a.priority - b.priority);
+    const hit = rules.find((r) => (r.protocol === "*" || r.protocol === protocol) && addressMatches(t, r.source, flow.srcIp, vm.subnetId) && portMatches(r.destinationPorts, 53, protocol));
+    if (hit?.access === "Deny") return { access: "Deny", nsgName: nsg.name, rule: hit };
+  }
+  return undefined;
 }
