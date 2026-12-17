@@ -97,12 +97,19 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   incl. inherited, add/remove, Check access, Roles. Subscription, Resource group and Directory
   (users, groups) blades. Validation: UPN domain/uniqueness, RoleAssignmentExists, "Identity not
   found" and missing-scope warnings. Directory edits aren't RBAC-gated (no Entra roles yet).
+- Identity part 2a: visibility. `canRead` / `visibleResources` / `readDeniedMessage` /
+  `vnetByResourceId` in identity.ts; the store's `canSee(kind, id)` filters lists, Home tiles,
+  search, the topology map (with a "hidden" note), Connection troubleshoot sources; a resource
+  blade without read shows "No access" (Blade in ui.tsx). Add peering lists readable VNets only and
+  has "I know my resource ID". Store records lab marks `signin:<user>`, `seen:<kind>:<user>`,
+  `denied:<action>` and `peered-by:<user>:<local>:<remote>`; starting/resetting a lab signs in as
+  Lab Admin. Lab 5 "Nora can't peer to the hub" (`rbacLab()`: Network Team's Network Contributor
+  scoped to the new vnet-spoke3 only). Subscription/RG/Directory pages aren't read-gated.
 
 ## Next, in order
 
-1. Identity, continued. Part 1 (tenant + RBAC) is done. Next slices, in order: (a) visibility:
-   users only see resources they have */read on (lists, search, map), plus an RBAC lab ("Nora
-   can't peer to the hub"); (b) role assignments in Bicep/Terraform export (principalId params);
+1. Identity, continued. Parts 1 and 2a (visibility + RBAC lab) are done. Next slices, in order:
+   (b) role assignments in Bicep/Terraform export (principalId params);
    (c) devices + Intune-style compliance; (d) Conditional Access policies evaluated against a
    simulated sign-in (user, device compliance, location); (e) Entra directory roles.
 2. Template gallery, quick-build text, paste-back IaC import, more labs. Include a Sandbox mode:
