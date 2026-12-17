@@ -115,11 +115,24 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   `role_definition_name`, `principal_type`, subscription via `data "azurerm_subscription"`.
   Deleted principals / missing scopes are listed as "Not exported" comments.
 
+- Identity part 2c: devices + Intune-style compliance (`devices.ts`, `pages/devices.tsx`).
+  `Directory.devices` / `compliancePolicies` / `noPolicyMarkedAs` (absent = sample devices, a
+  "Windows baseline" policy, Compliant; store normalises). Devices: platform (Windows/macOS/iOS/
+  Android), OS version, join type (registered/joined/hybrid, validated per OS from Learn), primary
+  user, Intune-managed flag, reported state, days out of compliance. Policies: per-platform settings
+  (Learn setting names; Not configured = not evaluated), assignments to All users/All devices/groups
+  (user groups target the primary user's devices, groups may contain device ids), "Mark device
+  noncompliant" days = grace period. `evaluateDevice`: unmanaged = "Not managed" (isCompliant N/A),
+  no policy = tenant setting, otherwise most severe status (InGracePeriod counts as compliant).
+  Directory blade tabs "All devices" (edit device, see failing settings) and "Compliance policies".
+  Not exported to IaC (not ARM resources).
+
 ## Next, in order
 
-1. Identity, continued. Parts 1, 2a (visibility + RBAC lab) and 2b (IaC export) are done. Next slices, in order:
-   (c) devices + Intune-style compliance; (d) Conditional Access policies evaluated against a
-   simulated sign-in (user, device compliance, location); (e) Entra directory roles.
+1. Identity, continued. Parts 1, 2a, 2b and 2c (devices + compliance) are done. Next slices, in order:
+   (d) Conditional Access policies evaluated against a simulated sign-in (user, device from
+   `evaluateDevice`'s isCompliant, location), with a What If tool and maybe a lab; (e) Entra
+   directory roles.
 2. Template gallery, quick-build text, paste-back IaC import, more labs. Include a Sandbox mode:
    start from an empty network or a gallery template, no lab guide, Reset returns to that start,
    and sandbox work is saved separately so starting a lab doesn't wipe it.
