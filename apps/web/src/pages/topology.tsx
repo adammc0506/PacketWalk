@@ -14,12 +14,13 @@ const PAD = 12;
 interface Box { x: number; y: number; w: number; h: number }
 
 /** Things drawn inside subnets: test VMs and firewalls. */
-interface Device { id: string; name: string; subnetId: string; ip?: string; kind: "vm" | "nva" | "fw"; to: string }
+interface Device { id: string; name: string; subnetId: string; ip?: string; kind: "vm" | "nva" | "fw" | "pe"; to: string }
 
 function devices(t: Topology): Device[] {
   return [
     ...t.vms.map((v) => ({ id: v.id, name: v.name, subnetId: v.subnetId, ip: v.privateIp, kind: v.ipForwarding ? ("nva" as const) : ("vm" as const), to: href("vms", v.id) })),
     ...(t.firewalls ?? []).map((f) => ({ id: f.id, name: f.name, subnetId: f.subnetId, ip: firewallPrivateIp(t, f), kind: "fw" as const, to: href("firewalls", f.id) })),
+    ...(t.privateEndpoints ?? []).map((p) => ({ id: p.id, name: p.name, subnetId: p.subnetId, ip: p.privateIp, kind: "pe" as const, to: href("privateendpoints", p.id) })),
   ];
 }
 interface Layout {
@@ -156,7 +157,7 @@ export function TopologyMap({ compact = false }: { compact?: boolean }) {
         {devices(t).map((m) => {
           const b = L.vms.get(m.id);
           if (!b) return null;
-          const tag = m.kind === "nva" ? "NVA · " : m.kind === "fw" ? "Firewall · " : "";
+          const tag = m.kind === "nva" ? "NVA · " : m.kind === "fw" ? "Firewall · " : m.kind === "pe" ? "Endpoint · " : "";
           return (
             <a key={m.id} href={m.to}>
               <rect x={b.x} y={b.y} width={b.w} height={b.h} rx="5" className={m.kind === "vm" ? "vm-box" : `vm-box ${m.kind}`} />

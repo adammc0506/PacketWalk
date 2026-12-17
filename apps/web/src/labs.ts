@@ -1,7 +1,7 @@
-import { evaluateFirewall, INTERNET_SOURCE, type Topology } from "@packetwalk/engine";
+import { evaluateFirewall, INTERNET_SOURCE, storagePublicIp, type Topology } from "@packetwalk/engine";
 import type { LastTest } from "./store";
 import { href } from "./nav";
-import { firewallLab, hubAndSpoke } from "./templates";
+import { dnsLab, firewallLab, hubAndSpoke } from "./templates";
 
 export interface LabContext {
   t: Topology;
@@ -211,7 +211,75 @@ export const FIREWALL_LAB: Lab = {
   ],
 };
 
-export const LABS: Lab[] = [HUB_AND_SPOKE_LAB, FIREWALL_LAB];
+const BLOB = "stpacketwalklab.blob.core.windows.net";
+const labPublicIp = (t: Topology) => { const sa = t.storageAccounts?.find((x) => x.id === "st-lab"); return sa ? storagePublicIp(t, sa) : ""; };
+
+export const DNS_LAB: Lab = {
+  id: "private-endpoint-dns",
+  title: "The spoke can't resolve the private endpoint",
+  goal: "Storage account stpacketwalklab only allows private access, through private endpoint pe-stpacketwalklab-blob in the hub. web01 in spoke 1 still can't use it. Find out why with nslookup and curl from web01's terminal, fix it, and prove web01 reaches the blob endpoint privately.",
+  hint: "Compare what web01 and the hub get back for the blob name. A private DNS zone only answers for virtual networks linked to it, and peering doesn't share links.",
+  doneText: "web01 resolves the storage account to its private endpoint and connects over the peering.",
+  template: dnsLab,
+  steps: [
+    {
+      id: "lookup-public",
+      title: "Look the name up from web01",
+      todo: `Open web01's Terminal and run nslookup ${BLOB}.`,
+      why: "The public name is a CNAME to stpacketwalklab.privatelink.blob.core.windows.net. Spoke 1 isn't linked to the privatelink zone, so public DNS answers with the account's public IP.",
+      link: href("vms", "vm-web01", "terminal"),
+      linkLabel: "Open web01's terminal",
+      done: (c) => c.visited.includes(`dns:vm-web01:${BLOB}:${labPublicIp(c.t)}`),
+    },
+    {
+      id: "curl-denied",
+      title: "See the public endpoint refuse you",
+      todo: `In the same terminal run curl https://${BLOB}/.`,
+      why: "With public network access disabled, the storage account refuses traffic to its public endpoint. Name resolution decides which path you take.",
+      link: href("vms", "vm-web01", "terminal"),
+      linkLabel: "Open web01's terminal",
+      done: (c) => c.visited.some((v) => v.startsWith("fail-at:") && v.endsWith(`:vm-web01:${labPublicIp(c.t)}`)),
+    },
+    {
+      id: "read-zone",
+      title: "Check the zone's links",
+      todo: "Open private DNS zone privatelink.blob.core.windows.net and look at its virtual network links.",
+      why: "The endpoint's zone group wrote the A record into this zone, but the zone is linked only to vnet-hub. Peered networks don't inherit a zone link.",
+      link: href("dnszones", "pdz-blob", "links"),
+      linkLabel: "Open the zone's virtual network links",
+      done: (c) => c.visited.includes("dnszones/pdz-blob/links"),
+    },
+    {
+      id: "link-spoke",
+      title: "Link the zone to spoke 1",
+      todo: "Add a virtual network link from privatelink.blob.core.windows.net to vnet-spoke1 (autoregistration off).",
+      why: "Each virtual network that should resolve the private endpoint needs its own link (or a central DNS server, such as a DNS Private Resolver in the hub).",
+      link: href("dnszones", "pdz-blob", "links"),
+      linkLabel: "Open the zone's virtual network links",
+      done: (c) => !!c.t.privateDnsZones?.find((z) => z.id === "pdz-blob")?.links.some((l) => l.vnetId === "vnet-spoke1"),
+    },
+    {
+      id: "lookup-private",
+      title: "Resolve it again",
+      todo: `Run nslookup ${BLOB} from web01 once more.`,
+      why: "Now the linked zone answers the CNAME target with the endpoint's private IP, 10.0.3.4.",
+      link: href("vms", "vm-web01", "terminal"),
+      linkLabel: "Open web01's terminal",
+      done: (c) => c.visited.includes(`dns:vm-web01:${BLOB}:10.0.3.4`),
+    },
+    {
+      id: "curl-private",
+      title: "Connect privately",
+      todo: `Run curl https://${BLOB}/ from web01.`,
+      why: "The private endpoint publishes a /32 route into peered networks, so web01 reaches 10.0.3.4 straight over the peering. Same name, private path.",
+      link: href("vms", "vm-web01", "terminal"),
+      linkLabel: "Open web01's terminal",
+      done: (c) => c.visited.includes("pass:vm-web01:10.0.3.4"),
+    },
+  ],
+};
+
+export const LABS: Lab[] = [HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB];
 export const labById = (id: string | undefined) => LABS.find((l) => l.id === id) ?? LABS[0];
 
 export function progress(lab: Lab, c: LabContext) {

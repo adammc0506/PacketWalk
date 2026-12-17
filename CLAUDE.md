@@ -50,14 +50,15 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   subnet `privateEndpointNetworkPolicies` (default Disabled) gates NSGs and UDR override (UDR prefix
   must be no wider than the endpoint VNet's space). Walk: TCP/UDP only, replies bypass UDRs (front
   appliances must SNAT), 403 on the public endpoint when public access is Disabled. Bicep/Terraform.
+- DNS part 3: lab 3 "The spoke can't resolve the private endpoint" (`dnsLab()` template; nslookup
+  results are recorded as `dns:<vm>:<name>:<ips|nx>` visits). Private endpoints drawn on the map and
+  offered as Connection troubleshoot destinations.
 
 ## Next, in order
 
 1. DNS, the rest: link `resolutionPolicy` NxDomainRedirect (valid on privatelink.* zones only; Learn
-   troubleshoot-private-dns-zone-override-nxdomain), then a DNS lab ("spoke can't resolve the private
-   endpoint": zone linked to the hub only; fix by linking the spoke). Private endpoints aren't drawn on
-   the topology map yet and Connection troubleshoot can't pick one as a destination (terminal can).
-   Maybe custom DNS servers on a VNet (private zones then aren't queried unless forwarded to 168.63.129.16).
+   troubleshoot-private-dns-zone-override-nxdomain). Maybe custom DNS servers on a VNet (private
+   zones then aren't queried unless forwarded to 168.63.129.16).
 2. Identity: dummy tenant, devices, Intune compliance, Conditional Access, RBAC.
 3. Template gallery, quick-build text, paste-back IaC import, more labs.
 4. v2 items from the requirements doc (App Gateway/WAF, LB, NAT GW, VPN/ExpressRoute, Route Server,

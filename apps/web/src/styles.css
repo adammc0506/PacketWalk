@@ -272,3 +272,4 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 .i-pe { background: #5c2e91; } .i-pe::before { content: "⇥"; font-size: 1.05em; }
 /* Long DNS names (privatelink zones, blob endpoints) must wrap on phones. */
 .panel code, .essentials dd, .hint code { overflow-wrap: anywhere; }
+.vm-box.pe { fill: #e8f3ec; stroke: #2e7d4f; }

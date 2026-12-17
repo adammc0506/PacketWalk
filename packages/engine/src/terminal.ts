@@ -15,6 +15,8 @@ export interface CommandResult {
   trace?: Trace;
   destinationIp?: string;
   clear?: boolean;
+  /** For nslookup: the name asked and the addresses returned (empty for NXDOMAIN). */
+  lookup?: { name: string; addresses: string[] };
 }
 
 /**
@@ -103,11 +105,12 @@ export function runCommand(t: Topology, vmId: string, line: string): CommandResu
         return { lines: n ? [...head, `${name.split(".").reverse().join(".")}.in-addr.arpa  name = ${n.name}.internal.cloudapp.net`] : [...head, `** server can't find ${name}: NXDOMAIN`] };
       }
       const ans = resolveDns(t, loc.vnet.id, name);
-      if (!ans.ok) return { lines: [...head, `** server can't find ${ans.name}: NXDOMAIN`, ...(ans.reason ? ["", `# PacketWalk: ${ans.reason}`] : [])] };
+      const lookup = { name: name.toLowerCase().replace(/\.$/, ""), addresses: ans.ok ? ans.addresses : [] };
+      if (!ans.ok) return { lookup, lines: [...head, `** server can't find ${ans.name}: NXDOMAIN`, ...(ans.reason ? ["", `# PacketWalk: ${ans.reason}`] : [])] };
       const chain = ans.cnames.map(([from, to]) => (win ? `Aliases:  ${from}` : `${from}\tcanonical name = ${to}.`));
       const final = ans.cnames.length ? ans.cnames[ans.cnames.length - 1][1] : ans.name;
       const via = ans.source === "private-zone" ? [`# PacketWalk: answered by private DNS zone ${ans.zone}, linked to ${loc.vnet.name}.`] : ans.note ? [`# PacketWalk: ${ans.note}`] : [];
-      return { lines: win
+      return { lookup, lines: win
         ? [...head, "Non-authoritative answer:", `Name:    ${final}`, ...(ans.addresses.length > 1 ? [`Addresses:  ${ans.addresses.join("\n          ")}`] : [`Address:  ${ans.addresses[0]}`]), ...chain, ...(via.length ? ["", ...via] : [])]
         : [...head, "Non-authoritative answer:", ...chain, ...ans.addresses.flatMap((ip) => [`Name:\t${final}`, `Address: ${ip}`]), ...(via.length ? ["", ...via] : [])] };
     }

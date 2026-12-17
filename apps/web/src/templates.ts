@@ -70,3 +70,17 @@ export function firewallLab(): Topology {
 export function newId(prefix: string): string {
   return `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
 }
+
+/**
+ * Lab 3 start: a blob private endpoint in the hub with its privatelink zone linked to the hub only,
+ * and public network access disabled on the storage account. Spoke 1 resolves the public address.
+ */
+export function dnsLab(): Topology {
+  const t = hubAndSpoke();
+  const hub = t.vnets.find((v) => v.id === "vnet-hub")!;
+  hub.subnets.push({ id: "snet-hub-pe", name: "snet-pe", prefix: "10.0.3.0/24" });
+  t.storageAccounts = [{ id: "st-lab", name: "stpacketwalklab", publicNetworkAccess: "Disabled" }];
+  t.privateEndpoints = [{ id: "pe-st-blob", name: "pe-stpacketwalklab-blob", subnetId: "snet-hub-pe", privateIp: "10.0.3.4", storageAccountId: "st-lab", subresource: "blob", privateDnsZoneIds: ["pdz-blob"] }];
+  t.privateDnsZones = [{ id: "pdz-blob", name: "privatelink.blob.core.windows.net", records: [], links: [{ name: "link-vnet-hub", vnetId: "vnet-hub" }] }];
+  return t;
+}

@@ -6,7 +6,7 @@ interface Entry { prompt: string; cmd: string; lines: string[] }
 
 /** A shell on a test machine. Commands are simulated by the engine; tests also feed the map and labs. */
 export function Terminal({ vmId }: { vmId: string }) {
-  const { topology: t, recordTest } = useStore();
+  const { topology: t, recordTest, markVisited } = useStore();
   const vm = t.vms.find((v) => v.id === vmId);
   const win = vm?.os === "Windows";
   const prompt = win ? "PS C:\\Users\\labadmin>" : `labadmin@${vm?.name}:~$`;
@@ -24,6 +24,7 @@ export function Terminal({ vmId }: { vmId: string }) {
     else setEntries((e) => [...e, { prompt, cmd: line, lines: r.lines }]);
     if (line.trim()) setHistory((h) => [line, ...h.filter((x) => x !== line)].slice(0, 50));
     setPos(-1);
+    if (r.lookup) markVisited(`dns:${vmId}:${r.lookup.name}:${r.lookup.addresses.join(",") || "nx"}`);
     if (r.trace && r.destinationIp) recordTest(vmId, r.destinationIp, `${vm.name}: ${line.trim()}`, r.trace);
   };
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {

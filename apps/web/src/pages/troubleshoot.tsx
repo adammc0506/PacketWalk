@@ -45,6 +45,7 @@ export function Troubleshoot({ fixedSource }: { fixedSource?: string }) {
             <datalist id="vm-ips">
               {t.vms.map((v) => <option key={v.id} value={v.privateIp}>{v.name}</option>)}
               {pips.map((p) => <option key={p.ip} value={p.ip}>{p.name} public IP</option>)}
+              {(t.privateEndpoints ?? []).filter((p) => p.privateIp).map((p) => <option key={p.id} value={p.privateIp}>{p.name} (private endpoint)</option>)}
             </datalist>
           </label>
           <label>Protocol
