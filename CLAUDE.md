@@ -61,7 +61,9 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    troubleshoot-private-dns-zone-override-nxdomain). Maybe custom DNS servers on a VNet (private
    zones then aren't queried unless forwarded to 168.63.129.16).
 2. Identity: dummy tenant, devices, Intune compliance, Conditional Access, RBAC.
-3. Template gallery, quick-build text, paste-back IaC import, more labs.
+3. Template gallery, quick-build text, paste-back IaC import, more labs. Include a Sandbox mode:
+   start from an empty network or a gallery template, no lab guide, Reset returns to that start,
+   and sandbox work is saved separately so starting a lab doesn't wipe it.
 4. v2 items from the requirements doc (App Gateway/WAF, LB, NAT GW, VPN/ExpressRoute, Route Server,
    Private Resolver, Front Door, governance/landing zone).
 
