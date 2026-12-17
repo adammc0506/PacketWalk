@@ -83,10 +83,28 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   server's forwards to another DNS VM; a VM with the DNS role listens on 53. `resolveForVnet`
   (no client VM) keeps the same-or-peered check. Validation warns on AzurePlatformDNS used inbound
   or as a source. Learn's "port 53 bypasses the NSGs" sentence is treated as wrong (comment in dns.ts).
+- Identity part 1: lab tenant + Azure RBAC (`identity.ts`, `pages/iam.tsx`). `Topology.directory`
+  (users, groups with nested members, role assignments; absent = `defaultDirectory()`: Lab Admin
+  Owner at subscription, Network Team group Network Contributor on the RG, Victor VM Contributor,
+  Riley Reader). Built-in roles copied from Learn (ids, Actions/NotActions). One simulated
+  subscription + resource group `rg-packetwalk`; scopes are ARM ids built from resource names.
+  `checkAccess` (inherited, additive, transitive groups, Actions minus NotActions);
+  `requiredActions(before, after)` maps an edit to ARM operations (child resources, subnet/NSG/
+  route table/policy/VNet join actions, peer/action, NIC = `<vm>-nic`, in-guest settings exempt);
+  the store's `update` and `tryUpdate` refuse edits with ARM's AuthorizationFailed text for the
+  signed-in user (account switcher in the top bar; `update` shows a global banner). Every
+  resource blade gets an "Access control (IAM)" tab automatically (Blade in ui.tsx): assignments
+  incl. inherited, add/remove, Check access, Roles. Subscription, Resource group and Directory
+  (users, groups) blades. Validation: UPN domain/uniqueness, RoleAssignmentExists, "Identity not
+  found" and missing-scope warnings. Directory edits aren't RBAC-gated (no Entra roles yet).
 
 ## Next, in order
 
-1. Identity: dummy tenant, devices, Intune compliance, Conditional Access, RBAC.
+1. Identity, continued. Part 1 (tenant + RBAC) is done. Next slices, in order: (a) visibility:
+   users only see resources they have */read on (lists, search, map), plus an RBAC lab ("Nora
+   can't peer to the hub"); (b) role assignments in Bicep/Terraform export (principalId params);
+   (c) devices + Intune-style compliance; (d) Conditional Access policies evaluated against a
+   simulated sign-in (user, device compliance, location); (e) Entra directory roles.
 2. Template gallery, quick-build text, paste-back IaC import, more labs. Include a Sandbox mode:
    start from an empty network or a gallery template, no lab guide, Reset returns to that start,
    and sandbox work is saved separately so starting a lab doesn't wipe it.
