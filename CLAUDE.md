@@ -126,13 +126,29 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   no policy = tenant setting, otherwise most severe status (InGracePeriod counts as compliant).
   Directory blade tabs "All devices" (edit device, see failing settings) and "Compliance policies".
   Not exported to IaC (not ARM resources).
+- Identity part 2d: Conditional Access (`conditionalAccess.ts`, `pages/conditionalAccess.tsx`).
+  `Directory.caPolicies` / `namedLocations` (absent = none; `defaultDirectory()` has 3 sample
+  policies: MFA for Azure management outside trusted locations (On), compliant device for Network
+  Team (Report-only), block legacy auth (On); plus "Head office" 203.0.113.0/24 trusted and a
+  countries location). Policy: include/exclude users+groups, target resources (All resources or
+  Windows Azure Service Management API / Office 365 / Microsoft Admin Portals), optional network
+  (Any / All trusted / named locations; IP ranges or countries), device platforms, client apps;
+  Block, or grant with MFA / compliant device (`evaluateDevice`'s isCompliant) / hybrid joined, AND
+  or OR. `evaluateSignIn(d, SignIn)`: Off policies skipped, assignments ANDed, exclusion beats
+  inclusion, first unmet condition as the reason (What If), report-only not enforced, block wins,
+  every applying policy must be met; outcome Granted / Granted after MFA / Blocked with
+  AADSTS53000/53001/53003. MFA assumed registered. `caIssues` validation (CIDR > /8, limits, country
+  codes, trusted only on IP ranges, controls required, lockout warning). Directory tabs Policies,
+  Named locations, What If (records `whatif:<user>:<app>:<blocked|granted>` marks for a future lab).
+  Not exported to IaC. Sign-in risk, authentication strengths, session controls not modelled.
 
 ## Next, in order
 
-1. Identity, continued. Parts 1, 2a, 2b and 2c (devices + compliance) are done. Next slices, in order:
-   (d) Conditional Access policies evaluated against a simulated sign-in (user, device from
-   `evaluateDevice`'s isCompliant, location), with a What If tool and maybe a lab; (e) Entra
-   directory roles.
+1. Identity, continued. Parts 1, 2a-2d are done (2d = Conditional Access + What If). Next slices,
+   in order: (e) a Conditional Access lab (e.g. "Victor is blocked from the Azure portal": a policy
+   requiring a compliant device, fix the device or the policy; check with `evaluateSignIn` and the
+   `whatif:` marks), optionally making the account switcher's sign-in run CA for Windows Azure
+   Service Management API; (f) Entra directory roles.
 2. Template gallery, quick-build text, paste-back IaC import, more labs. Include a Sandbox mode:
    start from an empty network or a gallery template, no lab guide, Reset returns to that start,
    and sandbox work is saved separately so starting a lab doesn't wipe it.
