@@ -43,14 +43,21 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   Learn, Bicep/Terraform export. `resolveDns` is what every terminal command uses: linked zones first
   (authoritative, NXDOMAIN on a miss, most specific zone wins, CNAMEs followed), then Azure-provided
   VM names in the same VNet. Peering doesn't share zone links.
+- DNS part 2: storage accounts + blob private endpoints (`privatelink.ts`, `pages/storage.tsx`).
+  `publicDns` answers `<acct>.blob.core.windows.net` (CNAME to `<acct>.privatelink...` once an
+  endpoint exists; public IPs simulated from 192.0.2.0/24). Zone groups write the A record
+  (`zoneRecords` shows it with `managedBy`). /32 `InterfaceEndpoint` routes in own + peered VNets;
+  subnet `privateEndpointNetworkPolicies` (default Disabled) gates NSGs and UDR override (UDR prefix
+  must be no wider than the endpoint VNet's space). Walk: TCP/UDP only, replies bypass UDRs (front
+  appliances must SNAT), 403 on the public endpoint when public access is Disabled. Bicep/Terraform.
 
 ## Next, in order
 
-1. DNS, the rest: storage account (public endpoint name `<acct>.blob.core.windows.net`), private
-   endpoints (NIC + IP in a subnet, privatelink.* zone group creating the A record, the public name
-   CNAME to privatelink), link `resolutionPolicy` NxDomainRedirect (valid on privatelink.* zones only),
-   then a DNS lab ("spoke can't resolve the private endpoint": zone linked to the hub only). Maybe custom
-   DNS servers on a VNet (private zones then aren't queried unless forwarded to 168.63.129.16).
+1. DNS, the rest: link `resolutionPolicy` NxDomainRedirect (valid on privatelink.* zones only; Learn
+   troubleshoot-private-dns-zone-override-nxdomain), then a DNS lab ("spoke can't resolve the private
+   endpoint": zone linked to the hub only; fix by linking the spoke). Private endpoints aren't drawn on
+   the topology map yet and Connection troubleshoot can't pick one as a destination (terminal can).
+   Maybe custom DNS servers on a VNet (private zones then aren't queried unless forwarded to 168.63.129.16).
 2. Identity: dummy tenant, devices, Intune compliance, Conditional Access, RBAC.
 3. Template gallery, quick-build text, paste-back IaC import, more labs.
 4. v2 items from the requirements doc (App Gateway/WAF, LB, NAT GW, VPN/ExpressRoute, Route Server,
