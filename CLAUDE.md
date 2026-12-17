@@ -105,11 +105,19 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   `denied:<action>` and `peered-by:<user>:<local>:<remote>`; starting/resetting a lab signs in as
   Lab Admin. Lab 5 "Nora can't peer to the hub" (`rbacLab()`: Network Team's Network Contributor
   scoped to the new vnet-spoke3 only). Subscription/RG/Directory pages aren't read-gated.
+- Identity part 2b: role assignments in IaC export (`exportedRoleAssignments` in iac.ts). Each
+  principal with an assignment becomes `principalId_<alias|group>` (Bicep param / Terraform
+  variable, default empty = skip its assignments). Bicep: `roleAssignments@2022-04-01` with
+  `scope:` the resource (RG = file scope), `guid(scope.id, principalId, roleDefId)` name,
+  `subscriptionResourceId(...roleDefinitions...)`, `principalType` (Learn bicep/scenarios-rbac);
+  subscription-scope assignments become an `az role assignment create` comment (a RG deployment
+  can't make them in one file). Terraform: `azurerm_role_assignment` with `count`,
+  `role_definition_name`, `principal_type`, subscription via `data "azurerm_subscription"`.
+  Deleted principals / missing scopes are listed as "Not exported" comments.
 
 ## Next, in order
 
-1. Identity, continued. Parts 1 and 2a (visibility + RBAC lab) are done. Next slices, in order:
-   (b) role assignments in Bicep/Terraform export (principalId params);
+1. Identity, continued. Parts 1, 2a (visibility + RBAC lab) and 2b (IaC export) are done. Next slices, in order:
    (c) devices + Intune-style compliance; (d) Conditional Access policies evaluated against a
    simulated sign-in (user, device compliance, location); (e) Entra directory roles.
 2. Template gallery, quick-build text, paste-back IaC import, more labs. Include a Sandbox mode:
