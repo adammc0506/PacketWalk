@@ -294,3 +294,6 @@ fieldset.plain { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wra
 .auth-banner { margin: 8px 20px 0; }
 .auth-banner ul { margin: 6px 0 0; padding-left: 18px; word-break: break-word; }
 @media (max-width: 760px) { .auth-banner { margin: 8px 12px 0; } .account select { max-width: 96px; } .search { min-width: 0; } }
+.panel h4 { margin: 14px 0 6px; font-size: 14px; }
+fieldset.device-state { margin-top: 12px; }
+fieldset.device-state legend { font-weight: 600; width: 100%; margin-bottom: 4px; }

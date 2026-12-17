@@ -7,6 +7,7 @@
 
 import type { Topology } from "./types";
 import type { Issue } from "./validate";
+import { defaultCompliancePolicies, defaultDevices, type CompliancePolicy, type Device, type NoPolicyMarking } from "./devices";
 
 export interface DirectoryUser {
   id: string;
@@ -39,6 +40,12 @@ export interface Directory {
   users: DirectoryUser[];
   groups: DirectoryGroup[];
   roleAssignments: RoleAssignment[];
+  /** Devices registered or joined to the tenant (devices.ts). Absent = the sample devices. */
+  devices?: Device[];
+  /** Intune-style device compliance policies. Absent = the sample Windows policy. */
+  compliancePolicies?: CompliancePolicy[];
+  /** Tenant-wide "Mark devices with no compliance policy assigned as". Absent = Compliant (Intune default). */
+  noPolicyMarkedAs?: NoPolicyMarking;
 }
 
 export interface RoleDefinition {
@@ -217,6 +224,8 @@ export function defaultDirectory(): Directory {
       { id: "ra-victor", principalId: "user-victor", roleDefinitionId: roleByName("Virtual Machine Contributor").id, scope: RG_SCOPE },
       { id: "ra-riley", principalId: "user-riley", roleDefinitionId: roleByName("Reader").id, scope: SUBSCRIPTION_SCOPE },
     ],
+    devices: defaultDevices(),
+    compliancePolicies: defaultCompliancePolicies(),
   };
 }
 
@@ -236,6 +245,8 @@ export function findPrincipal(d: Directory, id: string): Principal | undefined {
 
 export function principalName(d: Directory, id: string): string {
   const p = findPrincipal(d, id);
+  const device = d.devices?.find((x) => x.id === id);
+  if (!p && device) return `${device.displayName} (device)`;
   return !p ? "Identity not found" : p.kind === "User" ? p.user.displayName : p.group.displayName;
 }
 

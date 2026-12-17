@@ -3,7 +3,7 @@
 // checked against their Azure RBAC role assignments (see identity.ts in the engine).
 
 import {
-  allScopes, assignmentsAtScope, BUILT_IN_ROLES, checkAccess, directoryOf, effectiveAssignments, findPrincipal, principalName, RESOURCE_GROUP, RG_SCOPE,
+  allScopes, assignmentsAtScope, BUILT_IN_ROLES, checkAccess, directoryOf, effectiveAssignments, devicesOf, findPrincipal, principalName, RESOURCE_GROUP, RG_SCOPE,
   roleById, scopeLevel, scopeName, SUBSCRIPTION_ID, SUBSCRIPTION_NAME, SUBSCRIPTION_SCOPE, type Directory,
 } from "@packetwalk/engine";
 import { useState } from "react";
@@ -11,6 +11,7 @@ import { href, useStore } from "../store";
 import { newId } from "../templates";
 import { Blade, Cmd, Empty, Essentials, failTitle } from "../ui";
 import { CreatePanel } from "./create";
+import { CompliancePolicies, Devices } from "./devices";
 
 /** A few operations worth checking from the IAM blade, by the type of resource. */
 const PROBES: Record<string, string[]> = {
@@ -226,6 +227,8 @@ const DIR_MENU = [
   { key: "overview", label: "Overview" },
   { key: "users", label: "Users", group: "Manage" },
   { key: "groups", label: "Groups", group: "Manage" },
+  { key: "devices", label: "All devices", group: "Devices" },
+  { key: "compliance", label: "Compliance policies", group: "Devices" },
 ];
 
 export function DirectoryPage({ tab = "overview" }: { tab?: string }) {
@@ -234,11 +237,13 @@ export function DirectoryPage({ tab = "overview" }: { tab?: string }) {
   return (
     <Blade crumbs={[{ label: "Directory" }]} title={d.tenantName} type="Tenant (simulated directory)" icon="i-dir" menu={DIR_MENU} active={tab} base={["directory"]}>
       {tab === "overview" && <>
-        <Essentials rows={[["Tenant name", d.tenantName], ["Primary domain", <span className="mono">{d.domain}</span>], ["Users", d.users.length], ["Groups", d.groups.length], ["Signed in as", user ? `${user.displayName} (${user.userPrincipalName})` : "—"]]} />
+        <Essentials rows={[["Tenant name", d.tenantName], ["Primary domain", <span className="mono">{d.domain}</span>], ["Users", d.users.length], ["Groups", d.groups.length], ["Devices", devicesOf(d).length], ["Signed in as", user ? `${user.displayName} (${user.userPrincipalName})` : "—"]]} />
         <p className="hint">Switch who you're signed in as from the account menu at the top right. Every change you make is checked against that user's Azure RBAC role assignments, like a real deployment.</p>
       </>}
       {tab === "users" && <Users />}
       {tab === "groups" && <Groups />}
+      {tab === "devices" && <Devices />}
+      {tab === "compliance" && <CompliancePolicies />}
     </Blade>
   );
 }
@@ -302,13 +307,13 @@ function Groups() {
       {adding && (
         <CreatePanel title="New group" onClose={() => setAdding(false)} apply={() => tryUpdate((x) => { x.directory!.groups.push({ id: newId("grp"), displayName: name.trim(), members: [] }); })}>
           <label>Group name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
-          <p className="hint">Security group, assigned membership. Groups can contain users and other groups; Azure role assignments flow through nested groups.</p>
+          <p className="hint">Security group, assigned membership. Groups can contain users, devices and other groups; Azure role assignments flow through nested groups.</p>
         </CreatePanel>
       )}
       {errors.length > 0 && <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong><ul>{errors.map((e) => <li key={e}>{e}</li>)}</ul></div>}
       {d.groups.length === 0 && <Empty>No groups yet.</Empty>}
       {d.groups.map((g) => {
-        const candidates = [...d.users.map((u) => ({ id: u.id, label: u.displayName })), ...d.groups.filter((x) => x.id !== g.id).map((x) => ({ id: x.id, label: `${x.displayName} (group)` }))].filter((c) => !g.members.includes(c.id));
+        const candidates = [...d.users.map((u) => ({ id: u.id, label: u.displayName })), ...d.groups.filter((x) => x.id !== g.id).map((x) => ({ id: x.id, label: `${x.displayName} (group)` })), ...devicesOf(d).map((x) => ({ id: x.id, label: `${x.displayName} (device)` }))].filter((c) => !g.members.includes(c.id));
         return (
           <section key={g.id} className="panel">
             <div className="lab-head">

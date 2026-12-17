@@ -83,7 +83,7 @@ const NAV: { to: string; label: string; icon: string; key: string }[] = [
   { to: href("privateendpoints"), label: "Private endpoints", icon: "i-pe", key: "privateendpoints" },
   { to: href("subscription"), label: "Subscription", icon: "i-sub", key: "subscription" },
   { to: href("resourcegroup"), label: "Resource group", icon: "i-rg", key: "resourcegroup" },
-  { to: href("directory"), label: "Directory (users)", icon: "i-dir", key: "directory" },
+  { to: href("directory"), label: "Directory (users, devices)", icon: "i-dir", key: "directory" },
   { to: href("troubleshoot"), label: "Connection troubleshoot", icon: "i-watch", key: "troubleshoot" },
   { to: href("export"), label: "Export template", icon: "i-code", key: "export" },
 ];

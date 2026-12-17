@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { assignIps, authorizationErrors, defaultDirectory, validate, visibleResources, type DirectoryUser, type ResourceKind, type Topology, type Trace } from "@packetwalk/engine";
+import { assignIps, authorizationErrors, compliancePoliciesOf, defaultDirectory, devicesOf, validate, visibleResources, type DirectoryUser, type ResourceKind, type Topology, type Trace } from "@packetwalk/engine";
 import { labById } from "./labs";
 
 interface Store {
@@ -63,7 +63,8 @@ function loadGuide(): GuideState {
 
 /** Fill in collections added after a topology was saved, so older saves keep working. */
 function normalise(t: Topology): Topology {
-  return { ...t, directory: t.directory ?? defaultDirectory(), firewalls: t.firewalls ?? [], firewallPolicies: t.firewallPolicies ?? [], privateDnsZones: t.privateDnsZones ?? [], storageAccounts: t.storageAccounts ?? [], privateEndpoints: t.privateEndpoints ?? [] };
+  const directory = t.directory ? { ...t.directory, devices: devicesOf(t.directory), compliancePolicies: compliancePoliciesOf(t.directory) } : defaultDirectory();
+  return { ...t, directory, firewalls: t.firewalls ?? [], firewallPolicies: t.firewallPolicies ?? [], privateDnsZones: t.privateDnsZones ?? [], storageAccounts: t.storageAccounts ?? [], privateEndpoints: t.privateEndpoints ?? [] };
 }
 
 function load(): Topology {
