@@ -40,7 +40,10 @@ export function ExportPage() {
       </div>
       <p className="hint">
         Every change you make in the portal pages is reflected here straight away. Test machines become a network interface plus a small VM;
-        you'll be asked for an admin password when you deploy. Deploying to real Azure costs money, so delete the resource group afterwards.
+        you'll be asked for an admin password when you deploy. Role assignments from Access control (IAM) are included too: the lab's users and
+        groups aren't in your tenant, so each one becomes a <code>principalId_…</code> parameter for a real Microsoft Entra object ID, and an empty
+        ID skips its assignments. Subscription-level assignments are given as an <code>az role assignment create</code> command in Bicep,
+        because a resource group deployment can't create them. Deploying to real Azure costs money, so delete the resource group afterwards.
       </p>
       <pre className="code" tabIndex={0} aria-label={`${file} contents`}><code>{code}</code></pre>
     </Blade>

@@ -71,7 +71,7 @@ describe("Terraform export", () => {
 
   it("references only resources it declares", () => {
     const declared = new Set([...tf.matchAll(/^resource "(\S+)" "(\S+)"/gm)].map((m) => `${m[1]}.${m[2]}`));
-    const refs = [...tf.matchAll(/\b(azurerm_[a-z_]+)\.([A-Za-z0-9_]+)\.(id|name|location)\b/g)].map((m) => `${m[1]}.${m[2]}`);
+    const refs = [...tf.matchAll(/(?<!data\.)\b(azurerm_[a-z_]+)\.([A-Za-z0-9_]+)\.(id|name|location)\b/g)].map((m) => `${m[1]}.${m[2]}`);
     for (const r of refs) expect(declared.has(r), r).toBe(true);
   });
 });
@@ -97,5 +97,58 @@ describe("firewall export", () => {
     expect(tf).toContain("destination_address = azurerm_public_ip.pip_afw_hub.ip_address");
     expect(tf).toContain('sku_name            = "AZFW_VNet"');
     expect(tf).toContain("translated_port     = 443");
+  });
+});
+
+describe("role assignment export", () => {
+  it("exports assignments with object-ID parameters, scopes and principal types", async () => {
+    const { defaultDirectory, roleByName, resourceScopeByName, toBicep, toTerraform, exportedRoleAssignments } = await import("../src/index");
+    const t = hubAndSpoke();
+    t.directory = defaultDirectory();
+    t.directory.roleAssignments.push({ id: "ra-hub", principalId: "user-riley", roleDefinitionId: roleByName("Network Contributor").id, scope: resourceScopeByName("vnets", t.vnets[0].name) });
+    t.directory.roleAssignments.push({ id: "ra-gone", principalId: "user-deleted", roleDefinitionId: roleByName("Reader").id, scope: resourceScopeByName("vnets", t.vnets[0].name) });
+    t.directory.roleAssignments.push({ id: "ra-noscope", principalId: "user-riley", roleDefinitionId: roleByName("Reader").id, scope: resourceScopeByName("vnets", "vnet-missing") });
+    const { assignments, skipped } = exportedRoleAssignments(t);
+    expect(assignments).toHaveLength(5);
+    expect(skipped).toHaveLength(2);
+    expect(skipped.join(" ")).toContain("Identity not found");
+
+    const b = toBicep(t);
+    expect(b).toContain("param principalId_victor string = ''");
+    expect(b).toContain("param principalId_Network_Team string = ''");
+    expect(b).toContain("'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!empty(principalId_Network_Team)) {");
+    expect(b).toContain("principalType: 'Group'");
+    expect(b).toContain(`name: guid(resourceGroup().id, principalId_Network_Team, subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '${roleByName("Network Contributor").id}'))`);
+    expect(b).toContain("scope: vnet_hub\n  name: guid(vnet_hub.id, principalId_riley,");
+    expect(b).not.toContain("principalId_nora");
+    // Subscription-scope assignments can't be made from a resource-group deployment: a command instead.
+    expect(b).toContain('az role assignment create --assignee-object-id <principalId_admin> --assignee-principal-type User --role "Owner"');
+    expect(b.match(/roleAssignments@/g)?.length).toBe(3);
+    expect(balanced(b, "{", "}")).toBe(true);
+    const names = [...b.matchAll(/^resource (\S+) /gm)].map((m) => m[1]);
+    expect(new Set(names).size).toBe(names.length);
+
+    const tf = toTerraform(t);
+    expect(tf.match(/resource "azurerm_role_assignment"/g)?.length).toBe(5);
+    expect(tf).toContain('data "azurerm_subscription" "current" {}');
+    expect(tf).toContain("scope                = data.azurerm_subscription.current.id");
+    expect(tf).toContain("scope                = azurerm_resource_group.lab.id");
+    expect(tf).toContain('role_definition_name = "Virtual Machine Contributor"');
+    expect(tf).toContain('count                = var.principalId_riley == "" ? 0 : 1');
+    expect(tf).toContain('principal_type       = "Group"');
+    expect(balanced(tf, "{", "}")).toBe(true);
+  });
+
+  it("references the right Terraform VM type for a VM-scoped assignment", async () => {
+    const { defaultDirectory, roleByName, resourceScopeByName, toTerraform } = await import("../src/index");
+    const t = hubAndSpoke();
+    const vm = t.vms[0];
+    vm.os = "Windows";
+    t.directory = { ...defaultDirectory(), roleAssignments: [{ id: "x", principalId: "user-victor", roleDefinitionId: roleByName("Virtual Machine Contributor").id, scope: resourceScopeByName("vms", vm.name) }] };
+    const tf = toTerraform(t);
+    expect(tf).toMatch(/scope\s+= azurerm_windows_virtual_machine\.vm_\S+\.id/);
+    const declared = new Set([...tf.matchAll(/^resource "(\S+)" "(\S+)"/gm)].map((m) => `${m[1]}.${m[2]}`));
+    const ref = tf.match(/scope\s+= (azurerm_windows_virtual_machine\.\S+)\.id/)![1];
+    expect(declared.has(ref)).toBe(true);
   });
 });

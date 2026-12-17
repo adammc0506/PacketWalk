@@ -3,6 +3,7 @@
 
 import { dnsZones } from "./dns";
 import { firewalls, policies } from "./firewall";
+import { directoryOf, findPrincipal, resourceScopeByName, roleById, RESOURCE_TYPES, RG_SCOPE, SUBSCRIPTION_SCOPE, type ResourceKind } from "./identity";
 import { findSubnet } from "./model";
 import { privateEndpoints, storageAccounts } from "./privatelink";
 import type { FirewallRuleCollection, NsgRule, Topology, Vm } from "./types";
@@ -110,6 +111,7 @@ export function toBicep(t: Topology): string {
   L.push(...bicepFirewalls(t, NET));
   L.push(...bicepDns(t));
   L.push(...bicepPrivateLink(t, NET));
+  L.push(...bicepRoleAssignments(t));
   return L.join("\n") + "\n";
 }
 
@@ -307,6 +309,7 @@ export function toTerraform(t: Topology): string {
   L.push(...terraformFirewalls(t, RGL));
   L.push(...terraformDns(t));
   L.push(...terraformPrivateLink(t, RGL));
+  L.push(...terraformRoleAssignments(t));
   return L.join("\n") + "\n";
 }
 
@@ -480,4 +483,128 @@ function dnsRoleSummary(vm: Vm): string {
     ...(r.forwarders?.length ? [`everything else -> ${r.forwarders.join(", ")}`] : []),
   ];
   return parts.length ? ` (${parts.join("; ")})` : " (none: root hints)";
+}
+
+// ---------------------------------------------------------------- Role assignments
+// The lab's users and groups don't exist in a real tenant, so each principal becomes a parameter /
+// variable for its Microsoft Entra object ID. Empty (the default) skips that principal's
+// assignments, so the network still deploys on its own.
+// Learn (azure-resource-manager/bicep/scenarios-rbac): role assignments are extension resources
+// (`scope:` the resource they apply to, the file's target scope otherwise); the name must be a GUID,
+// unique in the tenant, so it's derived from scope, principal and role; the role definition id is
+// fully qualified (built-in roles are subscription-scoped resources); set principalType, or the
+// deployment can fail intermittently. API Microsoft.Authorization/roleAssignments@2022-04-01.
+
+const KIND_SYMBOL: Record<ResourceKind, string> = {
+  vnets: "vnet", vms: "vm", nsgs: "nsg", routetables: "rt", firewalls: "afw", fwpolicies: "afwp", dnszones: "pdz", storage: "st", privateendpoints: "pe",
+};
+const TF_TYPE: Record<ResourceKind, string> = {
+  vnets: "azurerm_virtual_network", vms: "", nsgs: "azurerm_network_security_group", routetables: "azurerm_route_table", firewalls: "azurerm_firewall",
+  fwpolicies: "azurerm_firewall_policy", dnszones: "azurerm_private_dns_zone", storage: "azurerm_storage_account", privateendpoints: "azurerm_private_endpoint",
+};
+
+type ExportScope = { level: "Subscription" } | { level: "Resource group" } | { level: "Resource"; kind: ResourceKind; name: string; os?: string };
+
+/** Where an assignment's scope points in the exported template, or undefined if it no longer exists. */
+function exportScope(t: Topology, scope: string): ExportScope | undefined {
+  const s = scope.toLowerCase();
+  if (s === SUBSCRIPTION_SCOPE.toLowerCase()) return { level: "Subscription" };
+  if (s === RG_SCOPE.toLowerCase()) return { level: "Resource group" };
+  for (const kind of Object.keys(RESOURCE_TYPES) as ResourceKind[]) {
+    const list: { id: string; name: string; os?: string }[] = kind === "vnets" ? t.vnets : kind === "vms" ? t.vms : kind === "nsgs" ? t.nsgs : kind === "routetables" ? t.routeTables
+      : kind === "firewalls" ? firewalls(t) : kind === "fwpolicies" ? policies(t) : kind === "dnszones" ? dnsZones(t) : kind === "storage" ? storageAccounts(t) : privateEndpoints(t);
+    const r = list.find((x) => resourceScopeByName(kind, x.name).toLowerCase() === s);
+    if (r) return { level: "Resource", kind, name: r.name, os: r.os };
+  }
+  return undefined;
+}
+
+interface ExportedAssignment {
+  roleName: string;
+  roleId: string;
+  principalLabel: string;
+  principalType: "User" | "Group";
+  param: string;
+  scope: ExportScope;
+}
+
+/** Role assignments that can be exported, plus a note for each one that can't. */
+export function exportedRoleAssignments(t: Topology): { assignments: ExportedAssignment[]; skipped: string[] } {
+  const d = directoryOf(t);
+  const assignments: ExportedAssignment[] = [];
+  const skipped: string[] = [];
+  for (const a of d.roleAssignments) {
+    const role = roleById(a.roleDefinitionId);
+    const p = findPrincipal(d, a.principalId);
+    const scope = exportScope(t, a.scope);
+    const what = `${role?.name ?? a.roleDefinitionId} at ${a.scope}`;
+    if (!role) { skipped.push(`${what}: unknown role definition`); continue; }
+    if (!p) { skipped.push(`${what}: Identity not found (the user or group was deleted)`); continue; }
+    if (!scope) { skipped.push(`${what}: the scope no longer exists`); continue; }
+    const label = p.kind === "User" ? `${p.user.displayName} (${p.user.userPrincipalName})` : `${p.group.displayName} (group)`;
+    const nameForParam = p.kind === "User" ? p.user.userPrincipalName.split("@")[0] : p.group.displayName;
+    assignments.push({ roleName: role.name, roleId: role.id, principalLabel: label, principalType: p.kind, param: ident("principalId", nameForParam), scope });
+  }
+  return { assignments, skipped };
+}
+
+function principals(xs: ExportedAssignment[]) {
+  const out = new Map<string, ExportedAssignment>();
+  for (const a of xs) if (!out.has(a.param)) out.set(a.param, a);
+  return [...out.values()];
+}
+
+function bicepRoleAssignments(t: Topology): string[] {
+  const { assignments, skipped } = exportedRoleAssignments(t);
+  if (!assignments.length && !skipped.length) return [];
+  const L: string[] = ["", "// ---- Role assignments (Azure RBAC)", "// The lab's users and groups aren't in your tenant: pass their Microsoft Entra object IDs.", "// An empty ID skips that principal's role assignments."];
+  for (const s of skipped) L.push(`// Not exported: ${s}.`);
+  for (const p of principals(assignments)) L.push("", `@description(${q(`Object ID of ${p.principalLabel} in your tenant`)})`, `param ${p.param} string = ''`);
+  const used = new Set<string>();
+  for (const a of assignments) {
+    if (a.scope.level === "Subscription") {
+      // A resource group deployment can't create a subscription-scope assignment in the same file
+      // (Learn bicep/scenarios-rbac: it needs targetScope = 'subscription'), so give the command.
+      L.push("", `// ${a.roleName} for ${a.principalLabel} is assigned at the subscription. Assign it with:`, `//   az role assignment create --assignee-object-id <${a.param}> --assignee-principal-type ${a.principalType} --role "${a.roleName}" --scope /subscriptions/<subscription-id>`);
+      continue;
+    }
+    const target = a.scope.level === "Resource" ? ident(KIND_SYMBOL[a.scope.kind], a.scope.name) : undefined;
+    let sym = ident("ra", `${a.param.replace(/^principalId_/, "")}_${a.roleName}_${target ?? "rg"}`);
+    while (used.has(sym)) sym += "_x";
+    used.add(sym);
+    const roleDef = `subscriptionResourceId('Microsoft.Authorization/roleDefinitions', ${q(a.roleId)})`;
+    L.push("", `// ${a.roleName} for ${a.principalLabel} on ${a.scope.level === "Resource" ? a.scope.name : "the resource group"}.`);
+    L.push(`resource ${sym} 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!empty(${a.param})) {`);
+    if (target) L.push(`  scope: ${target}`);
+    L.push(`  name: guid(${target ? `${target}.id` : "resourceGroup().id"}, ${a.param}, ${roleDef})`, "  properties: {", `    roleDefinitionId: ${roleDef}`, `    principalId: ${a.param}`, `    principalType: ${q(a.principalType)}`, "  }", "}");
+  }
+  return L;
+}
+
+function terraformRoleAssignments(t: Topology): string[] {
+  const { assignments, skipped } = exportedRoleAssignments(t);
+  if (!assignments.length && !skipped.length) return [];
+  const L: string[] = ["", "# ---- Role assignments (Azure RBAC)", "# The lab's users and groups aren't in your tenant: set their Microsoft Entra object IDs.", "# An empty ID skips that principal's role assignments."];
+  for (const s of skipped) L.push(`# Not exported: ${s}.`);
+  for (const p of principals(assignments)) L.push("", `variable "${p.param}" {`, `  description = ${tq(`Object ID of ${p.principalLabel} in your tenant`)}`, '  default     = ""', "}");
+  if (assignments.some((a) => a.scope.level === "Subscription")) L.push("", 'data "azurerm_subscription" "current" {}');
+  const used = new Set<string>();
+  for (const a of assignments) {
+    let scopeRef: string;
+    let label: string;
+    if (a.scope.level === "Subscription") { scopeRef = "data.azurerm_subscription.current.id"; label = "sub"; }
+    else if (a.scope.level === "Resource group") { scopeRef = "azurerm_resource_group.lab.id"; label = "rg"; }
+    else {
+      const sym = ident(KIND_SYMBOL[a.scope.kind], a.scope.name);
+      const type = a.scope.kind === "vms" ? `azurerm_${a.scope.os === "Windows" ? "windows" : "linux"}_virtual_machine` : TF_TYPE[a.scope.kind];
+      scopeRef = `${type}.${sym}.id`;
+      label = sym;
+    }
+    let sym = ident("ra", `${a.param.replace(/^principalId_/, "")}_${a.roleName}_${label}`);
+    while (used.has(sym)) sym += "_x";
+    used.add(sym);
+    L.push("", `# ${a.roleName} for ${a.principalLabel}.`, `resource "azurerm_role_assignment" "${sym}" {`, `  count                = var.${a.param} == "" ? 0 : 1`);
+    L.push(`  scope                = ${scopeRef}`, `  role_definition_name = ${tq(a.roleName)}`, `  principal_id         = var.${a.param}`, `  principal_type       = ${tq(a.principalType)}`, "}");
+  }
+  return L;
 }
