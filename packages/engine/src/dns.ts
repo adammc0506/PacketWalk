@@ -9,7 +9,7 @@
 // Zone links belong to one VNet: peering does not share them.
 
 import { findSubnet } from "./model";
-import { privateEndpoints, publicDns, storageAccounts } from "./privatelink";
+import { blobHost, privateEndpoints, publicDns, storageAccounts, storagePublicIp } from "./privatelink";
 import type { DnsRecordSet, PrivateDnsZone, Topology } from "./types";
 
 export const AZURE_DNS = "168.63.129.16";
@@ -30,6 +30,15 @@ export function dnsZones(t: Topology): PrivateDnsZone[] {
 }
 
 const norm = (n: string) => n.trim().toLowerCase().replace(/\.$/, "");
+
+/**
+ * Learn (private-dns-fallback): the resolution policy "is only available for Private DNS zones
+ * associated to Private Link resources", which are the privatelink.* zones.
+ */
+export const isPrivateLinkZone = (name: string) => norm(name).startsWith("privatelink.");
+
+/** The public name a Private Link name stands for: <acct>.privatelink.blob... -> <acct>.blob... */
+const publicQname = (name: string) => name.replace(/(^|\.)privatelink\./, "$1");
 
 /**
  * The zone's record sets: the ones added by hand plus an A record for every VM in a VNet
@@ -131,7 +140,17 @@ export function resolveDns(t: Topology, vnetId: string, query: string, depth = 0
       const next = resolveDns(t, vnetId, c.values[0], depth + 1);
       return { ...next, name, cnames: [[name, norm(c.values[0])], ...next.cnames], zone: next.zone ?? covering.zone.name };
     }
-    return fail(`${covering.zone.name} is linked to this virtual network and has no record for ${rel === "@" ? "the zone apex" : rel}. A linked zone is authoritative, so Azure answers NXDOMAIN rather than asking public DNS.`, { source: "private-zone", zone: covering.zone.name });
+    const what = rel === "@" ? "the zone apex" : rel;
+    // Learn (private-dns-fallback): with NxDomainRedirect on the link, an NXDOMAIN from a Private
+    // Link zone makes the Azure recursive resolver retry with the public endpoint's name.
+    if (covering.link.resolutionPolicy === "NxDomainRedirect" && isPrivateLinkZone(covering.zone.name)) {
+      const pubName = publicQname(name);
+      const sa = storageAccounts(t).find((s) => blobHost(s) === pubName);
+      const note = `${covering.zone.name} has no record for ${what}, and its link to this virtual network has fallback to internet (NxDomainRedirect) on, so Azure retried ${pubName} in public DNS and returned the public endpoint.`;
+      if (sa) return { name, ok: true, addresses: [storagePublicIp(t, sa)], cnames: [], source: "public", zone: covering.zone.name, note };
+      return fail(`${covering.zone.name} has no record for ${what}. Fallback to internet is on for this link, but public DNS has no answer for ${pubName} either.`, { source: "private-zone", zone: covering.zone.name });
+    }
+    return fail(`${covering.zone.name} is linked to this virtual network and has no record for ${what}. A linked zone is authoritative, so Azure answers NXDOMAIN rather than asking public DNS.${isPrivateLinkZone(covering.zone.name) ? " Add the record, or turn on fallback to internet on the link." : ""}`, { source: "private-zone", zone: covering.zone.name });
   }
 
   if (name.endsWith(`.${AZURE_SUFFIX}`)) return azureProvided(name.slice(0, -(AZURE_SUFFIX.length + 1)));

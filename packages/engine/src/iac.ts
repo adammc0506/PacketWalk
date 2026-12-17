@@ -366,6 +366,8 @@ function terraformFirewalls(t: Topology, RGL: string[]): string[] {
 // Azure creates them itself once the link has registration enabled.
 
 const DNS_API = "2020-06-01";
+// Learn (private-dns-fallback): resolutionPolicy needs API version 2024-06-01 or later.
+const DNS_LINK_API = "2024-06-01";
 const recSym = (zone: string, type: string, name: string) => ident(`dns_${type.toLowerCase()}`, `${zone}_${name === "@" ? "apex" : name.replace(/\*/g, "wildcard")}`);
 
 function bicepDns(t: Topology): string[] {
@@ -382,8 +384,10 @@ function bicepDns(t: Topology): string[] {
     for (const l of z.links) {
       const v = t.vnets.find((x) => x.id === l.vnetId);
       if (!v) continue;
-      L.push("", `resource ${ident("pdzlink", `${z.name}_${l.name}`)} 'Microsoft.Network/privateDnsZones/virtualNetworkLinks@${DNS_API}' = {`, `  parent: ${zs}`, `  name: ${q(l.name)}`, "  location: 'global'", "  properties: {");
-      L.push(`    registrationEnabled: ${l.registrationEnabled ? "true" : "false"}`, `    virtualNetwork: { id: ${ident("vnet", v.name)}.id }`, "  }", "}");
+      L.push("", `resource ${ident("pdzlink", `${z.name}_${l.name}`)} 'Microsoft.Network/privateDnsZones/virtualNetworkLinks@${DNS_LINK_API}' = {`, `  parent: ${zs}`, `  name: ${q(l.name)}`, "  location: 'global'", "  properties: {");
+      L.push(`    registrationEnabled: ${l.registrationEnabled ? "true" : "false"}`);
+      if (l.resolutionPolicy === "NxDomainRedirect") L.push("    resolutionPolicy: 'NxDomainRedirect'");
+      L.push(`    virtualNetwork: { id: ${ident("vnet", v.name)}.id }`, "  }", "}");
     }
   }
   return L;
@@ -403,7 +407,10 @@ function terraformDns(t: Topology): string[] {
       const v = t.vnets.find((x) => x.id === l.vnetId);
       if (!v) continue;
       L.push("", `resource "azurerm_private_dns_zone_virtual_network_link" "${ident("pdzlink", `${z.name}_${l.name}`)}" {`, `  name                  = ${tq(l.name)}`, "  resource_group_name   = azurerm_resource_group.lab.name");
-      L.push(`  private_dns_zone_name = azurerm_private_dns_zone.${zs}.name`, `  virtual_network_id    = azurerm_virtual_network.${ident("vnet", v.name)}.id`, `  registration_enabled  = ${l.registrationEnabled ? "true" : "false"}`, "}");
+      L.push(`  private_dns_zone_name = azurerm_private_dns_zone.${zs}.name`, `  virtual_network_id    = azurerm_virtual_network.${ident("vnet", v.name)}.id`, `  registration_enabled  = ${l.registrationEnabled ? "true" : "false"}`);
+      // resolution_policy arrived in azurerm 4.36.0 (Terraform AzureRM provider version history).
+      if (l.resolutionPolicy === "NxDomainRedirect") L.push('  resolution_policy     = "NxDomainRedirect" # needs azurerm 4.36.0 or later');
+      L.push("}");
     }
   }
   return L;

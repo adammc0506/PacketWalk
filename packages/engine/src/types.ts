@@ -186,6 +186,12 @@ export interface PrivateDnsVnetLink {
   vnetId: string;
   /** Autoregistration: VMs in the linked VNet get A records automatically. */
   registrationEnabled?: boolean;
+  /**
+   * Learn (private-dns-fallback): "Enable fallback to internet". NxDomainRedirect makes the
+   * resolver retry an NXDOMAIN from this Private Link zone with the public name. Only valid on
+   * Private Link (privatelink.*) zones; absent means Default.
+   */
+  resolutionPolicy?: "Default" | "NxDomainRedirect";
 }
 
 export interface PrivateDnsZone {

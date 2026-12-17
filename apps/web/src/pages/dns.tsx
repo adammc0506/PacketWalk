@@ -1,4 +1,4 @@
-import { findSubnet, zoneRecords, type DnsRecordSet, type DnsRecordType, type PrivateDnsVnetLink } from "@packetwalk/engine";
+import { findSubnet, isPrivateLinkZone, zoneRecords, type DnsRecordSet, type DnsRecordType, type PrivateDnsVnetLink } from "@packetwalk/engine";
 import { useState } from "react";
 import { href, useStore } from "../store";
 import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status } from "../ui";
@@ -26,6 +26,7 @@ export function DnsZonePage({ id, tab = "overview" }: { id: string; tab?: string
   const edit = (fn: (z: NonNullable<typeof zone>) => void) => tryUpdate((d) => fn(d.privateDnsZones!.find((z) => z.id === id)!));
   const firstRec = records.find((r) => !r.name.includes("*"));
   const sampleName = firstRec ? (firstRec.name === "@" ? zone.name : `${firstRec.name}.${zone.name}`) : `name.${zone.name}`;
+  const pl = isPrivateLinkZone(zone.name);
   const sampleVm = t.vms.find((v) => zone.links.some((l) => l.vnetId === findSubnet(t, v.subnetId)?.vnet.id));
 
   return (
@@ -45,6 +46,7 @@ export function DnsZonePage({ id, tab = "overview" }: { id: string; tab?: string
             ["Record sets", records.length],
             ["Virtual network links", zone.links.length ? zone.links.map((l) => vnetName(l.vnetId)).join(", ") : "None"],
             ["Autoregistration", zone.links.filter((l) => l.registrationEnabled).map((l) => vnetName(l.vnetId)).join(", ") || "Off"],
+            ...(pl ? [["Fallback to internet", zone.links.filter((l) => l.resolutionPolicy === "NxDomainRedirect").map((l) => vnetName(l.vnetId)).join(", ") || "Off"] as [string, string]] : []),
             ["Provisioning state", <Status value="Succeeded" />],
           ]} />
           <div className="panel">
@@ -97,12 +99,12 @@ export function DnsZonePage({ id, tab = "overview" }: { id: string; tab?: string
         <>
           <div className="commandbar"><Cmd onClick={() => { setErrors([]); setLinking(true); }}>+ Add</Cmd></div>
           <Errors errors={errors} />
-          {linking && <LinkForm vnets={t.vnets.map((v) => ({ id: v.id, name: v.name }))} n={zone.links.length + 1} linked={zone.links.map((l) => l.vnetId)} onCancel={() => { setLinking(false); setErrors([]); }}
+          {linking && <LinkForm privateLink={pl} vnets={t.vnets.map((v) => ({ id: v.id, name: v.name }))} n={zone.links.length + 1} linked={zone.links.map((l) => l.vnetId)} onCancel={() => { setLinking(false); setErrors([]); }}
             onSave={(l) => { const errs = edit((z) => { z.links.push(l); }); setErrors(errs); if (!errs.length) setLinking(false); }} />}
           {zone.links.length ? (
             <div className="grid-wrap">
               <table className="grid">
-                <thead><tr><th>Link name</th><th>Virtual network</th><th>Autoregistration</th><th>Link status</th><th /></tr></thead>
+                <thead><tr><th>Link name</th><th>Virtual network</th><th>Autoregistration</th>{pl && <th>Fallback to internet</th>}<th>Link status</th><th /></tr></thead>
                 <tbody>
                   {zone.links.map((l) => (
                     <tr key={l.name}>
@@ -115,6 +117,15 @@ export function DnsZonePage({ id, tab = "overview" }: { id: string; tab?: string
                           {l.registrationEnabled ? "Enabled" : "Disabled"}
                         </label>
                       </td>
+                      {pl && (
+                        <td>
+                          <label className="inline-check">
+                            <input type="checkbox" checked={l.resolutionPolicy === "NxDomainRedirect"} aria-label={`Fallback to internet for ${l.name}`}
+                              onChange={(e) => setErrors(edit((z) => { z.links.find((x) => x.name === l.name)!.resolutionPolicy = e.target.checked ? "NxDomainRedirect" : undefined; }))} />
+                            {l.resolutionPolicy === "NxDomainRedirect" ? "NxDomainRedirect" : "Default"}
+                          </label>
+                        </td>
+                      )}
                       <td><Status value="Completed" /></td>
                       <td className="row-actions"><button type="button" className="link" onClick={() => update((d) => { const z = d.privateDnsZones!.find((x) => x.id === id)!; z.links = z.links.filter((x) => x.name !== l.name); })}>Delete</button></td>
                     </tr>
@@ -124,6 +135,7 @@ export function DnsZonePage({ id, tab = "overview" }: { id: string; tab?: string
             </div>
           ) : <Empty>Not linked to any virtual network, so nothing can resolve its names yet.</Empty>}
           <p className="hint">A virtual network can be linked to many zones but can have autoregistration on only one.</p>
+          {pl && <p className="hint">Fallback to internet (resolution policy NxDomainRedirect) is for Private Link zones only. When this zone has no record for a name, Azure retries the public name instead of answering NXDOMAIN, so a resource whose endpoint lives in another network or tenant still resolves, to its public endpoint.</p>}
         </>
       )}
     </Blade>
@@ -158,15 +170,16 @@ function RecordForm({ zoneName, initial, onSave, onCancel }: { zoneName: string;
   );
 }
 
-function LinkForm({ vnets, n, linked = [], onSave, onCancel }: { vnets: { id: string; name: string }[]; n: number; linked?: string[]; onSave: (l: PrivateDnsVnetLink) => void; onCancel: () => void }) {
+function LinkForm({ vnets, n, linked = [], privateLink, onSave, onCancel }: { vnets: { id: string; name: string }[]; n: number; linked?: string[]; privateLink?: boolean; onSave: (l: PrivateDnsVnetLink) => void; onCancel: () => void }) {
   // Start on the first network that isn't linked yet; Azure allows one link per VNet per zone.
   const first = vnets.find((v) => !linked.includes(v.id)) ?? vnets[0];
   const [vnetId, setVnetId] = useState(first?.id ?? "");
   const [name, setName] = useState(`link-${first?.name ?? n}`);
   const [reg, setReg] = useState(false);
+  const [fallback, setFallback] = useState(false);
   if (!vnets.length) return <div className="panel"><p>Create a virtual network first.</p><button className="cmd" type="button" onClick={onCancel}>Close</button></div>;
   return (
-    <form className="panel" onSubmit={(e) => { e.preventDefault(); onSave({ name: name.trim(), vnetId, registrationEnabled: reg || undefined }); }}>
+    <form className="panel" onSubmit={(e) => { e.preventDefault(); onSave({ name: name.trim(), vnetId, registrationEnabled: reg || undefined, resolutionPolicy: privateLink && fallback ? "NxDomainRedirect" : undefined }); }}>
       <h3>Add virtual network link</h3>
       <div className="form-grid">
         <label>Virtual network
@@ -176,6 +189,7 @@ function LinkForm({ vnets, n, linked = [], onSave, onCancel }: { vnets: { id: st
         </label>
         <label>Link name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
         <label className="inline-check"><input type="checkbox" checked={reg} onChange={(e) => setReg(e.target.checked)} /> Enable autoregistration</label>
+        {privateLink && <label className="inline-check"><input type="checkbox" checked={fallback} onChange={(e) => setFallback(e.target.checked)} /> Enable fallback to internet</label>}
       </div>
       <div className="actions"><button className="cmd primary" type="submit">Create</button><button className="cmd" type="button" onClick={onCancel}>Cancel</button></div>
     </form>

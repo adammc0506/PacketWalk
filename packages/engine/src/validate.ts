@@ -3,7 +3,7 @@
 
 import { cidrContains, cidrsOverlap, intToIp, parseCidr } from "./ip";
 import { firewalls, isPrivateIp, policies } from "./firewall";
-import { dnsZones, RESERVED_ZONE_NAMES } from "./dns";
+import { dnsZones, isPrivateLinkZone, RESERVED_ZONE_NAMES } from "./dns";
 import { findSubnet, link } from "./model";
 import { BLOB_PRIVATELINK_ZONE, privateEndpoints, storageAccounts } from "./privatelink";
 import type { Topology } from "./types";
@@ -283,6 +283,8 @@ export function validate(t: Topology): Issue[] {
       if (!v) { err(`${z.name}/${l.name}`, "The link refers to a virtual network that doesn't exist."); continue; }
       if (linked.has(l.vnetId)) err(`${z.name}/${l.name}`, `${v.name} is already linked to ${z.name}.`);
       linked.add(l.vnetId);
+      // Learn (private-dns-fallback): NxDomainRedirect is only for Private Link zones.
+      if (l.resolutionPolicy === "NxDomainRedirect" && !isPrivateLinkZone(z.name)) err(`${z.name}/${l.name}`, `Fallback to internet (NxDomainRedirect) is only available on Private Link zones such as privatelink.blob.core.windows.net, not ${z.name}.`);
       if (l.registrationEnabled) regZones.set(l.vnetId, [...(regZones.get(l.vnetId) ?? []), z.name]);
     }
     // Learn limits: 100 links with autoregistration per zone.
