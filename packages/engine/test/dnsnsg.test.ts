@@ -103,6 +103,7 @@ describe("NSGs and custom DNS servers (ordinary UDP 53 traffic)", () => {
     expect(a.ok).toBe(false);
     expect(a.reason).toMatch(/SERVFAIL/);
     expect(a.path.join(" ")).toMatch(/no-azure-dns/);
+    expect(runCommand(tag, "web", "nslookup api.contoso.internal").lines.join("\n")).toMatch(/SERVFAIL/);
   });
 });
 

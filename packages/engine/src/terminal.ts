@@ -124,7 +124,10 @@ export function runCommand(t: Topology, vmId: string, line: string): CommandResu
         return { lookup, lines: [...(win ? ["DNS request timed out.", "    timeout was 2 seconds.", ...header(ans.server), "*** Request to UnKnown timed-out"] : [";; connection timed out; no servers could be reached"]), "", ...trail, `# PacketWalk: ${ans.reason}`] };
       }
       const head = header(ans.server);
-      if (!ans.ok) return { lookup, lines: [...head, `** server can't find ${ans.name}: NXDOMAIN`, "", ...trail, ...(ans.reason ? [`# PacketWalk: ${ans.reason}`] : [])] };
+      // A DNS server that can't reach its forwarders answers SERVFAIL, not NXDOMAIN.
+      const servfail = /SERVFAIL/.test(ans.reason ?? "");
+      const miss = servfail ? (win ? `*** UnKnown can't find ${ans.name}: Server failed` : `** server can't find ${ans.name}: SERVFAIL`) : `** server can't find ${ans.name}: NXDOMAIN`;
+      if (!ans.ok) return { lookup, lines: [...head, miss, "", ...trail, ...(ans.reason ? [`# PacketWalk: ${ans.reason}`] : [])] };
       const chain = ans.cnames.map(([from, to]) => (win ? `Aliases:  ${from}` : `${from}\tcanonical name = ${to}.`));
       const final = ans.cnames.length ? ans.cnames[ans.cnames.length - 1][1] : ans.name;
       const via = [...trail, ...(ans.source === "private-zone" ? [custom ? `# PacketWalk: answered by private DNS zone ${ans.zone}.` : `# PacketWalk: answered by private DNS zone ${ans.zone}, linked to ${loc.vnet.name}.`] : ans.note ? [`# PacketWalk: ${ans.note}`] : [])];
