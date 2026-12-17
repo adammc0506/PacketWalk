@@ -12,6 +12,7 @@ import { newId } from "../templates";
 import { Blade, Cmd, Empty, Essentials, failTitle } from "../ui";
 import { CreatePanel } from "./create";
 import { CompliancePolicies, Devices } from "./devices";
+import { CaPolicies, NamedLocations, WhatIf } from "./conditionalAccess";
 
 /** A few operations worth checking from the IAM blade, by the type of resource. */
 const PROBES: Record<string, string[]> = {
@@ -229,6 +230,9 @@ const DIR_MENU = [
   { key: "groups", label: "Groups", group: "Manage" },
   { key: "devices", label: "All devices", group: "Devices" },
   { key: "compliance", label: "Compliance policies", group: "Devices" },
+  { key: "ca", label: "Policies", group: "Conditional Access" },
+  { key: "locations", label: "Named locations", group: "Conditional Access" },
+  { key: "whatif", label: "What If", group: "Conditional Access" },
 ];
 
 export function DirectoryPage({ tab = "overview" }: { tab?: string }) {
@@ -244,6 +248,9 @@ export function DirectoryPage({ tab = "overview" }: { tab?: string }) {
       {tab === "groups" && <Groups />}
       {tab === "devices" && <Devices />}
       {tab === "compliance" && <CompliancePolicies />}
+      {tab === "ca" && <CaPolicies />}
+      {tab === "locations" && <NamedLocations />}
+      {tab === "whatif" && <WhatIf />}
     </Blade>
   );
 }

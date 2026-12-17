@@ -85,7 +85,7 @@ export function Devices() {
         </table></div>
       )}
       {open && devices.find((x) => x.id === open) && <DeviceDetail d={d} dev={devices.find((x) => x.id === open)!} edit={edit} onDeleted={() => setOpen(null)} />}
-      <p className="hint">Select a device to change what it reports and see why it is or isn't compliant. Conditional Access will use this compliance state in the next identity slice.</p>
+      <p className="hint">Select a device to change what it reports and see why it is or isn't compliant. Conditional Access (Require device to be marked as compliant) uses this compliance state; try it on the What If tab.</p>
     </>
   );
 }

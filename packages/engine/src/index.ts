@@ -13,3 +13,4 @@ export * from "./dns";
 export * from "./privatelink";
 export * from "./identity";
 export * from "./devices";
+export * from "./conditionalAccess";

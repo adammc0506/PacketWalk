@@ -297,3 +297,9 @@ fieldset.plain { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wra
 .panel h4 { margin: 14px 0 6px; font-size: 14px; }
 fieldset.device-state { margin-top: 12px; }
 fieldset.device-state legend { font-weight: 600; width: 100%; margin-bottom: 4px; }
+
+.ca-targets select { width: auto; max-width: 100%; }
+.ca-error { white-space: pre-wrap; background: var(--bad-soft); color: var(--bad); padding: 8px 10px; border-radius: 4px; font-size: 12px; }
+.ca-editor fieldset.plain legend { font-weight: 600; width: 100%; margin-bottom: 4px; }
+.ca-editor label input[type="checkbox"], .ca-editor label input[type="radio"], .ca-check input[type="checkbox"] { display: inline-block; width: auto; height: auto; margin: 0 6px 0 0; vertical-align: middle; }
+.ca-editor fieldset.plain label, .ca-editor .inline-label { font-weight: 400; }

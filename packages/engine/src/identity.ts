@@ -8,6 +8,7 @@
 import type { Topology } from "./types";
 import type { Issue } from "./validate";
 import { defaultCompliancePolicies, defaultDevices, type CompliancePolicy, type Device, type NoPolicyMarking } from "./devices";
+import { defaultCaPolicies, defaultNamedLocations, type CaPolicy, type NamedLocation } from "./conditionalAccess";
 
 export interface DirectoryUser {
   id: string;
@@ -46,6 +47,10 @@ export interface Directory {
   compliancePolicies?: CompliancePolicy[];
   /** Tenant-wide "Mark devices with no compliance policy assigned as". Absent = Compliant (Intune default). */
   noPolicyMarkedAs?: NoPolicyMarking;
+  /** Conditional Access policies (conditionalAccess.ts). Absent = none, as in a new tenant. */
+  caPolicies?: CaPolicy[];
+  /** Conditional Access named locations. Absent = none. */
+  namedLocations?: NamedLocation[];
 }
 
 export interface RoleDefinition {
@@ -226,6 +231,8 @@ export function defaultDirectory(): Directory {
     ],
     devices: defaultDevices(),
     compliancePolicies: defaultCompliancePolicies(),
+    caPolicies: defaultCaPolicies(),
+    namedLocations: defaultNamedLocations(),
   };
 }
 

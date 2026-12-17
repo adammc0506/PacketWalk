@@ -9,6 +9,7 @@ import { BLOB_PRIVATELINK_ZONE, privateEndpoints, storageAccounts } from "./priv
 import type { Topology } from "./types";
 import { directoryIssues } from "./identity";
 import { deviceIssues } from "./devices";
+import { caIssues } from "./conditionalAccess";
 
 export interface Issue {
   severity: "error" | "warning";
@@ -359,6 +360,6 @@ export function validate(t: Topology): Issue[] {
     if (names.length > 1) err(t.vnets.find((v) => v.id === vnetId)!.name, `A virtual network can have autoregistration on only one private DNS zone; it's on for ${names.join(" and ")}.`);
   }
   issues.push(...directoryIssues(t));
-  if (t.directory) issues.push(...deviceIssues(t.directory));
+  if (t.directory) issues.push(...deviceIssues(t.directory), ...caIssues(t.directory));
   return issues;
 }
