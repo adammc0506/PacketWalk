@@ -97,7 +97,7 @@ export function DnsZonePage({ id, tab = "overview" }: { id: string; tab?: string
         <>
           <div className="commandbar"><Cmd onClick={() => { setErrors([]); setLinking(true); }}>+ Add</Cmd></div>
           <Errors errors={errors} />
-          {linking && <LinkForm vnets={t.vnets.map((v) => ({ id: v.id, name: v.name }))} n={zone.links.length + 1} onCancel={() => { setLinking(false); setErrors([]); }}
+          {linking && <LinkForm vnets={t.vnets.map((v) => ({ id: v.id, name: v.name }))} n={zone.links.length + 1} linked={zone.links.map((l) => l.vnetId)} onCancel={() => { setLinking(false); setErrors([]); }}
             onSave={(l) => { const errs = edit((z) => { z.links.push(l); }); setErrors(errs); if (!errs.length) setLinking(false); }} />}
           {zone.links.length ? (
             <div className="grid-wrap">
@@ -158,9 +158,11 @@ function RecordForm({ zoneName, initial, onSave, onCancel }: { zoneName: string;
   );
 }
 
-function LinkForm({ vnets, n, onSave, onCancel }: { vnets: { id: string; name: string }[]; n: number; onSave: (l: PrivateDnsVnetLink) => void; onCancel: () => void }) {
-  const [vnetId, setVnetId] = useState(vnets[0]?.id ?? "");
-  const [name, setName] = useState(`link-${vnets[0]?.name ?? n}`);
+function LinkForm({ vnets, n, linked = [], onSave, onCancel }: { vnets: { id: string; name: string }[]; n: number; linked?: string[]; onSave: (l: PrivateDnsVnetLink) => void; onCancel: () => void }) {
+  // Start on the first network that isn't linked yet; Azure allows one link per VNet per zone.
+  const first = vnets.find((v) => !linked.includes(v.id)) ?? vnets[0];
+  const [vnetId, setVnetId] = useState(first?.id ?? "");
+  const [name, setName] = useState(`link-${first?.name ?? n}`);
   const [reg, setReg] = useState(false);
   if (!vnets.length) return <div className="panel"><p>Create a virtual network first.</p><button className="cmd" type="button" onClick={onCancel}>Close</button></div>;
   return (
