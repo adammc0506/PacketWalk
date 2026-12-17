@@ -235,7 +235,7 @@ export const DNS_LAB: Lab = {
       id: "curl-denied",
       title: "See the public endpoint refuse you",
       todo: `In the same terminal run curl https://${BLOB}/.`,
-      why: "With public network access disabled, the storage account refuses traffic to its public endpoint. Name resolution decides which path you take.",
+      why: "web01 reaches the public endpoint, but with public network access disabled the storage account refuses it (403). Name resolution decided which path you took.",
       link: href("vms", "vm-web01", "terminal"),
       linkLabel: "Open web01's terminal",
       done: (c) => c.visited.some((v) => v.startsWith("fail-at:") && v.endsWith(`:vm-web01:${labPublicIp(c.t)}`)),

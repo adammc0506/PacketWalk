@@ -79,6 +79,9 @@ export function dnsLab(): Topology {
   const t = hubAndSpoke();
   const hub = t.vnets.find((v) => v.id === "vnet-hub")!;
   hub.subnets.push({ id: "snet-hub-pe", name: "snet-pe", prefix: "10.0.3.0/24" });
+  // Give web01 a path to public endpoints, so the lab shows the storage account's own 403
+  // rather than "no outbound internet" from a private subnet.
+  for (const v of t.vnets) for (const s of v.subnets) if (s.id === "snet-spoke1-web") s.defaultOutboundAccess = true;
   t.storageAccounts = [{ id: "st-lab", name: "stpacketwalklab", publicNetworkAccess: "Disabled" }];
   t.privateEndpoints = [{ id: "pe-st-blob", name: "pe-stpacketwalklab-blob", subnetId: "snet-hub-pe", privateIp: "10.0.3.4", storageAccountId: "st-lab", subresource: "blob", privateDnsZoneIds: ["pdz-blob"] }];
   t.privateDnsZones = [{ id: "pdz-blob", name: "privatelink.blob.core.windows.net", records: [], links: [{ name: "link-vnet-hub", vnetId: "vnet-hub" }] }];
