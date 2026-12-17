@@ -29,6 +29,12 @@ export interface VNet {
   name: string;
   addressSpaces: Cidr[];
   subnets: Subnet[];
+  /**
+   * DNS servers (dhcpOptions.dnsServers). Empty or absent means Azure-provided DNS. Learn
+   * (virtual-networks-name-resolution-for-vms-and-role-instances): with custom servers, VMs
+   * query them instead, and private DNS zones linked to this VNet aren't queried automatically.
+   */
+  dnsServers?: string[];
 }
 
 /** One side of a peering. Azure needs a link in each direction before traffic flows. */
@@ -99,6 +105,19 @@ export interface Vm {
   listeners?: Listener[];
   /** OS firewall blocks ICMP echo. */
   blocksIcmp?: boolean;
+  /** The machine runs a DNS server (for example Windows DNS or BIND) that VNets can use as a custom DNS server. */
+  dnsServer?: DnsServerRole;
+}
+
+/**
+ * A DNS server role on a VM. Queries matching a conditional forwarder go to its servers; others
+ * go to the forwarders; with no forwarders the server resolves from the internet's root hints.
+ * Learn (private-dns-privatednszone): a VM DNS server must forward to 168.63.129.16 for
+ * private zones to resolve, and the zone must be linked to the DNS server's VNet.
+ */
+export interface DnsServerRole {
+  forwarders?: string[];
+  conditionalForwarders?: { domain: string; servers: string[] }[];
 }
 
 // ---- Azure Firewall (Standard) with a Firewall Policy ----

@@ -3,7 +3,7 @@
 
 import { cidrContains, cidrsOverlap, intToIp, parseCidr } from "./ip";
 import { firewalls, isPrivateIp, policies } from "./firewall";
-import { dnsZones, isPrivateLinkZone, RESERVED_ZONE_NAMES } from "./dns";
+import { AZURE_DNS, dnsServerAt, dnsZones, isPrivateLinkZone, RESERVED_ZONE_NAMES } from "./dns";
 import { findSubnet, link } from "./model";
 import { BLOB_PRIVATELINK_ZONE, privateEndpoints, storageAccounts } from "./privatelink";
 import type { Topology } from "./types";
@@ -75,8 +75,19 @@ export function validate(t: Topology): Issue[] {
       if (r.nextHopIp && !isIp(r.nextHopIp)) bad.push({ severity: "error", resource: `${rt.name}/${r.name}`, message: `${r.nextHopIp} isn't a valid IP address.` });
     });
   }
+  for (const v of t.vnets) {
+    (v.dnsServers ?? []).forEach((d) => { if (!isIp(d)) bad.push({ severity: "error", resource: v.name, message: `DNS server ${d || "(empty)"} isn't a valid IP address.` }); });
+  }
   for (const vm of t.vms) {
     if (vm.privateIp && !isIp(vm.privateIp)) bad.push({ severity: "error", resource: vm.name, message: `${vm.privateIp} isn't a valid IP address.` });
+    const role = vm.dnsServer;
+    (role?.forwarders ?? []).forEach((d) => { if (!isIp(d)) bad.push({ severity: "error", resource: vm.name, message: `Forwarder ${d || "(empty)"} isn't a valid IP address.` }); });
+    for (const c of role?.conditionalForwarders ?? []) {
+      const domain = c.domain.trim().toLowerCase().replace(/\.$/, "");
+      if (!domain || !domain.split(".").every((l) => /^[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?$/.test(l))) bad.push({ severity: "error", resource: vm.name, message: `${c.domain || "(empty)"} isn't a valid domain name for a conditional forwarder.` });
+      if (!c.servers.length) bad.push({ severity: "error", resource: vm.name, message: `The conditional forwarder for ${c.domain} needs at least one server.` });
+      c.servers.forEach((d) => { if (!isIp(d)) bad.push({ severity: "error", resource: vm.name, message: `Conditional forwarder server ${d || "(empty)"} isn't a valid IP address.` }); });
+    }
   }
   for (const pe of privateEndpoints(t)) {
     if (pe.privateIp && !isIp(pe.privateIp)) bad.push({ severity: "error", resource: pe.name, message: `${pe.privateIp} isn't a valid IP address.` });
@@ -309,6 +320,25 @@ export function validate(t: Topology): Issue[] {
     for (const [rel, types] of sets) {
       if (types.length > 1 && types.includes("CNAME")) err(`${z.name}/${rel}`, `CNAME record sets can't coexist with other record sets with the same name (${rel}).`);
       else duplicates(types).forEach((ty) => err(`${z.name}/${rel}`, `${z.name} already has a ${ty} record set called ${rel}.`));
+    }
+  }
+  // Custom DNS servers: warn when a VNet points at something that won't answer.
+  for (const v of t.vnets) {
+    for (const d of v.dnsServers ?? []) {
+      if (d === AZURE_DNS) continue;
+      const at = dnsServerAt(t, v.id, d);
+      if (!at.vm) warn(v.name, `No simulated DNS server has the address ${d}, so queries to it time out. Give a VM the DNS server role, or use 168.63.129.16.`);
+      else if (!at.reachable) warn(v.name, `DNS server ${at.vm.name} (${d}) isn't in ${v.name} or a directly peered virtual network, so ${v.name} can't reach it.`);
+    }
+  }
+  for (const vm of t.vms) {
+    const vnetId = findSubnet(t, vm.subnetId)?.vnet.id;
+    const role = vm.dnsServer;
+    if (!role || !vnetId) continue;
+    for (const d of [...(role.forwarders ?? []), ...(role.conditionalForwarders ?? []).flatMap((c) => c.servers)]) {
+      if (d === AZURE_DNS || d === vm.privateIp) continue;
+      const at = dnsServerAt(t, vnetId, d);
+      if (!at.vm || !at.reachable) warn(vm.name, `Forwarder ${d} won't answer: ${at.vm ? `${at.vm.name} isn't reachable from this VM's virtual network` : "no simulated DNS server has that address"}.`);
     }
   }
   // Learn limits: a virtual network can be linked to only one zone with autoregistration enabled.

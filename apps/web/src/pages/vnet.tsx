@@ -1,4 +1,4 @@
-import { peeringState, type PrivateEndpointNetworkPolicies, type Topology } from "@packetwalk/engine";
+import { AZURE_DNS, findSubnet, peeredVnets, peeringState, validate, type PrivateEndpointNetworkPolicies, type Topology } from "@packetwalk/engine";
 import { href, useStore } from "../store";
 import { newId } from "../templates";
 import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, Toggle } from "../ui";
@@ -8,6 +8,7 @@ const MENU = [
   { key: "overview", label: "Overview" },
   { key: "subnets", label: "Subnets", group: "Settings" },
   { key: "peerings", label: "Peerings", group: "Settings" },
+  { key: "dns", label: "DNS servers", group: "Settings" },
   { key: "devices", label: "Connected devices", group: "Settings" },
 ];
 
@@ -43,9 +44,11 @@ export function VnetPage({ id, tab = "overview" }: { id: string; tab?: string })
           ["Subnets", vnet.subnets.length],
           ["Peerings", links.length],
           ["Connected devices", devices.length],
+          ["DNS servers", vnet.dnsServers?.length ? <a href={href("vnets", id, "dns")}>{vnet.dnsServers.join(", ")}</a> : "Azure provided DNS service"],
           ["Provisioning state", <Status value="Succeeded" />],
         ]} />
       )}
+      {tab === "dns" && <DnsServers key={id} t={t} vnetId={id} tryUpdate={tryUpdate} />}
       {tab === "subnets" && <Subnets t={t} vnetId={id} update={update} tryUpdate={tryUpdate} />}
       {tab === "peerings" && (
         <>
@@ -201,6 +204,59 @@ function AddPeering({ t, vnetId, tryUpdate, onClose }: { t: Topology; vnetId: st
       <Toggle label={`Allow forwarded traffic into ${local.name}`} checked={fwdLocal} onChange={setFwdLocal} />
       <Toggle label={`Allow forwarded traffic into ${remote?.name ?? "the remote network"}`} checked={fwdRemote} onChange={setFwdRemote} />
       <div className="actions"><button className="cmd primary" type="submit">Add</button><button className="cmd" type="button" onClick={onClose}>Cancel</button></div>
+    </form>
+  );
+}
+
+/**
+ * VNet "DNS servers" setting (dhcpOptions.dnsServers). Learn
+ * (virtual-networks-name-resolution-for-vms-and-role-instances): with custom servers, private DNS
+ * zones linked to this VNet aren't queried unless the server forwards to 168.63.129.16, and VMs
+ * pick up a change when they renew their DHCP lease.
+ */
+function DnsServers({ t, vnetId, tryUpdate }: { t: Topology; vnetId: string; tryUpdate: TryEdit }) {
+  const vnet = t.vnets.find((v) => v.id === vnetId)!;
+  const [custom, setCustom] = useState(!!vnet.dnsServers?.length);
+  const [list, setList] = useState((vnet.dnsServers ?? []).join("\n"));
+  const [errors, setErrors] = useState<string[]>([]);
+  const [saved, setSaved] = useState(false);
+  const reach = new Set([vnetId, ...peeredVnets(t, vnetId).map((v) => v.id)]);
+  const servers = t.vms.filter((m) => m.dnsServer && m.privateIp);
+  const warnings = validate(t).filter((i) => i.severity === "warning" && i.resource === vnet.name && /DNS server/.test(i.message));
+  const save = () => {
+    const ips = custom ? list.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean) : [];
+    if (custom && !ips.length) { setErrors(["Add at least one DNS server IP address, or choose Default (Azure-provided)."]); return; }
+    const errs = tryUpdate((d) => { const v = d.vnets.find((x) => x.id === vnetId)!; if (ips.length) v.dnsServers = ips; else delete v.dnsServers; });
+    setErrors(errs);
+    setSaved(!errs.length);
+  };
+  return (
+    <form className="panel" onSubmit={(e) => { e.preventDefault(); save(); }}>
+      <h3>DNS servers</h3>
+      {errors.length > 0 && <div className="banner bad" role="alert"><strong>Validation failed.</strong><ul>{errors.map((x) => <li key={x}>{x}</li>)}</ul></div>}
+      {saved && !errors.length && <div className="banner ok" role="status">Saved. In Azure, VMs pick this up when they renew their DHCP lease (ipconfig /renew or a restart); here it applies straight away.</div>}
+      <fieldset className="plain">
+        <legend className="sr-only">DNS servers</legend>
+        <label className="inline-check"><input type="radio" name="dns-mode" checked={!custom} onChange={() => { setCustom(false); setSaved(false); }} /> Default (Azure-provided)</label>
+        <label className="inline-check"><input type="radio" name="dns-mode" checked={custom} onChange={() => { setCustom(true); setSaved(false); }} /> Custom</label>
+      </fieldset>
+      {custom && (
+        <>
+          <label>DNS server IP addresses (one per line, tried in order)
+            <textarea className="mono" rows={3} value={list} placeholder="10.0.1.10" onChange={(e) => { setList(e.target.value); setSaved(false); }} />
+          </label>
+          {servers.length > 0 && (
+            <p className="hint">DNS servers in this lab: {servers.map((m, i) => {
+              const where = findSubnet(t, m.subnetId)?.vnet;
+              return <span key={m.id}>{i > 0 && ", "}<a href={href("vms", m.id, "networking")}>{m.name}</a> <span className="mono">{m.privateIp}</span>{where && !reach.has(where.id) ? " (not reachable from here)" : ""}</span>;
+            })}. You can also add <span className="mono">{AZURE_DNS}</span>.</p>
+          )}
+          {servers.length === 0 && <p className="hint">No VM runs a DNS server yet. Turn on the DNS server role on a VM's Networking tab.</p>}
+        </>
+      )}
+      <p className="hint">With custom DNS servers, Azure stops querying the private DNS zones linked to this virtual network for its VMs and gives them the placeholder DNS suffix reddog.microsoft.com. Private zones only resolve if the DNS server forwards to {AZURE_DNS}, and then it's the zones linked to the DNS server's own virtual network that answer.</p>
+      {warnings.map((w) => <div key={w.message} className="banner bad" role="note">{w.message}</div>)}
+      <div className="actions"><button className="cmd primary" type="submit">Save</button></div>
     </form>
   );
 }

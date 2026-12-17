@@ -58,11 +58,21 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   private-dns-fallback). Only on privatelink.* zones (validation); an NXDOMAIN from the zone retries
   the public name (`<acct>.blob...`) and answers the public endpoint, per link. Zone blade column,
   create option, essentials row; Bicep link API 2024-06-01, Terraform `resolution_policy` (4.36.0+).
+- DNS part 5: custom DNS servers. `VNet.dnsServers` (dhcpOptions) and a `Vm.dnsServer` role
+  (forwarders + conditional forwarders; none = root hints, public names only). `resolveForVnet` /
+  `resolveForVm` in dns.ts are what the terminal and storage blade use: servers tried in order
+  (unknown or unreachable = timeout; reachable = same or directly peered VNet, port 53 bypasses
+  NSGs per Learn), a forward to 168.63.129.16 answers with the DNS server's VNet's zone links,
+  public CNAMEs are chased through the server's own forwarders, bare hostnames get the
+  reddog.microsoft.com suffix. VNet "DNS servers" tab, VM Networking "DNS server role" panel,
+  `ipconfig /all`, `cat /etc/resolv.conf`, validation, Bicep `dhcpOptions`, Terraform `dns_servers`.
 
 ## Next, in order
 
-1. DNS, the rest: custom DNS servers on a VNet (`dhcpOptions.dnsServers`; private zones then aren't
-   queried unless that server forwards to 168.63.129.16). Optional: a lab step using fallback.
+1. DNS wrap-up (small): a lab "Custom DNS server forgets the private zone" built on custom DNS
+   (spoke uses a hub DNS VM with no forwarder; fix with a conditional forwarder to 168.63.129.16),
+   optionally a step using fallback to internet. NIC-level DNS servers (take precedence over the
+   VNet's, Learn) are not modelled yet. Then move on.
 2. Identity: dummy tenant, devices, Intune compliance, Conditional Access, RBAC.
 3. Template gallery, quick-build text, paste-back IaC import, more labs. Include a Sandbox mode:
    start from an empty network or a gallery template, no lab guide, Reset returns to that start,

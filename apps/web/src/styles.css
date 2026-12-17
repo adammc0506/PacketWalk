@@ -273,3 +273,8 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 /* Long DNS names (privatelink zones, blob endpoints) must wrap on phones. */
 .panel code, .essentials dd, .hint code { overflow-wrap: anywhere; }
 .vm-box.pe { fill: #e8f3ec; stroke: #2e7d4f; }
+textarea { font: inherit; font-weight: 400; color: var(--text); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 4px; padding: 5px 8px; display: block; width: 100%; margin-top: 4px; resize: vertical; }
+textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+fieldset.plain { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 4px 20px; }
+.fwd-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; align-items: end; }
+@media (max-width: 560px) { .fwd-row { grid-template-columns: 1fr; } }

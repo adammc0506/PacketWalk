@@ -8,9 +8,9 @@
 // (<vm>.internal.cloudapp.net, or the bare hostname) resolve only inside the same VNet.
 // Zone links belong to one VNet: peering does not share them.
 
-import { findSubnet } from "./model";
+import { findSubnet, peeredVnets } from "./model";
 import { blobHost, privateEndpoints, publicDns, storageAccounts, storagePublicIp } from "./privatelink";
-import type { DnsRecordSet, PrivateDnsZone, Topology } from "./types";
+import type { DnsRecordSet, PrivateDnsZone, Topology, Vm } from "./types";
 
 export const AZURE_DNS = "168.63.129.16";
 export const AZURE_SUFFIX = "internal.cloudapp.net";
@@ -172,4 +172,132 @@ export function resolveDns(t: Topology, vnetId: string, query: string, depth = 0
   }
   if (unlinked) return fail(`Private DNS zone ${unlinked.name} has this name but isn't linked to this virtual network. Add a virtual network link to the zone.`);
   return fail("No private DNS zone linked to this virtual network covers this name, and public internet names aren't simulated.");
+}
+
+// ---- Custom DNS servers on a VNet ----
+// Learn (virtual-networks-name-resolution-for-vms-and-role-instances, "Name resolution that uses
+// your own DNS server"):
+// - With custom DNS servers set, VMs get the non-functioning suffix reddog.microsoft.com instead
+//   of internal.cloudapp.net, so bare hostnames no longer resolve through Azure.
+// - DNS servers in a VNet can forward to Azure's recursive resolvers at 168.63.129.16.
+// - "After custom DNS servers are set on a network, the traffic through port 53 bypasses the NSGs
+//   of the subnet and the NIC", so only network reachability (same or peered VNet) is checked.
+// - Changes reach a VM when it renews its DHCP lease (ipconfig /renew); the simulator applies
+//   them at once.
+// Learn (private-dns-privatednszone, "Private DNS zone resolution"): with a custom DNS server,
+// private zones linked to the client's VNet aren't queried; a VM DNS server needs a (conditional)
+// forwarder to 168.63.129.16, and then the zones linked to the DNS server's own VNet answer.
+
+export const CUSTOM_DNS_SUFFIX = "reddog.microsoft.com";
+
+/** The DNS servers a VNet hands out: its custom list, or Azure-provided DNS. */
+export function vnetDnsServers(t: Topology, vnetId: string): string[] {
+  const list = (t.vnets.find((v) => v.id === vnetId)?.dnsServers ?? []).map((s) => s.trim()).filter(Boolean);
+  return list.length ? list : [AZURE_DNS];
+}
+
+export const usesCustomDns = (t: Topology, vnetId: string) => (t.vnets.find((v) => v.id === vnetId)?.dnsServers ?? []).some((s) => s.trim());
+
+/** A VM running a DNS server at this IP, if one is reachable from the VNet (same or directly peered). */
+export function dnsServerAt(t: Topology, fromVnetId: string, ip: string): { vm?: Vm; reachable: boolean } {
+  const vm = t.vms.find((v) => v.privateIp === ip && v.dnsServer);
+  if (!vm) return { reachable: false };
+  const vnetId = findSubnet(t, vm.subnetId)?.vnet.id;
+  const reachable = vnetId === fromVnetId || peeredVnets(t, fromVnetId).some((v) => v.id === vnetId);
+  return { vm, reachable };
+}
+
+export interface ClientDnsAnswer extends DnsAnswer {
+  /** The DNS server that answered (or the first one tried, when none answered). */
+  server: string;
+  /** No server answered: every configured server timed out. */
+  timedOut?: boolean;
+  /** How the query travelled, in plain words: "dns01 forwarded to 168.63.129.16 (from hub)". */
+  path: string[];
+}
+
+const nameNorm = (n: string) => n.trim().toLowerCase().replace(/\.$/, "");
+const under = (name: string, domain: string) => name === domain || name.endsWith(`.${domain}`);
+
+/** What a DNS server VM answers for a name: conditional forwarders, then forwarders, then root hints. */
+function serverResolve(t: Topology, server: Vm, name: string, path: string[], depth: number): DnsAnswer {
+  const fail = (reason: string): DnsAnswer => ({ name, ok: false, addresses: [], cnames: [], source: "none", reason });
+  if (depth > 6) return fail("Too many forwarding steps between DNS servers (a forwarding loop?).");
+  const vnetId = findSubnet(t, server.subnetId)?.vnet.id ?? "";
+  const vnetName = t.vnets.find((v) => v.id === vnetId)?.name ?? "?";
+  const role = server.dnsServer ?? {};
+  const cond = (role.conditionalForwarders ?? [])
+    .filter((c) => c.domain.trim() && under(name, nameNorm(c.domain)))
+    .sort((a, b) => nameNorm(b.domain).length - nameNorm(a.domain).length)[0];
+  const targets = (cond ? cond.servers : role.forwarders ?? []).map((s) => s.trim()).filter(Boolean);
+  const rule = cond ? `conditional forwarder for ${nameNorm(cond.domain)}` : "forwarder";
+
+  if (targets.length) {
+    for (const ip of targets) {
+      if (ip === AZURE_DNS) {
+        path.push(`${server.name} sent it to 168.63.129.16 (${rule}), which answers for ${vnetName}: zones linked to ${vnetName} apply.`);
+        return resolveDns(t, vnetId, name);
+      }
+      const next = dnsServerAt(t, vnetId, ip);
+      if (next.vm && next.reachable) {
+        path.push(`${server.name} sent it to ${next.vm.name} (${ip}) (${rule}).`);
+        return serverResolve(t, next.vm, name, path, depth + 1);
+      }
+      path.push(`${server.name}'s ${rule} ${ip} didn't answer (${next.vm ? `${next.vm.name} isn't reachable from ${vnetName}` : "no simulated DNS server has that address"}).`);
+    }
+    return fail(`${server.name} couldn't reach any server for its ${rule} (SERVFAIL).`);
+  }
+
+  // Root hints: the server resolves on the internet, where only public names exist.
+  path.push(`${server.name} has no forwarder for this name, so it resolved it from the internet (root hints).`);
+  const pub = publicDns(t, name);
+  if (pub?.type === "CNAME") {
+    // A recursive server chases the CNAME itself, so its forwarders apply to the target too.
+    const next = serverResolve(t, server, pub.target, path, depth + 1);
+    return { ...next, name, cnames: [[name, pub.target], ...next.cnames] };
+  }
+  if (pub?.type === "A") {
+    const note = name.includes(".privatelink.")
+      ? `Public DNS answered with the public endpoint: ${server.name} doesn't forward this name to 168.63.129.16, so no private DNS zone was asked.`
+      : undefined;
+    return { name, ok: true, addresses: [pub.ip], cnames: [], source: "public", note };
+  }
+  if (name.endsWith(`.${AZURE_SUFFIX}`) || name.endsWith(`.${CUSTOM_DNS_SUFFIX}`)) return fail(`${name} only exists inside Azure; ${server.name} would need to forward it to 168.63.129.16.`);
+  return fail(`${server.name} looked ${name} up on the internet and it doesn't exist there; private names need a forwarder to 168.63.129.16 (with the zone linked to ${vnetName}).`);
+}
+
+/**
+ * Resolve a name as a VM in this VNet does: through the VNet's DNS servers in order (a server that
+ * times out makes the client try the next), or through Azure-provided DNS when none are set.
+ */
+export function resolveForVnet(t: Topology, vnetId: string, query: string): ClientDnsAnswer {
+  const servers = vnetDnsServers(t, vnetId);
+  const custom = usesCustomDns(t, vnetId);
+  let name = nameNorm(query);
+  const path: string[] = [];
+  // The guest appends its DNS suffix to a bare hostname.
+  if (custom && name && !name.includes(".")) name = `${name}.${CUSTOM_DNS_SUFFIX}`;
+  for (const ip of servers) {
+    if (ip === AZURE_DNS) {
+      const a = resolveDns(t, vnetId, name);
+      if (custom && !a.ok && a.name.endsWith(`.${CUSTOM_DNS_SUFFIX}`)) a.reason = `With custom DNS servers set, Azure gives VMs the placeholder suffix ${CUSTOM_DNS_SUFFIX}, so bare hostnames don't resolve. Use a full name.`;
+      return { ...a, server: ip, path };
+    }
+    const at = dnsServerAt(t, vnetId, ip);
+    if (!at.vm || !at.reachable) {
+      path.push(`${ip} didn't answer: ${at.vm ? `${at.vm.name} isn't reachable from this virtual network (it must be in this VNet or a directly peered one).` : "no simulated DNS server has that address."}`);
+      continue;
+    }
+    path.push(`Asked ${at.vm.name} (${ip}).`);
+    const a = serverResolve(t, at.vm, name, path, 0);
+    if (!a.ok && name.endsWith(`.${CUSTOM_DNS_SUFFIX}`)) a.reason = `With custom DNS servers set, Azure gives VMs the placeholder suffix ${CUSTOM_DNS_SUFFIX}, so the bare hostname became ${name}. Use a full name the DNS server knows.`;
+    return { ...a, server: ip, path };
+  }
+  return { name, ok: false, addresses: [], cnames: [], source: "none", server: servers[0], timedOut: true, path, reason: `None of this virtual network's DNS servers (${servers.join(", ")}) answered.` };
+}
+
+/** resolveForVnet for the VNet a VM is in. */
+export function resolveForVm(t: Topology, vm: Vm, query: string): ClientDnsAnswer | undefined {
+  const vnetId = findSubnet(t, vm.subnetId)?.vnet.id;
+  return vnetId ? resolveForVnet(t, vnetId, query) : undefined;
 }

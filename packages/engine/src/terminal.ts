@@ -2,7 +2,7 @@
 // Nothing is sent anywhere; every answer is computed from the topology.
 
 import { firewallPrivateIp, firewalls } from "./firewall";
-import { AZURE_DNS, resolveDns } from "./dns";
+import { AZURE_DNS, AZURE_SUFFIX, CUSTOM_DNS_SUFFIX, resolveForVm, usesCustomDns, vnetDnsServers } from "./dns";
 import { findSubnet } from "./model";
 import { endpointByIp, storageByPublicIp } from "./privatelink";
 import type { Topology, Vm } from "./types";
@@ -20,14 +20,12 @@ export interface CommandResult {
 }
 
 /**
- * Resolve a name for a VM: private DNS zones linked to its VNet first, then Azure-provided
- * names in the same VNet (see dns.ts for the rules and Learn references).
+ * Resolve a name for a VM through its VNet's DNS servers: Azure-provided DNS (private zones
+ * linked to the VNet, then VM names in the same VNet) or custom DNS servers (see dns.ts).
  */
 export function resolveName(t: Topology, from: Vm, name: string): string | undefined {
-  const vnetId = findSubnet(t, from.subnetId)?.vnet.id;
-  if (!vnetId) return undefined;
-  const a = resolveDns(t, vnetId, name);
-  return a.ok ? a.addresses[0] : undefined;
+  const a = resolveForVm(t, from, name);
+  return a?.ok ? a.addresses[0] : undefined;
 }
 
 function nameOf(t: Topology, ip: string): string | undefined {
@@ -53,9 +51,10 @@ export const COMMANDS: { name: string; usage: string; os?: "Windows" | "Linux" }
   { name: "nslookup", usage: "nslookup <name>" },
   { name: "tracert", usage: "tracert <host>", os: "Windows" },
   { name: "traceroute", usage: "traceroute <host>", os: "Linux" },
-  { name: "ipconfig", usage: "ipconfig", os: "Windows" },
+  { name: "ipconfig", usage: "ipconfig [/all]", os: "Windows" },
   { name: "ip", usage: "ip addr", os: "Linux" },
   { name: "hostname", usage: "hostname" },
+  { name: "cat", usage: "cat /etc/resolv.conf", os: "Linux" },
   { name: "clear", usage: "clear (or cls)" },
   { name: "help", usage: "help" },
 ];
@@ -78,16 +77,28 @@ export function runCommand(t: Topology, vmId: string, line: string): CommandResu
 
   switch (cmd) {
     case "help":
-      return { lines: ["Commands on this simulated machine:", ...COMMANDS.filter((c) => !c.os || c.os === (win ? "Windows" : "Linux")).map((c) => `  ${c.usage}`), "Names resolve through private DNS zones linked to this virtual network, then Azure-provided DNS (VM names in this virtual network only)."] };
+      return { lines: ["Commands on this simulated machine:", ...COMMANDS.filter((c) => !c.os || c.os === (win ? "Windows" : "Linux")).map((c) => `  ${c.usage}`), usesCustomDns(t, loc.vnet.id)
+        ? `Names resolve through this virtual network's custom DNS servers (${vnetDnsServers(t, loc.vnet.id).join(", ")}).`
+        : "Names resolve through private DNS zones linked to this virtual network, then Azure-provided DNS (VM names in this virtual network only)."] };
     case "clear":
     case "cls":
       return { lines: [], clear: true };
     case "hostname":
       return { lines: [vm.name] };
+    case "cat": {
+      if (win) return { lines: [`'cat' is not recognized as an internal or external command (try ipconfig /all)`] };
+      if (args[0] !== "/etc/resolv.conf") return { lines: [`cat: ${args[0] ?? ""}: No such file or directory (only /etc/resolv.conf is simulated)`] };
+      const suffix = usesCustomDns(t, loc.vnet.id) ? CUSTOM_DNS_SUFFIX : AZURE_SUFFIX;
+      return { lines: ["# Generated from the DHCP lease", ...vnetDnsServers(t, loc.vnet.id).map((d) => `nameserver ${d}`), `search ${suffix}`] };
+    }
     case "ipconfig": {
       if (!win) return { lines: [`${cmdRaw}: command not found (try ip addr)`] };
       const mask = maskOf(loc.subnet.prefix);
-      return { lines: ["", "Windows IP Configuration", "", "Ethernet adapter Ethernet:", "", "   Connection-specific DNS Suffix  . : internal.cloudapp.net", `   IPv4 Address. . . . . . . . . . . : ${vm.privateIp}`, `   Subnet Mask . . . . . . . . . . . : ${mask}`, `   Default Gateway . . . . . . . . . : ${gatewayOf(loc.subnet.prefix)}`, ""] };
+      const all = args.some((a) => a.toLowerCase() === "/all");
+      const suffix = usesCustomDns(t, loc.vnet.id) ? CUSTOM_DNS_SUFFIX : AZURE_SUFFIX;
+      const [dns1, ...dnsRest] = vnetDnsServers(t, loc.vnet.id);
+      const dnsLines = all ? [`   DNS Servers . . . . . . . . . . . : ${dns1}`, ...dnsRest.map((d) => `                                       ${d}`)] : [];
+      return { lines: ["", "Windows IP Configuration", "", "Ethernet adapter Ethernet:", "", `   Connection-specific DNS Suffix  . : ${suffix}`, `   IPv4 Address. . . . . . . . . . . : ${vm.privateIp}`, `   Subnet Mask . . . . . . . . . . . : ${mask}`, `   Default Gateway . . . . . . . . . : ${gatewayOf(loc.subnet.prefix)}`, ...dnsLines, ""] };
     }
     case "ip": {
       if (win) return { lines: [`'ip' is not recognized as an internal or external command (try ipconfig)`] };
@@ -97,19 +108,26 @@ export function runCommand(t: Topology, vmId: string, line: string): CommandResu
     case "nslookup": {
       const name = args[0];
       if (!name) return { lines: ["Usage: nslookup <name>"] };
-      const head = [`Server:  ${win ? "UnKnown" : AZURE_DNS}`, `Address:  ${AZURE_DNS}${win ? "" : "#53"}`, ""];
+      const custom = usesCustomDns(t, loc.vnet.id);
+      const header = (server: string) => [`Server:  ${win || server !== AZURE_DNS ? "UnKnown" : server}`, `Address:  ${server}${win ? "" : "#53"}`, ""];
       if (isIp(name)) {
+        if (custom) return { lines: [...header(vnetDnsServers(t, loc.vnet.id)[0]), `** server can't find ${name}: NXDOMAIN`, "", "# PacketWalk: reverse lookups through custom DNS servers aren't simulated."] };
         // Reverse lookups: Azure-provided DNS answers for VMs in the same VNet. Autoregistered
         // private zone records get no PTR (Learn: private-dns-autoregistration).
         const n = t.vms.find((v) => v.privateIp === name && findSubnet(t, v.subnetId)?.vnet.id === loc.vnet.id);
-        return { lines: n ? [...head, `${name.split(".").reverse().join(".")}.in-addr.arpa  name = ${n.name}.internal.cloudapp.net`] : [...head, `** server can't find ${name}: NXDOMAIN`] };
+        return { lines: n ? [...header(AZURE_DNS), `${name.split(".").reverse().join(".")}.in-addr.arpa  name = ${n.name}.internal.cloudapp.net`] : [...header(AZURE_DNS), `** server can't find ${name}: NXDOMAIN`] };
       }
-      const ans = resolveDns(t, loc.vnet.id, name);
+      const ans = resolveForVm(t, vm, name)!;
       const lookup = { name: name.toLowerCase().replace(/\.$/, ""), addresses: ans.ok ? ans.addresses : [] };
-      if (!ans.ok) return { lookup, lines: [...head, `** server can't find ${ans.name}: NXDOMAIN`, ...(ans.reason ? ["", `# PacketWalk: ${ans.reason}`] : [])] };
+      const trail = ans.path.map((p) => `# PacketWalk: ${p}`);
+      if (ans.timedOut) {
+        return { lookup, lines: [...(win ? ["DNS request timed out.", "    timeout was 2 seconds.", ...header(ans.server), "*** Request to UnKnown timed-out"] : [";; connection timed out; no servers could be reached"]), "", ...trail, `# PacketWalk: ${ans.reason}`] };
+      }
+      const head = header(ans.server);
+      if (!ans.ok) return { lookup, lines: [...head, `** server can't find ${ans.name}: NXDOMAIN`, "", ...trail, ...(ans.reason ? [`# PacketWalk: ${ans.reason}`] : [])] };
       const chain = ans.cnames.map(([from, to]) => (win ? `Aliases:  ${from}` : `${from}\tcanonical name = ${to}.`));
       const final = ans.cnames.length ? ans.cnames[ans.cnames.length - 1][1] : ans.name;
-      const via = ans.source === "private-zone" ? [`# PacketWalk: answered by private DNS zone ${ans.zone}, linked to ${loc.vnet.name}.`] : ans.note ? [`# PacketWalk: ${ans.note}`] : [];
+      const via = [...trail, ...(ans.source === "private-zone" ? [custom ? `# PacketWalk: answered by private DNS zone ${ans.zone}.` : `# PacketWalk: answered by private DNS zone ${ans.zone}, linked to ${loc.vnet.name}.`] : ans.note ? [`# PacketWalk: ${ans.note}`] : [])];
       return { lookup, lines: win
         ? [...head, "Non-authoritative answer:", `Name:    ${final}`, ...(ans.addresses.length > 1 ? [`Addresses:  ${ans.addresses.join("\n          ")}`] : [`Address:  ${ans.addresses[0]}`]), ...chain, ...(via.length ? ["", ...via] : [])]
         : [...head, "Non-authoritative answer:", ...chain, ...ans.addresses.flatMap((ip) => [`Name:\t${final}`, `Address: ${ip}`]), ...(via.length ? ["", ...via] : [])] };
@@ -165,7 +183,7 @@ export function runCommand(t: Topology, vmId: string, line: string): CommandResu
       }
       ip ??= isIp(host) ? host : resolveName(t, vm, host);
       if (!ip) {
-        const why = loc ? resolveDns(t, loc.vnet.id, host).reason : undefined;
+        const why = resolveForVm(t, vm, host)?.reason;
         return { lines: [`curl: (6) Could not resolve host: ${host}`, "", `# PacketWalk: ${why ?? "Name not found."} (Or pin it with --resolve name:port:ip.)`] };
       }
       const fqdn = isIp(host) ? undefined : host;

@@ -1,4 +1,4 @@
-import { blobHost, BLOB_PRIVATELINK_ZONE, endpointPolicies, findSubnet, resolveDns, storagePublicIp } from "@packetwalk/engine";
+import { blobHost, BLOB_PRIVATELINK_ZONE, endpointPolicies, findSubnet, resolveForVnet, storagePublicIp } from "@packetwalk/engine";
 import { useState } from "react";
 import { href, useStore } from "../store";
 import { Blade, DeleteCmd, Empty, Essentials, Status } from "../ui";
@@ -18,12 +18,13 @@ function ResolutionTable({ host }: { host: string }) {
         <thead><tr><th>From virtual network</th><th>{host} resolves to</th><th>Answered by</th></tr></thead>
         <tbody>
           {t.vnets.map((v) => {
-            const a = resolveDns(t, v.id, host);
-            const by = !a.ok ? (a.reason ?? "NXDOMAIN") : a.source === "private-zone" ? `Private DNS zone ${a.zone} (private endpoint)` : (a.note ?? "Public DNS");
+            const a = resolveForVnet(t, v.id, host);
+            const via = v.dnsServers?.length ? `${t.vms.find((m) => m.privateIp === a.server)?.name ?? a.server}: ` : "";
+            const by = via + (!a.ok ? (a.reason ?? "NXDOMAIN") : a.source === "private-zone" ? `Private DNS zone ${a.zone} (private endpoint)` : (a.note ?? "Public DNS"));
             return (
               <tr key={v.id}>
                 <td><a href={href("vnets", v.id)}>{v.name}</a></td>
-                <td className="mono">{a.ok ? a.addresses.join(", ") : "NXDOMAIN"}</td>
+                <td className="mono">{a.ok ? a.addresses.join(", ") : a.timedOut ? "Timed out" : "NXDOMAIN"}</td>
                 <td>{by}</td>
               </tr>
             );

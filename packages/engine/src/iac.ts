@@ -78,7 +78,9 @@ export function toBicep(t: Topology): string {
   for (const v of t.vnets) {
     L.push("", `resource ${ident("vnet", v.name)} 'Microsoft.Network/virtualNetworks@${NET}' = {`);
     L.push(`  name: ${q(v.name)}`, "  location: location", "  properties: {");
-    L.push(`    addressSpace: { addressPrefixes: [ ${v.addressSpaces.map(q).join(", ")} ] }`, "    subnets: [");
+    L.push(`    addressSpace: { addressPrefixes: [ ${v.addressSpaces.map(q).join(", ")} ] }`);
+    if (v.dnsServers?.length) L.push(`    dhcpOptions: { dnsServers: [ ${v.dnsServers.map(q).join(", ")} ] }`);
+    L.push("    subnets: [");
     for (const s of v.subnets) {
       const nsg = t.nsgs.find((n) => n.id === s.nsgId);
       const rt = t.routeTables.find((r) => r.id === s.routeTableId);
@@ -189,6 +191,7 @@ function bicepVm(t: Topology, vm: Vm, NET: string): string[] {
   const nsg = t.nsgs.find((n) => n.id === vm.nicNsgId);
   const nic = ident("nic", vm.name);
   const L: string[] = [];
+  if (vm.dnsServer) L.push("", `// ${vm.name} runs a DNS server: install the DNS role in the guest and set its forwarders${dnsRoleSummary(vm)}.`);
   L.push("", `resource ${nic} 'Microsoft.Network/networkInterfaces@${NET}' = {`);
   L.push(`  name: ${q(`${vm.name}-nic`)}`, "  location: location", "  properties: {");
   L.push(`    enableIPForwarding: ${vm.ipForwarding ? "true" : "false"}`);
@@ -252,7 +255,7 @@ export function toTerraform(t: Topology): string {
 
   for (const v of t.vnets) {
     const vn = ident("vnet", v.name);
-    L.push("", `resource "azurerm_virtual_network" "${vn}" {`, `  name                = ${tq(v.name)}`, ...RGL, `  address_space       = [${v.addressSpaces.map(tq).join(", ")}]`, "}");
+    L.push("", `resource "azurerm_virtual_network" "${vn}" {`, `  name                = ${tq(v.name)}`, ...RGL, `  address_space       = [${v.addressSpaces.map(tq).join(", ")}]`, ...(v.dnsServers?.length ? [`  dns_servers         = [${v.dnsServers.map(tq).join(", ")}]`] : []), "}");
     for (const s of v.subnets) {
       const sn = ident("snet", `${v.name}_${s.name}`);
       L.push("", `resource "azurerm_subnet" "${sn}" {`, `  name                 = ${tq(s.name)}`, "  resource_group_name  = azurerm_resource_group.lab.name");
@@ -282,6 +285,7 @@ export function toTerraform(t: Topology): string {
     if (!loc) continue;
     const nic = ident("nic", vm.name);
     const sn = ident("snet", `${loc.vnet.name}_${loc.subnet.name}`);
+    if (vm.dnsServer) L.push("", `# ${vm.name} runs a DNS server: install the DNS role in the guest and set its forwarders${dnsRoleSummary(vm)}.`);
     L.push("", `resource "azurerm_network_interface" "${nic}" {`, `  name                  = ${tq(`${vm.name}-nic`)}`, ...RGL.map((x) => x.replace("=", "  =")));
     L.push(`  ip_forwarding_enabled = ${vm.ipForwarding ? "true" : "false"}`, "", "  ip_configuration {", '    name                          = "ipconfig1"', `    subnet_id                     = azurerm_subnet.${sn}.id`);
     if (vm.privateIp) L.push('    private_ip_address_allocation = "Static"', `    private_ip_address            = ${tq(vm.privateIp)}`);
@@ -463,4 +467,14 @@ function terraformPrivateLink(t: Topology, RGL: string[]): string[] {
     L.push("}");
   }
   return L;
+}
+
+/** The DNS server role's forwarding, for a comment (it's guest configuration, not an Azure resource). */
+function dnsRoleSummary(vm: Vm): string {
+  const r = vm.dnsServer ?? {};
+  const parts = [
+    ...(r.conditionalForwarders ?? []).map((c) => `${c.domain} -> ${c.servers.join(", ")}`),
+    ...(r.forwarders?.length ? [`everything else -> ${r.forwarders.join(", ")}`] : []),
+  ];
+  return parts.length ? ` (${parts.join("; ")})` : " (none: root hints)";
 }
