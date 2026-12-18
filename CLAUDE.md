@@ -226,18 +226,33 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   `clearSession` on lab/sandbox start, reset and mode switch): output and arrow-key history survive
   moving between pages and VMs, e.g. fail a ping, add the peering, come back and ping again.
   "Clear screen" link in the hint.
+- Azure Firewall DNS proxy + core lab 4 "Resolve private endpoints through the firewall's DNS proxy".
+  `FirewallPolicy.dnsSettings` { servers, enableProxy } (absent = Azure DNS, proxy off; Learn
+  azure-firewall dns-settings). `firewallDns(t, fw)` in firewall.ts. With the proxy on, the walk's
+  `deliver` lets a firewall answer TCP/UDP 53 (no network rules apply to it); off = timeout.
+  `dnsServerAt` now returns `fw` too; `resolveForVm`/`resolveForVnet` and DNS-server forwarders
+  send queries to a firewall's IP into `resolveForFirewall` (dns.ts): its custom servers in order
+  (Learn: random choice, no fallback when all fail) or Azure DNS from the firewall's own VNet, so
+  the hub's zone links answer for spokes. Cache not modelled. `FirewallNetworkRule.destinationFqdns`:
+  matched by the IPs `resolveForFirewall` returns (Learn fqdn-filtering-network-rules / dns-details);
+  validation: needs DNS proxy, no wildcards, ≤15 servers, none in AzureFirewallSubnet, warnings for
+  VNet/NIC/forwarder DNS servers pointing at a firewall with the proxy off. Bicep `dnsSettings`,
+  `destinationFqdns`; Terraform `dns { proxy_enabled servers }`, `destination_fqdns`. UI: policy
+  "DNS" tab, DNS proxy essentials rows, network rule "Destination type" IP/FQDN, VNet DNS tab lists
+  firewalls. Lab template `firewallDnsLab()` (forcedTunnelLab + PE 10.0.2.4, zone linked to hub
+  only; steps: nslookup public, zone links, enable proxy, spoke 1 DNS = 10.0.1.4, nslookup
+  private, curl private, spoke 2 too). Gallery "Azure Firewall hub with a private endpoint".
+  Engine tests fwdns.test.ts, fwdnslab.test.ts.
 
 ## Next, in order
 
 1. Core networking labs (Adam asked for these, build them first, one or two per run). Each needs a
-   template, steps with `done` checks from marks, and a browser run-through like the other labs:
-   (a "Peer two VNets", b "Private endpoint from scratch" and c "Force spoke traffic through the
-   firewall" are done, see Done.)
-   d. Azure Firewall DNS proxy (engine first, cite Learn azure-firewall dns-settings): firewall
-      policy DNS settings (custom DNS servers, `enableProxy`), firewall listens on TCP/UDP 53 and
-      forwards to Azure DNS or its custom servers, spoke VNets point DNS at the firewall's private
-      IP, FQDNs in network rules need the proxy. Then a lab: spokes resolve the private endpoint
-      through the firewall's DNS proxy.
+   template, steps with `done` checks from marks, and a browser run-through like the other labs.
+   Done: a "Peer two VNets", b "Private endpoint from scratch", c "Force spoke traffic through the
+   firewall", d "Resolve private endpoints through the firewall's DNS proxy" (see Done). Next ideas,
+   in order: e. a lab using FQDNs in network rules (e.g. allow SSH/NTP to a named host; show the
+   client and firewall disagreeing when the spoke doesn't use the proxy); f. NSG troubleshooting lab
+   (effective security rules, a deny rule beating an allow by priority, subnet vs NIC NSG).
 2. Template gallery, continued: paste-back IaC import (Bicep/Terraform produced by our own export
    first; could reuse the quick-build pipeline: parse into a Topology, then `validate`), more gallery
    templates and more labs. Sandbox mode, the first gallery and quick-build text are done (see Done).

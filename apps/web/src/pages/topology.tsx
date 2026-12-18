@@ -335,13 +335,19 @@ export function TopologyMap({ compact = false }: { compact?: boolean }) {
           const b = L.vms.get(m.id);
           if (!b) return null;
           const state = onPath.has(m.id) ? (lastTest?.trace.ok ? " on-path ok" : " on-path bad") : "";
+          // Shorten a long name so it never runs into the address (13px semibold ≈ 7.4px a
+          // character, 11.5px mono ≈ 6.9px); the full name stays in the tooltip.
+          const nameX = m.kind === "nva" ? 44 : 38;
+          const room = b.w - nameX - 18 - (m.ip ?? "").length * 6.9;
+          let name = m.name;
+          while (name.length > 4 && name.length * 7.4 > room) name = `${name.slice(0, -2)}…`;
           return (
             <a key={m.id} href={m.to} className={`dev dev-${m.kind}${state}`}>
               <title>{`${KIND[m.kind].label}: ${m.name}${m.ip ? ` (${m.ip})` : ""}`}</title>
               <rect x={b.x} y={b.y} width={b.w} height={b.h} rx="8" className="vm-box" />
               <rect x={b.x + 6} y={b.y + 6} width={m.kind === "nva" ? 30 : 24} height={b.h - 12} rx="5" className="dev-badge" />
               <text x={b.x + 6 + (m.kind === "nva" ? 15 : 12)} y={b.y + b.h / 2 + 3.5} className="dev-badge-text">{KIND[m.kind].badge}</text>
-              <text x={b.x + (m.kind === "nva" ? 44 : 38)} y={b.y + b.h / 2 + 4.5} className="vm-name">{m.name}</text>
+              <text x={b.x + nameX} y={b.y + b.h / 2 + 4.5} className="vm-name">{name}</text>
               <text x={b.x + b.w - 10} y={b.y + b.h / 2 + 4.5} className="vm-ip" textAnchor="end">{m.ip}</text>
             </a>
           );
