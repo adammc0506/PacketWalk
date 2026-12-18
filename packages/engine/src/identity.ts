@@ -2,13 +2,14 @@
 // Learn (role-based-access-control/overview): scopes are parent-child (subscription > resource
 // group > resource) and assignments are inherited by child scopes; RBAC is additive (effective
 // permissions are the sum of all assignments); assignments are transitive for groups; the allowed
-// actions of a role are Actions minus NotActions. Deny assignments, conditions, data actions and
-// Microsoft Entra directory roles aren't modelled yet.
+// actions of a role are Actions minus NotActions. Deny assignments, conditions and data actions
+// aren't modelled. Microsoft Entra directory roles (a separate system) are in entraRoles.ts.
 
 import type { Topology } from "./types";
 import type { Issue } from "./validate";
 import { defaultCompliancePolicies, defaultDevices, type CompliancePolicy, type Device, type NoPolicyMarking } from "./devices";
 import { defaultCaPolicies, defaultNamedLocations, type CaPolicy, type NamedLocation } from "./conditionalAccess";
+import { GLOBAL_ADMIN_ID, type DirectoryRoleAssignment } from "./entraRoles";
 
 export interface DirectoryUser {
   id: string;
@@ -22,6 +23,8 @@ export interface DirectoryGroup {
   displayName: string;
   /** User or group ids. Nested groups are allowed and are transitive for RBAC. */
   members: string[];
+  /** "Microsoft Entra roles can be assigned to the group". Immutable after creation (entraRoles.ts). */
+  isAssignableToRole?: boolean;
 }
 
 export interface RoleAssignment {
@@ -51,6 +54,8 @@ export interface Directory {
   caPolicies?: CaPolicy[];
   /** Conditional Access named locations. Absent = none. */
   namedLocations?: NamedLocation[];
+  /** Microsoft Entra directory role assignments (entraRoles.ts). Absent = Lab Admin is Global Administrator. */
+  directoryRoleAssignments?: DirectoryRoleAssignment[];
 }
 
 export interface RoleDefinition {
@@ -233,6 +238,7 @@ export function defaultDirectory(): Directory {
     compliancePolicies: defaultCompliancePolicies(),
     caPolicies: defaultCaPolicies(),
     namedLocations: defaultNamedLocations(),
+    directoryRoleAssignments: [{ id: "dra-admin-ga", principalId: "user-admin", roleDefinitionId: GLOBAL_ADMIN_ID }],
   };
 }
 

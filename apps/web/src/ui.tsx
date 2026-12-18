@@ -143,5 +143,5 @@ export function DeleteCmd({ what, blocker, onDelete, back }: { what: string; blo
 
 /** Banner title for refused edits: ARM checks authorization before it validates. */
 export function failTitle(errors: string[]): string {
-  return errors.some((e) => e.startsWith("AuthorizationFailed")) ? "Authorization failed." : "Validation failed.";
+  return errors.some((e) => e.startsWith("AuthorizationFailed") || e.startsWith("Authorization_RequestDenied") || e.startsWith("Removing self")) ? "Authorization failed." : "Validation failed.";
 }

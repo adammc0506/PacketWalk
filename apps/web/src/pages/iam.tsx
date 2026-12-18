@@ -5,6 +5,7 @@
 import {
   allScopes, assignmentsAtScope, BUILT_IN_ROLES, checkAccess, directoryOf, effectiveAssignments, devicesOf, findPrincipal, principalName, RESOURCE_GROUP, RG_SCOPE,
   roleById, scopeLevel, scopeName, SUBSCRIPTION_ID, SUBSCRIPTION_NAME, SUBSCRIPTION_SCOPE, type Directory,
+  directoryRolesOf,
 } from "@packetwalk/engine";
 import { useState } from "react";
 import { href, useStore } from "../store";
@@ -13,6 +14,7 @@ import { Blade, Cmd, Empty, Essentials, failTitle } from "../ui";
 import { CreatePanel } from "./create";
 import { CompliancePolicies, Devices } from "./devices";
 import { CaPolicies, NamedLocations, WhatIf } from "./conditionalAccess";
+import { DirectoryRoles } from "./entraRoles";
 
 /** A few operations worth checking from the IAM blade, by the type of resource. */
 const PROBES: Record<string, string[]> = {
@@ -228,6 +230,7 @@ const DIR_MENU = [
   { key: "overview", label: "Overview" },
   { key: "users", label: "Users", group: "Manage" },
   { key: "groups", label: "Groups", group: "Manage" },
+  { key: "roles", label: "Roles and administrators", group: "Manage" },
   { key: "devices", label: "All devices", group: "Devices" },
   { key: "compliance", label: "Compliance policies", group: "Devices" },
   { key: "ca", label: "Policies", group: "Conditional Access" },
@@ -241,11 +244,12 @@ export function DirectoryPage({ tab = "overview" }: { tab?: string }) {
   return (
     <Blade crumbs={[{ label: "Directory" }]} title={d.tenantName} type="Tenant (simulated directory)" icon="i-dir" menu={DIR_MENU} active={tab} base={["directory"]}>
       {tab === "overview" && <>
-        <Essentials rows={[["Tenant name", d.tenantName], ["Primary domain", <span className="mono">{d.domain}</span>], ["Users", d.users.length], ["Groups", d.groups.length], ["Devices", devicesOf(d).length], ["Signed in as", user ? `${user.displayName} (${user.userPrincipalName})` : "—"]]} />
-        <p className="hint">Switch who you're signed in as from the account menu at the top right. Every change you make is checked against that user's Azure RBAC role assignments, like a real deployment.</p>
+        <Essentials rows={[["Tenant name", d.tenantName], ["Primary domain", <span className="mono">{d.domain}</span>], ["Users", d.users.length], ["Groups", d.groups.length], ["Devices", devicesOf(d).length], ["Signed in as", user ? `${user.displayName} (${user.userPrincipalName})` : "—"], ["Your Microsoft Entra roles", user ? <a href={href("directory", "roles")}>{[...new Set(directoryRolesOf(d, user.id).map((r) => r.role.name))].join(", ") || "None (default user)"}</a> : "—"]]} />
+        <p className="hint">Switch who you're signed in as from the account menu at the top right. Changes to Azure resources are checked against that user's Azure RBAC role assignments, like a real deployment. Changes to this directory (users, groups, devices, Intune compliance, Conditional Access) are checked against their Microsoft Entra roles, like Microsoft Graph.</p>
       </>}
       {tab === "users" && <Users />}
       {tab === "groups" && <Groups />}
+      {tab === "roles" && <DirectoryRoles />}
       {tab === "devices" && <Devices />}
       {tab === "compliance" && <CompliancePolicies />}
       {tab === "ca" && <CaPolicies />}
@@ -255,7 +259,7 @@ export function DirectoryPage({ tab = "overview" }: { tab?: string }) {
   );
 }
 
-/** Directory edits aren't gated by Azure RBAC (Microsoft Entra roles aren't simulated yet). */
+/** Directory edits are gated by the signed-in user's Microsoft Entra roles (entraRoles.ts), not Azure RBAC. */
 function Users() {
   const { topology: t, tryUpdate, user: me } = useStore();
   const d = directoryOf(t);
@@ -264,6 +268,7 @@ function Users() {
   const [alias, setAlias] = useState("");
   const [errors, setErrors] = useState<string[]>([]);
   const groupsOf = (id: string) => d.groups.filter((g) => g.members.includes(id)).map((g) => g.displayName);
+  const entraRolesOf = (id: string) => [...new Set(directoryRolesOf(d, id).map((r) => r.role.name))];
   const rolesOf = (id: string) => d.roleAssignments.filter((a) => a.principalId === id).map((a) => `${roleById(a.roleDefinitionId)?.name} at ${scopeName(a.scope)}`);
   return (
     <>
@@ -279,13 +284,14 @@ function Users() {
       )}
       {errors.length > 0 && <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong><ul>{errors.map((e) => <li key={e}>{e}</li>)}</ul></div>}
       <div className="grid-wrap"><table className="grid">
-        <thead><tr><th>Display name</th><th>User principal name</th><th>Groups</th><th>Direct role assignments</th><th /></tr></thead>
+        <thead><tr><th>Display name</th><th>User principal name</th><th>Groups</th><th>Microsoft Entra roles</th><th>Direct Azure role assignments</th><th /></tr></thead>
         <tbody>
           {d.users.map((u) => (
             <tr key={u.id}>
               <td>{u.displayName}{me?.id === u.id && <span className="hint"> (you)</span>}</td>
               <td className="mono">{u.userPrincipalName}</td>
               <td>{groupsOf(u.id).join(", ") || "—"}</td>
+              <td>{entraRolesOf(u.id).join(", ") || "—"}</td>
               <td>{rolesOf(u.id).join("; ") || "—"}</td>
               <td>{me?.id !== u.id && <button type="button" className="link" onClick={() => {
                 if (confirm(`Delete ${u.displayName}? Their role assignments stay behind as "Identity not found", as in Azure.`)) {
@@ -305,6 +311,7 @@ function Groups() {
   const d = directoryOf(t);
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
+  const [roleAssignable, setRoleAssignable] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
   const memberName = (id: string) => principalName(d, id);
   const edit = (fn: (dd: Directory) => void) => setErrors(tryUpdate((x) => fn(x.directory!)));
@@ -312,19 +319,20 @@ function Groups() {
     <>
       <div className="commandbar"><Cmd onClick={() => setAdding(true)}>+ New group</Cmd></div>
       {adding && (
-        <CreatePanel title="New group" onClose={() => setAdding(false)} apply={() => tryUpdate((x) => { x.directory!.groups.push({ id: newId("grp"), displayName: name.trim(), members: [] }); })}>
+        <CreatePanel title="New group" onClose={() => setAdding(false)} apply={() => tryUpdate((x) => { x.directory!.groups.push({ id: newId("grp"), displayName: name.trim(), members: [], ...(roleAssignable ? { isAssignableToRole: true } : {}) }); })}>
           <label>Group name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
-          <p className="hint">Security group, assigned membership. Groups can contain users, devices and other groups; Azure role assignments flow through nested groups.</p>
+          <label><input type="checkbox" checked={roleAssignable} onChange={(e) => setRoleAssignable(e.target.checked)} /> Microsoft Entra roles can be assigned to the group</label>
+          <p className="hint">Security group, assigned membership. Groups can contain users, devices and other groups; Azure role assignments flow through nested groups. A role-assignable group can hold Microsoft Entra roles, can't contain other groups, needs at least Privileged Role Administrator to create or change its members, and can't be switched back later.</p>
         </CreatePanel>
       )}
       {errors.length > 0 && <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong><ul>{errors.map((e) => <li key={e}>{e}</li>)}</ul></div>}
       {d.groups.length === 0 && <Empty>No groups yet.</Empty>}
       {d.groups.map((g) => {
-        const candidates = [...d.users.map((u) => ({ id: u.id, label: u.displayName })), ...d.groups.filter((x) => x.id !== g.id).map((x) => ({ id: x.id, label: `${x.displayName} (group)` })), ...devicesOf(d).map((x) => ({ id: x.id, label: `${x.displayName} (device)` }))].filter((c) => !g.members.includes(c.id));
+        const candidates = [...d.users.map((u) => ({ id: u.id, label: u.displayName })), ...d.groups.filter((x) => x.id !== g.id && !g.isAssignableToRole).map((x) => ({ id: x.id, label: `${x.displayName} (group)` })), ...devicesOf(d).map((x) => ({ id: x.id, label: `${x.displayName} (device)` }))].filter((c) => !g.members.includes(c.id));
         return (
           <section key={g.id} className="panel">
             <div className="lab-head">
-              <h3>{g.displayName}</h3>
+              <h3>{g.displayName}{g.isAssignableToRole && <span className="hint"> · role-assignable</span>}</h3>
               <button type="button" className="link" onClick={() => { if (confirm(`Delete group ${g.displayName}?`)) edit((dd) => { dd.groups = dd.groups.filter((x) => x.id !== g.id); dd.groups.forEach((x) => { x.members = x.members.filter((m) => m !== g.id); }); }); }}>Delete group</button>
             </div>
             <ul className="plain">

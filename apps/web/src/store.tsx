@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { assignIps, authorizationErrors, compliancePoliciesOf, defaultDirectory, devicesOf, directoryOf, evaluateSignIn, portalSignIn, validate, visibleResources, type DirectoryUser, type ResourceKind, type Topology, type Trace } from "@packetwalk/engine";
+import { assignIps, authorizationErrors, compliancePoliciesOf, defaultDirectory, devicesOf, directoryChangeErrors, directoryOf, directoryRoleAssignmentsOf, evaluateSignIn, portalSignIn, validate, visibleResources, type DirectoryUser, type ResourceKind, type Topology, type Trace } from "@packetwalk/engine";
 import { labById } from "./labs";
 
 interface Store {
@@ -72,7 +72,7 @@ function loadGuide(): GuideState {
 
 /** Fill in collections added after a topology was saved, so older saves keep working. */
 function normalise(t: Topology): Topology {
-  const directory = t.directory ? { ...t.directory, devices: devicesOf(t.directory), compliancePolicies: compliancePoliciesOf(t.directory) } : defaultDirectory();
+  const directory = t.directory ? { ...t.directory, devices: devicesOf(t.directory), compliancePolicies: compliancePoliciesOf(t.directory), directoryRoleAssignments: directoryRoleAssignmentsOf(t.directory) } : defaultDirectory();
   return { ...t, directory, firewalls: t.firewalls ?? [], firewallPolicies: t.firewallPolicies ?? [], privateDnsZones: t.privateDnsZones ?? [], storageAccounts: t.storageAccounts ?? [], privateEndpoints: t.privateEndpoints ?? [] };
 }
 
@@ -134,10 +134,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setSignInBlocked(null);
     setGuide((g) => ({ ...g, signedInAs: userId, visited: g.visited.includes(`signin:${userId}`) ? g.visited : [...g.visited, `signin:${userId}`] }));
   };
-  /** Like ARM: the caller's role assignments are checked before anything else. Refused actions are recorded for labs. */
+  /**
+   * Like ARM and Microsoft Graph: the caller's Azure RBAC roles (resources) and Microsoft Entra
+   * roles (the directory) are checked before anything else. Refused actions are recorded for labs.
+   */
   const authorize = (after: Topology) => {
-    const denied = user ? authorizationErrors(current.current, after, user.id) : [];
-    if (denied.length) mark(denied.map((e) => `denied:${/perform action '([^']+)'/.exec(e)?.[1] ?? ""}`));
+    const before = current.current;
+    const denied = user ? [...authorizationErrors(before, after, user.id), ...directoryChangeErrors(directoryOf(before), directoryOf(after), user.id)] : [];
+    if (denied.length) mark(denied.map((e) => `denied:${/perform action '([^']+)'/.exec(e)?.[1] ?? /needs '([^']+)'/.exec(e)?.[1] ?? e.split(":")[0]}`));
     return denied;
   };
   /** Lab marks for what the signed-in user created (e.g. who made a peering). */
