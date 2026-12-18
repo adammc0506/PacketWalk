@@ -117,3 +117,22 @@ export function rbacLab(): Topology {
   t.directory = d;
   return assignIps(t);
 }
+
+/**
+ * Lab 6: a Conditional Access policy requires a compliant device for Windows Azure Service
+ * Management API (the Azure portal) for the Server Admins group. Victor's PC has BitLocker and
+ * the firewall off, so the Windows baseline marks it not compliant and his sign-in is blocked.
+ */
+export function caLab(): Topology {
+  const t = hubAndSpoke();
+  const d = defaultDirectory();
+  d.groups.push({ id: "grp-server-admins", displayName: "Server Admins", members: ["user-victor"] });
+  d.devices = (d.devices ?? []).map((x) => (x.id === "dev-victor-pc" ? { ...x, state: { ...x.state, encrypted: false, firewallOn: false } } : x));
+  d.caPolicies = [...(d.caPolicies ?? []), {
+    id: "ca-server-admins", name: "Require compliant device for Azure management", state: "On",
+    includeUsers: ["grp-server-admins"], excludeUsers: [], includeApps: ["azure-management"], excludeApps: [],
+    block: false, controls: ["compliantDevice"], operator: "AND",
+  }];
+  t.directory = d;
+  return t;
+}

@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { assignIps, authorizationErrors, compliancePoliciesOf, defaultDirectory, devicesOf, validate, visibleResources, type DirectoryUser, type ResourceKind, type Topology, type Trace } from "@packetwalk/engine";
+import { assignIps, authorizationErrors, compliancePoliciesOf, defaultDirectory, devicesOf, directoryOf, evaluateSignIn, portalSignIn, validate, visibleResources, type DirectoryUser, type ResourceKind, type Topology, type Trace } from "@packetwalk/engine";
 import { labById } from "./labs";
 
 interface Store {
@@ -30,13 +30,22 @@ interface Store {
   recordTest: (sourceVmId: string, destinationIp: string, label: string, trace: Trace) => void;
   /** The tenant user the portal acts as. Every edit is checked against their Azure RBAC roles. */
   user: DirectoryUser | undefined;
+  /**
+   * Switch accounts. Like signing in to the Azure portal, Conditional Access is evaluated for
+   * Windows Azure Service Management API from the user's own device; a blocked sign-in keeps the
+   * current account and sets `signInBlocked`.
+   */
   signIn: (userId: string) => void;
+  signInBlocked: SignInBlocked | null;
+  clearSignInBlocked: () => void;
   /** AuthorizationFailed errors from the last refused edit made through `update`. */
   authErrors: string[];
   clearAuthErrors: () => void;
   /** Whether the signed-in user can read a resource (ARM lists and opens only those). */
   canSee: (kind: ResourceKind, id: string) => boolean;
 }
+
+export interface SignInBlocked { userName: string; error: string; summary: string }
 
 export interface LastTest {
   sourceVmId: string;
@@ -112,7 +121,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const visible = useMemo(() => visibleResources(topology, user?.id), [topology, user?.id]);
   const canSee = (kind: ResourceKind, id: string) => visible.has(`${kind}:${id}`);
   const mark = (marks: string[]) => setGuide((g) => ({ ...g, visited: [...g.visited, ...marks.filter((m) => !g.visited.includes(m))] }));
-  const signIn = (userId: string) => { setAuthErrors([]); setGuide((g) => ({ ...g, signedInAs: userId, visited: g.visited.includes(`signin:${userId}`) ? g.visited : [...g.visited, `signin:${userId}`] })); };
+  const [signInBlocked, setSignInBlocked] = useState<SignInBlocked | null>(null);
+  const signIn = (userId: string) => {
+    setAuthErrors([]);
+    const d = directoryOf(current.current);
+    const r = evaluateSignIn(d, portalSignIn(d, userId));
+    if (r.outcome === "Blocked") {
+      setSignInBlocked({ userName: d.users.find((u) => u.id === userId)?.displayName ?? userId, error: r.error ?? "", summary: r.summary });
+      mark([`signin-blocked:${userId}`]);
+      return;
+    }
+    setSignInBlocked(null);
+    setGuide((g) => ({ ...g, signedInAs: userId, visited: g.visited.includes(`signin:${userId}`) ? g.visited : [...g.visited, `signin:${userId}`] }));
+  };
   /** Like ARM: the caller's role assignments are checked before anything else. Refused actions are recorded for labs. */
   const authorize = (after: Topology) => {
     const denied = user ? authorizationErrors(current.current, after, user.id) : [];
@@ -165,10 +186,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setLastTest({ sourceVmId: src, destinationIp: d, label, trace: result });
   };
   const labId = labById(guide.labId).id;
-  const reset = () => { setLastTest(null); setFwLog([]); setGuide((g) => ({ ...g, visited: [], signedInAs: undefined })); setTopology(normalise(labById(labId).template())); };
-  const startLab = (id: string) => { setLastTest(null); setFwLog([]); setGuide((g) => ({ ...g, labId: id, visited: [], signedInAs: undefined })); setTopology(normalise(labById(id).template())); };
+  const reset = () => { setLastTest(null); setFwLog([]); setSignInBlocked(null); setGuide((g) => ({ ...g, visited: [], signedInAs: undefined })); setTopology(normalise(labById(labId).template())); };
+  const startLab = (id: string) => { setLastTest(null); setFwLog([]); setSignInBlocked(null); setGuide((g) => ({ ...g, labId: id, visited: [], signedInAs: undefined })); setTopology(normalise(labById(id).template())); };
   return (
-    <Ctx.Provider value={{ topology, update, tryUpdate, reset, lastTest, setLastTest, guided: guide.guided, setGuided, visited: guide.visited, markVisited, labId, startLab, fwLog, addFwLog, recordTest, user, signIn, authErrors, clearAuthErrors: () => setAuthErrors([]), canSee }}>
+    <Ctx.Provider value={{ topology, update, tryUpdate, reset, lastTest, setLastTest, guided: guide.guided, setGuided, visited: guide.visited, markVisited, labId, startLab, fwLog, addFwLog, recordTest, user, signIn, signInBlocked, clearSignInBlocked: () => setSignInBlocked(null), authErrors, clearAuthErrors: () => setAuthErrors([]), canSee }}>
       {children}
     </Ctx.Provider>
   );

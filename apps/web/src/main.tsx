@@ -90,7 +90,7 @@ const NAV: { to: string; label: string; icon: string; key: string }[] = [
 
 function Shell() {
   const route = useRoute();
-  const { markVisited, authErrors, clearAuthErrors, user } = useStore();
+  const { markVisited, authErrors, clearAuthErrors, user, signInBlocked, clearSignInBlocked } = useStore();
   const [open, setOpen] = useState(false);
   useEffect(() => {
     setOpen(false);
@@ -114,6 +114,13 @@ function Shell() {
         </nav>
         <main className="main">
           <GuideBar onHome={route.length === 0} />
+          {signInBlocked && (
+            <div className="banner bad auth-banner" role="alert">
+              <strong>Sign-in blocked.</strong> {signInBlocked.userName} couldn't sign in to the portal, so you're still {user?.displayName}. {signInBlocked.summary}{" "}
+              <a href={href("directory", "whatif")}>Investigate with What If</a> · <button type="button" className="link" onClick={clearSignInBlocked}>Dismiss</button>
+              <ul><li className="mono">{signInBlocked.error}</li></ul>
+            </div>
+          )}
           {authErrors.length > 0 && (
             <div className="banner bad auth-banner" role="alert">
               <strong>Authorization failed.</strong> {user?.displayName} doesn't have a role that allows this, so nothing changed. <button type="button" className="link" onClick={clearAuthErrors}>Dismiss</button>

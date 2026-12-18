@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  ALL_RESOURCES, ALL_TRUSTED, ANY_LOCATION, caIssues, defaultDirectory, evaluateSignIn, newCaPolicy, signInLocations,
+  ALL_RESOURCES, ALL_TRUSTED, ANY_LOCATION, caIssues, defaultDirectory, evaluateSignIn, newCaPolicy, PORTAL_SIGNIN_IP, portalSignIn, signInLocations,
   type CaPolicy, type Directory, type SignIn,
 } from "../src/index";
 
@@ -101,5 +101,36 @@ describe("conditional access", () => {
     expect(msgs).toContain("error: Grant: select Block access, or at least one control to grant access with.");
     expect(msgs.some((m) => m.startsWith("warning: Don't lock yourself out"))).toBe(true);
     expect(msgs).toContain("warning: One of its named locations was deleted.");
+  });
+});
+
+describe("portal sign-in (account menu)", () => {
+  it("uses the user's computer before their phone, or an unregistered Windows PC", () => {
+    const d = dir();
+    d.devices!.push({ id: "dev-nora-phone", displayName: "Nora's phone", platform: "Android", osVersion: "15", ownerId: "user-nora", joinType: "Microsoft Entra registered", managed: true, state: d.devices![0].state });
+    d.devices!.unshift(d.devices!.pop()!);
+    expect(portalSignIn(d, "user-nora")).toMatchObject({ appId: "azure-management", deviceId: "dev-nora-laptop", clientApp: "Browser", ip: PORTAL_SIGNIN_IP });
+    expect(portalSignIn(d, "user-riley").deviceId).toBe("dev-riley-iphone");
+    const d2 = dir();
+    d2.devices = [];
+    expect(portalSignIn(d2, "user-admin")).toMatchObject({ deviceId: undefined, platform: "Windows" });
+  });
+
+  it("nobody in the sample tenant is locked out of the portal", () => {
+    const d = dir();
+    for (const u of d.users) expect(evaluateSignIn(d, portalSignIn(d, u.id)).outcome).not.toBe("Blocked");
+  });
+
+  it("a compliant-device policy blocks Victor until his PC is compliant", () => {
+    const d = dir();
+    d.groups.push({ id: "grp-server-admins", displayName: "Server Admins", members: ["user-victor"] });
+    d.caPolicies!.push(policy({ id: "ca-victor", name: "Require compliant device for Azure management", includeUsers: ["grp-server-admins"], includeApps: ["azure-management"], controls: ["compliantDevice"] }));
+    const before = evaluateSignIn(d, portalSignIn(d, "user-victor"));
+    expect(before.outcome).toBe("Blocked");
+    expect(before.error).toMatch(/AADSTS53000/);
+    d.devices!.find((x) => x.id === "dev-victor-pc")!.state.encrypted = true;
+    const after = evaluateSignIn(d, portalSignIn(d, "user-victor"));
+    expect(after.outcome).toBe("Granted after MFA");
+    expect(ev(after, "ca-victor").result).toBe("grant");
   });
 });

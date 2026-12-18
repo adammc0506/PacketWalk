@@ -1,7 +1,7 @@
-import { checkAccess, evaluateFirewall, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
+import { checkAccess, devicesOf, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
 import type { LastTest } from "./store";
 import { href } from "./nav";
-import { customDnsLab, dnsLab, firewallLab, hubAndSpoke, rbacLab } from "./templates";
+import { caLab, customDnsLab, dnsLab, firewallLab, hubAndSpoke, rbacLab } from "./templates";
 
 export interface LabContext {
   t: Topology;
@@ -414,7 +414,76 @@ export const RBAC_LAB: Lab = {
   ],
 };
 
-export const LABS: Lab[] = [HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB];
+// Lab 6. The policy must still be On and still apply to Victor's portal sign-in, so switching it
+// off or excluding him doesn't count as a fix.
+const victorPolicyEnforced = (t: Topology) => {
+  const d = directoryOf(t);
+  const p = (d.caPolicies ?? []).find((x) => x.id === "ca-server-admins");
+  return !!p && p.state === "On" && p.controls.includes("compliantDevice") && evaluatePolicy(d, p, portalSignIn(d, "user-victor")).applies;
+};
+const victorPcCompliant = (t: Topology) => {
+  const d = directoryOf(t);
+  const pc = devicesOf(d).find((x) => x.id === "dev-victor-pc");
+  return !!pc && evaluateDevice(d, pc).state === "Compliant";
+};
+
+export const CA_LAB: Lab = {
+  id: "ca-compliant-device",
+  title: "Victor is blocked from the Azure portal",
+  goal: "Victor VM is in the Server Admins group, which must use a compliant device for Azure management. Since that policy was switched on, his sign-in to the portal fails with AADSTS53000. Find the policy and the reason, fix his PC rather than weakening the policy, and have Victor sign in.",
+  hint: "What If shows which policies apply to a sign-in and which control isn't met. The device's compliance comes from Intune: look at which settings of its compliance policy it fails.",
+  doneText: "Victor signs in to the portal from a compliant VICTOR-PC, and the policy still protects Azure management for Server Admins.",
+  template: caLab,
+  steps: [
+    {
+      id: "reproduce",
+      title: "Sign in as Victor",
+      todo: "Use the account menu at the top right to sign in as Victor VM.",
+      why: "Signing in to the Azure portal is a sign-in to Windows Azure Service Management API, so Conditional Access evaluates every enabled policy for it. A policy he can't satisfy stops the sign-in with an AADSTS error.",
+      link: href("directory", "ca"),
+      linkLabel: "Open Conditional Access policies",
+      done: (c) => c.visited.includes("signin-blocked:user-victor"),
+    },
+    {
+      id: "whatif",
+      title: "Find the policy with What If",
+      todo: "In Directory, What If, simulate Victor VM signing in to Windows Azure Service Management API from VICTOR-PC.",
+      why: "What If evaluates enabled and report-only policies for a sign-in you describe, without the user having to try again. It lists the policies that apply, their grant controls and whether each is met.",
+      link: href("directory", "whatif"),
+      linkLabel: "Open What If",
+      done: (c) => c.visited.includes("whatif:user-victor:azure-management:blocked"),
+    },
+    {
+      id: "device",
+      title: "See why VICTOR-PC isn't compliant",
+      todo: "Open Directory, All devices, and expand VICTOR-PC to see which compliance policy settings it fails.",
+      why: "\"Require device to be marked as compliant\" uses Intune's verdict. The Windows baseline requires BitLocker, Secure Boot and the firewall, and has no grace period, so one failing setting makes the device not compliant straight away.",
+      link: href("directory", "devices"),
+      linkLabel: "Open All devices",
+      done: (c) => c.visited.includes("directory/devices"),
+    },
+    {
+      id: "fix",
+      title: "Fix the device, not the policy",
+      todo: "Edit VICTOR-PC: turn BitLocker and the firewall on (what Victor or an Intune remediation would do). Leave the policy On and Victor in scope.",
+      why: "Switching the policy off or excluding Victor would also unblock him, but then anyone with his password could manage Azure from any device. In Azure, the device becomes compliant at its next Intune check-in.",
+      link: href("directory", "devices"),
+      linkLabel: "Open All devices",
+      done: (c) => victorPcCompliant(c.t) && victorPolicyEnforced(c.t),
+    },
+    {
+      id: "signin",
+      title: "Sign in as Victor again",
+      todo: "Use the account menu to sign in as Victor VM. Optionally run What If again to see the policy satisfied.",
+      why: "Every applying policy must be satisfied. The compliant-device policy now passes, and the MFA policy for sign-ins from outside the office prompts him for MFA.",
+      link: href("directory", "whatif"),
+      linkLabel: "Open What If",
+      done: (c) => c.visited.includes("signin:user-victor") && victorPolicyEnforced(c.t) && evaluateSignIn(directoryOf(c.t), portalSignIn(directoryOf(c.t), "user-victor")).outcome !== "Blocked",
+    },
+  ],
+};
+
+export const LABS: Lab[] = [HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB];
 export const labById = (id: string | undefined) => LABS.find((l) => l.id === id) ?? LABS[0];
 
 export function progress(lab: Lab, c: LabContext) {

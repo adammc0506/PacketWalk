@@ -289,6 +289,36 @@ export function evaluateSignIn(d: Directory, s: SignIn): SignInResult {
   return { outcome: "Granted", evaluations, summary: `${enforced.length} polic${enforced.length === 1 ? "y applies" : "ies apply"} and the device meets every control, so ${user} gets access.` };
 }
 
+// ---- Portal sign-in ----
+
+/**
+ * The public IP the simulated portal sign-in (account menu) comes from: 198.51.100.10 is in
+ * TEST-NET-2 (RFC 5737), outside the sample "Head office" trusted range, in GB.
+ */
+export const PORTAL_SIGNIN_IP = "198.51.100.10";
+export const PORTAL_SIGNIN_COUNTRY = "GB";
+
+/**
+ * The device a user signs in to the portal from: their primary-user device, a computer
+ * (Windows or macOS) before a phone, managed before unmanaged. Users with no device sign in
+ * from an unregistered Windows PC.
+ */
+export function portalDevice(d: Directory, userId: string) {
+  const own = devicesOf(d).filter((x) => x.ownerId === userId);
+  const rank = (x: (typeof own)[number]) => (x.platform === "Windows" || x.platform === "macOS" ? 0 : 2) + (x.managed ? 0 : 1);
+  return [...own].sort((a, b) => rank(a) - rank(b))[0];
+}
+
+/**
+ * Signing in to the Azure portal is a sign-in to Windows Azure Service Management API in a
+ * browser (Learn concept-conditional-access-cloud-apps: the API covers the Azure portal, Azure
+ * CLI and Azure PowerShell), so this is what Conditional Access evaluates for the account menu.
+ */
+export function portalSignIn(d: Directory, userId: string): SignIn {
+  const dev = portalDevice(d, userId);
+  return { userId, appId: "azure-management", deviceId: dev?.id, platform: dev?.platform ?? "Windows", ip: PORTAL_SIGNIN_IP, country: PORTAL_SIGNIN_COUNTRY, clientApp: "Browser" };
+}
+
 // ---- Validation ----
 
 export interface CaIssue { severity: "error" | "warning"; resource: string; message: string }
