@@ -4,7 +4,7 @@ import { CreateForm } from "./create";
 import { href, useStore } from "../store";
 import { Blade, Cmd, Empty, Status } from "../ui";
 import { TopologyMap } from "./topology";
-import { LabCard, LabPicker } from "../guide";
+import { LabCard, LabPicker, ModeSwitch, SandboxCard } from "../guide";
 import { firewallPrivateIp } from "@packetwalk/engine";
 
 export const TYPES = {
@@ -67,7 +67,7 @@ export function ListPage({ kind }: { kind: TypeKey | "all" }) {
 }
 
 export function HomePage() {
-  const { topology: t, reset, canSee } = useStore();
+  const { topology: t, reset, canSee, mode } = useStore();
   const issues = validate(t);
   const n = (k: TypeKey, xs: { id: string }[] | undefined) => (xs ?? []).filter((x) => canSee(k, x.id)).length;
   const counts: Record<TypeKey, number> = { vnets: n("vnets", t.vnets), vms: n("vms", t.vms), nsgs: n("nsgs", t.nsgs), routetables: n("routetables", t.routeTables), firewalls: n("firewalls", t.firewalls), fwpolicies: n("fwpolicies", t.firewallPolicies), dnszones: n("dnszones", t.privateDnsZones), storage: n("storage", t.storageAccounts), privateendpoints: n("privateendpoints", t.privateEndpoints) };
@@ -75,10 +75,12 @@ export function HomePage() {
   return (
     <Blade crumbs={[]} title="PacketWalk labs" type="Your lab: everything runs in this browser and is saved here" icon="i-all">
       <div className="commandbar">
-        <Cmd onClick={() => { if (confirm("Reset the lab to the starting template? Your changes will be lost.")) reset(); }}>Reset lab</Cmd>
+        {mode === "sandbox"
+          ? <Cmd onClick={() => { if (confirm("Reset the sandbox to its starting template? Your sandbox changes will be lost.")) reset(); }}>Reset sandbox</Cmd>
+          : <Cmd onClick={() => { if (confirm("Reset the lab to the starting template? Your changes will be lost.")) reset(); }}>Reset lab</Cmd>}
       </div>
-      <LabPicker />
-      <LabCard />
+      <ModeSwitch />
+      {mode === "sandbox" ? <SandboxCard /> : <><LabPicker /><LabCard /></>}
       <h2 className="section-title">Topology <a className="small-link" href={href("topology")}>Open full map</a></h2>
       <TopologyMap compact />
       <div className="tiles">

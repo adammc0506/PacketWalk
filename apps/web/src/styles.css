@@ -306,3 +306,9 @@ fieldset.device-state legend { font-weight: 600; width: 100%; margin-bottom: 4px
 .plain.small { font-size: 12px; }
 .plain.small li { overflow-wrap: anywhere; }
 .inline-label select { max-width: 100%; }
+.mode-switch { margin: 0 0 12px; }
+.gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; margin: 8px 0 0; }
+.gallery-item { border: 1px solid var(--line-strong); border-radius: 6px; padding: 10px 12px; background: var(--surface); display: flex; flex-direction: column; gap: 4px; }
+.gallery-item.active { border-color: var(--accent); }
+.gallery-item p { margin: 0; flex: 1; }
+.gallery-item .cmd { align-self: flex-start; }

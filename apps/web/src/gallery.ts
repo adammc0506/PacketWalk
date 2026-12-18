@@ -1,0 +1,47 @@
+// Template gallery: starting points for the sandbox. A sandbox starts from one of these, has no
+// lab guide, and "Reset sandbox" returns to the same starting point.
+
+import { emptyTopology, type Topology } from "@packetwalk/engine";
+import { customDnsLab, dnsLab, firewallLab, hubAndSpoke } from "./templates";
+
+export interface GalleryTemplate {
+  id: string;
+  title: string;
+  description: string;
+  build: () => Topology;
+}
+
+export const GALLERY: GalleryTemplate[] = [
+  {
+    id: "empty",
+    title: "Empty network",
+    description: "No virtual networks or VMs: build everything yourself. The lab tenant (users, groups, roles) is included.",
+    build: emptyTopology,
+  },
+  {
+    id: "hub-spoke",
+    title: "Hub and spoke, not routed yet",
+    description: "A hub with an NVA and two peered spokes. Route tables exist but aren't attached, IP forwarding is off and the peerings refuse forwarded traffic.",
+    build: hubAndSpoke,
+  },
+  {
+    id: "hub-spoke-firewall",
+    title: "Hub and spoke with Azure Firewall",
+    description: "Spoke-to-spoke traffic already flows through the hub NVA, and Azure Firewall (Standard) sits beside it with an empty policy.",
+    build: firewallLab,
+  },
+  {
+    id: "private-endpoint",
+    title: "Storage with a blob private endpoint",
+    description: "Hub and spoke plus a storage account with public access disabled, a blob private endpoint in the hub, and its privatelink zone linked to the hub.",
+    build: dnsLab,
+  },
+  {
+    id: "custom-dns",
+    title: "Custom DNS server in the hub",
+    description: "The private endpoint setup with dns01, a DNS server VM in the hub that spoke 1 uses. It has no forwarders yet.",
+    build: customDnsLab,
+  },
+];
+
+export const galleryById = (id: string | undefined) => GALLERY.find((g) => g.id === id) ?? GALLERY[0];

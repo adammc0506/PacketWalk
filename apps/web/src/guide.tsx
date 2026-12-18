@@ -1,5 +1,6 @@
 import { lookupRoute, effectiveRoutes } from "@packetwalk/engine";
 import { useEffect, useRef, useState } from "react";
+import { GALLERY, galleryById } from "./gallery";
 import { LABS, labById, progress } from "./labs";
 import { href, useStore } from "./store";
 
@@ -11,6 +12,40 @@ function useLab() {
 function useProgress() {
   const { topology: t, lastTest, visited } = useStore();
   return progress(useLab(), { t, lastTest, visited });
+}
+
+/** Labs (guided or challenge) or Sandbox (free building, saved separately). */
+export function ModeSwitch() {
+  const { mode, setMode } = useStore();
+  return (
+    <div className="segmented mode-switch" role="group" aria-label="Workspace">
+      <button type="button" aria-pressed={mode === "lab"} onClick={() => setMode("lab")}>Labs</button>
+      <button type="button" aria-pressed={mode === "sandbox"} onClick={() => setMode("sandbox")}>Sandbox</button>
+    </div>
+  );
+}
+
+/** The sandbox card on Home: where it started, and the gallery to start again from. */
+export function SandboxCard() {
+  const { sandboxStartId, startSandbox } = useStore();
+  const start = galleryById(sandboxStartId);
+  return (
+    <div className="panel challenge">
+      <div className="lab-head"><h3>Sandbox</h3></div>
+      <p>Build whatever you like: there's no lab guide and nothing to tick off. Your sandbox is saved in this browser separately from the labs, so starting a lab doesn't touch it.</p>
+      <p className="hint">Started from <strong>{start.title}</strong>. "Reset sandbox" returns to that starting point.</p>
+      <h4>Start a new sandbox from the gallery</h4>
+      <div className="gallery" role="list">
+        {GALLERY.map((g) => (
+          <div key={g.id} role="listitem" className={g.id === sandboxStartId ? "gallery-item active" : "gallery-item"}>
+            <strong>{g.title}</strong>
+            <p className="hint">{g.description}</p>
+            <button type="button" className="cmd" onClick={() => { if (confirm(`Start a new sandbox from "${g.title}"? This replaces your current sandbox network. Labs aren't affected.`)) startSandbox(g.id); }}>Start from this</button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 /** Choose a lab. Starting one replaces the current network with that lab's starting point. */

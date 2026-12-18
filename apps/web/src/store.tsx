@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { assignIps, authorizationErrors, compliancePoliciesOf, defaultDirectory, devicesOf, directoryChangeErrors, directoryOf, directoryRoleAssignmentsOf, evaluateSignIn, portalSignIn, validate, visibleResources, type DirectoryUser, type ResourceKind, type Topology, type Trace } from "@packetwalk/engine";
+import { galleryById } from "./gallery";
 import { labById } from "./labs";
 
 interface Store {
@@ -23,6 +24,14 @@ interface Store {
   /** The lab in progress; starting another replaces the topology with its template. */
   labId: string;
   startLab: (id: string) => void;
+  /**
+   * Labs or Sandbox. The sandbox has its own saved network, marks and account, so starting a lab
+   * doesn't wipe it; it has no lab guide, and Reset returns to the gallery template it started from.
+   */
+  mode: Mode;
+  setMode: (m: Mode) => void;
+  sandboxStartId: string;
+  startSandbox: (galleryId: string) => void;
   /** Firewall log lines from tests in this session, newest first. */
   fwLog: { at: string; firewall: string; line: string; allowed: boolean }[];
   addFwLog: (entries: { firewall: string; line: string; allowed: boolean }[]) => void;
@@ -45,6 +54,8 @@ interface Store {
   canSee: (kind: ResourceKind, id: string) => boolean;
 }
 
+export type Mode = "lab" | "sandbox";
+
 export interface SignInBlocked { userName: string; error: string; summary: string }
 
 export interface LastTest {
@@ -57,8 +68,29 @@ export interface LastTest {
 const Ctx = createContext<Store | null>(null);
 const KEY = "packetwalk.topology.v1";
 const GUIDE_KEY = "packetwalk.guide.v1";
+const SANDBOX_KEY = "packetwalk.sandbox.v1";
 
-interface GuideState { guided: boolean; visited: string[]; labId?: string; signedInAs?: string }
+/** Marks and account of one workspace (the lab's live in GuideState for older saves). */
+interface Session { visited: string[]; signedInAs?: string }
+interface GuideState extends Session { guided: boolean; labId?: string; mode?: Mode }
+interface SandboxState extends Session { topology: Topology; startId: string }
+
+function newSandbox(startId: string): SandboxState {
+  return { topology: normalise(galleryById(startId).build()), startId: galleryById(startId).id, visited: [] };
+}
+
+function loadSandbox(): SandboxState {
+  try {
+    const raw = localStorage.getItem(SANDBOX_KEY);
+    if (raw) {
+      const s = JSON.parse(raw) as SandboxState;
+      return { ...s, topology: normalise(s.topology), visited: s.visited ?? [] };
+    }
+  } catch {
+    /* ignore */
+  }
+  return newSandbox("empty");
+}
 
 function loadGuide(): GuideState {
   try {
@@ -87,9 +119,16 @@ function load(): Topology {
 }
 
 export function StoreProvider({ children }: { children: ReactNode }) {
-  const [topology, setTopology] = useState<Topology>(load);
+  const [labTopology, setLabTopology] = useState<Topology>(load);
   const [lastTest, setLastTest] = useState<LastTest | null>(null);
   const [guide, setGuide] = useState<GuideState>(loadGuide);
+  const [sandbox, setSandbox] = useState<SandboxState>(loadSandbox);
+  const mode: Mode = guide.mode === "sandbox" ? "sandbox" : "lab";
+  const topology = mode === "sandbox" ? sandbox.topology : labTopology;
+  const setTopology = (t: Topology) => (mode === "sandbox" ? setSandbox((s) => ({ ...s, topology: t })) : setLabTopology(t));
+  const session: Session = mode === "sandbox" ? sandbox : guide;
+  /** Change the active workspace's marks or account. */
+  const patchSession = (fn: (s: Session) => Partial<Session>) => (mode === "sandbox" ? setSandbox((s) => ({ ...s, ...fn(s) })) : setGuide((g) => ({ ...g, ...fn(g) })));
   const [fwLog, setFwLog] = useState<Store["fwLog"]>([]);
   const addFwLog = (entries: { firewall: string; line: string; allowed: boolean }[]) => {
     const at = new Date().toLocaleTimeString();
@@ -103,24 +142,31 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }, [guide]);
   const setGuided = (on: boolean) => setGuide((g) => ({ ...g, guided: on }));
-  const markVisited = (route: string) => setGuide((g) => (g.visited.includes(route) ? g : { ...g, visited: [...g.visited, route] }));
+  const markVisited = (route: string) => patchSession((g) => (g.visited.includes(route) ? {} : { visited: [...g.visited, route] }));
   useEffect(() => {
     try {
-      localStorage.setItem(KEY, JSON.stringify(topology));
+      localStorage.setItem(KEY, JSON.stringify(labTopology));
     } catch {
       /* ignore */
     }
-  }, [topology]);
+  }, [labTopology]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(SANDBOX_KEY, JSON.stringify(sandbox));
+    } catch {
+      /* ignore */
+    }
+  }, [sandbox]);
   // Latest topology, so several edits in one event build on each other (as functional setState did).
   const current = useRef(topology);
   current.current = topology;
   const commit = (t: Topology) => { current.current = t; setTopology(t); };
   const [authErrors, setAuthErrors] = useState<string[]>([]);
   const users = topology.directory?.users ?? [];
-  const user = users.find((u) => u.id === guide.signedInAs) ?? users[0];
+  const user = users.find((u) => u.id === session.signedInAs) ?? users[0];
   const visible = useMemo(() => visibleResources(topology, user?.id), [topology, user?.id]);
   const canSee = (kind: ResourceKind, id: string) => visible.has(`${kind}:${id}`);
-  const mark = (marks: string[]) => setGuide((g) => ({ ...g, visited: [...g.visited, ...marks.filter((m) => !g.visited.includes(m))] }));
+  const mark = (marks: string[]) => patchSession((g) => ({ visited: [...g.visited, ...marks.filter((m) => !g.visited.includes(m))] }));
   const [signInBlocked, setSignInBlocked] = useState<SignInBlocked | null>(null);
   const signIn = (userId: string) => {
     setAuthErrors([]);
@@ -132,7 +178,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return;
     }
     setSignInBlocked(null);
-    setGuide((g) => ({ ...g, signedInAs: userId, visited: g.visited.includes(`signin:${userId}`) ? g.visited : [...g.visited, `signin:${userId}`] }));
+    patchSession((g) => ({ signedInAs: userId, visited: g.visited.includes(`signin:${userId}`) ? g.visited : [...g.visited, `signin:${userId}`] }));
   };
   /**
    * Like ARM and Microsoft Graph: the caller's Azure RBAC roles (resources) and Microsoft Entra
@@ -186,16 +232,25 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const failed = [...result.steps].reverse().find((x) => x.verdict === "fail");
       if (failed) marks.push(`fail-at:${failed.kind}:${src}:${d}`);
     }
-    setGuide((g) => ({ ...g, visited: [...g.visited, ...marks.filter((m) => !g.visited.includes(m))] }));
+    mark(marks);
     const fws = new Set((topology.firewalls ?? []).map((f) => f.name));
     addFwLog(result.steps.filter((x) => x.kind === "firewall" && fws.has(x.resource) && x.detail.startsWith("AZFW")).map((x) => ({ firewall: x.resource, line: x.detail, allowed: x.verdict === "pass" })));
     setLastTest({ sourceVmId: src, destinationIp: d, label, trace: result });
   };
   const labId = labById(guide.labId).id;
-  const reset = () => { setLastTest(null); setFwLog([]); setSignInBlocked(null); setGuide((g) => ({ ...g, visited: [], signedInAs: undefined })); setTopology(normalise(labById(labId).template())); };
-  const startLab = (id: string) => { setLastTest(null); setFwLog([]); setSignInBlocked(null); setGuide((g) => ({ ...g, labId: id, visited: [], signedInAs: undefined })); setTopology(normalise(labById(id).template())); };
+  const clearSession = () => { setLastTest(null); setFwLog([]); setSignInBlocked(null); setAuthErrors([]); };
+  const reset = () => {
+    clearSession();
+    if (mode === "sandbox") { setSandbox((s) => newSandbox(s.startId)); return; }
+    setGuide((g) => ({ ...g, visited: [], signedInAs: undefined }));
+    setLabTopology(normalise(labById(labId).template()));
+  };
+  /** Starting a lab switches to Labs and replaces only the lab's network; the sandbox is kept. */
+  const startLab = (id: string) => { clearSession(); setGuide((g) => ({ ...g, mode: "lab", labId: id, visited: [], signedInAs: undefined })); setLabTopology(normalise(labById(id).template())); };
+  const setMode = (m: Mode) => { if (m !== mode) { clearSession(); setGuide((g) => ({ ...g, mode: m })); } };
+  const startSandbox = (galleryId: string) => { clearSession(); setSandbox(newSandbox(galleryId)); setGuide((g) => ({ ...g, mode: "sandbox" })); };
   return (
-    <Ctx.Provider value={{ topology, update, tryUpdate, reset, lastTest, setLastTest, guided: guide.guided, setGuided, visited: guide.visited, markVisited, labId, startLab, fwLog, addFwLog, recordTest, user, signIn, signInBlocked, clearSignInBlocked: () => setSignInBlocked(null), authErrors, clearAuthErrors: () => setAuthErrors([]), canSee }}>
+    <Ctx.Provider value={{ topology, update, tryUpdate, reset, lastTest, setLastTest, guided: mode === "lab" && guide.guided, setGuided, visited: session.visited, markVisited, labId, startLab, mode, setMode, sandboxStartId: sandbox.startId, startSandbox, fwLog, addFwLog, recordTest, user, signIn, signInBlocked, clearSignInBlocked: () => setSignInBlocked(null), authErrors, clearAuthErrors: () => setAuthErrors([]), canSee }}>
       {children}
     </Ctx.Provider>
   );
