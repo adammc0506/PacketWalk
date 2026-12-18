@@ -1,7 +1,7 @@
-import { checkAccess, devicesOf, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
+import { checkAccess, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
 import type { LastTest } from "./store";
 import { href } from "./nav";
-import { caLab, customDnsLab, dnsLab, firewallLab, hubAndSpoke, rbacLab } from "./templates";
+import { caLab, customDnsLab, dnsLab, entraRolesLab, firewallLab, hubAndSpoke, rbacLab } from "./templates";
 
 export interface LabContext {
   t: Topology;
@@ -483,7 +483,76 @@ export const CA_LAB: Lab = {
   ],
 };
 
-export const LABS: Lab[] = [HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB];
+// Lab 7. Least privilege: Riley gets Conditional Access Administrator through a role-assignable
+// group (Learn groups-concept: "assign roles to groups"), and doesn't become Global Administrator.
+const BRANCH_IP = "198.51.100.10"; // portalSignIn's simulated sign-in address
+const rileyRoles = (t: Topology) => directoryRolesOf(directoryOf(t), "user-riley");
+const rileyHasCaAdminViaGroup = (t: Topology) => {
+  const roles = rileyRoles(t);
+  return roles.some((r) => r.role.name === "Conditional Access Administrator" && !!r.viaGroupId) && !roles.some((r) => r.role.name === "Global Administrator");
+};
+const branchTrustedByRiley = (c: LabContext) => {
+  const d = directoryOf(c.t);
+  return signInLocations(d, { ip: BRANCH_IP, country: "GB" }).some((l) => l.trusted && c.visited.includes(`created-by:user-riley:namedLocations:${l.id}`));
+};
+
+export const ENTRA_ROLES_LAB: Lab = {
+  id: "entra-roles-delegate",
+  title: "The helpdesk can't add a trusted location",
+  goal: "The team has moved into a branch office on 198.51.100.0/24 and wants it trusted for Conditional Access. Riley Helpdesk is asked to add it as a named location, but Microsoft Entra refuses. Find out why, delegate just enough with a role-assignable group, and have Riley add the location herself.",
+  hint: "Azure RBAC roles and Microsoft Entra roles are separate. Look at which Entra role Riley holds and which roles include the named locations permission.",
+  doneText: "Riley added the branch office as a trusted location herself, using Conditional Access Administrator held through a role-assignable group, not Global Administrator.",
+  template: entraRolesLab,
+  steps: [
+    {
+      id: "signin-riley",
+      title: "Sign in as Riley",
+      todo: "Use the account menu at the top right to sign in as Riley Helpdesk, then open Directory, Named locations.",
+      why: "Riley holds User Administrator, a Microsoft Entra role for users and groups. Entra roles govern the directory; Azure RBAC roles (her Reader assignment) govern Azure resources.",
+      link: href("directory", "locations"),
+      linkLabel: "Open Named locations",
+      done: (c) => c.visited.includes("signin:user-riley") && c.visited.includes("directory/locations"),
+    },
+    {
+      id: "try-create",
+      title: "Try to add the branch office",
+      todo: "As Riley, add an IP ranges location named Branch office with 198.51.100.0/24, tick Mark as trusted location, and create it.",
+      why: "Microsoft Graph checks the caller's Entra roles first. Creating a named location needs microsoft.directory/namedLocations/create, which User Administrator doesn't include, so the call fails with Authorization_RequestDenied.",
+      link: href("directory", "locations"),
+      linkLabel: "Open Named locations",
+      done: (c) => c.visited.includes("denied:microsoft.directory/namedLocations/create"),
+    },
+    {
+      id: "read-roles",
+      title: "Find a role that fits",
+      todo: "Sign in as Lab Admin and open Directory, Roles and administrators. Compare Conditional Access Administrator, Security Administrator and Global Administrator.",
+      why: "All three can manage named locations. Conditional Access Administrator is the least privileged: it covers Conditional Access policies and named locations and nothing else.",
+      link: href("directory", "roles"),
+      linkLabel: "Open Roles and administrators",
+      done: (c) => c.visited.includes("signin:user-admin") && c.visited.includes("directory/roles"),
+    },
+    {
+      id: "delegate",
+      title: "Delegate through a role-assignable group",
+      todo: "As Lab Admin, create a security group CA Admins with \"Microsoft Entra roles can be assigned to the group\" set to Yes and Riley as a member. Then assign Conditional Access Administrator to the group.",
+      why: "Only role-assignable groups can hold Entra roles, and only Privileged Role Administrators or Global Administrators can create them or change their members, so a User Administrator can't add herself. The setting can't be changed after creation.",
+      link: href("directory", "groups"),
+      linkLabel: "Open Groups",
+      done: (c) => rileyHasCaAdminViaGroup(c.t),
+    },
+    {
+      id: "create-as-riley",
+      title: "Add the location as Riley",
+      todo: "Sign in as Riley again and create the trusted Branch office location (198.51.100.0/24).",
+      why: "Riley now holds Conditional Access Administrator through the group. Her next portal sign-in comes from 198.51.100.10, inside a trusted location, so the MFA-outside-trusted-locations policy no longer applies.",
+      link: href("directory", "locations"),
+      linkLabel: "Open Named locations",
+      done: (c) => rileyHasCaAdminViaGroup(c.t) && branchTrustedByRiley(c),
+    },
+  ],
+};
+
+export const LABS: Lab[] = [HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB];
 export const labById = (id: string | undefined) => LABS.find((l) => l.id === id) ?? LABS[0];
 
 export function progress(lab: Lab, c: LabContext) {

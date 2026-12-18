@@ -129,3 +129,38 @@ describe("Deleting objects", () => {
     expect(change(d, "user-riley", (x) => { x.devices = x.devices!.filter((v) => v.id !== "dev-victor-pc"); x.groups.forEach((g) => { g.members = g.members.filter((m) => m !== "dev-victor-pc"); }); })).toEqual([]);
   });
 });
+
+// Lab 7 "The helpdesk can't add a trusted location": a User Administrator can't create named
+// locations; Conditional Access Administrator through a role-assignable group can.
+describe("delegating named locations to the helpdesk", () => {
+  const branch = { id: "loc-branch", name: "Branch office", ipRanges: ["198.51.100.0/24"], trusted: true };
+  const start = () => { const d = defaultDirectory(); assign(d, "user-riley", "User Administrator"); return d; };
+
+  it("refuses a User Administrator with the permission and the roles that include it", () => {
+    const errs = change(start(), "user-riley", (x) => { x.namedLocations = [...(x.namedLocations ?? []), branch]; });
+    expect(errs).toHaveLength(1);
+    expect(errs[0]).toContain("Authorization_RequestDenied");
+    expect(errs[0]).toContain("needs 'microsoft.directory/namedLocations/create'");
+    expect(errs[0]).toContain("Conditional Access Administrator");
+  });
+
+  it("doesn't let the User Administrator make or join a role-assignable group herself", () => {
+    const errs = change(start(), "user-riley", (x) => { x.groups.push({ id: "grp-ca", displayName: "CA Admins", members: ["user-riley"], isAssignableToRole: true }); });
+    expect(errs.some((e) => e.includes("groupsAssignableToRoles/create"))).toBe(true);
+  });
+
+  it("allows it once Lab Admin grants Conditional Access Administrator through a role-assignable group", () => {
+    const d = start();
+    const granted = clone(d);
+    granted.groups.push({ id: "grp-ca", displayName: "CA Admins", members: ["user-riley"], isAssignableToRole: true });
+    assign(granted, "grp-ca", "Conditional Access Administrator");
+    expect(directoryChangeErrors(d, granted, "user-admin")).toEqual([]);
+    expect(directoryRolesOf(granted, "user-riley").find((r) => r.role.name === "Conditional Access Administrator")?.viaGroupId).toBe("grp-ca");
+    expect(change(granted, "user-riley", (x) => { x.namedLocations = [...(x.namedLocations ?? []), branch]; })).toEqual([]);
+    // A group that isn't role-assignable can't hold the role (Learn groups-concept).
+    const plain = clone(d);
+    plain.groups.push({ id: "grp-plain", displayName: "Plain", members: ["user-riley"] });
+    assign(plain, "grp-plain", "Conditional Access Administrator");
+    expect(directoryRoleIssues(plain).some((i) => i.severity === "error" && i.message.includes("isn't a role-assignable group"))).toBe(true);
+  });
+});

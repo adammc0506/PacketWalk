@@ -1,4 +1,4 @@
-import { assignIps, defaultDirectory, resourceScopeByName, type PeeringLink, type Topology } from "@packetwalk/engine";
+import { assignIps, defaultDirectory, directoryRoleByName, resourceScopeByName, type PeeringLink, type Topology } from "@packetwalk/engine";
 
 function peer(a: string, an: string, b: string, bn: string): PeeringLink[] {
   return [
@@ -133,6 +133,25 @@ export function caLab(): Topology {
     includeUsers: ["grp-server-admins"], excludeUsers: [], includeApps: ["azure-management"], excludeApps: [],
     block: false, controls: ["compliantDevice"], operator: "AND",
   }];
+  t.directory = d;
+  return t;
+}
+
+/**
+ * Lab 7: Riley is the helpdesk and holds User Administrator. She's asked to add the new branch
+ * office (198.51.100.0/24, where the simulated sign-ins come from) as a trusted named location, but
+ * named locations need Conditional Access Administrator or Security Administrator (Learn
+ * delegate-by-task, permissions-reference). The fix is least privilege: Lab Admin puts Riley in a
+ * role-assignable group that holds Conditional Access Administrator (Learn groups-concept).
+ */
+export function entraRolesLab(): Topology {
+  const t = hubAndSpoke();
+  const d = defaultDirectory();
+  d.users = d.users.map((u) => (u.id === "user-riley" ? { ...u, displayName: "Riley Helpdesk" } : u));
+  d.directoryRoleAssignments = [
+    ...(d.directoryRoleAssignments ?? []),
+    { id: "dra-riley-useradmin", principalId: "user-riley", roleDefinitionId: directoryRoleByName("User Administrator").id },
+  ];
   t.directory = d;
   return t;
 }

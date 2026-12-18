@@ -149,6 +149,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const before = current.current;
     const added = after.peerings.filter((p) => !before.peerings.some((q) => q.id === p.id));
     if (user && added.length) mark(added.map((p) => `peered-by:${user.id}:${p.localVnetId}:${p.remoteVnetId}`));
+    const locs = (after.directory?.namedLocations ?? []).filter((l) => !(before.directory?.namedLocations ?? []).some((x) => x.id === l.id));
+    if (user && locs.length) mark(locs.map((l) => `created-by:${user.id}:namedLocations:${l.id}`));
     commit(after);
   };
   const update = (edit: (draft: Topology) => void) => {
