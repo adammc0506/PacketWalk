@@ -282,24 +282,41 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   are errors; data sources (except azurerm_subscription/client_config), modules, unknown types and
   role assignments are notes; ids `tf-<kind>-<slug>`. `detectFormat` returns "terraform" for HCL
   blocks. Sandbox card takes quick-build, Bicep or Terraform, with "Copy current sandbox as Terraform".
+- DevOps part 2a: repo + pipeline model (`yaml.ts`, `pipeline.ts`, `devops.ts`, `pages/devops.tsx`,
+  route `#/devops/<tab>/<encoded path>`). `parseYaml`: YAML subset with line/col (block maps/seqs,
+  flow `[]`/`{}`, quotes, `|`/`>` scalars; tabs, duplicate keys, anchors, multi-docs refused).
+  `parsePipeline`: Learn schema subset (stages/jobs/steps/extends shapes, one only; unknown keys =
+  "Unexpected value"; stage/job/deployment first property; job/deployment id rules, `deploy`
+  keyword; dependsOn defaults to previous stage, unknown/cycle/"at least one stage with no
+  dependencies"; deployment `strategy.runOnce.deploy.steps`; AzureCLI@2 required inputs; other
+  tasks are warnings; templates are errors) and `parseScriptCommands` (az deployment group
+  create/what-if/validate incl. --mode, az bicep build, terraform init/validate/plan/apply, `\`
+  continuations). `Topology.devops` (optional; store `normalise` snapshots the network into
+  `defaultDevOpsProject`, so later portal edits are drift): repo files + commits (`commitFiles`,
+  FNV commit ids, empty commits skipped), one pipeline (`azure-pipelines.yml` from `pipelineYaml`:
+  Bicep what-if then `az deployment group create` in a deployment job on env packetwalk-prod, or
+  Terraform plan/apply via AzureCLI@2 + addSpnToEnvironment), service connection sc-packetwalk
+  (RG scope, no principal yet). `checkPipeline` adds run-time refusals: missing YAML file, unknown
+  service connection (service's "could not be found ... not been authorized" text), missing template
+  file, ResourceGroupNotFound. UI: Overview (start over Bicep/Terraform), Files (view, edit/new/delete
+  with commit message, "Commit portal changes to main.bicep" + drift hint), Commits, Pipelines
+  (errors as `/file (Line: n, Col: c): ...`, stage/job/step tree with `$(vars)` expanded, Run
+  button disabled until 2b), Service connections. Edits go through `update` (not RBAC-gated yet).
+  Engine tests devops.test.ts.
 
 ## Next, in order
 
-1. Template gallery, continued: more gallery templates and more labs (paste-back IaC import for
-   Bicep and Terraform is done, see Done). Small follow-ups if wanted: importing VM guest settings
-   from the export's "runs a DNS server" comment; application security groups.
-2. Lightweight Azure DevOps (Adam asked for this; the IaC import it needed is done: `parseNetworkText`). A simulated
+1. Lightweight Azure DevOps (Adam asked for this; the IaC import it needed is done: `parseNetworkText`). A simulated
    project inside PacketWalk, not a link to real Azure DevOps: data plus pure functions, no servers.
    Build in slices, one or two per run:
-   a. Repo + pipeline model: a project with a repo holding the network as our exported Bicep or
-      Terraform, and a YAML pipeline (`azure-pipelines.yml` shape: trigger, stages, jobs, steps
-      such as AzureCLI/`az deployment group create` or terraform init/plan/apply). Parse only the
-      subset we generate; validate it like a real run would (cite Learn for YAML schema rules).
-   b. Runs: a run log page (stages, jobs, step output). Validate stage = parse the template into a
+   a. Repo + pipeline model: done (see Done, DevOps part 2a).
+   b. Runs (next): a run log page (stages, jobs, step output). Validate stage = parse the template into a
       Topology and run `validate`; "what-if"/plan stage = a diff of the current network vs the
       template (create/modify/delete, like `az deployment group what-if`); deploy stage applies it
       through the same path as `tryUpdate`. Incremental vs complete deployment mode (Learn
-      deployment-modes).
+      deployment-modes). Start from `checkPipeline(...).pipeline` (stageOrder, step `commands` with
+      `$(vars)` via `expandMacros`) and `parseNetworkText` on the repo's template file; enable the
+      disabled "Run pipeline" button in pages/devops.tsx; store runs in `DevOpsProject` (optional).
    c. Service connections: an Azure Resource Manager service connection backed by a service
       principal (or workload identity federation) in the lab directory, scoped to the subscription
       or resource group. The deploy runs as that principal through `checkAccess`, so a missing role
@@ -309,6 +326,9 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    e. Labs: "The pipeline can't deploy" (service connection lacks Network Contributor on the RG),
       "What-if wants to delete your peering" (complete mode / drift). Gallery template too.
    Not in scope: real Azure DevOps sign-in, agents, Boards, Artifacts, Test Plans.
+2. Template gallery, continued (ongoing, take when DevOps is done): more gallery templates and labs.
+   Small follow-ups if wanted: importing VM guest settings from the export's "runs a DNS server"
+   comment; application security groups.
 3. v2 items from the requirements doc (App Gateway/WAF, LB, NAT GW, VPN/ExpressRoute, Route Server,
    Private Resolver, Front Door, governance/landing zone).
 
