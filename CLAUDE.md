@@ -252,20 +252,23 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   the firewall, spoke 1 DNS = 10.0.1.4, nslookup (10.2.1.5), nc passes via afw-hub. A default deny
   with an FQDN miss now puts `FirewallDecision.note` in the walk summary. Gallery "Azure Firewall
   hub with two DNS views". Engine tests fqdnlab.test.ts.
+- Core lab 6 "Find the NSG rule that blocks the app" (`nsgLab()`: vnet-shop, web01 in snet-web,
+  app01 TCP 8080/443 in snet-app; subnet NSG nsg-snet-app has Deny-Web-Tier 200 before
+  Allow-Web-8080 300; NIC NSG nsg-app01-nic has Allow-HTTPS 1000 and a custom Deny-All-Inbound 4000).
+  Engine (nsg.ts): `effectiveSecurityRules` (subnet then NIC NSG, defaults included, tags expanded by
+  `expandAddress`), `securityVerdict` (Learn network-security-group-how-it-works order, names the
+  decisive rule). VM tab "Effective security rules" with an IP flow verify panel; `LabStep.securityQuestion`
+  (`SecurityQuestion` in guide.tsx, mark `answer:<step id>`); NSG rules are editable (name read-only);
+  store marks `denied-by:<nsg name>:<src>:<dst>` on NSG drops. Gallery "Two tiers behind two NSGs".
+  Engine tests nsglab.test.ts.
 
 ## Next, in order
 
-1. Core networking labs (Adam asked for these, build them first, one or two per run). Each needs a
-   template, steps with `done` checks from marks, and a browser run-through like the other labs.
-   Done: a "Peer two VNets", b "Private endpoint from scratch", c "Force spoke traffic through the
-   firewall", d "Resolve private endpoints through the firewall's DNS proxy", e "Allow SSH to a
-   server by name" (FQDN network rules; see Done). Next: f. NSG troubleshooting lab (effective
-   security rules, a deny rule beating an allow by priority, subnet vs NIC NSG). After f, move on
-   to item 2.
-2. Template gallery, continued: paste-back IaC import (Bicep/Terraform produced by our own export
+1. Template gallery, continued: paste-back IaC import (Bicep/Terraform produced by our own export
    first; could reuse the quick-build pipeline: parse into a Topology, then `validate`), more gallery
-   templates and more labs. Sandbox mode, the first gallery and quick-build text are done (see Done).
-3. Lightweight Azure DevOps (Adam asked for this; needs item 2's IaC import first). A simulated
+   templates and more labs. Sandbox mode, the first gallery and quick-build text are done (see Done). The six core
+   networking labs Adam asked for are all done (see Done).
+2. Lightweight Azure DevOps (Adam asked for this; needs item 1's IaC import first). A simulated
    project inside PacketWalk, not a link to real Azure DevOps: data plus pure functions, no servers.
    Build in slices, one or two per run:
    a. Repo + pipeline model: a project with a repo holding the network as our exported Bicep or
@@ -286,7 +289,7 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    e. Labs: "The pipeline can't deploy" (service connection lacks Network Contributor on the RG),
       "What-if wants to delete your peering" (complete mode / drift). Gallery template too.
    Not in scope: real Azure DevOps sign-in, agents, Boards, Artifacts, Test Plans.
-4. v2 items from the requirements doc (App Gateway/WAF, LB, NAT GW, VPN/ExpressRoute, Route Server,
+3. v2 items from the requirements doc (App Gateway/WAF, LB, NAT GW, VPN/ExpressRoute, Route Server,
    Private Resolver, Front Door, governance/landing zone).
 
 ## Needs a human
