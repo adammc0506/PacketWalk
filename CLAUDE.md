@@ -175,14 +175,24 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   Conditional Access Administrator (not Global Admin), then Riley creates it (store marks
   `created-by:<user>:namedLocations:<id>`). Engine scenario tests in entraRoles.test.ts.
 
+- Identity part 2h: reading Conditional Access is gated (`canReadCaPolicies` / `canReadNamedLocations` /
+  `caReadDeniedMessage` in entraRoles.ts, Graph "List policies": Security Reader, Security Admin,
+  Global Reader, CA Admin, Global Admin; Global Secure Access Admin not simulated). Policies, Named
+  locations and What If show the Graph error for others and mark `denied:<permission>`. Lab 7's
+  "try" step accepts the read denial. Identity is done.
+- Sandbox mode + gallery part 1 (`gallery.ts`, store `mode`/`setMode`/`startSandbox`/`sandboxStartId`,
+  `ModeSwitch` + `SandboxCard` in guide.tsx). Home has a Labs | Sandbox switch; the sandbox has its own
+  saved network, visited marks and signed-in account (`packetwalk.sandbox.v1`), no guide (`guided` is
+  false in sandbox), and Reset returns to its gallery template. Starting a lab switches to Labs and
+  leaves the sandbox alone. Gallery: empty network, hub and spoke (unrouted), Azure Firewall, blob
+  private endpoint, custom DNS server (built from the lab templates).
+
 ## Next, in order
 
-1. Identity, continued (optional, small): gate reading CA policies/named locations on Security
-   Reader/Global Reader/CA roles. Otherwise identity is done; move on to item 2.
-2. Template gallery, quick-build text, paste-back IaC import, more labs. Include a Sandbox mode:
-   start from an empty network or a gallery template, no lab guide, Reset returns to that start,
-   and sandbox work is saved separately so starting a lab doesn't wipe it.
-3. v2 items from the requirements doc (App Gateway/WAF, LB, NAT GW, VPN/ExpressRoute, Route Server,
+1. Template gallery, continued: quick-build text (e.g. "vnet hub 10.0.0.0/16; subnet ..." into a
+   topology), paste-back IaC import (Bicep/Terraform produced by our own export first), more gallery
+   templates and more labs. Sandbox mode and the first gallery are done (see Done).
+2. v2 items from the requirements doc (App Gateway/WAF, LB, NAT GW, VPN/ExpressRoute, Route Server,
    Private Resolver, Front Door, governance/landing zone).
 
 ## Needs a human
