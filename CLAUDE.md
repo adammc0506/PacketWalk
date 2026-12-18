@@ -168,13 +168,17 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   Reset). Directory tab "Roles and administrators", Entra roles column on Users, overview row, new
   group "Microsoft Entra roles can be assigned to the group". Reads aren't gated; no PIM/AUs.
 
+- Identity part 2g: lab 7 "The helpdesk can't add a trusted location" (`entraRolesLab()`: Riley
+  renamed Riley Helpdesk, holds User Administrator). Riley is refused creating the trusted Branch
+  office named location (198.51.100.0/24, where `portalSignIn` signs in from), marked
+  `denied:microsoft.directory/namedLocations/create`; fix is a role-assignable group holding
+  Conditional Access Administrator (not Global Admin), then Riley creates it (store marks
+  `created-by:<user>:namedLocations:<id>`). Engine scenario tests in entraRoles.test.ts.
+
 ## Next, in order
 
-1. Identity, continued. Parts 1 and 2a-2f are done (2f = Entra directory roles). Next: (g) a lab
-   for Entra roles (e.g. a helpdesk user with User Administrator can't fix a CA policy; assign
-   Conditional Access Administrator via a role-assignable group, or a sign-in lockout where Lab
-   Admin must delegate), recording `denied:<permission>` marks (already recorded by the store).
-   Optional later: gate reading CA policies/named locations on Security Reader/Global Reader/CA roles.
+1. Identity, continued (optional, small): gate reading CA policies/named locations on Security
+   Reader/Global Reader/CA roles. Otherwise identity is done; move on to item 2.
 2. Template gallery, quick-build text, paste-back IaC import, more labs. Include a Sandbox mode:
    start from an empty network or a gallery template, no lab guide, Reset returns to that start,
    and sandbox work is saved separately so starting a lab doesn't wipe it.
