@@ -205,3 +205,30 @@ export function privateEndpointLab(): Topology {
     privateDnsZones: [],
   });
 }
+
+/**
+ * Core lab "Force spoke traffic through the firewall": a hub with Azure Firewall afw-hub (empty
+ * policy, private IP 10.0.1.4 in AzureFirewallSubnet) and two peered spokes with a Linux VM each,
+ * and no route tables at all. The spoke sides of the peerings already allow forwarded traffic
+ * (the hub-and-spoke lab teaches that switch), so the learner only builds routing and rules.
+ */
+export function forcedTunnelLab(): Topology {
+  const peerings = [...peer("vnet-hub", "hub", "vnet-spoke1", "spoke1"), ...peer("vnet-hub", "hub", "vnet-spoke2", "spoke2")]
+    .map((p) => (p.localVnetId === "vnet-hub" ? p : { ...p, allowForwardedTraffic: true }));
+  return assignIps({
+    vnets: [
+      { id: "vnet-hub", name: "vnet-hub", addressSpaces: ["10.0.0.0/16"], subnets: [{ id: "snet-hub-afw", name: "AzureFirewallSubnet", prefix: "10.0.1.0/26" }] },
+      { id: "vnet-spoke1", name: "vnet-spoke1", addressSpaces: ["10.1.0.0/16"], subnets: [{ id: "snet-spoke1-workload", name: "snet-workload", prefix: "10.1.1.0/24" }] },
+      { id: "vnet-spoke2", name: "vnet-spoke2", addressSpaces: ["10.2.0.0/16"], subnets: [{ id: "snet-spoke2-workload", name: "snet-workload", prefix: "10.2.1.0/24" }] },
+    ],
+    peerings,
+    nsgs: [],
+    routeTables: [],
+    vms: [
+      { id: "vm-spoke1-vm", name: "vm-spoke1", os: "Linux", subnetId: "snet-spoke1-workload", listeners: [{ protocol: "Tcp", port: 22 }] },
+      { id: "vm-spoke2-vm", name: "vm-spoke2", os: "Linux", subnetId: "snet-spoke2-workload", listeners: [{ protocol: "Tcp", port: 22 }] },
+    ],
+    firewalls: [{ id: "afw-hub", name: "afw-hub", subnetId: "snet-hub-afw", publicIp: "203.0.113.20", policyId: "afwp-hub" }],
+    firewallPolicies: [{ id: "afwp-hub", name: "afwp-hub", ruleCollectionGroups: defaultGroups() }],
+  });
+}

@@ -1,7 +1,7 @@
-import { BLOB_PRIVATELINK_ZONE, checkAccess, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
+import { BLOB_PRIVATELINK_ZONE, checkAccess, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
 import type { LastTest } from "./store";
 import { href } from "./nav";
-import { caLab, customDnsLab, dnsLab, entraRolesLab, firewallLab, hubAndSpoke, peeringLab, privateEndpointLab, rbacLab } from "./templates";
+import { caLab, customDnsLab, dnsLab, entraRolesLab, firewallLab, forcedTunnelLab, hubAndSpoke, peeringLab, privateEndpointLab, rbacLab } from "./templates";
 
 export interface LabContext {
   t: Topology;
@@ -742,7 +742,98 @@ export const PRIVATE_ENDPOINT_LAB: Lab = {
   ],
 };
 
-export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB];
+const FT_FW_IP = "10.0.1.4";
+const ftFw = (t: Topology) => t.firewalls?.find((f) => f.id === "afw-hub");
+/** The subnet's effective route for `ip` sends it to the firewall's private IP. */
+const viaFirewall = (t: Topology, subnetId: string, ip: string) => {
+  const r = lookupRoute(t, subnetId, ip);
+  return r?.nextHopType === "VirtualAppliance" && r.nextHopIp === FT_FW_IP;
+};
+const ftPinged = (c: LabContext, mark: string) => c.visited.some((v) => v.startsWith(mark) && v.endsWith(":vm-spoke1-vm:10.2.1.4"));
+
+// Learn tutorial-firewall-deploy-portal-policy: a route table on the workload subnet with 0.0.0.0/0,
+// next hop Virtual appliance, the firewall's private IP. Learn hub-spoke-network-topology / firewall
+// rule-processing: spokes don't learn each other over peering; network rules aren't SNATed to
+// private destinations, so both spokes need a route via the firewall or replies skip it.
+export const FORCED_TUNNEL_LAB: Lab = {
+  id: "force-through-firewall",
+  title: "Force spoke traffic through the firewall",
+  goal: "vm-spoke1 (10.1.1.4) can't ping vm-spoke2 (10.2.1.4): the spokes are peered only with the hub, and nothing routes between them. Send both spokes' traffic through Azure Firewall afw-hub (10.0.1.4), allow the ping with a firewall rule, and prove it in the firewall log.",
+  hint: "Each spoke needs a route table on its workload subnet with a route to Virtual appliance 10.0.1.4. Then remember Azure Firewall denies everything no rule allows.",
+  doneText: "Both spokes route through afw-hub, a network rule allows the ping, and the firewall log shows it. Every spoke you add later follows the same recipe: a route table and rules.",
+  template: forcedTunnelLab,
+  steps: [
+    {
+      id: "see-failure",
+      title: "See the ping fail",
+      todo: "Open vm-spoke1's Terminal and run ping 10.2.1.4.",
+      why: "Both spokes are peered with the hub, but peering isn't transitive: spoke 1 has no route to spoke 2.",
+      link: href("vms", "vm-spoke1-vm", "terminal"),
+      linkLabel: "Open vm-spoke1's terminal",
+      done: (c) => ftPinged(c, "fail-at:"),
+    },
+    {
+      id: "read-routes",
+      title: "Find the route that drops it",
+      todo: "Open vm-spoke1's Effective routes and answer the question there: which route does 10.2.1.4 match?",
+      why: "10.2.1.4 falls in Azure's 10.0.0.0/8 system route, next hop None. A user-defined route is how you give it somewhere to go.",
+      link: href("vms", "vm-spoke1-vm", "routes"),
+      linkLabel: "Open vm-spoke1's effective routes",
+      done: (c) => c.visited.includes("answer:read-routes"),
+      routeQuestion: { vmId: "vm-spoke1-vm", ip: "10.2.1.4", target: "vm-spoke2" },
+    },
+    {
+      id: "rt-spoke1",
+      title: "Route spoke 1 through the firewall",
+      todo: "Create a route table (say rt-spoke1) with a route 0.0.0.0/0, next hop Virtual appliance 10.0.1.4, and associate it with vnet-spoke1's snet-workload.",
+      why: "A 0.0.0.0/0 user route beats every system route it overlaps, including 10.0.0.0/8 None, so all of the spoke's traffic, to other spokes and the internet, goes to the firewall. A route to 10.2.0.0/16 alone would work too, for spoke 2 only.",
+      link: href("routetables"),
+      linkLabel: "Open Route tables",
+      done: (c) => viaFirewall(c.t, "snet-spoke1-workload", "10.2.1.4"),
+    },
+    {
+      id: "rt-spoke2",
+      title: "Route spoke 2 back the same way",
+      todo: "Do the same for vnet-spoke2's snet-workload: a route table with 0.0.0.0/0 to Virtual appliance 10.0.1.4.",
+      why: "Network rules don't SNAT traffic to private addresses, so vm-spoke2 sees vm-spoke1's real IP and needs its own route back through the firewall. Without it the reply skips the firewall and the flow breaks.",
+      link: href("routetables"),
+      linkLabel: "Open Route tables",
+      done: (c) => viaFirewall(c.t, "snet-spoke2-workload", "10.1.1.4"),
+    },
+    {
+      id: "see-deny",
+      title: "See deny by default",
+      todo: "Run ping 10.2.1.4 from vm-spoke1 again. Now the packet reaches afw-hub, which drops it.",
+      why: "Unlike an NVA that just forwards, Azure Firewall denies all traffic that no rule allows. The trace shows the firewall log line: no rule matched.",
+      link: href("vms", "vm-spoke1-vm", "terminal"),
+      linkLabel: "Open vm-spoke1's terminal",
+      done: (c) => ftPinged(c, "fail-at:firewall:"),
+    },
+    {
+      id: "network-rule",
+      title: "Allow the ping with a network rule",
+      todo: "In policy afwp-hub, Network rules: add an Allow rule collection with a rule from 10.1.0.0/16 to 10.2.0.0/16, protocol ICMP (or Any).",
+      why: "Network rules match on addresses, protocol and port. Ping is ICMP, so a TCP-only rule wouldn't match it. Return traffic of an allowed flow needs no rule: the firewall is stateful.",
+      link: href("fwpolicies", "afwp-hub", "network"),
+      linkLabel: "Open afwp-hub network rules",
+      done: (c) => {
+        const fw = ftFw(c.t);
+        return !!fw && evaluateFirewall(c.t, fw, { srcIp: "10.1.1.4", dstIp: "10.2.1.4", protocol: "Icmp" }).action === "Allow";
+      },
+    },
+    {
+      id: "prove-it",
+      title: "Prove it goes through the firewall",
+      todo: "Ping 10.2.1.4 from vm-spoke1 once more, then open afw-hub's Logs (or the Topology map).",
+      why: "The ping now passes through afw-hub and its log names the rule that allowed it. That's the point of forcing traffic through a firewall: one place to allow, deny and see every flow between spokes.",
+      link: href("vms", "vm-spoke1-vm", "terminal"),
+      linkLabel: "Open vm-spoke1's terminal",
+      done: (c) => c.visited.includes("pass-via:afw-hub:vm-spoke1-vm:10.2.1.4"),
+    },
+  ],
+};
+
+export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB];
 export const labById = (id: string | undefined) => LABS.find((l) => l.id === id) ?? LABS[0];
 
 export function progress(lab: Lab, c: LabContext) {

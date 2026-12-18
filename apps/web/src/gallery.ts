@@ -2,7 +2,7 @@
 // lab guide, and "Reset sandbox" returns to the same starting point.
 
 import { emptyTopology, type Topology } from "@packetwalk/engine";
-import { customDnsLab, dnsLab, firewallLab, hubAndSpoke, peeringLab } from "./templates";
+import { customDnsLab, dnsLab, firewallLab, forcedTunnelLab, hubAndSpoke, peeringLab } from "./templates";
 
 export interface GalleryTemplate {
   id: string;
@@ -35,6 +35,12 @@ export const GALLERY: GalleryTemplate[] = [
     title: "Hub and spoke with Azure Firewall",
     description: "Spoke-to-spoke traffic already flows through the hub NVA, and Azure Firewall (Standard) sits beside it with an empty policy.",
     build: firewallLab,
+  },
+  {
+    id: "firewall-no-routes",
+    title: "Azure Firewall hub, no routes yet",
+    description: "A hub with Azure Firewall (empty policy) and two peered spokes with a Linux VM each. No route tables: build the forced routing and rules yourself.",
+    build: forcedTunnelLab,
   },
   {
     id: "private-endpoint",
