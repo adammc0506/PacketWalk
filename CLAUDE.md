@@ -243,16 +243,25 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   only; steps: nslookup public, zone links, enable proxy, spoke 1 DNS = 10.0.1.4, nslookup
   private, curl private, spoke 2 too). Gallery "Azure Firewall hub with a private endpoint".
   Engine tests fwdns.test.ts, fwdnslab.test.ts.
+- Core lab 5 "Allow SSH to a server by name through the firewall" (`fqdnRuleLab()`): both spokes
+  already routed via afw-hub, proxy off, no rules; spoke 2 has vm-sftp-pilot 10.2.1.4 and vm-sftp01
+  10.2.1.5 (TCP 22). Zone packetwalk.lab (sftp.files -> 10.2.1.5) linked to the hub; pilot zone
+  files.packetwalk.lab (sftp -> 10.2.1.4) linked to spoke 1, so the more specific zone makes the
+  client and firewall disagree (Learn dns-settings: clients not using the proxy "might ... return
+  different results"). Steps: nslookup (10.2.1.4), proxy on, FQDN network rule TCP 22, nc denied at
+  the firewall, spoke 1 DNS = 10.0.1.4, nslookup (10.2.1.5), nc passes via afw-hub. A default deny
+  with an FQDN miss now puts `FirewallDecision.note` in the walk summary. Gallery "Azure Firewall
+  hub with two DNS views". Engine tests fqdnlab.test.ts.
 
 ## Next, in order
 
 1. Core networking labs (Adam asked for these, build them first, one or two per run). Each needs a
    template, steps with `done` checks from marks, and a browser run-through like the other labs.
    Done: a "Peer two VNets", b "Private endpoint from scratch", c "Force spoke traffic through the
-   firewall", d "Resolve private endpoints through the firewall's DNS proxy" (see Done). Next ideas,
-   in order: e. a lab using FQDNs in network rules (e.g. allow SSH/NTP to a named host; show the
-   client and firewall disagreeing when the spoke doesn't use the proxy); f. NSG troubleshooting lab
-   (effective security rules, a deny rule beating an allow by priority, subnet vs NIC NSG).
+   firewall", d "Resolve private endpoints through the firewall's DNS proxy", e "Allow SSH to a
+   server by name" (FQDN network rules; see Done). Next: f. NSG troubleshooting lab (effective
+   security rules, a deny rule beating an allow by priority, subnet vs NIC NSG). After f, move on
+   to item 2.
 2. Template gallery, continued: paste-back IaC import (Bicep/Terraform produced by our own export
    first; could reuse the quick-build pipeline: parse into a Topology, then `validate`), more gallery
    templates and more labs. Sandbox mode, the first gallery and quick-build text are done (see Done).
