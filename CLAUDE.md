@@ -256,7 +256,28 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
 2. Template gallery, continued: paste-back IaC import (Bicep/Terraform produced by our own export
    first; could reuse the quick-build pipeline: parse into a Topology, then `validate`), more gallery
    templates and more labs. Sandbox mode, the first gallery and quick-build text are done (see Done).
-3. v2 items from the requirements doc (App Gateway/WAF, LB, NAT GW, VPN/ExpressRoute, Route Server,
+3. Lightweight Azure DevOps (Adam asked for this; needs item 2's IaC import first). A simulated
+   project inside PacketWalk, not a link to real Azure DevOps: data plus pure functions, no servers.
+   Build in slices, one or two per run:
+   a. Repo + pipeline model: a project with a repo holding the network as our exported Bicep or
+      Terraform, and a YAML pipeline (`azure-pipelines.yml` shape: trigger, stages, jobs, steps
+      such as AzureCLI/`az deployment group create` or terraform init/plan/apply). Parse only the
+      subset we generate; validate it like a real run would (cite Learn for YAML schema rules).
+   b. Runs: a run log page (stages, jobs, step output). Validate stage = parse the template into a
+      Topology and run `validate`; "what-if"/plan stage = a diff of the current network vs the
+      template (create/modify/delete, like `az deployment group what-if`); deploy stage applies it
+      through the same path as `tryUpdate`. Incremental vs complete deployment mode (Learn
+      deployment-modes).
+   c. Service connections: an Azure Resource Manager service connection backed by a service
+      principal (or workload identity federation) in the lab directory, scoped to the subscription
+      or resource group. The deploy runs as that principal through `checkAccess`, so a missing role
+      fails with ARM's AuthorizationFailed text in the run log.
+   d. Environments with an approval check before deploy, and drift: portal edits that aren't in
+      the repo show up in the next what-if.
+   e. Labs: "The pipeline can't deploy" (service connection lacks Network Contributor on the RG),
+      "What-if wants to delete your peering" (complete mode / drift). Gallery template too.
+   Not in scope: real Azure DevOps sign-in, agents, Boards, Artifacts, Test Plans.
+4. v2 items from the requirements doc (App Gateway/WAF, LB, NAT GW, VPN/ExpressRoute, Route Server,
    Private Resolver, Front Door, governance/landing zone).
 
 ## Needs a human
