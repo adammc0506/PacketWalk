@@ -335,6 +335,20 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   `PipelineRun.denied`, store marks `pipeline-denied:<action>`. Connections tab: identity, roles on the
   RG, new connection (automatic or existing identity), delete when unused.
 
+- DevOps part 2d: environments + approval checks. `DevOpsProject.environments` (absent = packetwalk-prod,
+  no checks: `projectEnvironments`), `ApprovalCheck` { approvers (user/group ids, one group member is
+  enough), instructions, allowSelfApproval }. `checkPipeline` fails a run naming a missing environment
+  with Learn's "Environment X could not be found..." text. `runPipeline(t, id, name, userId)` stops
+  before a stage whose deployment jobs target an approval-gated environment (only once the stage's
+  conditions are met): run `result: "waiting"`, stage/jobs/steps "waiting", `run.approvals` (approver
+  list copied at that moment), `run.snapshot` = repo files at the run's commit. `decideApproval(t,
+  runId, env, approve|reject, user, comment)` / `approvalRefusal`: approvers only, no self-approval when
+  turned off (rejecting own run is fine); approve resumes from that stage against the current network;
+  reject fails the stage, skips dependants. Timeout and other check types not modelled. Store
+  `decideDevOpsApproval` marks `pipeline-approved:<user>` / `pipeline-rejected:<user>` and
+  `pipeline-run:<result>` (incl. `waiting`). UI: Environments tab (new, delete, approvals editor,
+  deployment history), approval panel on a waiting run. Engine tests environments.test.ts.
+
 ## Next, in order
 
 1. Lightweight Azure DevOps (Adam asked for this; the IaC import it needed is done: `parseNetworkText`). A simulated
@@ -343,9 +357,8 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    a. Repo + pipeline model: done (see Done, DevOps part 2a).
    b. Runs: done (see Done, DevOps part 2b).
    c. Service connections: done (see Done, DevOps part 2c).
-   d. (next) Environments with an approval check before deploy (a run waits at the deployment job until
-      approved in the UI). Drift already shows in what-if (Modify/Ignore) and plan.
-   e. Labs, in this order (Adam asked for an intro lab first):
+   d. Environments + approvals: done (see Done, DevOps part 2d).
+   e. (next) Labs, in this order (Adam asked for an intro lab first):
       1. "Deploy a change through the pipeline" (the basic workflow, nothing broken): open the repo,
          edit main.bicep (e.g. add a subnet or an address space), commit, run the pipeline, read the
          what-if (~ Modify), let it deploy, then see the change in the portal/map and prove it with a
