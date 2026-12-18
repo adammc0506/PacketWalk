@@ -1,0 +1,595 @@
+// Paste-back import: Bicep (as PacketWalk exports it, or hand-written in the same shape) becomes a
+// Topology again. Like quick-build, the result goes through `validate` before it's used, so
+// Azure's own rules apply. Resource ids are `bi-<kind>-<slug>`.
+//
+// What a template can't carry comes back as notes, not errors: VM listening ports, ICMP blocking
+// and DNS server roles are guest configuration (not ARM properties); role assignments name
+// principals by object ID parameters, so the lab tenant is left as it is; Azure assigns public IPs
+// at deployment, so firewalls get simulated ones (203.0.113.x, like the portal's create blade).
+
+import { parseBicepFile, show, BicepSyntaxError, type BicepFile, type BicepResource, type BicepValue } from "./bicep";
+import { assignIps } from "./model";
+import { parseQuickBuild } from "./quickbuild";
+import type {
+  DnsRecordSet, Firewall, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
+  NsgProtocol, NsgRule, PeeringLink, PrivateDnsZone, PrivateEndpoint, PrivateEndpointNetworkPolicies, RouteTable, StorageAccount, Subnet, Topology, Vm, VNet,
+} from "./types";
+import { emptyTopology } from "./types";
+
+export interface ImportIssue {
+  line: number;
+  message: string;
+}
+
+export interface ImportResult {
+  topology: Topology;
+  /** Problems that stop the import (the topology holds whatever mapped cleanly). */
+  errors: ImportIssue[];
+  /** Things that were read but not imported, or were filled in. */
+  notes: string[];
+}
+
+export type NetworkTextFormat = "quick-build" | "bicep";
+
+/** Bicep if the text declares a resource with a type string, quick-build text otherwise. */
+export function detectFormat(text: string): NetworkTextFormat {
+  return /^\s*resource\s+\w+\s+'[^']+@[^']+'/m.test(text) || /^\s*param\s+\w+\s+\w+/m.test(text) ? "bicep" : "quick-build";
+}
+
+/** Quick-build text or Bicep, whichever the text is: the sandbox's "Build from text". */
+export function parseNetworkText(text: string): ImportResult & { format: NetworkTextFormat } {
+  const format = detectFormat(text);
+  if (format === "bicep") return { format, ...parseBicep(text) };
+  const r = parseQuickBuild(text);
+  return { format, topology: r.topology, errors: r.errors.map((e) => ({ line: e.line, message: e.message })), notes: [] };
+}
+
+const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+type Obj = Extract<BicepValue, { k: "obj" }>;
+
+class Fail extends Error {
+  constructor(message: string, public line: number) { super(message); }
+}
+
+// ---- Reading values
+
+/**
+ * Params with a literal default and vars with a literal value, so `name: vnetName` and
+ * '${prefix}-hub' work. Set by mapBicep for the file being read (the mapping is synchronous).
+ */
+let consts = new Map<string, BicepValue>();
+
+function deref(v: BicepValue | undefined, seen = 0): BicepValue | undefined {
+  if (!v || seen > 20) return v;
+  if (v.k === "ref" && v.path.length === 1 && consts.has(String(v.path[0]))) return deref(consts.get(String(v.path[0])), seen + 1);
+  if (v.k === "str" && v.interpolated) {
+    let ok = true;
+    const out = v.v.replace(/\$\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}/g, (_m, n: string) => {
+      const c = deref(consts.get(n), seen + 1);
+      if (c?.k === "str" && !c.interpolated) return c.v;
+      if (c?.k === "num") return String(c.v);
+      ok = false;
+      return _m;
+    });
+    if (ok && !out.includes("${")) return { k: "str", v: out, interpolated: false, line: v.line };
+  }
+  return v;
+}
+
+const get = (o: Obj | undefined, ...path: string[]): BicepValue | undefined => {
+  let cur: BicepValue | undefined = o;
+  for (const k of path) {
+    if (!cur || cur.k !== "obj") return undefined;
+    // Bicep property names are case-insensitive in ARM; match ours exactly first, then loosely.
+    cur = deref(cur.props.get(k) ?? [...cur.props.entries()].find(([n]) => n.toLowerCase() === k.toLowerCase())?.[1]);
+  }
+  return cur;
+};
+
+function str(v0: BicepValue | undefined, what: string, line: number): string {
+  const v = deref(v0);
+  if (!v) throw new Fail(`${what} is missing.`, line);
+  if (v.k === "str" && !v.interpolated) return v.v;
+  throw new Fail(`${what} must be a plain string, not ${show(v)}.`, v.line);
+}
+const optStr = (v: BicepValue | undefined, what: string, line: number) => (v === undefined ? undefined : str(v, what, line));
+function num(v0: BicepValue | undefined, what: string, line: number): number {
+  const v = deref(v0);
+  if (v?.k === "num") return v.v;
+  if (v?.k === "str" && /^\d+$/.test(v.v)) return Number(v.v);
+  throw new Fail(`${what} must be a number${v ? `, not ${show(v)}` : ""}.`, v?.line ?? line);
+}
+function bool(v0: BicepValue | undefined, what: string): boolean | undefined {
+  const v = deref(v0);
+  if (v === undefined) return undefined;
+  if (v.k === "bool") return v.v;
+  throw new Fail(`${what} must be true or false, not ${show(v)}.`, v.line);
+}
+function strs(v0: BicepValue | undefined, what: string, line: number): string[] {
+  const v = deref(v0);
+  if (v === undefined) return [];
+  if (v.k !== "arr") throw new Fail(`${what} must be an array.`, v.line);
+  return v.items.map((x) => str(x, what, line));
+}
+function objs(v0: BicepValue | undefined, what: string): Obj[] {
+  const v = deref(v0);
+  if (v === undefined) return [];
+  if (v.k !== "arr") throw new Fail(`${what} must be an array.`, v.line);
+  return v.items.map((x) => {
+    if (x.k !== "obj") throw new Fail(`Each item in ${what} must be an object.`, x.line);
+    return x;
+  });
+}
+
+const firstItem = (v: BicepValue | undefined) => (v?.k === "arr" ? (v.items.length === 1 ? v.items[0] : undefined) : v);
+
+// ---- The import
+
+/** Read Bicep into a Topology. */
+export function parseBicep(text: string): ImportResult {
+  let file: BicepFile;
+  try {
+    file = parseBicepFile(text);
+  } catch (e) {
+    if (e instanceof BicepSyntaxError) return { topology: emptyTopology(), errors: [{ line: e.line, message: e.message }], notes: [] };
+    throw e;
+  }
+  return mapBicep(file);
+}
+
+const TYPES = {
+  nsg: "microsoft.network/networksecuritygroups",
+  nsgRule: "microsoft.network/networksecuritygroups/securityrules",
+  rt: "microsoft.network/routetables",
+  route: "microsoft.network/routetables/routes",
+  vnet: "microsoft.network/virtualnetworks",
+  subnet: "microsoft.network/virtualnetworks/subnets",
+  peering: "microsoft.network/virtualnetworks/virtualnetworkpeerings",
+  nic: "microsoft.network/networkinterfaces",
+  vm: "microsoft.compute/virtualmachines",
+  pip: "microsoft.network/publicipaddresses",
+  policy: "microsoft.network/firewallpolicies",
+  rcg: "microsoft.network/firewallpolicies/rulecollectiongroups",
+  fw: "microsoft.network/azurefirewalls",
+  zone: "microsoft.network/privatednszones",
+  zoneA: "microsoft.network/privatednszones/a",
+  zoneCname: "microsoft.network/privatednszones/cname",
+  zoneLink: "microsoft.network/privatednszones/virtualnetworklinks",
+  storage: "microsoft.storage/storageaccounts",
+  pe: "microsoft.network/privateendpoints",
+  zoneGroup: "microsoft.network/privateendpoints/privatednszonegroups",
+  roleAssignment: "microsoft.authorization/roleassignments",
+} as const;
+
+const PROTOCOLS: Record<string, NsgProtocol> = { tcp: "Tcp", udp: "Udp", icmp: "Icmp", "*": "*" };
+const HOPS: Record<string, NextHopType> = { virtualappliance: "VirtualAppliance", internet: "Internet", none: "None", vnetlocal: "VnetLocal", virtualnetworkgateway: "VirtualNetworkGateway" };
+const PE_POLICIES: PrivateEndpointNetworkPolicies[] = ["Disabled", "Enabled", "NetworkSecurityGroupEnabled", "RouteTableEnabled"];
+
+const isLiteral = (v: BicepValue): boolean =>
+  v.k === "str" || v.k === "num" || v.k === "bool" || (v.k === "arr" && v.items.every(isLiteral)) || (v.k === "ref" && v.path.length === 1);
+
+function mapBicep(file: BicepFile): ImportResult {
+  const t = emptyTopology();
+  const errors: ImportIssue[] = [];
+  const notes: string[] = [];
+  consts = new Map();
+  for (const p of file.params) if (p.default && isLiteral(p.default)) consts.set(p.name, p.default);
+  for (const v of file.vars) if (isLiteral(v.value)) consts.set(v.name, v.value);
+  const bySym = new Map<string, BicepResource>();
+  for (const r of file.resources) {
+    if (bySym.has(r.symbol)) errors.push({ line: r.line, message: `The symbolic name "${r.symbol}" is declared twice.` });
+    bySym.set(r.symbol, r);
+  }
+  const typeOf = (r: BicepResource) => r.type.toLowerCase();
+  const ofType = (ty: string | string[]) => file.resources.filter((r) => [ty].flat().includes(typeOf(r)) && !r.existing && !r.loop && r.body);
+  /** Run one resource's mapping, turning a Fail into an error so the rest still imports. */
+  const each = (ty: string | string[], fn: (r: BicepResource, body: Obj) => void) => {
+    for (const r of ofType(ty)) {
+      try { fn(r, r.body!); } catch (e) {
+        if (e instanceof Fail) errors.push({ line: e.line, message: `${r.symbol}: ${e.message}` });
+        else throw e;
+      }
+    }
+  };
+  const nameOf = (r: BicepResource, body: Obj) => str(get(body, "name"), "name", r.line);
+  /** The resource a `sym.id` / `sym.name` reference points to, checked against the expected type. */
+  const refTo = (v: BicepValue | undefined, ty: string, what: string, line: number): BicepResource => {
+    if (v?.k !== "ref") throw new Fail(`${what} should reference a resource declared in this file (e.g. symbol.id)${v ? `, not ${show(v)}` : ""}.`, v?.line ?? line);
+    const target = bySym.get(String(v.path[0]));
+    if (!target) throw new Fail(`${what} references "${v.path[0]}", which isn't declared in this file.`, v.line);
+    if (typeOf(target) !== ty) throw new Fail(`${what} references ${target.symbol}, a ${target.type}, not a ${ty.split("/").pop()}.`, v.line);
+    return target;
+  };
+  /** A child resource's parent: `parent: sym`, or a 'parent/child' name. */
+  const parentOf = (r: BicepResource, body: Obj, parentType: string): { parent?: BicepResource; parentName?: string; name: string } => {
+    const name = nameOf(r, body);
+    const pv = get(body, "parent");
+    if (pv) return { parent: refTo(pv, parentType, "parent", r.line), name };
+    const parts = name.split("/");
+    if (parts.length === 2) return { parentName: parts[0], name: parts[1] };
+    throw new Fail(`a child resource needs "parent: <symbol>" or a name like '<parent>/<child>'.`, r.line);
+  };
+  const resolveParent = <T extends { name: string }>(r: BicepResource, body: Obj, parentType: string, list: T[], symMap: Map<string, T>, what: string) => {
+    const p = parentOf(r, body, parentType);
+    const found = p.parent ? symMap.get(p.parent.symbol) : list.find((x) => x.name.toLowerCase() === p.parentName!.toLowerCase());
+    if (!found) throw new Fail(`its parent ${what} ${p.parent?.symbol ?? p.parentName} wasn't imported.`, r.line);
+    return { parent: found, name: p.name };
+  };
+
+  // NSGs
+  const nsgBySym = new Map<string, Nsg>();
+  const nsgRule = (o: Obj, name: string, line: number): NsgRule => {
+    const props = get(o, "properties");
+    if (props?.k !== "obj") throw new Fail(`rule ${name} has no properties.`, line);
+    const pl = (single: string, multi: string, what: string) => {
+      const many = strs(get(props, multi), what, line);
+      return many.length ? many.join(",") : optStr(get(props, single), what, line);
+    };
+    const proto = PROTOCOLS[str(get(props, "protocol"), `rule ${name} protocol`, line).toLowerCase()];
+    if (!proto) throw new Fail(`rule ${name}: protocol must be Tcp, Udp, Icmp or * (other protocols, like Esp and Ah, aren't simulated).`, line);
+    const direction = str(get(props, "direction"), `rule ${name} direction`, line);
+    const access = str(get(props, "access"), `rule ${name} access`, line);
+    if (direction !== "Inbound" && direction !== "Outbound") throw new Fail(`rule ${name}: direction must be Inbound or Outbound.`, line);
+    if (access !== "Allow" && access !== "Deny") throw new Fail(`rule ${name}: access must be Allow or Deny.`, line);
+    if (get(props, "sourceApplicationSecurityGroups") || get(props, "destinationApplicationSecurityGroups")) throw new Fail(`rule ${name}: application security groups aren't simulated yet.`, line);
+    const rule: NsgRule = {
+      name, priority: num(get(props, "priority"), `rule ${name} priority`, line), direction, access, protocol: proto,
+      source: pl("sourceAddressPrefix", "sourceAddressPrefixes", `rule ${name} source`) ?? "*",
+      destination: pl("destinationAddressPrefix", "destinationAddressPrefixes", `rule ${name} destination`) ?? "*",
+      destinationPorts: pl("destinationPortRange", "destinationPortRanges", `rule ${name} destination ports`) ?? "*",
+    };
+    const sp = pl("sourcePortRange", "sourcePortRanges", `rule ${name} source ports`);
+    if (sp && sp !== "*") rule.sourcePorts = sp;
+    return rule;
+  };
+  each(TYPES.nsg, (r, body) => {
+    const name = nameOf(r, body);
+    const nsg: Nsg = { id: `bi-nsg-${slug(name)}`, name, rules: [] };
+    for (const o of objs(get(body, "properties", "securityRules"), "securityRules")) nsg.rules.push(nsgRule(o, str(get(o, "name"), "rule name", o.line), o.line));
+    t.nsgs.push(nsg);
+    nsgBySym.set(r.symbol, nsg);
+  });
+  each(TYPES.nsgRule, (r, body) => {
+    const { parent, name } = resolveParent(r, body, TYPES.nsg, t.nsgs, nsgBySym, "NSG");
+    parent.rules.push(nsgRule(body, name, r.line));
+  });
+
+  // Route tables
+  const rtBySym = new Map<string, RouteTable>();
+  const route = (o: Obj, name: string, line: number) => {
+    const props = get(o, "properties");
+    if (props?.k !== "obj") throw new Fail(`route ${name} has no properties.`, line);
+    const hop = HOPS[str(get(props, "nextHopType"), `route ${name} nextHopType`, line).toLowerCase()];
+    if (!hop) throw new Fail(`route ${name}: nextHopType must be VirtualAppliance, Internet, None, VnetLocal or VirtualNetworkGateway.`, line);
+    const x = { name, prefix: str(get(props, "addressPrefix"), `route ${name} addressPrefix`, line), nextHopType: hop } as RouteTable["routes"][number];
+    const ip = optStr(get(props, "nextHopIpAddress"), `route ${name} nextHopIpAddress`, line);
+    if (ip) x.nextHopIp = ip;
+    return x;
+  };
+  each(TYPES.rt, (r, body) => {
+    const name = nameOf(r, body);
+    const rt: RouteTable = { id: `bi-rt-${slug(name)}`, name, routes: [] };
+    if (bool(get(body, "properties", "disableBgpRoutePropagation"), "disableBgpRoutePropagation")) rt.disableBgpRoutePropagation = true;
+    for (const o of objs(get(body, "properties", "routes"), "routes")) rt.routes.push(route(o, str(get(o, "name"), "route name", o.line), o.line));
+    t.routeTables.push(rt);
+    rtBySym.set(r.symbol, rt);
+  });
+  each(TYPES.route, (r, body) => {
+    const { parent, name } = resolveParent(r, body, TYPES.rt, t.routeTables, rtBySym, "route table");
+    parent.routes.push(route(body, name, r.line));
+  });
+
+  // VNets and subnets
+  const vnetBySym = new Map<string, VNet>();
+  const subnetBySym = new Map<string, Subnet>();
+  const subnet = (vnet: VNet, name: string, props: BicepValue | undefined, line: number): Subnet => {
+    if (props?.k !== "obj") throw new Fail(`subnet ${name} has no properties.`, line);
+    const prefixes = strs(get(props, "addressPrefixes"), `subnet ${name} addressPrefixes`, line);
+    if (prefixes.length > 1) throw new Fail(`subnet ${name}: more than one address prefix isn't simulated.`, line);
+    const s: Subnet = { id: `bi-snet-${slug(vnet.name)}-${slug(name)}`, name, prefix: prefixes[0] ?? str(get(props, "addressPrefix"), `subnet ${name} addressPrefix`, line) };
+    const nsg = get(props, "networkSecurityGroup", "id");
+    if (nsg) s.nsgId = nsgBySym.get(refTo(nsg, TYPES.nsg, `subnet ${name} networkSecurityGroup`, line).symbol)?.id;
+    const rt = get(props, "routeTable", "id");
+    if (rt) s.routeTableId = rtBySym.get(refTo(rt, TYPES.rt, `subnet ${name} routeTable`, line).symbol)?.id;
+    const doa = bool(get(props, "defaultOutboundAccess"), "defaultOutboundAccess");
+    if (doa !== undefined) s.defaultOutboundAccess = doa;
+    const pen = optStr(get(props, "privateEndpointNetworkPolicies"), "privateEndpointNetworkPolicies", line);
+    if (pen) {
+      const v = PE_POLICIES.find((x) => x.toLowerCase() === pen.toLowerCase());
+      if (!v) throw new Fail(`subnet ${name}: privateEndpointNetworkPolicies must be one of ${PE_POLICIES.join(", ")}.`, line);
+      if (v !== "Disabled") s.privateEndpointNetworkPolicies = v;
+    }
+    return s;
+  };
+  each(TYPES.vnet, (r, body) => {
+    const name = nameOf(r, body);
+    const spaces = strs(get(body, "properties", "addressSpace", "addressPrefixes"), "addressSpace.addressPrefixes", r.line);
+    if (!spaces.length) throw new Fail("a virtual network needs addressSpace.addressPrefixes.", r.line);
+    const v: VNet = { id: `bi-vnet-${slug(name)}`, name, addressSpaces: spaces, subnets: [] };
+    const dns = strs(get(body, "properties", "dhcpOptions", "dnsServers"), "dhcpOptions.dnsServers", r.line);
+    if (dns.length) v.dnsServers = dns;
+    for (const o of objs(get(body, "properties", "subnets"), "subnets")) v.subnets.push(subnet(v, str(get(o, "name"), "subnet name", o.line), get(o, "properties"), o.line));
+    t.vnets.push(v);
+    vnetBySym.set(r.symbol, v);
+  });
+  each(TYPES.subnet, (r, body) => {
+    const { parent, name } = resolveParent(r, body, TYPES.vnet, t.vnets, vnetBySym, "virtual network");
+    const s = subnet(parent, name, get(body, "properties"), r.line);
+    parent.subnets.push(s);
+    subnetBySym.set(r.symbol, s);
+  });
+  each(TYPES.peering, (r, body) => {
+    const { parent, name } = resolveParent(r, body, TYPES.vnet, t.vnets, vnetBySym, "virtual network");
+    const remote = vnetBySym.get(refTo(get(body, "properties", "remoteVirtualNetwork", "id"), TYPES.vnet, "remoteVirtualNetwork", r.line).symbol);
+    if (!remote) throw new Fail("the remote virtual network wasn't imported.", r.line);
+    const p: PeeringLink = { id: `bi-peer-${slug(parent.name)}-${slug(remote.name)}`, name, localVnetId: parent.id, remoteVnetId: remote.id };
+    if (bool(get(body, "properties", "allowVirtualNetworkAccess"), "allowVirtualNetworkAccess") === false) p.allowVirtualNetworkAccess = false;
+    if (bool(get(body, "properties", "allowForwardedTraffic"), "allowForwardedTraffic")) p.allowForwardedTraffic = true;
+    if (bool(get(body, "properties", "useRemoteGateways"), "useRemoteGateways") || bool(get(body, "properties", "allowGatewayTransit"), "allowGatewayTransit")) notes.push(`${name}: gateway transit isn't simulated yet, so it was left off.`);
+    t.peerings.push(p);
+  });
+
+  /**
+   * A subnet reference: resourceId('Microsoft.Network/virtualNetworks/subnets', vnet.name, 'snet'),
+   * a subnet resource's .id, or vnet.properties.subnets[i].id.
+   */
+  const subnetRef = (v: BicepValue | undefined, what: string, line: number): { vnet: VNet; subnet: Subnet } => {
+    if (v?.k === "call" && v.fn === "resourceId" && v.args.length === 3 && v.args[0].k === "str" && v.args[0].v.toLowerCase() === TYPES.subnet) {
+      const [, vn, sn] = v.args;
+      let vnet: VNet | undefined;
+      if (vn.k === "ref") vnet = vnetBySym.get(refTo(vn, TYPES.vnet, what, line).symbol);
+      else if (vn.k === "str" && !vn.interpolated) vnet = t.vnets.find((x) => x.name.toLowerCase() === vn.v.toLowerCase());
+      if (!vnet) throw new Fail(`${what}: virtual network ${show(vn)} isn't in this file.`, v.line);
+      const name = str(sn, `${what} subnet name`, line);
+      const s = vnet.subnets.find((x) => x.name.toLowerCase() === name.toLowerCase());
+      if (!s) throw new Fail(`${what}: ${vnet.name} has no subnet called ${name}.`, v.line);
+      return { vnet, subnet: s };
+    }
+    if (v?.k === "ref") {
+      const target = bySym.get(String(v.path[0]));
+      if (target && typeOf(target) === TYPES.subnet) {
+        const s = subnetBySym.get(target.symbol);
+        const vnet = t.vnets.find((x) => x.subnets.includes(s!));
+        if (s && vnet) return { vnet, subnet: s };
+      }
+      if (target && typeOf(target) === TYPES.vnet && v.path[1] === "properties" && v.path[2] === "subnets" && typeof v.path[3] === "number") {
+        const vnet = vnetBySym.get(target.symbol);
+        const s = vnet?.subnets[v.path[3]];
+        if (vnet && s) return { vnet, subnet: s };
+      }
+    }
+    throw new Fail(`${what} should be resourceId('Microsoft.Network/virtualNetworks/subnets', <vnet>.name, '<subnet>') or a subnet declared in this file${v ? `, not ${show(v)}` : ""}.`, v?.line ?? line);
+  };
+
+  // NICs and VMs. A NIC on its own isn't a test machine; it becomes one through the VM that uses it.
+  const nicBySym = new Map<string, { name: string; vm: Omit<Vm, "id" | "name"> }>();
+  each(TYPES.nic, (r, body) => {
+    const name = nameOf(r, body);
+    const cfgs = objs(get(body, "properties", "ipConfigurations"), "ipConfigurations");
+    if (cfgs.length !== 1) throw new Fail(`network interface ${name}: exactly one IP configuration is simulated (found ${cfgs.length}).`, r.line);
+    const ip = get(cfgs[0], "properties");
+    if (ip?.k !== "obj") throw new Fail(`network interface ${name}: the IP configuration has no properties.`, r.line);
+    if (get(ip, "publicIPAddress")) notes.push(`${name}: public IP addresses on VMs aren't simulated, so it was left off.`);
+    const vm: Omit<Vm, "id" | "name"> = { os: "Linux", subnetId: subnetRef(get(ip, "subnet", "id"), `network interface ${name} subnet`, r.line).subnet.id };
+    if (optStr(get(ip, "privateIPAllocationMethod"), "privateIPAllocationMethod", r.line)?.toLowerCase() === "static") vm.privateIp = str(get(ip, "privateIPAddress"), `network interface ${name} privateIPAddress`, r.line);
+    if (bool(get(body, "properties", "enableIPForwarding"), "enableIPForwarding")) vm.ipForwarding = true;
+    const nsg = get(body, "properties", "networkSecurityGroup", "id");
+    if (nsg) vm.nicNsgId = nsgBySym.get(refTo(nsg, TYPES.nsg, `network interface ${name} networkSecurityGroup`, r.line).symbol)?.id;
+    const dns = strs(get(body, "properties", "dnsSettings", "dnsServers"), "dnsSettings.dnsServers", r.line);
+    if (dns.length) vm.nicDnsServers = dns;
+    nicBySym.set(r.symbol, { name, vm });
+  });
+  const usedNics = new Set<string>();
+  each(TYPES.vm, (r, body) => {
+    const name = nameOf(r, body);
+    const nics = objs(get(body, "properties", "networkProfile", "networkInterfaces"), "networkInterfaces");
+    if (nics.length !== 1) throw new Fail(`virtual machine ${name}: exactly one network interface is simulated (found ${nics.length}).`, r.line);
+    const nicRes = refTo(get(nics[0], "id"), TYPES.nic, `virtual machine ${name} network interface`, r.line);
+    const nic = nicBySym.get(nicRes.symbol);
+    if (!nic) throw new Fail(`its network interface ${nicRes.symbol} wasn't imported.`, r.line);
+    if (usedNics.has(nicRes.symbol)) throw new Fail(`network interface ${nic.name} is already attached to another VM.`, r.line);
+    usedNics.add(nicRes.symbol);
+    const publisher = get(body, "properties", "storageProfile", "imageReference", "publisher");
+    const windows = (publisher?.k === "str" && /windows/i.test(publisher.v)) || !!get(body, "properties", "osProfile", "windowsConfiguration");
+    t.vms.push({ id: `bi-vm-${slug(name)}`, name, ...nic.vm, os: windows ? "Windows" : "Linux" });
+  });
+  for (const [sym, nic] of nicBySym) if (!usedNics.has(sym)) notes.push(`Network interface ${nic.name} isn't attached to a VM, so it wasn't imported.`);
+
+  // Firewall policies, rule collection groups and firewalls
+  const policyBySym = new Map<string, FirewallPolicy>();
+  const pips = new Set(ofType(TYPES.pip).map((r) => r.symbol));
+  const dnatDest = new Map<string, { policy: FirewallPolicy; rule: FirewallNatRule; pipSym: string }[]>();
+  each(TYPES.policy, (r, body) => {
+    const name = nameOf(r, body);
+    const p: FirewallPolicy = { id: `bi-afwp-${slug(name)}`, name, ruleCollectionGroups: [] };
+    const tier = get(body, "properties", "sku", "tier");
+    if (tier?.k === "str" && tier.v !== "Standard") notes.push(`${name}: the ${tier.v} tier isn't simulated; imported as Standard.`);
+    const dns = get(body, "properties", "dnsSettings");
+    if (dns?.k === "obj") {
+      const servers = strs(get(dns, "servers"), "dnsSettings.servers", r.line);
+      const proxy = bool(get(dns, "enableProxy"), "dnsSettings.enableProxy");
+      if (servers.length || proxy) p.dnsSettings = { ...(servers.length ? { servers } : {}), ...(proxy ? { enableProxy: true } : {}) };
+    }
+    t.firewallPolicies!.push(p);
+    policyBySym.set(r.symbol, p);
+  });
+  const protos = <T extends string>(v: BicepValue | undefined, allowed: T[], what: string, line: number): T[] =>
+    strs(v, what, line).map((x) => {
+      const m = allowed.find((a) => a.toLowerCase() === x.toLowerCase());
+      if (!m) throw new Fail(`${what}: ${x} isn't one of ${allowed.join(", ")}.`, line);
+      return m;
+    });
+  each(TYPES.rcg, (r, body) => {
+    const { parent, name } = resolveParent(r, body, TYPES.policy, t.firewallPolicies!, policyBySym, "firewall policy");
+    const collections: FirewallRuleCollection[] = [];
+    for (const c of objs(get(body, "properties", "ruleCollections"), "ruleCollections")) {
+      const cname = str(get(c, "name"), "rule collection name", c.line);
+      const priority = num(get(c, "priority"), `${cname} priority`, c.line);
+      const ctype = str(get(c, "ruleCollectionType"), `${cname} ruleCollectionType`, c.line);
+      const action = str(get(c, "action", "type"), `${cname} action`, c.line);
+      const rules = objs(get(c, "rules"), `${cname} rules`);
+      if (ctype === "FirewallPolicyNatRuleCollection") {
+        const nat: FirewallNatRule[] = rules.map((x) => {
+          const rn = str(get(x, "name"), "rule name", x.line);
+          const dests = get(x, "destinationAddresses");
+          const destItem = dests?.k === "arr" && dests.items.length === 1 ? dests.items[0] : undefined;
+          if (!destItem) throw new Fail(`DNAT rule ${rn} needs exactly one destination address (the firewall's public IP).`, x.line);
+          const rule: FirewallNatRule = {
+            name: rn, sourceAddresses: strs(get(x, "sourceAddresses"), `${rn} sourceAddresses`, x.line), protocols: protos(get(x, "ipProtocols"), ["Tcp", "Udp"], `${rn} ipProtocols`, x.line),
+            destinationAddress: "", destinationPort: num(firstItem(get(x, "destinationPorts")), `${rn} destinationPorts`, x.line),
+            translatedAddress: str(get(x, "translatedAddress"), `${rn} translatedAddress`, x.line), translatedPort: num(get(x, "translatedPort"), `${rn} translatedPort`, x.line),
+          };
+          if (destItem.k === "ref" && pips.has(String(destItem.path[0]))) {
+            const list = dnatDest.get(String(destItem.path[0])) ?? [];
+            list.push({ policy: parent, rule, pipSym: String(destItem.path[0]) });
+            dnatDest.set(String(destItem.path[0]), list);
+          } else rule.destinationAddress = str(destItem, `${rn} destination address`, x.line);
+          return rule;
+        });
+        collections.push({ kind: "Dnat", name: cname, priority, rules: nat });
+        continue;
+      }
+      if (ctype !== "FirewallPolicyFilterRuleCollection") throw new Fail(`${cname}: ruleCollectionType ${ctype} isn't known.`, c.line);
+      if (action !== "Allow" && action !== "Deny") throw new Fail(`${cname}: action must be Allow or Deny.`, c.line);
+      const kinds = new Set(rules.map((x) => str(get(x, "ruleType"), "ruleType", x.line)));
+      if (kinds.size > 1) throw new Fail(`${cname}: a rule collection holds one rule type (found ${[...kinds].join(", ")}).`, c.line);
+      if (kinds.has("ApplicationRule")) {
+        const app: FirewallApplicationRule[] = rules.map((x) => {
+          const rn = str(get(x, "name"), "rule name", x.line);
+          return {
+            name: rn, sourceAddresses: strs(get(x, "sourceAddresses"), `${rn} sourceAddresses`, x.line), targetFqdns: strs(get(x, "targetFqdns"), `${rn} targetFqdns`, x.line),
+            protocols: objs(get(x, "protocols"), `${rn} protocols`).map((pr) => {
+              const type = str(get(pr, "protocolType"), "protocolType", pr.line);
+              if (type !== "Http" && type !== "Https") throw new Fail(`${rn}: protocolType ${type} isn't simulated (Http or Https).`, pr.line);
+              return { type, port: num(get(pr, "port"), "port", pr.line) };
+            }),
+          };
+        });
+        collections.push({ kind: "Application", name: cname, priority, action, rules: app });
+      } else {
+        const net: FirewallNetworkRule[] = rules.map((x) => {
+          const rn = str(get(x, "name"), "rule name", x.line);
+          if (kinds.size && !kinds.has("NetworkRule")) throw new Fail(`${rn}: ruleType must be NetworkRule or ApplicationRule.`, x.line);
+          const rule: FirewallNetworkRule = {
+            name: rn, protocols: protos<FwNetProtocol>(get(x, "ipProtocols"), ["Tcp", "Udp", "Icmp", "Any"], `${rn} ipProtocols`, x.line),
+            sourceAddresses: strs(get(x, "sourceAddresses"), `${rn} sourceAddresses`, x.line), destinationAddresses: strs(get(x, "destinationAddresses"), `${rn} destinationAddresses`, x.line),
+            destinationPorts: strs(get(x, "destinationPorts"), `${rn} destinationPorts`, x.line),
+          };
+          const fqdns = strs(get(x, "destinationFqdns"), `${rn} destinationFqdns`, x.line);
+          if (fqdns.length) rule.destinationFqdns = fqdns;
+          return rule;
+        });
+        collections.push({ kind: "Network", name: cname, priority, action, rules: net });
+      }
+    }
+    parent.ruleCollectionGroups.push({ name, priority: num(get(body, "properties", "priority"), "priority", r.line), collections });
+  });
+  const pipFor = new Map<string, string>();
+  let nextPip = 10;
+  each(TYPES.fw, (r, body) => {
+    const name = nameOf(r, body);
+    const cfgs = objs(get(body, "properties", "ipConfigurations"), "ipConfigurations");
+    if (cfgs.length !== 1) throw new Fail(`firewall ${name}: exactly one IP configuration is simulated (found ${cfgs.length}).`, r.line);
+    const loc = subnetRef(get(cfgs[0], "properties", "subnet", "id"), `firewall ${name} subnet`, r.line);
+    const pipRef = get(cfgs[0], "properties", "publicIPAddress", "id");
+    const pipSym = pipRef ? refTo(pipRef, TYPES.pip, `firewall ${name} publicIPAddress`, r.line).symbol : undefined;
+    const fw: Firewall = { id: `bi-afw-${slug(name)}`, name, subnetId: loc.subnet.id, publicIp: `203.0.113.${nextPip++}` };
+    const pol = get(body, "properties", "firewallPolicy", "id");
+    if (pol) fw.policyId = policyBySym.get(refTo(pol, TYPES.policy, `firewall ${name} firewallPolicy`, r.line).symbol)?.id;
+    else notes.push(`Firewall ${name} has no firewall policy (classic rules aren't simulated), so it denies everything.`);
+    if (pipSym) pipFor.set(pipSym, fw.publicIp);
+    t.firewalls!.push(fw);
+  });
+  if (t.firewalls!.length) notes.push(`Azure assigns public IPs at deployment, so the firewall(s) got simulated ones: ${t.firewalls!.map((f) => `${f.name} ${f.publicIp}`).join(", ")}.`);
+  for (const [pipSym, list] of dnatDest) {
+    const ip = pipFor.get(pipSym);
+    for (const x of list) {
+      if (ip) x.rule.destinationAddress = ip;
+      else errors.push({ line: bySym.get(pipSym)!.line, message: `DNAT rule ${x.rule.name} in ${x.policy.name} points at public IP ${pipSym}, which no firewall in this file uses.` });
+    }
+  }
+
+  // Private DNS
+  const zoneBySym = new Map<string, PrivateDnsZone>();
+  each(TYPES.zone, (r, body) => {
+    const name = nameOf(r, body);
+    const z: PrivateDnsZone = { id: `bi-pdz-${slug(name)}`, name, records: [], links: [] };
+    t.privateDnsZones!.push(z);
+    zoneBySym.set(r.symbol, z);
+  });
+  // A and CNAME record sets in file order.
+  const record = (r: BicepResource, body: Obj) => {
+    const type = typeOf(r) === TYPES.zoneA ? "A" : "CNAME";
+    const { parent, name } = resolveParent(r, body, TYPES.zone, t.privateDnsZones!, zoneBySym, "private DNS zone");
+    const rec: DnsRecordSet = { name, type, values: [] };
+    const ttl = get(body, "properties", "ttl");
+    if (ttl) rec.ttl = num(ttl, "ttl", r.line);
+    if (type === "A") rec.values = objs(get(body, "properties", "aRecords"), "aRecords").map((a) => str(get(a, "ipv4Address"), "ipv4Address", a.line));
+    else rec.values = [str(get(body, "properties", "cnameRecord", "cname"), "cnameRecord.cname", r.line)];
+    parent.records.push(rec);
+  };
+  each([TYPES.zoneA, TYPES.zoneCname], record);
+  each(TYPES.zoneLink, (r, body) => {
+    const { parent, name } = resolveParent(r, body, TYPES.zone, t.privateDnsZones!, zoneBySym, "private DNS zone");
+    const vnet = vnetBySym.get(refTo(get(body, "properties", "virtualNetwork", "id"), TYPES.vnet, "virtualNetwork", r.line).symbol);
+    if (!vnet) throw new Fail("its virtual network wasn't imported.", r.line);
+    const link: PrivateDnsZone["links"][number] = { name, vnetId: vnet.id };
+    if (bool(get(body, "properties", "registrationEnabled"), "registrationEnabled")) link.registrationEnabled = true;
+    const rp = optStr(get(body, "properties", "resolutionPolicy"), "resolutionPolicy", r.line);
+    if (rp && rp !== "Default" && rp !== "NxDomainRedirect") throw new Fail("resolutionPolicy must be Default or NxDomainRedirect.", r.line);
+    if (rp === "NxDomainRedirect") link.resolutionPolicy = rp;
+    parent.links.push(link);
+  });
+
+  // Storage and private endpoints
+  const stBySym = new Map<string, StorageAccount>();
+  each(TYPES.storage, (r, body) => {
+    const name = nameOf(r, body);
+    const sa: StorageAccount = { id: `bi-st-${slug(name)}`, name };
+    const pna = optStr(get(body, "properties", "publicNetworkAccess"), "publicNetworkAccess", r.line);
+    if (pna && pna !== "Enabled" && pna !== "Disabled") throw new Fail("publicNetworkAccess must be Enabled or Disabled.", r.line);
+    if (pna === "Disabled") sa.publicNetworkAccess = "Disabled";
+    t.storageAccounts!.push(sa);
+    stBySym.set(r.symbol, sa);
+  });
+  const peBySym = new Map<string, PrivateEndpoint>();
+  each(TYPES.pe, (r, body) => {
+    const name = nameOf(r, body);
+    const loc = subnetRef(get(body, "properties", "subnet", "id"), `private endpoint ${name} subnet`, r.line);
+    const conns = objs(get(body, "properties", "privateLinkServiceConnections"), "privateLinkServiceConnections");
+    if (conns.length !== 1) throw new Fail(`private endpoint ${name}: exactly one private link service connection is simulated.`, r.line);
+    const sa = stBySym.get(refTo(get(conns[0], "properties", "privateLinkServiceId"), TYPES.storage, "privateLinkServiceId", r.line).symbol);
+    if (!sa) throw new Fail("its storage account wasn't imported.", r.line);
+    const groups = strs(get(conns[0], "properties", "groupIds"), "groupIds", r.line);
+    if (groups.length !== 1 || groups[0] !== "blob") throw new Fail(`private endpoint ${name}: only the blob sub-resource is simulated (groupIds: [ 'blob' ]).`, r.line);
+    const pe: PrivateEndpoint = { id: `bi-pe-${slug(name)}`, name, subnetId: loc.subnet.id, storageAccountId: sa.id, subresource: "blob" };
+    const ipc = objs(get(body, "properties", "ipConfigurations"), "ipConfigurations")[0];
+    const ip = ipc ? optStr(get(ipc, "properties", "privateIPAddress"), "privateIPAddress", r.line) : undefined;
+    if (ip) pe.privateIp = ip;
+    t.privateEndpoints!.push(pe);
+    peBySym.set(r.symbol, pe);
+  });
+  each(TYPES.zoneGroup, (r, body) => {
+    const { parent } = resolveParent(r, body, TYPES.pe, t.privateEndpoints!, peBySym, "private endpoint");
+    parent.privateDnsZoneIds = objs(get(body, "properties", "privateDnsZoneConfigs"), "privateDnsZoneConfigs").map((c) => {
+      const z = zoneBySym.get(refTo(get(c, "properties", "privateDnsZoneId"), TYPES.zone, "privateDnsZoneId", c.line).symbol);
+      if (!z) throw new Fail("its private DNS zone wasn't imported.", c.line);
+      return z.id;
+    });
+  });
+
+  // What wasn't imported
+  const known = new Set<string>(Object.values(TYPES));
+  const roleAssignments = file.resources.filter((r) => typeOf(r) === TYPES.roleAssignment);
+  if (roleAssignments.length) notes.push(`${roleAssignments.length} role assignment(s) skipped: they name principals by object ID, so the lab tenant's own assignments are kept.`);
+  for (const r of file.resources) {
+    if (r.loop) errors.push({ line: r.line, message: `${r.symbol}: loops ([for ...]) aren't supported by the importer.` });
+    else if (r.existing) notes.push(`${r.symbol}: "existing" resources aren't imported (only resources this file deploys).`);
+    else if (!known.has(typeOf(r))) notes.push(`${r.symbol} (${r.type}) isn't simulated, so it wasn't imported.`);
+    else if (r.condition && typeOf(r) !== TYPES.roleAssignment) notes.push(`${r.symbol} is deployed only if (${r.condition}); it was imported as if the condition were true.`);
+  }
+  if (t.vms.length) notes.push("VM listening ports, ICMP blocking and DNS server roles are guest settings, not template properties: set them on each VM's blade.");
+  for (const x of file.other.filter((o) => o.kind === "module")) notes.push(`Module ${x.name} (line ${x.line}) isn't followed: paste its resources in directly.`);
+
+  return { topology: assignIps(t), errors: errors.sort((a, b) => a.line - b.line), notes };
+}

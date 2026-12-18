@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { assignIps, parseQuickBuild, authorizationErrors, compliancePoliciesOf, defaultDirectory, devicesOf, directoryChangeErrors, directoryOf, directoryRoleAssignmentsOf, evaluateSignIn, portalSignIn, validate, visibleResources, type DirectoryUser, type ResourceKind, type Topology, type Trace } from "@packetwalk/engine";
+import { assignIps, parseNetworkText, authorizationErrors, compliancePoliciesOf, defaultDirectory, devicesOf, directoryChangeErrors, directoryOf, directoryRoleAssignmentsOf, evaluateSignIn, portalSignIn, validate, visibleResources, type DirectoryUser, type ResourceKind, type Topology, type Trace } from "@packetwalk/engine";
 import { galleryById } from "./gallery";
 import { labById } from "./labs";
 
@@ -32,7 +32,7 @@ interface Store {
   setMode: (m: Mode) => void;
   sandboxStartId: string;
   startSandbox: (galleryId: string) => void;
-  /** Start the sandbox from quick-build text (already checked). Reset rebuilds from the same text. */
+  /** Start the sandbox from quick-build text or Bicep (already checked). Reset rebuilds from the same text. */
   startSandboxFromText: (text: string) => void;
   /** The quick-build text the sandbox started from, when it did. */
   sandboxQuickText: string | undefined;
@@ -94,7 +94,7 @@ interface SandboxState extends Session { topology: Topology; startId: string; qu
 export const QUICK_BUILD_START = "quick-build";
 
 function newSandbox(startId: string, quickText?: string): SandboxState {
-  if (startId === QUICK_BUILD_START && quickText !== undefined) return { topology: normalise(parseQuickBuild(quickText).topology), startId, quickText, visited: [] };
+  if (startId === QUICK_BUILD_START && quickText !== undefined) return { topology: normalise(parseNetworkText(quickText).topology), startId, quickText, visited: [] };
   return { topology: normalise(galleryById(startId).build()), startId: galleryById(startId).id, visited: [] };
 }
 

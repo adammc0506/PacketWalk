@@ -1,5 +1,6 @@
 import { toBicep, toTerraform } from "@packetwalk/engine";
 import { useState } from "react";
+import { href } from "../nav";
 import { useStore } from "../store";
 import { Blade, Cmd } from "../ui";
 
@@ -45,6 +46,7 @@ export function ExportPage() {
         ID skips its assignments. Subscription-level assignments are given as an <code>az role assignment create</code> command in Bicep,
         because a resource group deployment can't create them. Deploying to real Azure costs money, so delete the resource group afterwards.
       </p>
+      {format === "bicep" && <p className="hint">To load Bicep back in, paste it into the Sandbox card's "Build from text" on <a href={href()}>Home</a> (switch to Sandbox).</p>}
       <pre className="code" tabIndex={0} aria-label={`${file} contents`}><code>{code}</code></pre>
     </Blade>
   );

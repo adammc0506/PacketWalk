@@ -1,4 +1,4 @@
-import { lookupRoute, effectiveRoutes, effectiveSecurityRules, securityVerdict, parseQuickBuild, QUICK_BUILD_SYNTAX, toQuickBuild, validate } from "@packetwalk/engine";
+import { lookupRoute, effectiveRoutes, effectiveSecurityRules, securityVerdict, parseNetworkText, QUICK_BUILD_SYNTAX, toBicep, toQuickBuild, validate } from "@packetwalk/engine";
 import { useEffect, useRef, useState } from "react";
 import { GALLERY, galleryById } from "./gallery";
 import { LABS, labById, progress } from "./labs";
@@ -28,7 +28,8 @@ export function ModeSwitch() {
 /** The sandbox card on Home: where it started, and the gallery to start again from. */
 export function SandboxCard() {
   const { sandboxStartId, startSandbox } = useStore();
-  const start = sandboxStartId === QUICK_BUILD_START ? { title: "quick-build text" } : galleryById(sandboxStartId);
+  const { sandboxQuickText } = useStore();
+  const start = sandboxStartId === QUICK_BUILD_START ? { title: sandboxQuickText && parseNetworkText(sandboxQuickText).format === "bicep" ? "pasted Bicep" : "quick-build text" } : galleryById(sandboxStartId);
   return (
     <div className="panel challenge">
       <div className="lab-head"><h3>Sandbox</h3></div>
@@ -60,19 +61,26 @@ nsg nsg-web
 rule nsg-web allow-http 100 in allow tcp 10.0.0.0/16 * 80,443
 peer hub spoke1`;
 
-/** Type a network as text and start the sandbox from it, or copy the sandbox out as text. */
+/** Type a network as quick-build text or paste Bicep, and start the sandbox from it; or copy the sandbox out. */
 function QuickBuild() {
   const { topology, mode, sandboxStartId, sandboxQuickText, startSandboxFromText } = useStore();
   const [text, setText] = useState(() => (sandboxStartId === QUICK_BUILD_START && sandboxQuickText) || QUICK_EXAMPLE);
-  const [checked, setChecked] = useState<{ errors: string[]; warnings: string[]; summary: string } | null>(null);
+  const [checked, setChecked] = useState<{ errors: string[]; warnings: string[]; notes: string[]; summary: string; format: string } | null>(null);
   const check = () => {
-    const r = parseQuickBuild(text);
+    const r = parseNetworkText(text);
     const issues = validate(r.topology);
     const t = r.topology;
+    const count = (n: number, what: string) => (n ? [`${n} ${what}`] : []);
     const result = {
+      format: r.format === "bicep" ? "Bicep" : "quick-build text",
       errors: [...r.errors.map((e) => `Line ${e.line}: ${e.message}`), ...issues.filter((i) => i.severity === "error").map((i) => `${i.resource}: ${i.message}`)],
       warnings: issues.filter((i) => i.severity === "warning").map((i) => `${i.resource}: ${i.message}`),
-      summary: `${t.vnets.length} VNet(s), ${t.vnets.reduce((n, v) => n + v.subnets.length, 0)} subnet(s), ${t.vms.length} VM(s), ${t.peerings.length} peering link(s), ${t.nsgs.length} NSG(s), ${t.routeTables.length} route table(s)`,
+      notes: r.notes,
+      summary: [
+        `${t.vnets.length} VNet(s)`, `${t.vnets.reduce((n, v) => n + v.subnets.length, 0)} subnet(s)`, `${t.vms.length} VM(s)`, `${t.peerings.length} peering link(s)`, `${t.nsgs.length} NSG(s)`, `${t.routeTables.length} route table(s)`,
+        ...count(t.firewalls?.length ?? 0, "firewall(s)"), ...count(t.firewallPolicies?.length ?? 0, "firewall policy(ies)"), ...count(t.privateDnsZones?.length ?? 0, "private DNS zone(s)"),
+        ...count(t.storageAccounts?.length ?? 0, "storage account(s)"), ...count(t.privateEndpoints?.length ?? 0, "private endpoint(s)"),
+      ].join(", "),
     };
     setChecked(result);
     return result;
@@ -80,34 +88,41 @@ function QuickBuild() {
   const build = () => {
     const r = check();
     if (r.errors.length) return;
-    if (confirm(`Start a new sandbox from this text (${r.summary})? This replaces your current sandbox network. Labs aren't affected.`)) startSandboxFromText(text);
+    if (confirm(`Start a new sandbox from this ${r.format} (${r.summary})? This replaces your current sandbox network. Labs aren't affected.`)) startSandboxFromText(text);
   };
+  const load = (s: string) => { setText(s); setChecked(null); };
   return (
     <section className="quick-build" aria-labelledby="qb-title">
-      <h4 id="qb-title">Or quick-build from text</h4>
-      <p className="hint">One statement per line (or separated by ";"). IPs left out are allocated from .4 like Azure does. The result is checked like a deployment, so overlaps, reserved subnet names and bad rules are refused.</p>
+      <h4 id="qb-title">Or build from text: quick-build or Bicep</h4>
+      <p className="hint">Type quick-build statements (one per line, or separated by ";"), or paste Bicep: a template from Export template, or a hand-written one in the same shape. IPs left out are allocated from .4 like Azure does. The result is checked like a deployment, so overlaps, reserved subnet names and bad rules are refused.</p>
       <details>
-        <summary>Statements</summary>
+        <summary>Quick-build statements</summary>
         <table className="grid qb-syntax">
           <thead><tr><th>Statement</th><th>Example</th></tr></thead>
           <tbody>{QUICK_BUILD_SYNTAX.map((x) => <tr key={x.syntax}><td><code>{x.syntax}</code></td><td><code>{x.example}</code></td></tr>)}</tbody>
         </table>
       </details>
-      <label className="sr-only" htmlFor="qb-text">Quick-build text</label>
-      <textarea id="qb-text" className="qb-text" spellCheck={false} rows={12} value={text} onChange={(e) => { setText(e.target.value); setChecked(null); }} />
+      <details>
+        <summary>What Bicep can be imported</summary>
+        <p className="hint">Virtual networks and subnets (inline or as child resources), peerings, NSGs and security rules, route tables and routes, network interfaces with their VMs, firewall policies with rule collection groups, Azure Firewall, private DNS zones with A/CNAME records and links, storage accounts, blob private endpoints and DNS zone groups. Params with defaults, vars and <code>{"'${name}'"}</code> interpolation are resolved; loops and modules aren't. Other resource types are listed and skipped. Listening ports and DNS server roles are guest settings, so set them on the VM afterwards.</p>
+      </details>
+      <label className="sr-only" htmlFor="qb-text">Quick-build text or Bicep</label>
+      <textarea id="qb-text" className="qb-text" spellCheck={false} rows={12} value={text} onChange={(e) => load(e.target.value)} />
       <div className="actions">
         <button type="button" className="cmd primary" onClick={build}>Build sandbox</button>
         <button type="button" className="cmd" onClick={check}>Check</button>
-        {mode === "sandbox" && <button type="button" className="cmd" onClick={() => { setText(toQuickBuild(topology)); setChecked(null); }}>Copy current sandbox as text</button>}
+        {mode === "sandbox" && <button type="button" className="cmd" onClick={() => load(toQuickBuild(topology))}>Copy current sandbox as text</button>}
+        {mode === "sandbox" && <button type="button" className="cmd" onClick={() => load(toBicep(topology))}>Copy current sandbox as Bicep</button>}
       </div>
       {checked && (
         <div role="status" className="qb-result">
           {checked.errors.length ? (
-            <div className="banner bad"><strong>Can't build: {checked.errors.length} error(s)</strong><ul>{checked.errors.map((e, i) => <li key={i}>{e}</li>)}</ul></div>
+            <div className="banner bad"><strong>Can't build this {checked.format}: {checked.errors.length} error(s)</strong><ul>{checked.errors.map((e, i) => <li key={i}>{e}</li>)}</ul></div>
           ) : (
-            <p className="hint">Looks good: {checked.summary}.</p>
+            <p className="hint">Looks good ({checked.format}): {checked.summary}.</p>
           )}
           {checked.warnings.length > 0 && <div className="banner warn"><strong>Warnings</strong><ul>{checked.warnings.map((e, i) => <li key={i}>{e}</li>)}</ul></div>}
+          {checked.notes.length > 0 && <div className="banner info"><strong>Not imported or filled in</strong><ul>{checked.notes.map((e, i) => <li key={i}>{e}</li>)}</ul></div>}
         </div>
       )}
     </section>
