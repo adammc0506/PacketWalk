@@ -312,3 +312,10 @@ fieldset.device-state legend { font-weight: 600; width: 100%; margin-bottom: 4px
 .gallery-item.active { border-color: var(--accent); }
 .gallery-item p { margin: 0; flex: 1; }
 .gallery-item .cmd { align-self: flex-start; }
+.quick-build { margin-top: 16px; border-top: 1px solid var(--line-strong); padding-top: 8px; }
+.qb-text { width: 100%; box-sizing: border-box; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 13px; padding: 8px; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--surface); color: inherit; margin-top: 8px; }
+.quick-build .actions { flex-wrap: wrap; margin-top: 8px; }
+.qb-syntax { margin: 6px 0; font-size: 12px; }
+.qb-syntax-wrap, .quick-build details { overflow-x: auto; }
+.qb-result { margin-top: 8px; }
+.banner.warn { background: var(--warn-soft, #fff4ce); color: var(--warn, #7a5b00); }

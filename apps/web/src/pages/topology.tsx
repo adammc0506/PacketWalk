@@ -75,7 +75,7 @@ export function layout(t: Topology): Layout {
     }
     y += rowH + GAP_Y;
   }
-  L.height = y - GAP_Y + 30;
+  L.height = Math.max(40, y - GAP_Y + 30); // never negative: an empty network still gets a valid viewBox
   return L;
 }
 

@@ -15,3 +15,4 @@ export * from "./identity";
 export * from "./devices";
 export * from "./conditionalAccess";
 export * from "./entraRoles";
+export * from "./quickbuild";

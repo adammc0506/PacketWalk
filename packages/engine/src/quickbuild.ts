@@ -1,0 +1,329 @@
+// Quick-build: a few lines of text become a topology, and a topology becomes text again.
+//
+//   vnet hub 10.0.0.0/16
+//   subnet hub/snet-nva 10.0.1.0/24
+//   vm hub/snet-nva nva01 linux forwarding
+//   peer hub spoke1 forwarded
+//
+// Statements are separated by new lines or ";". "#" starts a comment. Keywords are case
+// insensitive; names are kept as written. Statements can come in any order: references (a
+// subnet's NSG, a VM's subnet) are resolved after everything is read. The result still goes
+// through `validate`, so Azure's own rules (overlaps, reserved names, sizes) apply as usual.
+
+import { assignIps } from "./model";
+import type { Listener, NextHopType, NsgProtocol, NsgRule, PeeringLink, Route, Topology, Vm } from "./types";
+import { emptyTopology } from "./types";
+import { isCidr, isIp } from "./validate";
+
+export interface QuickBuildError {
+  line: number;
+  statement: string;
+  message: string;
+}
+
+export interface QuickBuildResult {
+  topology: Topology;
+  errors: QuickBuildError[];
+}
+
+/** One line per statement, shown in the UI's help. */
+export const QUICK_BUILD_SYNTAX: { syntax: string; example: string }[] = [
+  { syntax: "vnet <name> <cidr>[,<cidr>…] [dns <ip>,…]", example: "vnet hub 10.0.0.0/16" },
+  { syntax: "subnet <vnet>/<name> <cidr> [nsg <nsg>] [rt <route table>]", example: "subnet spoke1/snet-web 10.1.1.0/24 rt rt-spoke1" },
+  { syntax: "vm <vnet>/<subnet> <name> [linux|windows] [ip <ip>] [listen tcp/80,udp/53] [forwarding] [noping] [nsg <nsg>]", example: "vm spoke1/snet-web web01 windows listen tcp/80" },
+  { syntax: "peer <vnet> <vnet> [forwarded] [oneway]", example: "peer hub spoke1 forwarded" },
+  { syntax: "nsg <name>", example: "nsg nsg-web" },
+  { syntax: "rule <nsg> <name> <priority> <in|out> <allow|deny> <tcp|udp|icmp|*> <source> <destination> <ports>", example: "rule nsg-web allow-http 100 in allow tcp * * 80" },
+  { syntax: "rt <name>", example: "rt rt-spoke1" },
+  { syntax: "route <rt> <name> <prefix> <appliance <ip>|internet|none|vnetlocal|gateway>", example: "route rt-spoke1 default 0.0.0.0/0 appliance 10.0.1.4" },
+];
+
+interface Stmt { line: number; text: string; words: string[] }
+
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+
+function statements(text: string): Stmt[] {
+  const out: Stmt[] = [];
+  text.split(/\r?\n/).forEach((raw, i) => {
+    const noComment = raw.replace(/#.*$/, "");
+    for (const part of noComment.split(";")) {
+      const t = part.trim();
+      if (t) out.push({ line: i + 1, text: t, words: t.split(/\s+/) });
+    }
+  });
+  return out;
+}
+
+const PROTOCOLS: Record<string, NsgProtocol> = { tcp: "Tcp", udp: "Udp", icmp: "Icmp", "*": "*", any: "*" };
+const DIRECTIONS: Record<string, "Inbound" | "Outbound"> = { in: "Inbound", inbound: "Inbound", out: "Outbound", outbound: "Outbound" };
+const HOPS: Record<string, NextHopType> = { appliance: "VirtualAppliance", virtualappliance: "VirtualAppliance", nva: "VirtualAppliance", internet: "Internet", none: "None", vnetlocal: "VnetLocal", gateway: "VirtualNetworkGateway", virtualnetworkgateway: "VirtualNetworkGateway" };
+
+/** Parse quick-build text. Errors carry the line; the topology holds whatever parsed cleanly. */
+export function parseQuickBuild(text: string): QuickBuildResult {
+  const t = emptyTopology();
+  const errors: QuickBuildError[] = [];
+  const err = (s: Stmt, message: string) => errors.push({ line: s.line, statement: s.text, message });
+  const vnetByName = new Map<string, string>();
+  const nsgByName = new Map<string, string>();
+  const rtByName = new Map<string, string>();
+  const okName = (s: Stmt, n: string | undefined, what: string): n is string => {
+    if (!n) { err(s, `Missing ${what} name.`); return false; }
+    if (!NAME_RE.test(n)) { err(s, `"${n}" isn't a valid ${what} name: use letters, numbers, ".", "_" or "-".`); return false; }
+    return true;
+  };
+  const resolveSubnet = (s: Stmt, ref: string) => {
+    const [vn, sn, extra] = ref.split("/");
+    if (!vn || !sn || extra !== undefined) { err(s, `"${ref}" should be <vnet>/<subnet>.`); return undefined; }
+    const vid = vnetByName.get(vn.toLowerCase());
+    const vnet = t.vnets.find((v) => v.id === vid);
+    if (!vnet) { err(s, `No vnet called "${vn}".`); return undefined; }
+    const subnet = vnet.subnets.find((x) => x.name.toLowerCase() === sn.toLowerCase());
+    if (!subnet) { err(s, `vnet "${vnet.name}" has no subnet called "${sn}".`); return undefined; }
+    return { vnet, subnet };
+  };
+
+  const stmts = statements(text);
+  // Pass 1: things other statements refer to by name.
+  for (const s of stmts) {
+    const [kw, name, ...rest] = s.words;
+    switch (kw.toLowerCase()) {
+      case "vnet": {
+        if (!okName(s, name, "vnet")) break;
+        if (vnetByName.has(name.toLowerCase())) { err(s, `vnet "${name}" is defined twice.`); break; }
+        const spaces = (rest[0] ?? "").split(",").filter(Boolean);
+        if (!spaces.length) { err(s, "A vnet needs at least one address space, e.g. 10.0.0.0/16."); break; }
+        const bad = spaces.filter((c) => !isCidr(c));
+        if (bad.length) { err(s, `Not a CIDR range: ${bad.join(", ")}.`); break; }
+        let dnsServers: string[] | undefined;
+        if (rest[1]?.toLowerCase() === "dns") {
+          dnsServers = (rest[2] ?? "").split(",").filter(Boolean);
+          const badIp = dnsServers.filter((ip) => !isIp(ip));
+          if (!dnsServers.length || badIp.length) { err(s, `"dns" needs IP addresses, e.g. dns 10.0.1.4.`); break; }
+        } else if (rest[1] !== undefined) { err(s, `Unexpected "${rest.slice(1).join(" ")}".`); break; }
+        const id = `qb-vnet-${slug(name)}`;
+        vnetByName.set(name.toLowerCase(), id);
+        t.vnets.push({ id, name, addressSpaces: spaces, subnets: [], ...(dnsServers ? { dnsServers } : {}) });
+        break;
+      }
+      case "nsg":
+        if (!okName(s, name, "NSG")) break;
+        if (nsgByName.has(name.toLowerCase())) { err(s, `NSG "${name}" is defined twice.`); break; }
+        if (rest.length) { err(s, `Unexpected "${rest.join(" ")}": add rules with "rule ${name} …".`); break; }
+        nsgByName.set(name.toLowerCase(), `qb-nsg-${slug(name)}`);
+        t.nsgs.push({ id: `qb-nsg-${slug(name)}`, name, rules: [] });
+        break;
+      case "rt":
+      case "routetable":
+      case "route-table":
+        if (!okName(s, name, "route table")) break;
+        if (rtByName.has(name.toLowerCase())) { err(s, `Route table "${name}" is defined twice.`); break; }
+        if (rest.length) { err(s, `Unexpected "${rest.join(" ")}": add routes with "route ${name} …".`); break; }
+        rtByName.set(name.toLowerCase(), `qb-rt-${slug(name)}`);
+        t.routeTables.push({ id: `qb-rt-${slug(name)}`, name, routes: [] });
+        break;
+    }
+  }
+  // Pass 2: subnets (VMs need them), then everything else.
+  for (const s of stmts) {
+    const [kw, ref, prefix, ...opts] = s.words;
+    if (kw.toLowerCase() !== "subnet") continue;
+    const [vn, sn, extra] = (ref ?? "").split("/");
+    if (!vn || !sn || extra !== undefined) { err(s, `Write the subnet as <vnet>/<name>, e.g. subnet hub/default 10.0.0.0/24.`); continue; }
+    if (!okName(s, sn, "subnet")) continue;
+    const vnet = t.vnets.find((v) => v.id === vnetByName.get(vn.toLowerCase()));
+    if (!vnet) { err(s, `No vnet called "${vn}". Define it with "vnet ${vn} <cidr>".`); continue; }
+    if (vnet.subnets.some((x) => x.name.toLowerCase() === sn.toLowerCase())) { err(s, `Subnet "${sn}" is defined twice in ${vnet.name}.`); continue; }
+    if (!prefix || !isCidr(prefix)) { err(s, `Subnet "${sn}" needs a CIDR range, e.g. 10.0.1.0/24.`); continue; }
+    const subnet: Topology["vnets"][number]["subnets"][number] = { id: `qb-snet-${slug(vnet.name)}-${slug(sn)}`, name: sn, prefix };
+    for (let i = 0; i < opts.length; i += 2) {
+      const k = opts[i].toLowerCase();
+      const v = opts[i + 1];
+      if (k === "nsg") {
+        if (!v || !nsgByName.has(v.toLowerCase())) { err(s, `No NSG called "${v ?? ""}".`); continue; }
+        subnet.nsgId = nsgByName.get(v.toLowerCase());
+      } else if (k === "rt" || k === "routetable" || k === "route-table") {
+        if (!v || !rtByName.has(v.toLowerCase())) { err(s, `No route table called "${v ?? ""}".`); continue; }
+        subnet.routeTableId = rtByName.get(v.toLowerCase());
+      } else { err(s, `Unknown subnet option "${opts[i]}" (use nsg or rt).`); break; }
+    }
+    vnet.subnets.push(subnet);
+  }
+
+  for (const s of stmts) {
+    const w = s.words;
+    switch (w[0].toLowerCase()) {
+      case "vnet": case "nsg": case "rt": case "routetable": case "route-table": case "subnet":
+        break;
+      case "vm": {
+        const [, ref, name, ...opts] = w;
+        if (!ref || !okName(s, name, "VM")) break;
+        if (t.vms.some((v) => v.name.toLowerCase() === name.toLowerCase())) { err(s, `VM "${name}" is defined twice.`); break; }
+        const loc = resolveSubnet(s, ref);
+        if (!loc) break;
+        const vm: Vm = { id: `qb-vm-${slug(name)}`, name, os: "Linux", subnetId: loc.subnet.id };
+        let bad = false;
+        for (let i = 0; i < opts.length && !bad; i++) {
+          const k = opts[i].toLowerCase();
+          if (k === "linux") vm.os = "Linux";
+          else if (k === "windows") vm.os = "Windows";
+          else if (k === "forwarding" || k === "ipforwarding") vm.ipForwarding = true;
+          else if (k === "noping") vm.blocksIcmp = true;
+          else if (k === "ip") {
+            const ip = opts[++i];
+            if (!ip || !isIp(ip)) { err(s, `"ip" needs an address, e.g. ip 10.0.1.10.`); bad = true; } else vm.privateIp = ip;
+          } else if (k === "nsg") {
+            const n = opts[++i];
+            if (!n || !nsgByName.has(n.toLowerCase())) { err(s, `No NSG called "${n ?? ""}".`); bad = true; } else vm.nicNsgId = nsgByName.get(n.toLowerCase());
+          } else if (k === "listen") {
+            const listeners: Listener[] = [];
+            for (const p of (opts[++i] ?? "").split(",").filter(Boolean)) {
+              const m = /^(?:(tcp|udp)\/)?(\d{1,5})$/i.exec(p);
+              const port = m ? Number(m[2]) : 0;
+              if (!m || port < 1 || port > 65535) { err(s, `"${p}" isn't a port: use tcp/443 or udp/53.`); bad = true; break; }
+              listeners.push({ protocol: (m[1] ?? "tcp").toLowerCase() === "udp" ? "Udp" : "Tcp", port });
+            }
+            if (!listeners.length && !bad) { err(s, `"listen" needs ports, e.g. listen tcp/80,tcp/443.`); bad = true; }
+            vm.listeners = [...(vm.listeners ?? []), ...listeners];
+          } else { err(s, `Unknown VM option "${opts[i]}".`); bad = true; }
+        }
+        if (!bad) t.vms.push(vm);
+        break;
+      }
+      case "peer": {
+        const [, a, b, ...opts] = w;
+        const va = t.vnets.find((v) => v.id === vnetByName.get((a ?? "").toLowerCase()));
+        const vb = t.vnets.find((v) => v.id === vnetByName.get((b ?? "").toLowerCase()));
+        if (!va || !vb) { err(s, `Peer two defined vnets: peer <vnet> <vnet>. ${!va ? `"${a ?? ""}"` : `"${b ?? ""}"`} isn't one.`); break; }
+        if (va.id === vb.id) { err(s, "A vnet can't be peered with itself."); break; }
+        const unknown = opts.filter((o) => !["forwarded", "oneway"].includes(o.toLowerCase()));
+        if (unknown.length) { err(s, `Unknown peering option "${unknown[0]}" (use forwarded or oneway).`); break; }
+        const fwd = opts.some((o) => o.toLowerCase() === "forwarded");
+        const pairs = opts.some((o) => o.toLowerCase() === "oneway") ? [[va, vb]] : [[va, vb], [vb, va]];
+        for (const [l, r] of pairs) {
+          if (t.peerings.some((p) => p.localVnetId === l.id && p.remoteVnetId === r.id)) { err(s, `${l.name} is already peered to ${r.name}.`); continue; }
+          const p: PeeringLink = { id: `qb-peer-${slug(l.name)}-${slug(r.name)}`, name: `${l.name}-to-${r.name}`, localVnetId: l.id, remoteVnetId: r.id };
+          if (fwd) p.allowForwardedTraffic = true;
+          t.peerings.push(p);
+        }
+        break;
+      }
+      case "rule": {
+        const [, nsgName, name, prio, dir, access, proto, src, dst, ports, ...extra] = w;
+        const nsg = t.nsgs.find((n) => n.id === nsgByName.get((nsgName ?? "").toLowerCase()));
+        if (!nsg) { err(s, `No NSG called "${nsgName ?? ""}".`); break; }
+        if (ports === undefined || extra.length) { err(s, "Write rules as: rule <nsg> <name> <priority> <in|out> <allow|deny> <protocol> <source> <destination> <ports>."); break; }
+        if (!okName(s, name, "rule")) break;
+        const priority = Number(prio);
+        const direction = DIRECTIONS[dir.toLowerCase()];
+        const protocol = PROTOCOLS[proto.toLowerCase()];
+        const acc = access.toLowerCase() === "allow" ? "Allow" : access.toLowerCase() === "deny" ? "Deny" : undefined;
+        if (!Number.isInteger(priority)) { err(s, `Priority "${prio}" isn't a number.`); break; }
+        if (!direction) { err(s, `Direction "${dir}" should be in or out.`); break; }
+        if (!acc) { err(s, `Access "${access}" should be allow or deny.`); break; }
+        if (!protocol) { err(s, `Protocol "${proto}" should be tcp, udp, icmp or *.`); break; }
+        // Priority range, port syntax and duplicates are left to validate(), which has Azure's rules.
+        const rule: NsgRule = { name, priority, direction, access: acc, protocol, source: src, destination: dst, destinationPorts: ports };
+        nsg.rules.push(rule);
+        break;
+      }
+      case "route": {
+        const [, rtName, name, prefix, hop, ip, ...extra] = w;
+        const rt = t.routeTables.find((r) => r.id === rtByName.get((rtName ?? "").toLowerCase()));
+        if (!rt) { err(s, `No route table called "${rtName ?? ""}".`); break; }
+        if (!okName(s, name, "route")) break;
+        if (!prefix || !isCidr(prefix)) { err(s, `Route "${name}" needs a destination prefix, e.g. 0.0.0.0/0.`); break; }
+        const nextHopType = HOPS[(hop ?? "").toLowerCase()];
+        if (!nextHopType) { err(s, `Next hop "${hop ?? ""}" should be appliance <ip>, internet, none, vnetlocal or gateway.`); break; }
+        const route: Route = { name, prefix, nextHopType };
+        if (nextHopType === "VirtualAppliance") {
+          if (!ip || !isIp(ip)) { err(s, `A virtual appliance hop needs its IP, e.g. appliance 10.0.1.4.`); break; }
+          route.nextHopIp = ip;
+          if (extra.length) { err(s, `Unexpected "${extra.join(" ")}".`); break; }
+        } else if (ip !== undefined) { err(s, `Unexpected "${[ip, ...extra].join(" ")}": only appliance takes an IP.`); break; }
+        rt.routes.push(route);
+        break;
+      }
+      default:
+        err(s, `Unknown statement "${w[0]}". Start with vnet, subnet, vm, peer, nsg, rule, rt or route.`);
+    }
+  }
+  return { topology: assignIps(t), errors: errors.sort((a, b) => a.line - b.line) };
+}
+
+/**
+ * Write a topology as quick-build text. Covers VNets, subnets, NSGs, route tables, VMs and
+ * peerings; anything else (firewalls, DNS, storage, the directory) is listed in a closing comment.
+ */
+export function toQuickBuild(t: Topology): string {
+  const lines: string[] = [];
+  const vnetName = (id: string) => t.vnets.find((v) => v.id === id)?.name ?? id;
+  const nsgName = (id: string) => t.nsgs.find((n) => n.id === id)?.name ?? id;
+  const rtName = (id: string) => t.routeTables.find((r) => r.id === id)?.name ?? id;
+  const skipped: string[] = [];
+  const named = (n: string, what: string) => {
+    if (NAME_RE.test(n)) return true;
+    skipped.push(`${what} "${n}" (name can't be written)`);
+    return false;
+  };
+  for (const n of t.nsgs) {
+    if (!named(n.name, "NSG")) continue;
+    lines.push(`nsg ${n.name}`);
+    for (const r of n.rules) lines.push(`rule ${n.name} ${r.name} ${r.priority} ${r.direction === "Inbound" ? "in" : "out"} ${r.access.toLowerCase()} ${r.protocol === "*" ? "*" : r.protocol.toLowerCase()} ${r.source} ${r.destination} ${r.destinationPorts.replace(/\s+/g, "")}`);
+  }
+  for (const r of t.routeTables) {
+    if (!named(r.name, "Route table")) continue;
+    lines.push(`rt ${r.name}`);
+    for (const x of r.routes) {
+      const hop = Object.entries(HOPS).find(([, v]) => v === x.nextHopType)![0];
+      lines.push(`route ${r.name} ${x.name} ${x.prefix} ${hop}${x.nextHopIp ? ` ${x.nextHopIp}` : ""}`);
+    }
+  }
+  // VM IPs: leave them out when dynamic allocation in the same order would give the same addresses.
+  const dynamic = assignIps({ ...t, vms: t.vms.map((v) => ({ ...v, privateIp: undefined })), privateEndpoints: [] });
+  const sameIps = t.vms.every((v, i) => v.privateIp === dynamic.vms[i].privateIp);
+  for (const v of t.vnets) {
+    if (!named(v.name, "VNet")) continue;
+    lines.push(`vnet ${v.name} ${v.addressSpaces.join(",")}${v.dnsServers?.length ? ` dns ${v.dnsServers.join(",")}` : ""}`);
+    for (const s of v.subnets) {
+      if (!named(s.name, "Subnet")) continue;
+      lines.push(`subnet ${v.name}/${s.name} ${s.prefix}${s.nsgId ? ` nsg ${nsgName(s.nsgId)}` : ""}${s.routeTableId ? ` rt ${rtName(s.routeTableId)}` : ""}`);
+      for (const vm of t.vms.filter((x) => x.subnetId === s.id)) {
+        if (!named(vm.name, "VM")) continue;
+        const o: string[] = [(vm.os ?? "Linux").toLowerCase()];
+        if (vm.privateIp && !sameIps) o.push(`ip ${vm.privateIp}`);
+        if (vm.listeners?.length) o.push(`listen ${vm.listeners.map((l) => `${l.protocol.toLowerCase()}/${l.port}`).join(",")}`);
+        if (vm.ipForwarding) o.push("forwarding");
+        if (vm.blocksIcmp) o.push("noping");
+        if (vm.nicNsgId) o.push(`nsg ${nsgName(vm.nicNsgId)}`);
+        lines.push(`vm ${v.name}/${s.name} ${vm.name} ${o.join(" ")}`);
+      }
+    }
+  }
+  const done = new Set<PeeringLink>();
+  for (const p of t.peerings) {
+    if (done.has(p)) continue;
+    const back = t.peerings.find((q) => q.localVnetId === p.remoteVnetId && q.remoteVnetId === p.localVnetId);
+    done.add(p);
+    if (back) done.add(back);
+    const fwd = p.allowForwardedTraffic && (!back || back.allowForwardedTraffic);
+    if (back && !!p.allowForwardedTraffic !== !!back.allowForwardedTraffic) skipped.push(`forwarded traffic on only one side of ${vnetName(p.localVnetId)}/${vnetName(p.remoteVnetId)}`);
+    if (p.allowVirtualNetworkAccess === false || back?.allowVirtualNetworkAccess === false) skipped.push(`"allow virtual network access" off on ${vnetName(p.localVnetId)}/${vnetName(p.remoteVnetId)}`);
+    lines.push(`peer ${vnetName(p.localVnetId)} ${vnetName(p.remoteVnetId)}${fwd ? " forwarded" : ""}${back ? "" : " oneway"}`);
+  }
+  const count = (n: number, what: string) => (n ? [`${n} ${what}`] : []);
+  const extras = [
+    ...count(t.firewalls?.length ?? 0, "firewall(s)"),
+    ...count(t.firewallPolicies?.length ?? 0, "firewall policy(ies)"),
+    ...count(t.privateDnsZones?.length ?? 0, "private DNS zone(s)"),
+    ...count(t.storageAccounts?.length ?? 0, "storage account(s)"),
+    ...count(t.privateEndpoints?.length ?? 0, "private endpoint(s)"),
+    ...count(t.vms.filter((v) => v.dnsServer || v.nicDnsServers?.length).length, "VM DNS setting(s)"),
+    ...count(t.vnets.flatMap((v) => v.subnets).filter((s) => s.privateEndpointNetworkPolicies || s.defaultOutboundAccess !== undefined).length, "subnet policy setting(s)"),
+  ];
+  if (extras.length || skipped.length) {
+    lines.push("", "# Not in quick-build text (kept only in the saved network):");
+    for (const x of [...extras, ...skipped]) lines.push(`#   ${x}`);
+  }
+  return lines.join("\n");
+}

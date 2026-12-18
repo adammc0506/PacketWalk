@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { assignIps, authorizationErrors, compliancePoliciesOf, defaultDirectory, devicesOf, directoryChangeErrors, directoryOf, directoryRoleAssignmentsOf, evaluateSignIn, portalSignIn, validate, visibleResources, type DirectoryUser, type ResourceKind, type Topology, type Trace } from "@packetwalk/engine";
+import { assignIps, parseQuickBuild, authorizationErrors, compliancePoliciesOf, defaultDirectory, devicesOf, directoryChangeErrors, directoryOf, directoryRoleAssignmentsOf, evaluateSignIn, portalSignIn, validate, visibleResources, type DirectoryUser, type ResourceKind, type Topology, type Trace } from "@packetwalk/engine";
 import { galleryById } from "./gallery";
 import { labById } from "./labs";
 
@@ -32,6 +32,10 @@ interface Store {
   setMode: (m: Mode) => void;
   sandboxStartId: string;
   startSandbox: (galleryId: string) => void;
+  /** Start the sandbox from quick-build text (already checked). Reset rebuilds from the same text. */
+  startSandboxFromText: (text: string) => void;
+  /** The quick-build text the sandbox started from, when it did. */
+  sandboxQuickText: string | undefined;
   /** Firewall log lines from tests in this session, newest first. */
   fwLog: { at: string; firewall: string; line: string; allowed: boolean }[];
   addFwLog: (entries: { firewall: string; line: string; allowed: boolean }[]) => void;
@@ -73,9 +77,13 @@ const SANDBOX_KEY = "packetwalk.sandbox.v1";
 /** Marks and account of one workspace (the lab's live in GuideState for older saves). */
 interface Session { visited: string[]; signedInAs?: string }
 interface GuideState extends Session { guided: boolean; labId?: string; mode?: Mode }
-interface SandboxState extends Session { topology: Topology; startId: string }
+interface SandboxState extends Session { topology: Topology; startId: string; quickText?: string }
 
-function newSandbox(startId: string): SandboxState {
+/** startId of a sandbox built from quick-build text. */
+export const QUICK_BUILD_START = "quick-build";
+
+function newSandbox(startId: string, quickText?: string): SandboxState {
+  if (startId === QUICK_BUILD_START && quickText !== undefined) return { topology: normalise(parseQuickBuild(quickText).topology), startId, quickText, visited: [] };
   return { topology: normalise(galleryById(startId).build()), startId: galleryById(startId).id, visited: [] };
 }
 
@@ -241,7 +249,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const clearSession = () => { setLastTest(null); setFwLog([]); setSignInBlocked(null); setAuthErrors([]); };
   const reset = () => {
     clearSession();
-    if (mode === "sandbox") { setSandbox((s) => newSandbox(s.startId)); return; }
+    if (mode === "sandbox") { setSandbox((s) => newSandbox(s.startId, s.quickText)); return; }
     setGuide((g) => ({ ...g, visited: [], signedInAs: undefined }));
     setLabTopology(normalise(labById(labId).template()));
   };
@@ -249,8 +257,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const startLab = (id: string) => { clearSession(); setGuide((g) => ({ ...g, mode: "lab", labId: id, visited: [], signedInAs: undefined })); setLabTopology(normalise(labById(id).template())); };
   const setMode = (m: Mode) => { if (m !== mode) { clearSession(); setGuide((g) => ({ ...g, mode: m })); } };
   const startSandbox = (galleryId: string) => { clearSession(); setSandbox(newSandbox(galleryId)); setGuide((g) => ({ ...g, mode: "sandbox" })); };
+  const startSandboxFromText = (text: string) => { clearSession(); setSandbox(newSandbox(QUICK_BUILD_START, text)); setGuide((g) => ({ ...g, mode: "sandbox" })); };
   return (
-    <Ctx.Provider value={{ topology, update, tryUpdate, reset, lastTest, setLastTest, guided: mode === "lab" && guide.guided, setGuided, visited: session.visited, markVisited, labId, startLab, mode, setMode, sandboxStartId: sandbox.startId, startSandbox, fwLog, addFwLog, recordTest, user, signIn, signInBlocked, clearSignInBlocked: () => setSignInBlocked(null), authErrors, clearAuthErrors: () => setAuthErrors([]), canSee }}>
+    <Ctx.Provider value={{ topology, update, tryUpdate, reset, lastTest, setLastTest, guided: mode === "lab" && guide.guided, setGuided, visited: session.visited, markVisited, labId, startLab, mode, setMode, sandboxStartId: sandbox.startId, startSandbox, startSandboxFromText, sandboxQuickText: sandbox.quickText, fwLog, addFwLog, recordTest, user, signIn, signInBlocked, clearSignInBlocked: () => setSignInBlocked(null), authErrors, clearAuthErrors: () => setAuthErrors([]), canSee }}>
       {children}
     </Ctx.Provider>
   );

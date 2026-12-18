@@ -1,8 +1,8 @@
-import { lookupRoute, effectiveRoutes } from "@packetwalk/engine";
+import { lookupRoute, effectiveRoutes, parseQuickBuild, QUICK_BUILD_SYNTAX, toQuickBuild, validate } from "@packetwalk/engine";
 import { useEffect, useRef, useState } from "react";
 import { GALLERY, galleryById } from "./gallery";
 import { LABS, labById, progress } from "./labs";
-import { href, useStore } from "./store";
+import { href, QUICK_BUILD_START, useStore } from "./store";
 
 function useLab() {
   const { labId } = useStore();
@@ -28,7 +28,7 @@ export function ModeSwitch() {
 /** The sandbox card on Home: where it started, and the gallery to start again from. */
 export function SandboxCard() {
   const { sandboxStartId, startSandbox } = useStore();
-  const start = galleryById(sandboxStartId);
+  const start = sandboxStartId === QUICK_BUILD_START ? { title: "quick-build text" } : galleryById(sandboxStartId);
   return (
     <div className="panel challenge">
       <div className="lab-head"><h3>Sandbox</h3></div>
@@ -44,7 +44,73 @@ export function SandboxCard() {
           </div>
         ))}
       </div>
+      <QuickBuild />
     </div>
+  );
+}
+
+const QUICK_EXAMPLE = `# Two peered VNets, a web server and a client
+vnet hub 10.0.0.0/16
+subnet hub/snet-mgmt 10.0.1.0/24
+vm hub/snet-mgmt jump01 windows
+vnet spoke1 10.1.0.0/16
+subnet spoke1/snet-web 10.1.1.0/24 nsg nsg-web
+vm spoke1/snet-web web01 linux listen tcp/80,tcp/443
+nsg nsg-web
+rule nsg-web allow-http 100 in allow tcp 10.0.0.0/16 * 80,443
+peer hub spoke1`;
+
+/** Type a network as text and start the sandbox from it, or copy the sandbox out as text. */
+function QuickBuild() {
+  const { topology, mode, sandboxStartId, sandboxQuickText, startSandboxFromText } = useStore();
+  const [text, setText] = useState(() => (sandboxStartId === QUICK_BUILD_START && sandboxQuickText) || QUICK_EXAMPLE);
+  const [checked, setChecked] = useState<{ errors: string[]; warnings: string[]; summary: string } | null>(null);
+  const check = () => {
+    const r = parseQuickBuild(text);
+    const issues = validate(r.topology);
+    const t = r.topology;
+    const result = {
+      errors: [...r.errors.map((e) => `Line ${e.line}: ${e.message}`), ...issues.filter((i) => i.severity === "error").map((i) => `${i.resource}: ${i.message}`)],
+      warnings: issues.filter((i) => i.severity === "warning").map((i) => `${i.resource}: ${i.message}`),
+      summary: `${t.vnets.length} VNet(s), ${t.vnets.reduce((n, v) => n + v.subnets.length, 0)} subnet(s), ${t.vms.length} VM(s), ${t.peerings.length} peering link(s), ${t.nsgs.length} NSG(s), ${t.routeTables.length} route table(s)`,
+    };
+    setChecked(result);
+    return result;
+  };
+  const build = () => {
+    const r = check();
+    if (r.errors.length) return;
+    if (confirm(`Start a new sandbox from this text (${r.summary})? This replaces your current sandbox network. Labs aren't affected.`)) startSandboxFromText(text);
+  };
+  return (
+    <section className="quick-build" aria-labelledby="qb-title">
+      <h4 id="qb-title">Or quick-build from text</h4>
+      <p className="hint">One statement per line (or separated by ";"). IPs left out are allocated from .4 like Azure does. The result is checked like a deployment, so overlaps, reserved subnet names and bad rules are refused.</p>
+      <details>
+        <summary>Statements</summary>
+        <table className="grid qb-syntax">
+          <thead><tr><th>Statement</th><th>Example</th></tr></thead>
+          <tbody>{QUICK_BUILD_SYNTAX.map((x) => <tr key={x.syntax}><td><code>{x.syntax}</code></td><td><code>{x.example}</code></td></tr>)}</tbody>
+        </table>
+      </details>
+      <label className="sr-only" htmlFor="qb-text">Quick-build text</label>
+      <textarea id="qb-text" className="qb-text" spellCheck={false} rows={12} value={text} onChange={(e) => { setText(e.target.value); setChecked(null); }} />
+      <div className="actions">
+        <button type="button" className="cmd primary" onClick={build}>Build sandbox</button>
+        <button type="button" className="cmd" onClick={check}>Check</button>
+        {mode === "sandbox" && <button type="button" className="cmd" onClick={() => { setText(toQuickBuild(topology)); setChecked(null); }}>Copy current sandbox as text</button>}
+      </div>
+      {checked && (
+        <div role="status" className="qb-result">
+          {checked.errors.length ? (
+            <div className="banner bad"><strong>Can't build: {checked.errors.length} error(s)</strong><ul>{checked.errors.map((e, i) => <li key={i}>{e}</li>)}</ul></div>
+          ) : (
+            <p className="hint">Looks good: {checked.summary}.</p>
+          )}
+          {checked.warnings.length > 0 && <div className="banner warn"><strong>Warnings</strong><ul>{checked.warnings.map((e, i) => <li key={i}>{e}</li>)}</ul></div>}
+        </div>
+      )}
+    </section>
   );
 }
 
