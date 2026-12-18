@@ -211,6 +211,9 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   and attach a route table per spoke (checked with `lookupRoute`, so 0.0.0.0/0 or the other spoke's
   prefix both count), ping denied at the firewall, ICMP network rule, ping passes via afw-hub.
   Engine tests forcedtunnel.test.ts; gallery "Azure Firewall hub, no routes yet".
+- Landing page (`pages/landing.tsx`, `#/welcome`, styles under `.lp` in styles.css): shown at `#/` on a
+  first visit only (`FIRST_VISIT`: no `packetwalk.*` keys saved; `packetwalk.welcomed.v1` set on
+  entering), "About PacketWalk" in the side nav reopens it. Lab list comes from `LABS`.
 
 ## Next, in order
 
