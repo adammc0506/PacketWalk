@@ -358,11 +358,14 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
       3. "What-if wants to delete your peering" (complete mode / drift).
       Gallery template too.
    Not in scope: real Azure DevOps sign-in, agents, Boards, Artifacts, Test Plans.
-2. Template gallery, continued (ongoing, take when DevOps is done): more gallery templates and labs.
-   Small follow-ups if wanted: importing VM guest settings from the export's "runs a DNS server"
-   comment; application security groups.
-3. v2 items from the requirements doc (App Gateway/WAF, LB, NAT GW, VPN/ExpressRoute, Route Server,
-   Private Resolver, Front Door, governance/landing zone).
+2. Template gallery, capped: exactly 3 more gallery templates (one slice, or two at most), then
+   move straight on to item 3. Don't add more gallery work beyond these 3, and skip the optional
+   follow-ups (guest-settings import, application security groups) unless the Next list is otherwise empty.
+   Progress: 0 of 3 done.
+3. v2 items from the requirements doc, in this order, each with one guided lab once it works: Load
+   Balancer, NAT Gateway, Application Gateway/WAF, Private Resolver, Route Server, VPN/ExpressRoute,
+   Front Door, governance/landing zone. One feature at a time: build it in slices, add its lab and
+   gallery template, then start the next.
 
 ## Needs a human
 
