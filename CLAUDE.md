@@ -273,15 +273,22 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   lab template also round-tripped during development). Sandbox card "Build from text" takes
   quick-build or Bicep (store's `newSandbox` uses `parseNetworkText`, so `quickText` may be Bicep),
   shows notes, "Copy current sandbox as Bicep"; Export page points back to it.
+- Paste-back IaC import part 2: Terraform (`hcl.ts`: `parseHcl`, an HCL native-syntax subset reader;
+  `terraformImport.ts`: `parseTerraform`). Maps what `toTerraform` writes plus azurerm_network_security_rule,
+  azurerm_route, inline `subnet` blocks (security_group / route_table_id), subnet and NIC association
+  resources, legacy azurerm_virtual_machine; `var.`/`local.` and their interpolation resolve; literal
+  names work for *_name arguments. Provider defaults from the azurerm docs (cited in the file):
+  default_outbound_access_enabled true, allow_virtual_network_access true, etc. count/for_each/dynamic
+  are errors; data sources (except azurerm_subscription/client_config), modules, unknown types and
+  role assignments are notes; ids `tf-<kind>-<slug>`. `detectFormat` returns "terraform" for HCL
+  blocks. Sandbox card takes quick-build, Bicep or Terraform, with "Copy current sandbox as Terraform".
 
 ## Next, in order
 
-1. Template gallery, continued: paste-back IaC import part 2 = Terraform (an HCL subset reader like
-   bicep.ts; map the azurerm 4 resources `toTerraform` writes, incl. association resources,
-   `var.`/`local.` resolution; add to `detectFormat`/`parseNetworkText`), then more gallery
-   templates and more labs. Sandbox mode, the first gallery and quick-build text are done (see Done). The six core
-   networking labs Adam asked for are all done (see Done).
-2. Lightweight Azure DevOps (Adam asked for this; needs item 1's IaC import first). A simulated
+1. Template gallery, continued: more gallery templates and more labs (paste-back IaC import for
+   Bicep and Terraform is done, see Done). Small follow-ups if wanted: importing VM guest settings
+   from the export's "runs a DNS server" comment; application security groups.
+2. Lightweight Azure DevOps (Adam asked for this; the IaC import it needed is done: `parseNetworkText`). A simulated
    project inside PacketWalk, not a link to real Azure DevOps: data plus pure functions, no servers.
    Build in slices, one or two per run:
    a. Repo + pipeline model: a project with a repo holding the network as our exported Bicep or
