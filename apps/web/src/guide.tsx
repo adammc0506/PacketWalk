@@ -225,29 +225,32 @@ export function GuideBar({ onHome }: { onHome: boolean }) {
   );
 }
 
-/** Step 2's check: pick the route that 10.2.1.4 matches from web01's effective routes. */
-export function RouteQuestion({ subnetId }: { subnetId: string }) {
+/** A step's route question on a VM's Effective routes tab: pick the route an IP matches. */
+export function RouteQuestion({ vmId, subnetId }: { vmId: string; subnetId: string }) {
   const { topology: t, guided, visited, markVisited } = useStore();
   const [picked, setPicked] = useState<string | null>(null);
   const LAB = useLab();
   const p = useProgress();
-  if (!guided || LAB.steps[p.current]?.id !== "read-routes" || visited.includes("answer:read-routes")) return null;
+  const step = LAB.steps[p.current];
+  const q = step?.routeQuestion;
+  if (!guided || !q || q.vmId !== vmId || visited.includes(`answer:${step.id}`)) return null;
   const active = effectiveRoutes(t, subnetId).filter((r) => r.state === "Active");
-  const right = lookupRoute(t, subnetId, "10.2.1.4");
+  const right = lookupRoute(t, subnetId, q.ip);
   const key = (r: { prefix: string; nextHopType: string }) => `${r.prefix} → ${r.nextHopType}`;
+  const hopLabel = (h: string) => (h === "VNetPeering" ? "VNet peering" : h === "VnetLocal" ? "Virtual network" : h);
   return (
-    <div className="panel question">
-      <h3>Question: which route does 10.2.1.4 (app02) match?</h3>
+    <div className="panel question" key={step.id}>
+      <h3>Question: which route does {q.ip} ({q.target}) match?</h3>
       <div className="choices" role="radiogroup" aria-label="Routes">
         {active.map((r) => (
           <button key={key(r)} type="button" role="radio" aria-checked={picked === key(r)} className={picked === key(r) ? (key(r) === (right && key(right)) ? "choice right" : "choice wrong") : "choice"}
-            onClick={() => { setPicked(key(r)); if (right && key(r) === key(right)) setTimeout(() => markVisited("answer:read-routes"), 900); }}>
-            {r.prefix} → {r.nextHopType === "VNetPeering" ? "VNet peering" : r.nextHopType === "VnetLocal" ? "Virtual network" : r.nextHopType}
+            onClick={() => { setPicked(key(r)); if (right && key(r) === key(right)) setTimeout(() => markVisited(`answer:${step.id}`), 900); }}>
+            {r.prefix} → {hopLabel(r.nextHopType)}
           </button>
         ))}
       </div>
-      {picked && right && picked !== key(right) && <p className="bad-text">Not that one. Check which prefixes actually contain 10.2.1.4, then pick the longest.</p>}
-      {picked && right && picked === key(right) && <p className="good-text">Right: 10.0.0.0/8 is the longest prefix containing 10.2.1.4, and its next hop is None, so the traffic is dropped.</p>}
+      {picked && right && picked !== key(right) && <p className="bad-text">Not that one. Check which prefixes actually contain {q.ip}, then pick the longest.</p>}
+      {picked && right && picked === key(right) && <p className="good-text">Right: {right.prefix} is the longest prefix containing {q.ip}, and its next hop is {hopLabel(right.nextHopType)}{right.nextHopType === "None" ? ", so the traffic is dropped" : ""}.</p>}
     </div>
   );
 }

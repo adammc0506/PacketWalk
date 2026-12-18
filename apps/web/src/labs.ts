@@ -1,7 +1,7 @@
 import { checkAccess, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
 import type { LastTest } from "./store";
 import { href } from "./nav";
-import { caLab, customDnsLab, dnsLab, entraRolesLab, firewallLab, hubAndSpoke, rbacLab } from "./templates";
+import { caLab, customDnsLab, dnsLab, entraRolesLab, firewallLab, hubAndSpoke, peeringLab, rbacLab } from "./templates";
 
 export interface LabContext {
   t: Topology;
@@ -19,6 +19,11 @@ export interface LabStep {
   link: string;
   linkLabel: string;
   done: (c: LabContext) => boolean;
+  /**
+   * Optional question on a VM's Effective routes tab: pick the route `ip` matches. Answering
+   * right marks `answer:<step id>`, which the step's `done` should check.
+   */
+  routeQuestion?: { vmId: string; ip: string; target: string };
 }
 
 export interface Lab {
@@ -61,6 +66,7 @@ export const HUB_AND_SPOKE_LAB: Lab = {
       link: href("vms", "vm-web01", "routes"),
       linkLabel: "Open web01's effective routes",
       done: (c) => c.visited.includes("answer:read-routes"),
+      routeQuestion: { vmId: "vm-web01", ip: "10.2.1.4", target: "app02" },
     },
     {
       id: "attach-rt1",
@@ -552,7 +558,98 @@ export const ENTRA_ROLES_LAB: Lab = {
   ],
 };
 
-export const LABS: Lab[] = [HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB];
+
+const connected = (t: Topology, a: string, b: string) => peeringState(t, a, b) === "Connected";
+
+// Learn virtual-network-peering-overview: traffic flows only once both links exist (peering
+// status Connected; one link alone is Initiated, see virtual-network-manage-peering), and
+// "virtual network peering is nontransitive": a VNet peered with B doesn't reach B's peers.
+export const PEERING_LAB: Lab = {
+  id: "peer-two-vnets",
+  title: "Peer two VNets so A can ping B",
+  goal: "a01 in vnet-a can't ping b01 (10.20.1.4) in vnet-b. Connect the two networks, prove the ping works, then find out whether a01 can also reach c01 (10.30.1.4) in vnet-c, which is peered with vnet-b.",
+  hint: "Separate virtual networks can't talk until they're peered. Then check whether a peering carries you further than the network at its other end.",
+  doneText: "a01 reaches b01 and c01 over direct peerings. Peering isn't transitive: each pair of networks that must talk needs its own peering, or a hub that routes for them (see the hub labs).",
+  template: peeringLab,
+  steps: [
+    {
+      id: "see-failure",
+      title: "See the ping fail",
+      todo: "Open a01's Terminal and run ping 10.20.1.4.",
+      why: "vnet-a and vnet-b are separate networks with no connection between them, so the ping times out.",
+      link: href("vms", "vm-a01", "terminal"),
+      linkLabel: "Open a01's terminal",
+      done: (c) => c.visited.some((v) => v.startsWith("fail-at:") && v.endsWith(":vm-a01:10.20.1.4")),
+    },
+    {
+      id: "read-routes-b",
+      title: "Find the route that drops it",
+      todo: "Open a01's Effective routes and answer the question there: which route does 10.20.1.4 match?",
+      why: "vnet-a only knows its own address space. 10.20.1.4 falls in Azure's 10.0.0.0/8 system route, whose next hop is None, so the packet is dropped.",
+      link: href("vms", "vm-a01", "routes"),
+      linkLabel: "Open a01's effective routes",
+      done: (c) => c.visited.includes("answer:read-routes-b"),
+      routeQuestion: { vmId: "vm-a01", ip: "10.20.1.4", target: "b01" },
+    },
+    {
+      id: "peer-ab",
+      title: "Peer vnet-a with vnet-b",
+      todo: "On vnet-a's Peerings tab, add a peering to vnet-b. The portal creates both links, one in each network.",
+      why: "A peering is two links. With only one, its status is Initiated and no traffic flows; with both it's Connected and each side gets a VNetPeering route to the other's address space.",
+      link: href("vnets", "vnet-a", "peerings"),
+      linkLabel: "Open vnet-a peerings",
+      done: (c) => connected(c.t, "vnet-a", "vnet-b"),
+    },
+    {
+      id: "ping-b",
+      title: "Ping b01 again",
+      todo: "Run ping 10.20.1.4 from a01 once more.",
+      why: "10.20.0.0/16 is now a VNetPeering route, longer than 10.0.0.0/8, so it wins. Peered traffic stays on Microsoft's backbone, private IP to private IP.",
+      link: href("vms", "vm-a01", "terminal"),
+      linkLabel: "Open a01's terminal",
+      done: (c) => c.visited.includes("pass:vm-a01:10.20.1.4"),
+    },
+    {
+      id: "try-c",
+      title: "Try to reach vnet-c through vnet-b",
+      todo: "vnet-b is already peered with vnet-c. From a01, run ping 10.30.1.4 (c01).",
+      why: "It fails. A peering only connects the two networks at its ends: vnet-a learns vnet-b's address space, not the networks vnet-b is peered with.",
+      link: href("vms", "vm-a01", "terminal"),
+      linkLabel: "Open a01's terminal",
+      done: (c) => connected(c.t, "vnet-a", "vnet-b") && c.visited.some((v) => v.startsWith("fail-at:") && v.endsWith(":vm-a01:10.30.1.4")),
+    },
+    {
+      id: "read-routes-c",
+      title: "See that peering isn't transitive",
+      todo: "Open a01's Effective routes again and answer: which route does 10.30.1.4 match?",
+      why: "a01 has a route to 10.20.0.0/16 but none to 10.30.0.0/16, so 10.30.1.4 still falls in 10.0.0.0/8 with next hop None. Peering is nontransitive.",
+      link: href("vms", "vm-a01", "routes"),
+      linkLabel: "Open a01's effective routes",
+      done: (c) => c.visited.includes("answer:read-routes-c"),
+      routeQuestion: { vmId: "vm-a01", ip: "10.30.1.4", target: "c01" },
+    },
+    {
+      id: "peer-ac",
+      title: "Peer vnet-a with vnet-c",
+      todo: "Add a peering from vnet-a to vnet-c.",
+      why: "The simple fix is a direct peering. With many networks that becomes a mesh, which is why larger designs use a hub with a firewall or NVA and route tables instead.",
+      link: href("vnets", "vnet-a", "peerings"),
+      linkLabel: "Open vnet-a peerings",
+      done: (c) => connected(c.t, "vnet-a", "vnet-c"),
+    },
+    {
+      id: "ping-c",
+      title: "Prove a01 reaches c01",
+      todo: "Run ping 10.30.1.4 from a01.",
+      why: "Now vnet-a has its own VNetPeering route to 10.30.0.0/16, so the ping goes straight to vnet-c.",
+      link: href("vms", "vm-a01", "terminal"),
+      linkLabel: "Open a01's terminal",
+      done: (c) => c.visited.includes("pass:vm-a01:10.30.1.4"),
+    },
+  ],
+};
+
+export const LABS: Lab[] = [PEERING_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB];
 export const labById = (id: string | undefined) => LABS.find((l) => l.id === id) ?? LABS[0];
 
 export function progress(lab: Lab, c: LabContext) {

@@ -2,7 +2,7 @@
 // lab guide, and "Reset sandbox" returns to the same starting point.
 
 import { emptyTopology, type Topology } from "@packetwalk/engine";
-import { customDnsLab, dnsLab, firewallLab, hubAndSpoke } from "./templates";
+import { customDnsLab, dnsLab, firewallLab, hubAndSpoke, peeringLab } from "./templates";
 
 export interface GalleryTemplate {
   id: string;
@@ -17,6 +17,12 @@ export const GALLERY: GalleryTemplate[] = [
     title: "Empty network",
     description: "No virtual networks or VMs: build everything yourself. The lab tenant (users, groups, roles) is included.",
     build: emptyTopology,
+  },
+  {
+    id: "three-vnets",
+    title: "Three VNets, one peering",
+    description: "vnet-a, vnet-b and vnet-c with a Linux VM each. Only vnet-b and vnet-c are peered.",
+    build: peeringLab,
   },
   {
     id: "hub-spoke",

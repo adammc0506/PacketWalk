@@ -103,11 +103,14 @@ function loadSandbox(): SandboxState {
 function loadGuide(): GuideState {
   try {
     const raw = localStorage.getItem(GUIDE_KEY);
-    if (raw) return JSON.parse(raw);
+    // Saves from before the lab picker have no labId: they were on the hub-and-spoke lab, which
+    // was lab 1 before the core networking labs were put first.
+    if (raw) { const g = JSON.parse(raw) as GuideState; return g.labId ? g : { ...g, labId: "hub-spoke-nva" }; }
+    if (localStorage.getItem(KEY)) return { guided: false, visited: [], labId: "hub-spoke-nva" };
   } catch {
     /* ignore */
   }
-  return { guided: false, visited: [] };
+  return { guided: false, visited: [], labId: labById(undefined).id };
 }
 
 /** Fill in collections added after a topology was saved, so older saves keep working. */

@@ -67,7 +67,7 @@ export function VmPage({ id, tab = "overview" }: { id: string; tab?: string }) {
       )}
       {tab === "routes" && (
         <>
-          <RouteQuestion subnetId={vm.subnetId} />
+          <RouteQuestion vmId={vm.id} subnetId={vm.subnetId} />
           <p className="hint">Routes in effect for this VM's network interface. Longest prefix wins; a user route replaces a system route with the same prefix.</p>
           <div className="grid-wrap">
             <table className="grid">

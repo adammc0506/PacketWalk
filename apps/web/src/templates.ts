@@ -155,3 +155,28 @@ export function entraRolesLab(): Topology {
   t.directory = d;
   return t;
 }
+
+/**
+ * Core lab "Peer two VNets": three VNets, each with one VM. vnet-a isn't peered with anything;
+ * vnet-b and vnet-c are already peered (both links), so a01 can later learn that a peering to
+ * vnet-b doesn't reach vnet-c. No NSGs, so ICMP is allowed by the default rules.
+ */
+export function peeringLab(): Topology {
+  return assignIps({
+    vnets: [
+      { id: "vnet-a", name: "vnet-a", addressSpaces: ["10.10.0.0/16"], subnets: [{ id: "snet-a", name: "snet-a", prefix: "10.10.1.0/24" }] },
+      { id: "vnet-b", name: "vnet-b", addressSpaces: ["10.20.0.0/16"], subnets: [{ id: "snet-b", name: "snet-b", prefix: "10.20.1.0/24" }] },
+      { id: "vnet-c", name: "vnet-c", addressSpaces: ["10.30.0.0/16"], subnets: [{ id: "snet-c", name: "snet-c", prefix: "10.30.1.0/24" }] },
+    ],
+    peerings: peer("vnet-b", "b", "vnet-c", "c"),
+    nsgs: [],
+    routeTables: [],
+    vms: [
+      { id: "vm-a01", name: "a01", os: "Linux", subnetId: "snet-a" },
+      { id: "vm-b01", name: "b01", os: "Linux", subnetId: "snet-b" },
+      { id: "vm-c01", name: "c01", os: "Linux", subnetId: "snet-c" },
+    ],
+    firewalls: [],
+    firewallPolicies: [],
+  });
+}
