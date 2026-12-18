@@ -4,11 +4,11 @@
 // their Learn citations.
 
 import {
-  ALL_RESOURCES, ALL_TRUSTED, ALL_USERS, ANY_LOCATION, CA_APPS, CA_CLIENT_APPS, CA_PLATFORMS, caAppName, caPoliciesOf, devicesOf, directoryOf, evaluateDevice,
+  ALL_RESOURCES, ALL_TRUSTED, CA_POLICY_READ, canReadCaPolicies, canReadNamedLocations, caReadDeniedMessage, NAMED_LOCATION_READ, ALL_USERS, ANY_LOCATION, CA_APPS, CA_CLIENT_APPS, CA_PLATFORMS, caAppName, caPoliciesOf, devicesOf, directoryOf, evaluateDevice,
   evaluateSignIn, GRANT_LABELS, locationTargetName, namedLocationsOf, newCaPolicy, signInLocations, signInPlatform, userTargetName,
   type CaClientApp, type CaPlatform, type CaPolicy, type CaPolicyState, type Directory, type GrantControl, type PolicyEvaluation, type SignIn, type SignInResult,
 } from "@packetwalk/engine";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useStore } from "../store";
 import { newId } from "../templates";
 import { Cmd, Empty, failTitle } from "../ui";
@@ -52,9 +52,34 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   return <div className="panel sub"><h4>{title}</h4>{children}</div>;
 }
 
+/**
+ * Conditional Access isn't readable by the default user role (entraRoles.ts, Graph "List policies"):
+ * without Security Reader, Global Reader, Security Administrator, Conditional Access Administrator or
+ * Global Administrator the page shows the Graph error instead, and records `denied:<permission>`.
+ */
+function CaReadGate({ permission, children }: { permission: string; children: ReactNode }) {
+  const { topology: t, user, markVisited } = useStore();
+  const d = directoryOf(t);
+  const ok = permission === NAMED_LOCATION_READ ? canReadNamedLocations(d, user?.id) : canReadCaPolicies(d, user?.id);
+  useEffect(() => { if (!ok) markVisited(`denied:${permission}`); }, [ok, permission]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (ok) return <>{children}</>;
+  return (
+    <section className="panel" role="alert">
+      <h3>You don't have access</h3>
+      <p>{user?.displayName ?? "This account"} can't read {permission === NAMED_LOCATION_READ ? "named locations" : "Conditional Access policies"}. Unlike users and groups, Conditional Access isn't visible to the default user role.</p>
+      <p className="mono">{caReadDeniedMessage(d, user?.id, permission)}</p>
+      <p className="hint">Security Reader or Global Reader is enough to look; changing anything needs Conditional Access Administrator or Security Administrator. Switch account from the menu at the top right, or ask a Privileged Role Administrator for a role.</p>
+    </section>
+  );
+}
+
 // ---- Policies ----
 
 export function CaPolicies() {
+  return <CaReadGate permission={CA_POLICY_READ}><CaPoliciesInner /></CaReadGate>;
+}
+
+function CaPoliciesInner() {
   const { topology: t, tryUpdate } = useStore();
   const d = directoryOf(t);
   const policies = caPoliciesOf(d);
@@ -183,6 +208,10 @@ function PolicyEditor({ d, p, edit, onDeleted }: { d: Directory; p: CaPolicy; ed
 // ---- Named locations ----
 
 export function NamedLocations() {
+  return <CaReadGate permission={NAMED_LOCATION_READ}><NamedLocationsInner /></CaReadGate>;
+}
+
+function NamedLocationsInner() {
   const { topology: t, tryUpdate } = useStore();
   const d = directoryOf(t);
   const locs = namedLocationsOf(d);
@@ -250,6 +279,10 @@ function resultText(e: PolicyEvaluation): string {
 }
 
 export function WhatIf() {
+  return <CaReadGate permission={CA_POLICY_READ}><WhatIfInner /></CaReadGate>;
+}
+
+function WhatIfInner() {
   const { topology: t, markVisited } = useStore();
   const d = directoryOf(t);
   const devices = devicesOf(d);

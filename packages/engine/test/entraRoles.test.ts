@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   defaultDirectory, directoryChangeErrors, directoryOperations, directoryRoleByName, directoryRoleIssues, directoryRolesOf, directoryRoleAssignmentsOf,
-  GLOBAL_ADMIN_ID, hasDirectoryPermission, newCaPolicy, permissionCovers, type Directory,
+  canReadCaPolicies, canReadNamedLocations, caReadDeniedMessage, CA_POLICY_READ, GLOBAL_ADMIN_ID, hasDirectoryPermission, newCaPolicy, permissionCovers, type Directory,
 } from "../src/index";
 
 const clone = (d: Directory) => structuredClone(d);
@@ -162,5 +162,34 @@ describe("delegating named locations to the helpdesk", () => {
     plain.groups.push({ id: "grp-plain", displayName: "Plain", members: ["user-riley"] });
     assign(plain, "grp-plain", "Conditional Access Administrator");
     expect(directoryRoleIssues(plain).some((i) => i.severity === "error" && i.message.includes("isn't a role-assignable group"))).toBe(true);
+  });
+});
+
+describe("reading Conditional Access", () => {
+  it("needs a CA-capable role (Graph List policies); the default user role can't read it", () => {
+    const d = defaultDirectory();
+    expect(canReadCaPolicies(d, "user-admin")).toBe(true); // Global Administrator
+    expect(canReadCaPolicies(d, "user-nora")).toBe(false);
+    expect(canReadNamedLocations(d, "user-nora")).toBe(false);
+    expect(canReadCaPolicies(d, undefined)).toBe(false);
+    for (const role of ["Global Reader", "Security Reader", "Security Administrator", "Conditional Access Administrator"]) {
+      const x = clone(d);
+      assign(x, "user-nora", role);
+      expect(canReadCaPolicies(x, "user-nora"), role).toBe(true);
+      expect(canReadNamedLocations(x, "user-nora"), role).toBe(true);
+    }
+    for (const role of ["User Administrator", "Groups Administrator", "Intune Administrator", "Cloud Device Administrator", "Privileged Role Administrator"]) {
+      const x = clone(d);
+      assign(x, "user-nora", role);
+      expect(canReadCaPolicies(x, "user-nora"), role).toBe(false);
+    }
+  });
+
+  it("explains the denial with the roles that include the read", () => {
+    const m = caReadDeniedMessage(defaultDirectory(), "user-nora", CA_POLICY_READ);
+    expect(m).toContain("Authorization_RequestDenied");
+    expect(m).toContain("conditionalAccessPolicies/standard/read");
+    expect(m).toContain("Security Reader");
+    expect(m).toContain("Global Reader");
   });
 });

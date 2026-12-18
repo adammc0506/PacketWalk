@@ -516,11 +516,11 @@ export const ENTRA_ROLES_LAB: Lab = {
     {
       id: "try-create",
       title: "Try to add the branch office",
-      todo: "As Riley, add an IP ranges location named Branch office with 198.51.100.0/24, tick Mark as trusted location, and create it.",
-      why: "Microsoft Graph checks the caller's Entra roles first. Creating a named location needs microsoft.directory/namedLocations/create, which User Administrator doesn't include, so the call fails with Authorization_RequestDenied.",
+      todo: "As Riley, open Named locations to add the branch office (198.51.100.0/24, trusted). Read the error you get.",
+      why: "Microsoft Graph checks the caller's Entra roles first. Named locations aren't visible to the default user role, and User Administrator includes neither namedLocations/standard/read nor namedLocations/create, so Graph answers Authorization_RequestDenied.",
       link: href("directory", "locations"),
       linkLabel: "Open Named locations",
-      done: (c) => c.visited.includes("denied:microsoft.directory/namedLocations/create"),
+      done: (c) => c.visited.includes("denied:microsoft.directory/namedLocations/create") || c.visited.includes("denied:microsoft.directory/namedLocations/standard/read"),
     },
     {
       id: "read-roles",

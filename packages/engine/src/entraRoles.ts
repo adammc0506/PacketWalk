@@ -24,7 +24,7 @@
 //
 // Simplifications: all assignments are active and tenant-scoped ("/"); no PIM eligibility,
 // administrative units, custom roles or group owners. Reading the directory isn't gated (the default
-// user role can read most of it). Registering a device from the portal is treated as an admin
+// user role can read most of it), except Conditional Access: see canReadCaPolicies below. Registering a device from the portal is treated as an admin
 // action (devices/create); self-registration from the device isn't modelled. What a device reports
 // to Intune (OS version, BitLocker, firewall...) and enrolling it (done by its user on the device)
 // are the device's own state and need no role, like in-guest VM settings.
@@ -178,6 +178,30 @@ export function hasDirectoryPermission(d: Directory, userId: string, permission:
 
 /** Roles that include a permission, for error hints and the roles blade. */
 export const rolesWithPermission = (permission: string) => DIRECTORY_ROLES.filter((r) => r.permissions.some((p) => permissionCovers(p, permission)));
+
+// ---- Reading Conditional Access ----
+//
+// Unlike users and groups, Conditional Access policies and named locations aren't readable by the
+// default user role. Microsoft Graph "List policies" (graph/api/conditionalaccessroot-list-policies)
+// needs Policy.Read.All and, for a signed-in user, one of: Global Secure Access Administrator
+// (not simulated), Security Reader, Security Administrator, Global Reader, Conditional Access
+// Administrator (and Global Administrator). Named locations use the same roles
+// (namedLocations/standard/read in permissions-reference). The What If tool sits under
+// Conditional Access > Policies (conditional-access/what-if-tool) and evaluates those policies, so
+// it needs the same read.
+
+export const CA_POLICY_READ = `${P}conditionalAccessPolicies/standard/read`;
+export const NAMED_LOCATION_READ = `${P}namedLocations/standard/read`;
+
+export const canReadCaPolicies = (d: Directory, userId: string | undefined) => !!userId && hasDirectoryPermission(d, userId, CA_POLICY_READ);
+export const canReadNamedLocations = (d: Directory, userId: string | undefined) => !!userId && hasDirectoryPermission(d, userId, NAMED_LOCATION_READ);
+
+/** What the portal shows a user who can't read a Conditional Access page. */
+export function caReadDeniedMessage(d: Directory, userId: string | undefined, permission: string): string {
+  const user = d.users.find((u) => u.id === userId);
+  const roles = rolesWithPermission(permission).map((r) => r.name);
+  return `Authorization_RequestDenied: Insufficient privileges to complete the operation. '${user?.userPrincipalName ?? "unknown"}' needs '${permission}'; roles that include it: ${roles.join(", ")}.`;
+}
 
 // ---- What a directory change needs ----
 
