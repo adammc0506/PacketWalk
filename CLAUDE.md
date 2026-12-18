@@ -96,7 +96,7 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   resource blade gets an "Access control (IAM)" tab automatically (Blade in ui.tsx): assignments
   incl. inherited, add/remove, Check access, Roles. Subscription, Resource group and Directory
   (users, groups) blades. Validation: UPN domain/uniqueness, RoleAssignmentExists, "Identity not
-  found" and missing-scope warnings. Directory edits aren't RBAC-gated (no Entra roles yet).
+  found" and missing-scope warnings. Directory edits are gated by Entra roles instead (part 2f).
 - Identity part 2a: visibility. `canRead` / `visibleResources` / `readDeniedMessage` /
   `vnetByResourceId` in identity.ts; the store's `canSee(kind, id)` filters lists, Home tiles,
   search, the topology map (with a "hidden" note), Connection troubleshoot sources; a resource
@@ -150,12 +150,31 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   `ca-server-admins` requires a compliant device; VICTOR-PC has BitLocker and firewall off). The
   fix step only counts if the policy is still On and still applies to Victor.
 
+- Identity part 2f: Microsoft Entra directory roles (`entraRoles.ts`, `pages/entraRoles.tsx`).
+  `Directory.directoryRoleAssignments` (absent = Lab Admin is Global Administrator; store normalises)
+  and `DirectoryGroup.isAssignableToRole`. Ten built-in roles with Learn template ids and permission
+  strings (Global Admin, Global Reader, Privileged Role Admin, User Admin, Groups Admin, CA Admin,
+  Security Admin, Security Reader, Intune Admin, Cloud Device Admin); tenant scope only, roles via
+  direct membership of role-assignable groups. `directoryOperations(before, after)` maps a directory
+  edit to permissions (users/*, groups/* or groups.security/*, groupsAssignableToRoles/* for
+  role-assignable groups, roleAssignments, devices create/delete/basic/registeredOwners, Intune for
+  compliance policies and the no-policy setting, conditionalAccessPolicies/*, namedLocations/*);
+  device-reported state and Intune enrollment need none; deletions drop memberships for free.
+  `directoryChangeErrors` (wired into the store's `authorize` next to ARM RBAC): Graph's
+  Authorization_RequestDenied with the roles that would allow it, User Admin sensitive-action limits
+  (privileged-roles-permissions), immutable isAssignableToRole, "Removing self from Global
+  Administrator built-in role is not allowed." `directoryRoleIssues`: non-role-assignable group
+  holding a role, nesting, duplicates, 500 limit, warning when nobody is Global Admin (way back:
+  Reset). Directory tab "Roles and administrators", Entra roles column on Users, overview row, new
+  group "Microsoft Entra roles can be assigned to the group". Reads aren't gated; no PIM/AUs.
+
 ## Next, in order
 
-1. Identity, continued. Parts 1, 2a-2e are done (2e = CA on account sign-in + lab 6). Next:
-   (f) Entra directory roles (e.g. Global Administrator, Conditional Access Administrator, Intune
-   Administrator, User Administrator; gate Directory/CA/device edits on them the way RBAC gates
-   ARM edits, keeping a way back so nobody locks themselves out), then a lab for them.
+1. Identity, continued. Parts 1 and 2a-2f are done (2f = Entra directory roles). Next: (g) a lab
+   for Entra roles (e.g. a helpdesk user with User Administrator can't fix a CA policy; assign
+   Conditional Access Administrator via a role-assignable group, or a sign-in lockout where Lab
+   Admin must delegate), recording `denied:<permission>` marks (already recorded by the store).
+   Optional later: gate reading CA policies/named locations on Security Reader/Global Reader/CA roles.
 2. Template gallery, quick-build text, paste-back IaC import, more labs. Include a Sandbox mode:
    start from an empty network or a gallery template, no lab guide, Reset returns to that start,
    and sandbox work is saved separately so starting a lab doesn't wipe it.
