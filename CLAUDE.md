@@ -194,16 +194,23 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   NSGs, route tables, VMs and peerings and lists what it can't (firewalls, DNS, storage...) in a
   closing comment. Sandbox card: editor, Check, Build sandbox, "Copy current sandbox as text"; store
   `startSandboxFromText`, sandbox `startId` "quick-build" with `quickText` so Reset rebuilds from it.
+- Core networking labs part 1: lab 1 "Peer two VNets so A can ping B" (`peeringLab()`: vnet-a, b, c
+  with a Linux VM each, b-c already peered; ping fails, route question on 10.0.0.0/8 None, peer a-b,
+  ping, then a01 can't reach c01 (non-transitive), route question again, peer a-c, ping) and lab 2
+  "Build a private endpoint from scratch" (`privateEndpointLab()`: vnet-app with snet-app and empty
+  snet-pe, public stpacketwalkdata; nslookup/curl public, create the blob endpoint with DNS
+  integration, check zone group + link, nslookup private, disable public access, curl private).
+  Engine scenario tests peeringlab.test.ts / pelab.test.ts. Route questions are per step now
+  (`LabStep.routeQuestion`, mark `answer:<step id>`). Core labs come first in `LABS`; guide saves
+  without a `labId` are migrated to the hub-and-spoke lab. A storage 403 is recorded as
+  `fail-at:service` (fixes the DNS lab's "refuse you" step, which never ticked). Gallery: "Three
+  VNets, one peering". Note: Windows VMs block ping (OS firewall), so ping labs use Linux targets.
 
 ## Next, in order
 
 1. Core networking labs (Adam asked for these, build them first, one or two per run). Each needs a
    template, steps with `done` checks from marks, and a browser run-through like the other labs:
-   a. "Peer two VNets so A can ping B": two unpeered VNets, ping fails, create the peering (both
-      links), ping works; then show peering isn't transitive (A-hub-B doesn't connect A to B).
-   b. "Build a private endpoint from scratch": public storage account, learner creates the blob
-      private endpoint, zone group + privatelink zone + VNet link, then disables public access and
-      proves curl lands on the private IP.
+   (a "Peer two VNets" and b "Private endpoint from scratch" are done, see Done.)
    c. "Force spoke traffic through the firewall": from no routing at all, route table with
       0.0.0.0/0 (or the other spoke's prefix) to the firewall's private IP on both spokes, a
       network rule, then ping/tnc A to B through the firewall (firewall log shows it).
