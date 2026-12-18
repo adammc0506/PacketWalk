@@ -134,7 +134,9 @@ function bicepCollection(t: Topology, policyId: string, c: FirewallRuleCollectio
     L.push("        ruleCollectionType: 'FirewallPolicyFilterRuleCollection'", `        name: ${q(c.name)}`, `        priority: ${c.priority}`, `        action: { type: ${q(c.action)} }`, "        rules: [");
     for (const r of c.rules) {
       L.push("          {", "            ruleType: 'NetworkRule'", `            name: ${q(r.name)}`, `            ipProtocols: ${list(r.protocols.map(ipProto))}`);
-      L.push(`            sourceAddresses: ${list(r.sourceAddresses)}`, `            destinationAddresses: ${list(r.destinationAddresses)}`, `            destinationPorts: ${list(r.destinationPorts)}`, "          }");
+      L.push(`            sourceAddresses: ${list(r.sourceAddresses)}`, `            destinationAddresses: ${list(r.destinationAddresses)}`);
+      if (r.destinationFqdns?.length) L.push(`            destinationFqdns: ${list(r.destinationFqdns)}`);
+      L.push(`            destinationPorts: ${list(r.destinationPorts)}`, "          }");
     }
   } else {
     L.push("        ruleCollectionType: 'FirewallPolicyFilterRuleCollection'", `        name: ${q(c.name)}`, `        priority: ${c.priority}`, `        action: { type: ${q(c.action)} }`, "        rules: [");
@@ -156,7 +158,11 @@ function bicepFirewalls(t: Topology, NET: string): string[] {
   }
   for (const p of policies(t)) {
     const pol = ident("afwp", p.name);
-    L.push("", `resource ${pol} 'Microsoft.Network/firewallPolicies@${NET}' = {`, `  name: ${q(p.name)}`, "  location: location", "  properties: {", "    sku: { tier: 'Standard' }", "    threatIntelMode: 'Alert'", "  }", "}");
+    L.push("", `resource ${pol} 'Microsoft.Network/firewallPolicies@${NET}' = {`, `  name: ${q(p.name)}`, "  location: location", "  properties: {", "    sku: { tier: 'Standard' }", "    threatIntelMode: 'Alert'");
+    // Learn (azure-firewall dns-settings): properties.dnsSettings { enableProxy, servers }.
+    const dns = p.dnsSettings;
+    if (dns?.enableProxy || dns?.servers?.length) L.push(`    dnsSettings: { enableProxy: ${!!dns.enableProxy}, servers: [ ${(dns.servers ?? []).map(q).join(", ")} ] }`);
+    L.push("  }", "}");
     let prev: string | undefined;
     for (const g of [...p.ruleCollectionGroups].sort((a, b) => a.priority - b.priority)) {
       const sym = ident("rcg", `${p.name}_${g.name}`);
@@ -322,7 +328,14 @@ function terraformFirewalls(t: Topology, RGL: string[]): string[] {
   }
   for (const p of policies(t)) {
     const pol = ident("afwp", p.name);
-    L.push("", `resource "azurerm_firewall_policy" "${pol}" {`, `  name                = ${tq(p.name)}`, ...RGL, '  sku                 = "Standard"', "}");
+    L.push("", `resource "azurerm_firewall_policy" "${pol}" {`, `  name                = ${tq(p.name)}`, ...RGL, '  sku                 = "Standard"');
+    const dns = p.dnsSettings;
+    if (dns?.enableProxy || dns?.servers?.length) {
+      L.push("", "  dns {", `    proxy_enabled = ${!!dns.enableProxy}`);
+      if (dns.servers?.length) L.push(`    servers       = ${list(dns.servers)}`);
+      L.push("  }");
+    }
+    L.push("}");
     let prev: string | undefined;
     for (const g of [...p.ruleCollectionGroups].sort((a, b) => a.priority - b.priority)) {
       const sym = ident("rcg", `${p.name}_${g.name}`);
@@ -342,7 +355,9 @@ function terraformFirewalls(t: Topology, RGL: string[]): string[] {
           L.push("", "  network_rule_collection {", `    name     = ${tq(c.name)}`, `    priority = ${c.priority}`, `    action   = ${tq(c.action)}`);
           for (const r of c.rules) {
             L.push("    rule {", `      name                  = ${tq(r.name)}`, `      protocols             = ${list(r.protocols.map(ipProto))}`, `      source_addresses      = ${list(r.sourceAddresses)}`);
-            L.push(`      destination_addresses = ${list(r.destinationAddresses)}`, `      destination_ports     = ${list(r.destinationPorts)}`, "    }");
+            if (r.destinationAddresses.length || !r.destinationFqdns?.length) L.push(`      destination_addresses = ${list(r.destinationAddresses)}`);
+            if (r.destinationFqdns?.length) L.push(`      destination_fqdns     = ${list(r.destinationFqdns)}`);
+            L.push(`      destination_ports     = ${list(r.destinationPorts)}`, "    }");
           }
           L.push("  }");
         } else {

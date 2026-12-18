@@ -13,6 +13,9 @@ import { cidrContains, nextFreeIp } from "./ip";
 import { findSubnet } from "./model";
 import { portMatches, type Flow } from "./nsg";
 import type { Firewall, FirewallPolicy, FirewallRuleCollection, Topology } from "./types";
+// dns.ts imports the walk, which imports this file; the cycle is safe because these are only
+// used inside functions.
+import { AZURE_DNS, resolveForFirewall } from "./dns";
 
 const SNAT_EXEMPT = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"];
 
@@ -41,6 +44,19 @@ export function firewallByPrivateIp(t: Topology, ip: string): Firewall | undefin
 
 export function firewallByPublicIp(t: Topology, ip: string): Firewall | undefined {
   return firewalls(t).find((f) => f.publicIp === ip);
+}
+
+/** Learn (azure-firewall dns-settings): "You can configure a maximum of 15 DNS servers in Custom DNS." */
+export const FIREWALL_MAX_DNS_SERVERS = 15;
+
+/**
+ * A firewall's DNS settings, from its policy. Learn (azure-firewall dns-settings): Azure DNS by
+ * default, DNS proxy off by default. A firewall with no policy has the defaults.
+ */
+export function firewallDns(t: Topology, fw: Firewall): { proxy: boolean; servers: string[]; custom: boolean; policy?: FirewallPolicy } {
+  const policy = policies(t).find((p) => p.id === fw.policyId);
+  const own = (policy?.dnsSettings?.servers ?? []).map((s) => s.trim()).filter(Boolean);
+  return { proxy: !!policy?.dnsSettings?.enableProxy, servers: own.length ? own : [AZURE_DNS], custom: own.length > 0, policy };
 }
 
 export type FwRuleKind = "Dnat" | "Network" | "Application" | "Default";
@@ -93,6 +109,8 @@ function describe(flow: Flow): string {
   return `${flow.protocol.toUpperCase()} ${flow.srcIp} → ${flow.dstIp}${port}${host}`;
 }
 
+let fqdnLookups = 0;
+
 /** Evaluate one flow arriving at the firewall. */
 export function evaluateFirewall(t: Topology, fw: Firewall, flow: Flow): FirewallDecision {
   const policy = policies(t).find((p) => p.id === fw.policyId);
@@ -117,12 +135,28 @@ export function evaluateFirewall(t: Topology, fw: Firewall, flow: Flow): Firewal
     return { action: "Deny", kind: "Default", snat: false, log: `AZFWNatRule: ${what} No DNAT rule matched. Action: Deny` };
   }
 
-  // 2. Network rules.
+  // 2. Network rules. Destination FQDNs are resolved by the firewall itself, with its own DNS
+  // settings (Learn azure-firewall dns-details: "the firewall resolves the FQDN to IP1 and updates
+  // the network rules to allow access to IP1"); a client that got another answer is denied.
+  const proxy = firewallDns(t, fw).proxy;
+  const fqdnHit = (list: string[] | undefined) => {
+    // Guard: the firewall's own lookup may walk traffic through a firewall again.
+    if (!proxy || fqdnLookups > 0) return false;
+    fqdnLookups++;
+    try {
+      return (list ?? []).some((f) => f.trim() && resolveForFirewall(t, fw, f.trim()).addresses.includes(flow.dstIp));
+    } finally { fqdnLookups--; }
+  };
+  let fqdnMiss = false;
   for (const { group, c } of ordered(policy, "Network")) {
     if (c.kind !== "Network") continue;
     for (const r of c.rules) {
       if (!r.protocols.includes("Any") && !r.protocols.includes(flow.protocol)) continue;
-      if (!addrMatch(r.sourceAddresses, flow.srcIp) || !addrMatch(r.destinationAddresses, flow.dstIp)) continue;
+      if (!addrMatch(r.sourceAddresses, flow.srcIp)) continue;
+      if (!addrMatch(r.destinationAddresses, flow.dstIp) && !fqdnHit(r.destinationFqdns)) {
+        if (r.destinationFqdns?.some((f) => f.trim())) fqdnMiss = true;
+        continue;
+      }
       if (flow.protocol !== "Icmp" && !r.destinationPorts.some((p) => portMatches(p, flow.port, flow.protocol))) continue;
       const allow = c.action === "Allow";
       return {
@@ -150,8 +184,10 @@ export function evaluateFirewall(t: Topology, fw: Firewall, flow: Flow): Firewal
     }
   }
 
-  const hint = flow.protocol === "Tcp" && !flow.fqdn && (flow.port === 80 || flow.port === 443)
-    ? " (Application rules need a host name; this flow has only an IP.)"
-    : "";
+  const hint = fqdnMiss
+    ? ` (A network rule names FQDNs, but ${proxy ? `the firewall's own DNS lookup didn't return ${flow.dstIp}; clients should use the firewall as their DNS server so both see the same answer` : "DNS proxy is off, so the firewall can't resolve them"}.)`
+    : flow.protocol === "Tcp" && !flow.fqdn && (flow.port === 80 || flow.port === 443)
+      ? " (Application rules need a host name; this flow has only an IP.)"
+      : "";
   return { action: "Deny", kind: "Default", snat: false, log: `AZFWNetworkRule: ${what} No rule matched. Action: Deny${hint}` };
 }

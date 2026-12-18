@@ -1,7 +1,7 @@
-import { BLOB_PRIVATELINK_ZONE, checkAccess, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
+import { BLOB_PRIVATELINK_ZONE, checkAccess, firewallDns, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
 import type { LastTest } from "./store";
 import { href } from "./nav";
-import { caLab, customDnsLab, dnsLab, entraRolesLab, firewallLab, forcedTunnelLab, hubAndSpoke, peeringLab, privateEndpointLab, rbacLab } from "./templates";
+import { caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, hubAndSpoke, peeringLab, privateEndpointLab, rbacLab } from "./templates";
 
 export interface LabContext {
   t: Topology;
@@ -833,7 +833,89 @@ export const FORCED_TUNNEL_LAB: Lab = {
   ],
 };
 
-export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB];
+// Learn (azure-firewall dns-settings): DNS proxy makes the firewall listen on port 53 and forward to
+// Azure DNS (or custom servers); clients point their VNet's DNS servers at the firewall's private
+// IP. Zones linked to the firewall's VNet answer, because Azure DNS sees the query come from there.
+const FWBLOB = "stpacketwalkfw.blob.core.windows.net";
+const fwPublicIp = (t: Topology) => { const sa = t.storageAccounts?.find((x) => x.id === "st-fw"); return sa ? storagePublicIp(t, sa) : ""; };
+const spokeUsesProxy = (t: Topology, vnetId: string) =>
+  !!t.vnets.find((v) => v.id === vnetId)?.dnsServers?.includes("10.0.1.4") && resolveForVnet(t, vnetId, FWBLOB).addresses.includes("10.0.2.4");
+
+export const FIREWALL_DNS_LAB: Lab = {
+  id: "firewall-dns-proxy",
+  title: "Resolve private endpoints through the firewall's DNS proxy",
+  goal: "Storage account stpacketwalkfw only allows private access, through a private endpoint in the hub (10.0.2.4). Its privatelink zone is linked to the hub only, and vm-spoke1 gets the public address. Instead of linking the zone to every spoke, make Azure Firewall afw-hub (10.0.1.4) the spokes' DNS server and prove vm-spoke1 connects privately.",
+  hint: "Turn on DNS proxy in the firewall policy, then set the spokes' DNS servers to the firewall's private IP. Azure DNS answers the firewall from the hub, where the zone is linked.",
+  doneText: "Both spokes resolve through afw-hub's DNS proxy, so one zone link on the hub serves every spoke. The firewall now also sees every DNS query, which FQDNs in network rules rely on.",
+  template: firewallDnsLab,
+  steps: [
+    {
+      id: "lookup-public",
+      title: "Look the name up from vm-spoke1",
+      todo: `Open vm-spoke1's Terminal and run nslookup ${FWBLOB}.`,
+      why: "Spoke 1 uses Azure-provided DNS, and the privatelink zone isn't linked to it, so public DNS answers with the account's public IP.",
+      link: href("vms", "vm-spoke1-vm", "terminal"),
+      linkLabel: "Open vm-spoke1's terminal",
+      done: (c) => c.visited.includes(`dns:vm-spoke1-vm:${FWBLOB}:${fwPublicIp(c.t)}`),
+    },
+    {
+      id: "read-zone",
+      title: "Check the zone's links",
+      todo: "Open private DNS zone privatelink.blob.core.windows.net and look at its virtual network links.",
+      why: "Only vnet-hub is linked. You could link every spoke, but with many spokes a central resolver in the hub is easier: the firewall can be that resolver.",
+      link: href("dnszones", "pdz-blob", "links"),
+      linkLabel: "Open the zone's virtual network links",
+      done: (c) => c.visited.includes("dnszones/pdz-blob/links"),
+    },
+    {
+      id: "enable-proxy",
+      title: "Turn on DNS proxy",
+      todo: "Open firewall policy afwp-hub, DNS, set DNS proxy to Enabled (keep the default Azure DNS servers) and apply.",
+      why: "DNS proxy is off by default. Turned on, the firewall listens on port 53 and forwards queries to its DNS servers, Azure DNS by default. Azure DNS sees the query come from the hub, so the hub's zone links apply.",
+      link: href("fwpolicies", "afwp-hub", "dns"),
+      linkLabel: "Open afwp-hub DNS settings",
+      done: (c) => { const fw = ftFw(c.t); return !!fw && firewallDns(c.t, fw).proxy; },
+    },
+    {
+      id: "spoke1-dns",
+      title: "Point spoke 1 at the firewall",
+      todo: "Open vnet-spoke1, DNS servers, choose Custom, enter 10.0.1.4 (afw-hub's private IP) and save.",
+      why: "Clients only use the proxy if they send their queries to it. Custom DNS servers on the VNet hand the firewall's IP to every VM in it (in Azure, after a DHCP renew or restart).",
+      link: href("vnets", "vnet-spoke1", "dns"),
+      linkLabel: "Open spoke 1's DNS servers",
+      done: (c) => spokeUsesProxy(c.t, "vnet-spoke1"),
+    },
+    {
+      id: "lookup-private",
+      title: "Resolve it again",
+      todo: `Run nslookup ${FWBLOB} from vm-spoke1 once more.`,
+      why: "The Server line is now 10.0.1.4. afw-hub forwarded the query to Azure DNS from the hub, and the hub's zone link answered with the private endpoint, 10.0.2.4.",
+      link: href("vms", "vm-spoke1-vm", "terminal"),
+      linkLabel: "Open vm-spoke1's terminal",
+      done: (c) => c.visited.includes(`dns:vm-spoke1-vm:${FWBLOB}:10.0.2.4`),
+    },
+    {
+      id: "curl-private",
+      title: "Connect privately",
+      todo: `Run curl https://${FWBLOB}/ from vm-spoke1.`,
+      why: "The private endpoint's /32 route reaches the peered spoke, so vm-spoke1 connects to 10.0.2.4 over the peering, and the storage account accepts it even though public access is disabled.",
+      link: href("vms", "vm-spoke1-vm", "terminal"),
+      linkLabel: "Open vm-spoke1's terminal",
+      done: (c) => c.visited.includes("pass:vm-spoke1-vm:10.0.2.4"),
+    },
+    {
+      id: "spoke2-dns",
+      title: "Do the same for spoke 2",
+      todo: `Set vnet-spoke2's DNS servers to 10.0.1.4 too, then run nslookup ${FWBLOB} from vm-spoke2.`,
+      why: "Every new spoke only needs its DNS servers set to the firewall. The zone stays linked to the hub alone.",
+      link: href("vnets", "vnet-spoke2", "dns"),
+      linkLabel: "Open spoke 2's DNS servers",
+      done: (c) => spokeUsesProxy(c.t, "vnet-spoke2") && c.visited.includes(`dns:vm-spoke2-vm:${FWBLOB}:10.0.2.4`),
+    },
+  ],
+};
+
+export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB];
 export const labById = (id: string | undefined) => LABS.find((l) => l.id === id) ?? LABS[0];
 
 export function progress(lab: Lab, c: LabContext) {

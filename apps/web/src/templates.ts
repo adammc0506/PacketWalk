@@ -232,3 +232,23 @@ export function forcedTunnelLab(): Topology {
     firewallPolicies: [{ id: "afwp-hub", name: "afwp-hub", ruleCollectionGroups: defaultGroups() }],
   });
 }
+
+/**
+ * Core lab "Resolve private endpoints through the firewall's DNS proxy": forcedTunnelLab's hub
+ * (afw-hub at 10.0.1.4) plus a blob private endpoint in the hub (10.0.2.4) for a storage account
+ * with public access disabled. The privatelink zone is linked to the hub only; both spokes use
+ * Azure-provided DNS and the policy has DNS proxy off. Learn (azure-firewall dns-settings): with
+ * the proxy on and the spokes' DNS servers set to the firewall, the firewall forwards to Azure DNS
+ * from the hub, where the zone link answers.
+ */
+export function firewallDnsLab(): Topology {
+  const t = forcedTunnelLab();
+  const hub = t.vnets.find((v) => v.id === "vnet-hub")!;
+  hub.subnets.push({ id: "snet-hub-pe", name: "snet-pe", prefix: "10.0.2.0/24" });
+  // Default outbound access on the spokes, so a public answer reaches the storage account's own 403.
+  for (const v of t.vnets) for (const s of v.subnets) if (s.id.endsWith("-workload")) s.defaultOutboundAccess = true;
+  t.storageAccounts = [{ id: "st-fw", name: "stpacketwalkfw", publicNetworkAccess: "Disabled" }];
+  t.privateEndpoints = [{ id: "pe-stfw-blob", name: "pe-stpacketwalkfw-blob", subnetId: "snet-hub-pe", privateIp: "10.0.2.4", storageAccountId: "st-fw", subresource: "blob", privateDnsZoneIds: ["pdz-blob"] }];
+  t.privateDnsZones = [{ id: "pdz-blob", name: "privatelink.blob.core.windows.net", records: [], links: [{ name: "link-vnet-hub", vnetId: "vnet-hub" }] }];
+  return t;
+}

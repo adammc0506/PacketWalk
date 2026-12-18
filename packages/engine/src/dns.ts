@@ -12,7 +12,8 @@ import { findSubnet, peeredVnets } from "./model";
 import { platformDnsDecision } from "./nsg";
 import { walk, type Trace } from "./walk";
 import { blobHost, privateEndpoints, publicDns, storageAccounts, storagePublicIp } from "./privatelink";
-import type { DnsRecordSet, PrivateDnsZone, Topology, Vm } from "./types";
+import { firewallByPrivateIp, firewallDns } from "./firewall";
+import type { DnsRecordSet, Firewall, PrivateDnsZone, Topology, Vm } from "./types";
 
 export const AZURE_DNS = "168.63.129.16";
 export const AZURE_SUFFIX = "internal.cloudapp.net";
@@ -230,26 +231,43 @@ export function vmDnsServers(t: Topology, vm: Vm): string[] {
 /** The VM resolves through custom DNS servers (from its NIC or its VNet), so it gets the reddog suffix. */
 export const vmUsesCustomDns = (t: Topology, vm: Vm) => vmDnsSource(t, vm) !== "azure";
 
-/** A VM running a DNS server at this IP, if one is reachable from the VNet (same or directly peered). */
-export function dnsServerAt(t: Topology, fromVnetId: string, ip: string): { vm?: Vm; reachable: boolean } {
+/**
+ * Something answering DNS at this IP (a VM with the DNS server role, or an Azure Firewall, whose
+ * DNS proxy may be on or off), and whether the VNet can reach it (same or directly peered).
+ */
+export function dnsServerAt(t: Topology, fromVnetId: string, ip: string): { vm?: Vm; fw?: Firewall; reachable: boolean } {
   const vm = t.vms.find((v) => v.privateIp === ip && v.dnsServer);
-  if (!vm) return { reachable: false };
-  const vnetId = findSubnet(t, vm.subnetId)?.vnet.id;
+  const fw = vm ? undefined : firewallByPrivateIp(t, ip);
+  const subnetId = vm?.subnetId ?? fw?.subnetId;
+  if (!subnetId) return { reachable: false };
+  const vnetId = findSubnet(t, subnetId)?.vnet.id;
   const reachable = vnetId === fromVnetId || peeredVnets(t, fromVnetId).some((v) => v.id === vnetId);
-  return { vm, reachable };
+  return { vm, fw, reachable };
+}
+
+/** Why a firewall at a DNS address won't answer, if its DNS proxy is off. */
+export function proxyOffReason(t: Topology, fw: Firewall): string | undefined {
+  const d = firewallDns(t, fw);
+  if (d.proxy) return undefined;
+  return `${fw.name} is an Azure Firewall with DNS proxy off${d.policy ? ` (policy ${d.policy.name})` : " (no firewall policy)"}, so nothing listens on port 53. Turn on DNS proxy in the policy's DNS settings.`;
 }
 
 /**
  * Can `from` reach a DNS server at `ip` on UDP 53? With a source VM it's a real packet walk
  * (NSGs, UDRs, appliances); otherwise the VNet-level check above.
  */
-function reachDns(t: Topology, fromVnetId: string, ip: string, from?: Vm): { vm?: Vm; ok: boolean; why?: string; trace?: Trace } {
+function reachDns(t: Topology, fromVnetId: string, ip: string, from?: Vm): { vm?: Vm; fw?: Firewall; ok: boolean; why?: string; trace?: Trace } {
   const at = dnsServerAt(t, fromVnetId, ip);
-  if (!at.vm) return { ok: false, why: "no simulated DNS server has that address." };
-  if (!from) return at.reachable ? { vm: at.vm, ok: true } : { vm: at.vm, ok: false, why: `${at.vm.name} isn't in this VNet or a directly peered one.` };
-  if (from.id === at.vm.id) return { vm: at.vm, ok: true };
+  const target = at.vm ?? at.fw;
+  if (!target) return { ok: false, why: "no simulated DNS server has that address." };
+  const off = at.fw ? proxyOffReason(t, at.fw) : undefined;
+  if (!from) {
+    if (!at.reachable) return { ...at, ok: false, why: `${target.name} isn't in this VNet or a directly peered one.` };
+    return off ? { ...at, ok: false, why: off } : { ...at, ok: true };
+  }
+  if (from.id === at.vm?.id) return { vm: at.vm, ok: true };
   const trace = walk(t, { sourceVmId: from.id, destinationIp: ip, protocol: "Udp", port: 53 });
-  return trace.ok ? { vm: at.vm, ok: true, trace } : { vm: at.vm, ok: false, why: `UDP 53 from ${from.name} to ${at.vm.name}: ${trace.summary}`, trace };
+  return trace.ok ? { ...at, ok: true, trace } : { ...at, ok: false, why: off ?? `UDP 53 from ${from.name} to ${target.name}: ${trace.summary}`, trace };
 }
 
 /** Why a VM can't use Azure DNS, if an NSG rule targeting AzurePlatformDNS blocks it. */
@@ -294,6 +312,10 @@ function serverResolve(t: Topology, server: Vm, name: string, path: string[], de
         return resolveDns(t, vnetId, name);
       }
       const next = reachDns(t, vnetId, ip, server);
+      if (next.fw && next.ok) {
+        path.push(`${server.name} sent it to ${next.fw.name} (${ip}), the firewall's DNS proxy (${rule}).`);
+        return resolveForFirewall(t, next.fw, name, path, depth + 1);
+      }
       if (next.vm && next.ok) {
         path.push(`${server.name} sent it to ${next.vm.name} (${ip}) (${rule}).`);
         return serverResolve(t, next.vm, name, path, depth + 1);
@@ -346,6 +368,12 @@ function resolveWith(t: Topology, vnetId: string, servers: string[], custom: boo
     }
     const at = reachDns(t, vnetId, ip, client);
     trace = at.trace ?? trace;
+    if (at.fw && at.ok) {
+      path.push(`Asked ${at.fw.name} (${ip}), the firewall's DNS proxy.`);
+      const a = resolveForFirewall(t, at.fw, name, path, 0);
+      if (!a.ok && name.endsWith(`.${CUSTOM_DNS_SUFFIX}`)) a.reason = `With custom DNS servers set, Azure gives VMs the placeholder suffix ${CUSTOM_DNS_SUFFIX}, so the bare hostname became ${name}. Use a full name.`;
+      return { ...a, server: ip, path, trace };
+    }
     if (!at.vm || !at.ok) {
       path.push(`${ip} didn't answer: ${at.why}`);
       continue;
@@ -362,4 +390,48 @@ function resolveWith(t: Topology, vnetId: string, servers: string[], custom: boo
 export function resolveForVm(t: Topology, vm: Vm, query: string): ClientDnsAnswer | undefined {
   const vnetId = findSubnet(t, vm.subnetId)?.vnet.id;
   return vnetId ? resolveWith(t, vnetId, vmDnsServers(t, vm), vmUsesCustomDns(t, vm), query, vm) : undefined;
+}
+
+// ---- Azure Firewall DNS proxy ----
+// Learn (azure-firewall dns-settings):
+// - With DNS proxy on, "the firewall listens on port 53 and forwards DNS requests to the configured
+//   DNS servers"; clients use it by setting the firewall's private IP as their VNet's DNS server.
+// - "By default, Azure Firewall uses Azure DNS". With several custom servers "the server used is
+//   chosen randomly"; unhealthy servers are health-checked, and "If all DNS servers are
+//   unavailable, there's no fallback to another DNS server". The simulator uses the first server
+//   that answers.
+// - Private DNS zones linked to the firewall's VNet resolve for the firewall itself; queries the
+//   proxy forwards are answered by the upstream server, so with Azure DNS upstream it's the zones
+//   linked to the firewall's VNet that apply (the proxy doesn't merge in the client VNet's links).
+// - Caching (positive up to 1 hour, negative up to 30 minutes) isn't simulated: answers are live.
+
+/** Resolve a name as an Azure Firewall does: for its own FQDN rules, and for clients of its DNS proxy. */
+export function resolveForFirewall(t: Topology, fw: Firewall, query: string, path: string[] = [], depth = 0): DnsAnswer {
+  const name = nameNorm(query);
+  const fail = (reason: string): DnsAnswer => ({ name, ok: false, addresses: [], cnames: [], source: "none", reason });
+  if (depth > 6) return fail("Too many forwarding steps between DNS servers (a forwarding loop?).");
+  const vnetId = findSubnet(t, fw.subnetId)?.vnet.id ?? "";
+  const vnetName = t.vnets.find((v) => v.id === vnetId)?.name ?? "?";
+  const { servers } = firewallDns(t, fw);
+  for (const ip of servers) {
+    if (ip === AZURE_DNS) {
+      // AzureFirewallSubnet can't have an NSG, so nothing blocks the firewall's own platform DNS.
+      path.push(`${fw.name} forwarded it to Azure DNS (168.63.129.16), which answers for ${vnetName}: zones linked to ${vnetName} apply.`);
+      return resolveDns(t, vnetId, name);
+    }
+    const at = dnsServerAt(t, vnetId, ip);
+    if (at.fw?.id === fw.id) { path.push(`${fw.name}'s DNS server ${ip} is the firewall itself, so the query goes nowhere.`); continue; }
+    if (at.vm && at.reachable) {
+      path.push(`${fw.name} forwarded it to ${at.vm.name} (${ip}), a DNS server in the firewall's custom DNS list.`);
+      return serverResolve(t, at.vm, name, path, depth + 1);
+    }
+    if (at.fw && at.reachable && !proxyOffReason(t, at.fw)) {
+      path.push(`${fw.name} forwarded it to ${at.fw.name} (${ip}), another firewall's DNS proxy.`);
+      return resolveForFirewall(t, at.fw, name, path, depth + 1);
+    }
+    const why = at.fw ? proxyOffReason(t, at.fw) ?? `${at.fw.name} isn't in ${vnetName} or a directly peered virtual network.`
+      : at.vm ? `${at.vm.name} isn't in ${vnetName} or a directly peered virtual network.` : "no simulated DNS server has that address.";
+    path.push(`${fw.name}'s DNS server ${ip} didn't answer: ${why}`);
+  }
+  return fail(`None of ${fw.name}'s DNS servers (${servers.join(", ")}) answered, and Azure Firewall doesn't fall back to another DNS server.`);
 }

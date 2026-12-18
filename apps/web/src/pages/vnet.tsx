@@ -1,4 +1,4 @@
-import { AZURE_DNS, findSubnet, peeredVnets, peeringState, resourceScopeByName, validate, vnetByResourceId, type PrivateEndpointNetworkPolicies, type Topology } from "@packetwalk/engine";
+import { AZURE_DNS, findSubnet, firewallDns, firewallPrivateIp, peeredVnets, peeringState, resourceScopeByName, validate, vnetByResourceId, type PrivateEndpointNetworkPolicies, type Topology } from "@packetwalk/engine";
 import { href, useStore } from "../store";
 import { newId } from "../templates";
 import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, Toggle, failTitle } from "../ui";
@@ -268,6 +268,12 @@ function DnsServers({ t, vnetId, tryUpdate }: { t: Topology; vnetId: string; try
             })}. You can also add <span className="mono">{AZURE_DNS}</span>.</p>
           )}
           {servers.length === 0 && <p className="hint">No VM runs a DNS server yet. Turn on the DNS server role on a VM's Networking tab.</p>}
+          {(t.firewalls ?? []).length > 0 && (
+            <p className="hint">Azure Firewall DNS proxy: {(t.firewalls ?? []).map((f, i) => {
+              const d = firewallDns(t, f);
+              return <span key={f.id}>{i > 0 && ", "}<a href={href("firewalls", f.id)}>{f.name}</a> <span className="mono">{firewallPrivateIp(t, f)}</span> ({d.policy ? <a href={href("fwpolicies", d.policy.id, "dns")}>{d.proxy ? "proxy on" : "proxy off"}</a> : "no policy"})</span>;
+            })}.</p>
+          )}
         </>
       )}
       <p className="hint">With custom DNS servers, Azure stops querying the private DNS zones linked to this virtual network for its VMs and gives them the placeholder DNS suffix reddog.microsoft.com. Private zones only resolve if the DNS server forwards to {AZURE_DNS}, and then it's the zones linked to the DNS server's own virtual network that answer. Queries to a custom DNS server are normal UDP 53 traffic, so NSGs and route tables on the way can block them; queries to Azure DNS can only be blocked by an NSG rule using the AzurePlatformDNS tag.</p>

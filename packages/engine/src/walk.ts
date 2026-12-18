@@ -1,7 +1,7 @@
 // The packet walk: one flow, followed hop by hop through the checks Azure applies,
 // stopping at the first that fails and naming it. Nothing is transmitted.
 
-import { evaluateFirewall, isPrivateIp, firewallByPrivateIp, firewallByPublicIp, firewallPrivateIp, firewalls } from "./firewall";
+import { evaluateFirewall, isPrivateIp, firewallByPrivateIp, firewallByPublicIp, firewallDns, firewallPrivateIp, firewalls } from "./firewall";
 import { cidrContains } from "./ip";
 import { findSubnet, link, peeredVnets, vnetOfIp } from "./model";
 import { evaluateNsg, type Flow } from "./nsg";
@@ -58,6 +58,8 @@ export interface ServiceHit {
 /** Anything with an IP the walk can arrive at: a test VM, or a firewall seen as a node. */
 interface Node extends Vm {
   firewall?: boolean;
+  /** Azure Firewall with DNS proxy on: listens on TCP and UDP 53. */
+  dnsProxy?: boolean;
   /** A private endpoint: the storage account's name. */
   endpoint?: string;
 }
@@ -78,7 +80,7 @@ function nodeByIp(t: Topology, ip: string): Node | undefined {
 function fwNode(t: Topology, id: string): Node | undefined {
   const fw = firewalls(t).find((f) => f.id === id);
   if (!fw) return undefined;
-  return { id: fw.id, name: fw.name, subnetId: fw.subnetId, privateIp: firewallPrivateIp(t, fw), ipForwarding: true, firewall: true };
+  return { id: fw.id, name: fw.name, subnetId: fw.subnetId, privateIp: firewallPrivateIp(t, fw), ipForwarding: true, firewall: true, dnsProxy: firewallDns(t, fw).proxy };
 }
 
 /** Where a firewall rewrote the source: replies must come back through it. */
@@ -287,6 +289,16 @@ function deliver(target: Node, flow: Flow, steps: TraceStep[], hops: string[]): 
   if (target.endpoint && flow.protocol === "Icmp") {
     steps.push({ kind: "listener", resource: target.name, detail: "Private endpoints carry only TCP and UDP, so ping never gets an answer. Test with TCP 443 (Test-NetConnection -Port 443, nc -zv or curl).", verdict: "fail" });
     return { ok: false, symptom: "timeout", summary: `${target.name} is a private endpoint: it doesn't answer ping.`, hops, flow };
+  }
+  // Learn (azure-firewall dns-settings): with DNS proxy on, "the firewall listens on port 53". The
+  // query is addressed to the firewall, so its network and application rules don't apply to it.
+  if (target.firewall && flow.port === 53 && flow.protocol !== "Icmp") {
+    if (target.dnsProxy) {
+      steps.push({ kind: "listener", resource: target.name, detail: `DNS proxy listening on ${flow.protocol.toUpperCase()} 53.`, verdict: "pass" });
+      return { ok: true, symptom: "reply", summary: "", hops, target, flow };
+    }
+    steps.push({ kind: "firewall", resource: target.name, detail: "DNS proxy is off in the firewall policy, so the firewall doesn't listen on port 53.", verdict: "fail" });
+    return { ok: false, symptom: "timeout", summary: `${target.name} has DNS proxy off, so nothing answers on port 53.`, hops, flow };
   }
   if (target.firewall) {
     steps.push({ kind: "firewall", resource: target.name, detail: "Azure Firewall doesn't answer connections to its own private IP; it only filters traffic passing through.", verdict: "fail" });

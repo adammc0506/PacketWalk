@@ -2,7 +2,7 @@
 // lab guide, and "Reset sandbox" returns to the same starting point.
 
 import { emptyTopology, type Topology } from "@packetwalk/engine";
-import { customDnsLab, dnsLab, firewallLab, forcedTunnelLab, hubAndSpoke, peeringLab } from "./templates";
+import { customDnsLab, dnsLab, firewallDnsLab, firewallLab, forcedTunnelLab, hubAndSpoke, peeringLab } from "./templates";
 
 export interface GalleryTemplate {
   id: string;
@@ -53,6 +53,12 @@ export const GALLERY: GalleryTemplate[] = [
     title: "Custom DNS server in the hub",
     description: "The private endpoint setup with dns01, a DNS server VM in the hub that spoke 1 uses. It has no forwarders yet.",
     build: customDnsLab,
+  },
+  {
+    id: "firewall-dns",
+    title: "Azure Firewall hub with a private endpoint",
+    description: "Azure Firewall in the hub (DNS proxy off), a blob private endpoint beside it with its privatelink zone linked to the hub only, and two spokes on Azure-provided DNS.",
+    build: firewallDnsLab,
   },
 ];
 

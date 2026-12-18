@@ -140,6 +140,12 @@ export interface FirewallNetworkRule {
   destinationAddresses: string[];
   /** "*", "443" or "1000-2000". */
   destinationPorts: string[];
+  /**
+   * Destination FQDNs (destinationFqdns). The firewall resolves them with its own DNS settings and
+   * matches the resulting IPs. Learn (azure-firewall dns-settings): FQDN filtering in network rules
+   * needs DNS proxy, and clients should use the firewall as their DNS server.
+   */
+  destinationFqdns?: string[];
 }
 
 export interface FirewallApplicationRule {
@@ -172,10 +178,23 @@ export interface RuleCollectionGroup {
   collections: FirewallRuleCollection[];
 }
 
+/**
+ * Firewall Policy DNS settings (properties.dnsSettings). Learn (azure-firewall dns-settings):
+ * by default the firewall uses Azure DNS; up to 15 custom servers; DNS proxy is off by default
+ * and, when on, the firewall listens on port 53 and forwards queries to its DNS servers.
+ */
+export interface FirewallDnsSettings {
+  /** Custom DNS servers. Empty or absent means Azure DNS (168.63.129.16). */
+  servers?: string[];
+  enableProxy?: boolean;
+}
+
 export interface FirewallPolicy {
   id: string;
   name: string;
   ruleCollectionGroups: RuleCollectionGroup[];
+  /** Absent means Azure DNS with the proxy off, so older saves keep loading. */
+  dnsSettings?: FirewallDnsSettings;
 }
 
 export interface Firewall {

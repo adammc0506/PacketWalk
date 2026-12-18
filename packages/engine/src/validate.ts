@@ -2,8 +2,8 @@
 // designs that deploy but probably don't behave as intended.
 
 import { cidrContains, cidrsOverlap, intToIp, parseCidr } from "./ip";
-import { firewalls, isPrivateIp, policies } from "./firewall";
-import { AZURE_DNS, dnsServerAt, dnsZones, isPrivateLinkZone, RESERVED_ZONE_NAMES } from "./dns";
+import { FIREWALL_MAX_DNS_SERVERS, firewalls, isPrivateIp, policies } from "./firewall";
+import { AZURE_DNS, dnsServerAt, dnsZones, isPrivateLinkZone, proxyOffReason, RESERVED_ZONE_NAMES } from "./dns";
 import { findSubnet, link } from "./model";
 import { BLOB_PRIVATELINK_ZONE, privateEndpoints, storageAccounts } from "./privatelink";
 import type { Topology } from "./types";
@@ -249,7 +249,20 @@ export function validate(t: Topology): Issue[] {
       if (def && def.nextHopType !== "Internet") err(`${v.name}/${s.name}`, "Azure Firewall needs direct internet access: a 0.0.0.0/0 route on AzureFirewallSubnet must have next hop Internet.");
     }
   }
+  const FQDN = /^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$/i;
   for (const p of policies(t)) {
+    // Learn (azure-firewall dns-settings): up to 15 custom DNS servers; a custom DNS server must
+    // not be an address in AzureFirewallSubnet. Learn (fqdn-filtering-network-rules): "To use FQDNs
+    // in your network rules, you must enable DNS Proxy"; wildcards aren't supported "by design".
+    const dnsList = (p.dnsSettings?.servers ?? []).map((x) => x.trim());
+    if (dnsList.length > FIREWALL_MAX_DNS_SERVERS) err(p.name, `A firewall policy can have at most ${FIREWALL_MAX_DNS_SERVERS} custom DNS servers.`);
+    duplicates(dnsList).forEach((d) => err(p.name, `DNS server ${d} is listed twice.`));
+    for (const d of dnsList) {
+      if (!isIp(d)) { err(p.name, `DNS server ${d || "(empty)"} isn't a valid IP address.`); continue; }
+      const fwSub = firewalls(t).map((f) => findSubnet(t, f.subnetId)).find((l) => l && cidrContains(l.subnet.prefix, d));
+      if (fwSub) err(p.name, `DNS server ${d} is in ${fwSub.vnet.name}/AzureFirewallSubnet; use a DNS server address outside the firewall subnet.`);
+    }
+    const proxyOn = !!p.dnsSettings?.enableProxy;
     duplicates(p.ruleCollectionGroups.map((g) => g.name)).forEach((n) => err(`${p.name}/${n}`, `${p.name} already has a rule collection group called ${n}.`));
     for (const g of p.ruleCollectionGroups) {
       const at = `${p.name}/${g.name}`;
@@ -265,6 +278,10 @@ export function validate(t: Topology): Issue[] {
         });
         if (c.kind === "Network") for (const r of c.rules) {
           addrs(`${cat}/${r.name}`, [...r.sourceAddresses, ...r.destinationAddresses]);
+          const fqdns = (r.destinationFqdns ?? []).map((f) => f.trim());
+          fqdns.forEach((f) => { if (!FQDN.test(f) || f.startsWith("*.")) err(`${cat}/${r.name}`, `${f || "(empty)"}${f.includes("*") ? ": FQDN filtering in network rules doesn't support wildcards; use an application rule." : " isn't a valid FQDN for a network rule."}`); });
+          if (fqdns.length && !proxyOn) err(`${cat}/${r.name}`, `FQDNs in network rules need DNS proxy: turn on DNS proxy in ${p.name}'s DNS settings.`);
+          if (!r.destinationAddresses.length && !fqdns.length) err(`${cat}/${r.name}`, "Add a destination address, range, * or FQDN.");
           if (!r.protocols.length) err(`${cat}/${r.name}`, "Pick at least one protocol.");
           if (!r.destinationPorts.length) err(`${cat}/${r.name}`, "Add a destination port or *.");
         }
@@ -335,8 +352,10 @@ export function validate(t: Topology): Issue[] {
     for (const d of v.dnsServers ?? []) {
       if (d === AZURE_DNS) continue;
       const at = dnsServerAt(t, v.id, d);
-      if (!at.vm) warn(v.name, `No simulated DNS server has the address ${d}, so queries to it time out. Give a VM the DNS server role, or use 168.63.129.16.`);
-      else if (!at.reachable) warn(v.name, `DNS server ${at.vm.name} (${d}) isn't in ${v.name} or a directly peered virtual network, so ${v.name} can't reach it.`);
+      const target = at.vm ?? at.fw;
+      if (!target) warn(v.name, `No simulated DNS server has the address ${d}, so queries to it time out. Give a VM the DNS server role, or use 168.63.129.16.`);
+      else if (!at.reachable) warn(v.name, `DNS server ${target.name} (${d}) isn't in ${v.name} or a directly peered virtual network, so ${v.name} can't reach it.`);
+      else if (at.fw && proxyOffReason(t, at.fw)) warn(v.name, `DNS server ${d}: ${proxyOffReason(t, at.fw)}`);
     }
   }
   for (const vm of t.vms) {
@@ -345,15 +364,19 @@ export function validate(t: Topology): Issue[] {
     for (const d of vm.nicDnsServers ?? []) {
       if (d === AZURE_DNS || !isIp(d)) continue;
       const at = dnsServerAt(t, vnetId, d);
-      if (!at.vm) warn(vm.name, `NIC DNS server ${d}: no simulated DNS server has that address, so queries to it time out.`);
-      else if (!at.reachable) warn(vm.name, `NIC DNS server ${at.vm.name} (${d}) isn't in this VM's virtual network or a directly peered one, so it can't be reached.`);
+      const target = at.vm ?? at.fw;
+      if (!target) warn(vm.name, `NIC DNS server ${d}: no simulated DNS server has that address, so queries to it time out.`);
+      else if (!at.reachable) warn(vm.name, `NIC DNS server ${target.name} (${d}) isn't in this VM's virtual network or a directly peered one, so it can't be reached.`);
+      else if (at.fw && proxyOffReason(t, at.fw)) warn(vm.name, `NIC DNS server ${d}: ${proxyOffReason(t, at.fw)}`);
     }
     const role = vm.dnsServer;
     if (!role) continue;
     for (const d of [...(role.forwarders ?? []), ...(role.conditionalForwarders ?? []).flatMap((c) => c.servers)]) {
       if (d === AZURE_DNS || d === vm.privateIp) continue;
       const at = dnsServerAt(t, vnetId, d);
-      if (!at.vm || !at.reachable) warn(vm.name, `Forwarder ${d} won't answer: ${at.vm ? `${at.vm.name} isn't reachable from this VM's virtual network` : "no simulated DNS server has that address"}.`);
+      const target = at.vm ?? at.fw;
+      if (!target || !at.reachable) warn(vm.name, `Forwarder ${d} won't answer: ${target ? `${target.name} isn't reachable from this VM's virtual network` : "no simulated DNS server has that address"}.`);
+      else if (at.fw && proxyOffReason(t, at.fw)) warn(vm.name, `Forwarder ${d}: ${proxyOffReason(t, at.fw)}`);
     }
   }
   // Learn limits: a virtual network can be linked to only one zone with autoregistration enabled.

@@ -1,6 +1,10 @@
 import {
+  AZURE_DNS,
   findSubnet,
+  firewallDns,
   firewallPrivateIp,
+  FIREWALL_MAX_DNS_SERVERS,
+  validate,
   type Access,
   type FirewallApplicationRule,
   type FirewallNatRule,
@@ -47,6 +51,7 @@ export function FirewallPage({ id, tab = "overview" }: { id: string; tab?: strin
             ["Private IP", <span className="mono">{ip ?? "—"}</span>],
             ["Public IP (simulated)", <span className="mono">{fw.publicIp}</span>],
             ["Firewall policy", policy ? <a href={href("fwpolicies", policy.id)}>{policy.name}</a> : "None: everything is denied"],
+            ["DNS proxy", policy ? <a href={href("fwpolicies", policy.id, "dns")}>{firewallDns(t, fw).proxy ? "Enabled" : "Disabled"}</a> : "Disabled"],
             ["SKU", "Standard"],
             ["Provisioning state", <Status value="Succeeded" />],
           ]} />
@@ -88,6 +93,7 @@ const POL_MENU = [
   { key: "dnat", label: "DNAT rules", group: "Settings" },
   { key: "network", label: "Network rules", group: "Settings" },
   { key: "application", label: "Application rules", group: "Settings" },
+  { key: "dns", label: "DNS", group: "Settings" },
 ];
 
 type Kind = FirewallRuleCollection["kind"];
@@ -109,6 +115,8 @@ export function FirewallPolicyPage({ id, tab = "overview" }: { id: string; tab?:
           <Essentials rows={[
             ["Associated firewalls", users.length ? users.map((u) => <a key={u.id} href={href("firewalls", u.id)}>{u.name} </a>) : "None"],
             ["Rule collection groups", policy.ruleCollectionGroups.length],
+            ["DNS proxy", <a href={href("fwpolicies", id, "dns")}>{policy.dnsSettings?.enableProxy ? "Enabled" : "Disabled"}</a>],
+            ["DNS servers", policy.dnsSettings?.servers?.length ? policy.dnsSettings.servers.join(", ") : "Azure DNS (default)"],
             ["Threat intelligence", "Alert only (not simulated)"],
           ]} />
           <div className="grid-wrap">
@@ -123,7 +131,72 @@ export function FirewallPolicyPage({ id, tab = "overview" }: { id: string; tab?:
         </>
       )}
       {kind && <Collections t={t} policyId={id} kind={kind} />}
+      {tab === "dns" && <DnsSettings key={id} t={t} policyId={id} />}
     </Blade>
+  );
+}
+
+/**
+ * Firewall Policy DNS settings. Learn (azure-firewall dns-settings): Azure DNS by default or up to
+ * 15 custom servers; DNS proxy makes the firewall listen on port 53 and forward to those servers.
+ * Clients use it by setting the firewall's private IP as their VNet's DNS server.
+ */
+function DnsSettings({ t, policyId }: { t: Topology; policyId: string }) {
+  const { tryUpdate } = useStore();
+  const policy = t.firewallPolicies!.find((p) => p.id === policyId)!;
+  const [custom, setCustom] = useState(!!policy.dnsSettings?.servers?.length);
+  const [list, setList] = useState((policy.dnsSettings?.servers ?? []).join("\n"));
+  const [proxy, setProxy] = useState(!!policy.dnsSettings?.enableProxy);
+  const [errors, setErrors] = useState<string[]>([]);
+  const [saved, setSaved] = useState(false);
+  const users = (t.firewalls ?? []).filter((f) => f.policyId === policyId);
+  const ips = users.map((f) => ({ fw: f, ip: firewallPrivateIp(t, f) }));
+  const clients = t.vnets.filter((v) => ips.some((x) => x.ip && v.dnsServers?.includes(x.ip)));
+  const nicClients = t.vms.filter((m) => ips.some((x) => x.ip && m.nicDnsServers?.includes(x.ip)));
+  const dnsVms = t.vms.filter((m) => m.dnsServer && m.privateIp);
+  const warnings = validate(t).filter((i) => i.severity === "warning" && /DNS proxy off/.test(i.message) && users.some((f) => i.message.includes(f.name)));
+  const save = () => {
+    const servers = custom ? list.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean) : [];
+    if (custom && !servers.length) { setErrors(["Add at least one DNS server IP address, or choose Default (Azure DNS)."]); return; }
+    const errs = tryUpdate((d) => {
+      const p = d.firewallPolicies!.find((x) => x.id === policyId)!;
+      if (!servers.length && !proxy) delete p.dnsSettings;
+      else p.dnsSettings = { enableProxy: proxy, ...(servers.length ? { servers } : {}) };
+    });
+    setErrors(errs);
+    setSaved(!errs.length);
+  };
+  const touch = () => setSaved(false);
+  return (
+    <form className="panel" onSubmit={(e) => { e.preventDefault(); save(); }}>
+      <h3>DNS</h3>
+      <Errors errors={errors} />
+      {saved && !errors.length && <div className="banner ok" role="status">Saved.</div>}
+      <fieldset className="plain">
+        <legend>DNS servers</legend>
+        <label className="inline-check"><input type="radio" name="fw-dns-mode" checked={!custom} onChange={() => { setCustom(false); touch(); }} /> Default (Azure DNS)</label>
+        <label className="inline-check"><input type="radio" name="fw-dns-mode" checked={custom} onChange={() => { setCustom(true); touch(); }} /> Custom</label>
+      </fieldset>
+      {custom && (
+        <>
+          <label>DNS server IP addresses (up to {FIREWALL_MAX_DNS_SERVERS}, one per line)
+            <textarea className="mono" rows={3} value={list} placeholder="10.0.1.10" onChange={(e) => { setList(e.target.value); touch(); }} />
+          </label>
+          <p className="hint">{dnsVms.length ? <>DNS servers in this lab: {dnsVms.map((m, i) => <span key={m.id}>{i > 0 && ", "}<a href={href("vms", m.id, "networking")}>{m.name}</a> <span className="mono">{m.privateIp}</span></span>)}. </> : "No VM runs a DNS server yet. "}
+            Azure Firewall picks one of these at random and doesn't fall back to Azure DNS if none answer (the simulator uses the first that answers). Use addresses outside AzureFirewallSubnet.</p>
+        </>
+      )}
+      <fieldset className="plain">
+        <legend>DNS proxy</legend>
+        <label className="inline-check"><input type="radio" name="fw-dns-proxy" checked={!proxy} onChange={() => { setProxy(false); touch(); }} /> Disabled</label>
+        <label className="inline-check"><input type="radio" name="fw-dns-proxy" checked={proxy} onChange={() => { setProxy(true); touch(); }} /> Enabled</label>
+      </fieldset>
+      <p className="hint">With DNS proxy on, the firewall listens on port 53 and forwards queries to the DNS servers above. To use it, set a virtual network's DNS servers to the firewall's private IP{ips.length ? <>: {ips.map((x, i) => <span key={x.fw.id}>{i > 0 && ", "}<a href={href("firewalls", x.fw.id)}>{x.fw.name}</a> <span className="mono">{x.ip}</span></span>)}</> : ""}. With Azure DNS upstream, the private DNS zones linked to the firewall's own virtual network answer, not the client's. DNS proxy is also required for FQDNs in network rules.</p>
+      <p className="hint">Using the firewall for DNS: {clients.length || nicClients.length ? [...clients.map((v) => <a key={v.id} href={href("vnets", v.id, "dns")}>{v.name} </a>), ...nicClients.map((m) => <a key={m.id} href={href("vms", m.id, "networking")}>{m.name} (NIC) </a>)] : "nothing yet."}</p>
+      <p className="hint">Not simulated: the proxy's cache (Azure keeps answers up to their TTL, at most 1 hour, and failures up to 30 minutes). Default upstream is {AZURE_DNS}.</p>
+      {warnings.map((w) => <div key={w.message} className="banner bad" role="note">{w.message}</div>)}
+      <div className="actions"><button className="cmd primary" type="submit">Apply</button></div>
+    </form>
   );
 }
 
@@ -170,7 +243,7 @@ function RulesTable({ c, onDelete }: { c: FirewallRuleCollection; onDelete: (nam
         {c.kind === "Network" && (
           <>
             <thead><tr><th>Name</th><th>Source</th><th>Protocol</th><th>Destination</th><th>Ports</th><th /></tr></thead>
-            <tbody>{c.rules.map((r) => <tr key={r.name}><td>{r.name}</td><td className="mono">{j(r.sourceAddresses)}</td><td>{j(r.protocols)}</td><td className="mono">{j(r.destinationAddresses)}</td><td className="mono">{j(r.destinationPorts)}</td><td>{del(r.name)}</td></tr>)}</tbody>
+            <tbody>{c.rules.map((r) => <tr key={r.name}><td>{r.name}</td><td className="mono">{j(r.sourceAddresses)}</td><td>{j(r.protocols)}</td><td className="mono">{j([...r.destinationAddresses, ...(r.destinationFqdns ?? [])])}</td><td className="mono">{j(r.destinationPorts)}</td><td>{del(r.name)}</td></tr>)}</tbody>
           </>
         )}
         {c.kind === "Application" && (
@@ -246,10 +319,11 @@ function AddRule({ t, policyId, kind, onAdd }: { t: Topology; policyId: string; 
   const [fqdns, setFqdns] = useState("");
   const [toIp, setToIp] = useState("");
   const [toPort, setToPort] = useState(443);
+  const [destType, setDestType] = useState<"ip" | "fqdn">("ip");
   if (!open) return <button type="button" className="cmd" onClick={() => setOpen(true)}>+ Add rule</button>;
   const save = () => {
     let rule: FirewallNetworkRule | FirewallApplicationRule | FirewallNatRule;
-    if (kind === "Network") rule = { name: name.trim(), protocols: [proto], sourceAddresses: split(source), destinationAddresses: split(dest), destinationPorts: proto === "Icmp" ? ["*"] : split(ports) };
+    if (kind === "Network") rule = { name: name.trim(), protocols: [proto], sourceAddresses: split(source), destinationAddresses: destType === "ip" ? split(dest) : [], ...(destType === "fqdn" ? { destinationFqdns: split(dest) } : {}), destinationPorts: proto === "Icmp" ? ["*"] : split(ports) };
     else if (kind === "Application") rule = { name: name.trim(), sourceAddresses: split(source), protocols: appProto.split(",").map((p) => { const [type, port] = p.split(":"); return { type: type as "Http" | "Https", port: Number(port) }; }), targetFqdns: split(fqdns) };
     else rule = { name: name.trim(), sourceAddresses: split(source), protocols: [proto === "Udp" ? "Udp" : "Tcp"], destinationAddress: dest.trim(), destinationPort: Number(ports), translatedAddress: toIp.trim(), translatedPort: toPort };
     const errs = onAdd(rule);
@@ -263,7 +337,8 @@ function AddRule({ t, policyId, kind, onAdd }: { t: Topology; policyId: string; 
       {kind === "Network" && (
         <>
           <label>Protocol<select value={proto} onChange={(e) => setProto(e.target.value as FwNetProtocol)}><option value="Tcp">TCP</option><option value="Udp">UDP</option><option value="Icmp">ICMP</option><option value="Any">Any</option></select></label>
-          <label>Destination addresses<input className="mono" value={dest} onChange={(e) => setDest(e.target.value)} placeholder="10.2.0.0/16 or *" required /></label>
+          <label>Destination type<select value={destType} onChange={(e) => setDestType(e.target.value as "ip" | "fqdn")}><option value="ip">IP address</option><option value="fqdn">FQDN</option></select></label>
+          <label>{destType === "ip" ? "Destination addresses" : "Destination FQDNs (needs DNS proxy)"}<input className="mono" value={dest} onChange={(e) => setDest(e.target.value)} placeholder={destType === "ip" ? "10.2.0.0/16 or *" : "app.contoso.internal"} required /></label>
           {proto !== "Icmp" && <label>Destination ports<input className="mono" value={ports} onChange={(e) => setPorts(e.target.value)} placeholder="443, 8000-8080 or *" required /></label>}
         </>
       )}
