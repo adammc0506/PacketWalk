@@ -345,11 +345,18 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    c. Service connections: done (see Done, DevOps part 2c).
    d. (next) Environments with an approval check before deploy (a run waits at the deployment job until
       approved in the UI). Drift already shows in what-if (Modify/Ignore) and plan.
-   e. Labs: "The pipeline can't deploy" (the connection's identity has only Virtual Machine Contributor
-      or similar; note a Bicep deploy needs write on every template resource, so the fix is a role that
-      covers network and compute, e.g. Network Contributor + VM Contributor, or Contributor; marks
-      `pipeline-denied:<action>`, `pipeline-run:<result>`, `pipeline-deployed`),
-      "What-if wants to delete your peering" (complete mode / drift). Gallery template too.
+   e. Labs, in this order (Adam asked for an intro lab first):
+      1. "Deploy a change through the pipeline" (the basic workflow, nothing broken): open the repo,
+         edit main.bicep (e.g. add a subnet or an address space), commit, run the pipeline, read the
+         what-if (~ Modify), let it deploy, then see the change in the portal/map and prove it with a
+         terminal test. Checks: a commit touching main.bicep, `pipeline-run:succeeded`,
+         `pipeline-deployed`, and the change present in the network.
+      2. "The pipeline can't deploy" (the connection's identity has only Virtual Machine Contributor
+         or similar; note a Bicep deploy needs write on every template resource, so the fix is a role that
+         covers network and compute, e.g. Network Contributor + VM Contributor, or Contributor; marks
+         `pipeline-denied:<action>`, `pipeline-run:<result>`, `pipeline-deployed`).
+      3. "What-if wants to delete your peering" (complete mode / drift).
+      Gallery template too.
    Not in scope: real Azure DevOps sign-in, agents, Boards, Artifacts, Test Plans.
 2. Template gallery, continued (ongoing, take when DevOps is done): more gallery templates and labs.
    Small follow-ups if wanted: importing VM guest settings from the export's "runs a DNS server"
