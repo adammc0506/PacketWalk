@@ -18,16 +18,25 @@
 // "Authorization failed for template resource ..." in validation. Learn azure-rm-endpoint: at run
 // time the client and object id in AuthorizationFailed "refer to the service principal that backs
 // your service connection". Terraform's refresh needs read on what's in state, apply needs write.
+//
+// Environments and approvals (Learn pipelines/process/approvals): "Azure Pipelines pauses the
+// execution of a pipeline before each stage, and waits for all pending checks to be completed";
+// "The evaluation of checks starts once the stage conditions are satisfied", so a stage that will be
+// skipped never asks. The approver list "is fixed at the time approvals & checks start running".
+// "If any of the checks terminally fails (for example, if you reject an approval on one of the
+// resources), then that stage isn't executed" and "A single final negative decision causes the
+// pipeline to be denied access and the stage to fail." A waiting run keeps a copy of the repo at its
+// commit, so later commits don't change what it deploys; the network is read when it resumes.
 
 import { armResources, deployTemplate, formatTerraformPlan, formatWhatIf, terraformPlan, armIds, type ResourceChange } from "./deploy";
-import { checkPipeline, repoFile, type DevOpsPipeline, type DevOpsProject } from "./devops";
+import { checkPipeline, projectEnvironments, repoFile, type DevOpsPipeline, type DevOpsProject, type RepoFile } from "./devops";
 import { parseBicep, type ImportResult } from "./iacImport";
-import { directoryOf, principalDenied, readActionForId, requiredActions, RESOURCE_GROUP, RG_SCOPE, SUBSCRIPTION_ID, type RequiredAction } from "./identity";
-import { expandMacros, stageOrder, type PipelineCommand, type PipelineStep } from "./pipeline";
+import { directoryOf, principalIds, principalDenied, readActionForId, requiredActions, RESOURCE_GROUP, RG_SCOPE, SUBSCRIPTION_ID, type RequiredAction } from "./identity";
+import { expandMacros, stageOrder, type Pipeline, type PipelineCommand, type PipelineStep } from "./pipeline";
 import { parseTerraform } from "./terraformImport";
 import type { Topology } from "./types";
 
-export type RunResult = "succeeded" | "failed" | "skipped" | "succeededWithIssues";
+export type RunResult = "succeeded" | "failed" | "skipped" | "succeededWithIssues" | "waiting";
 
 export interface RunStep { name: string; result: RunResult; log: string[] }
 export interface RunJob { name: string; displayName: string; result: RunResult; environment?: string; steps: RunStep[] }
@@ -41,7 +50,10 @@ export interface PipelineRun {
   commit: string;
   commitMessage: string;
   requestedBy: string;
-  result: "succeeded" | "failed";
+  /** Directory id of whoever started it (absent in older saves). */
+  requestedById?: string;
+  /** "waiting" while a stage waits for approval. */
+  result: "succeeded" | "failed" | "waiting";
   /** Errors that stopped the run before any stage started (invalid YAML, unknown service connection...). */
   errors: string[];
   stages: RunStage[];
@@ -49,6 +61,23 @@ export interface PipelineRun {
   changed: { create: number; modify: number; delete: number };
   /** ARM operations the service connection's identity was refused. */
   denied?: string[];
+  /** Approval checks the run met, newest last. */
+  approvals?: RunApproval[];
+  /** While waiting: the repo's files at the run's commit. */
+  snapshot?: RepoFile[];
+}
+
+export interface RunApproval {
+  stage: string;
+  environment: string;
+  /** User or group ids, fixed when the check started. */
+  approvers: string[];
+  instructions?: string;
+  allowSelfApproval: boolean;
+  status: "pending" | "approved" | "rejected";
+  /** Display name of who decided. */
+  by?: string;
+  comment?: string;
 }
 
 /** Runs kept in the project (newest first), so saved labs stay small. */
@@ -289,59 +318,135 @@ function runStep(ctx: Ctx, ws: JobWs, s: PipelineStep): RunStep {
 const ok = (r: RunResult) => r === "succeeded" || r === "succeededWithIssues";
 const worst = (rs: RunResult[]): RunResult => (rs.includes("failed") ? "failed" : rs.length && rs.every((r) => r === "skipped") ? "skipped" : rs.includes("succeededWithIssues") ? "succeededWithIssues" : "succeeded");
 
+function makeCtx(t: Topology, project: DevOpsProject, pipeline: Pipeline | undefined, run: PipelineRun): Ctx {
+  return {
+    project,
+    net: t,
+    tfState: t.devops?.tfState ?? [],
+    tfSerial: 0,
+    vars: { ...(pipeline?.variables ?? {}), "Build.BuildId": String(run.id), "Build.BuildNumber": String(run.id), "Build.SourceVersion": run.commit, "Build.Repository.Name": project.repo.name, "System.TeamProject": project.name, "Build.SourcesDirectory": AGENT_DIR },
+    changed: run.changed,
+    denied: [...(run.denied ?? [])],
+  };
+}
+
+/** Run stages from `from` on. Stops (result "waiting") at a stage whose environments need approval, unless it's in `approved`. */
+function execute(ctx: Ctx, run: PipelineRun, pipeline: Pipeline, from: number, approved: boolean) {
+  const results = new Map<string, RunResult>(run.stages.map((s) => [s.name, s.result]));
+  const stages = stageOrder(pipeline.stages);
+  for (let i = from; i < stages.length; i++) {
+    const stage = stages[i];
+    const runIt = stage.dependsOn.every((d) => ok(results.get(d) ?? "succeeded"));
+    if (runIt && !(approved && i === from)) {
+      const envs = projectEnvironments(ctx.project);
+      const needs = [...new Set(stage.jobs.map((j) => j.environment).filter((e): e is string => !!e))]
+        .map((name) => envs.find((e) => e.name.toLowerCase() === name.toLowerCase()))
+        .filter((e) => e?.approval);
+      if (needs.length) {
+        run.approvals = [...(run.approvals ?? []), ...needs.map((e) => ({ stage: stage.name, environment: e!.name, approvers: [...e!.approval!.approvers], instructions: e!.approval!.instructions, allowSelfApproval: e!.approval!.allowSelfApproval, status: "pending" as const }))];
+        run.stages.push({ name: stage.name, displayName: stage.implicit ? "Jobs" : stage.displayName, result: "waiting", jobs: stage.jobs.map((j) => ({ name: j.name, displayName: j.displayName, result: "waiting", environment: j.environment, steps: j.steps.map((st) => ({ name: expandMacros(st.displayName, ctx.vars), result: "waiting", log: [] })) })) });
+        run.result = "waiting";
+        return;
+      }
+    }
+    const jobs: RunJob[] = [];
+    const jobResults = new Map<string, RunResult>();
+    for (const job of stage.jobs) {
+      const go = runIt && job.dependsOn.every((d) => ok(jobResults.get(d) ?? "succeeded"));
+      const ws: JobWs = { tfInit: false, plans: new Map() };
+      const steps: RunStep[] = [];
+      let failed = false;
+      for (const s of job.steps) {
+        if (!go || failed) { steps.push({ name: expandMacros(s.displayName, ctx.vars), result: "skipped", log: [] }); continue; }
+        const r = runStep(ctx, ws, s);
+        steps.push(r);
+        if (r.result === "failed") failed = true;
+      }
+      const result: RunResult = !go ? "skipped" : failed ? "failed" : worst(steps.map((s) => s.result).filter((r) => r !== "skipped"));
+      jobResults.set(job.name, result);
+      jobs.push({ name: job.name, displayName: job.displayName, result, environment: job.environment, steps });
+    }
+    const result: RunResult = !runIt ? "skipped" : worst(jobs.map((j) => j.result));
+    results.set(stage.name, result);
+    run.stages.push({ name: stage.name, displayName: stage.implicit ? "Jobs" : stage.displayName, result, jobs });
+  }
+  run.result = [...results.values()].some((r) => r === "failed") ? "failed" : "succeeded";
+}
+
+function finish(t: Topology, ctx: Ctx, run: PipelineRun, replace: boolean): { run: PipelineRun; topology: Topology } {
+  const project = t.devops!;
+  if (ctx.denied.length) run.denied = ctx.denied;
+  if (run.result !== "waiting") delete run.snapshot;
+  const runs = replace ? (project.runs ?? []).map((r) => (r.id === run.id ? run : r)) : [run, ...(project.runs ?? [])].slice(0, MAX_RUNS);
+  const devops: DevOpsProject = { ...project, runs, ...(project.format === "terraform" || project.tfState ? { tfState: ctx.tfState } : {}) };
+  return { run, topology: { ...ctx.net, directory: t.directory, devops } };
+}
+
 /**
  * Run a pipeline. Returns the run and the topology afterwards: the network as the run's
- * deployments left it, with the run (and Terraform state) saved in the DevOps project.
+ * deployments left it, with the run (and Terraform state) saved in the DevOps project. A run that
+ * reaches a stage needing approval comes back "waiting"; `decideApproval` carries it on.
  */
-export function runPipeline(t: Topology, pipelineId: string, requestedBy: string): { run: PipelineRun; topology: Topology } {
+export function runPipeline(t: Topology, pipelineId: string, requestedBy: string, requestedById?: string): { run: PipelineRun; topology: Topology } {
   const project = t.devops!;
   const pipe: DevOpsPipeline = project.pipelines.find((p) => p.id === pipelineId) ?? project.pipelines[0];
   const id = (project.runs?.[0]?.id ?? 0) + 1;
   const head = project.repo.commits[0];
-  const run: PipelineRun = { id, pipelineId: pipe.id, pipelineName: pipe.name, commit: head?.id ?? "", commitMessage: head?.message ?? "", requestedBy, result: "succeeded", errors: [], stages: [], changed: { create: 0, modify: 0, delete: 0 } };
+  const run: PipelineRun = { id, pipelineId: pipe.id, pipelineName: pipe.name, commit: head?.id ?? "", commitMessage: head?.message ?? "", requestedBy, ...(requestedById ? { requestedById } : {}), result: "succeeded", errors: [], stages: [], changed: { create: 0, modify: 0, delete: 0 } };
   const check = checkPipeline(project, pipe);
-  const ctx: Ctx = {
-    project,
-    net: t,
-    tfState: project.tfState ?? [],
-    tfSerial: 0,
-    vars: { ...(check.pipeline?.variables ?? {}), "Build.BuildId": String(id), "Build.BuildNumber": String(id), "Build.SourceVersion": head?.id ?? "", "Build.Repository.Name": project.repo.name, "System.TeamProject": project.name, "Build.SourcesDirectory": AGENT_DIR },
-    changed: run.changed,
-    denied: [],
-  };
+  const ctx = makeCtx(t, project, check.pipeline, run);
   // The service checks the YAML and what it refers to before anything runs.
-  const pre = [...check.errors.map((e) => ({ ...e })), ...check.resourceErrors.filter((e) => /references service connection|not found in repository/.test(e.message))];
+  const pre = [...check.errors.map((e) => ({ ...e })), ...check.resourceErrors.filter((e) => /references service connection|not found in repository|Environment .* could not be found/.test(e.message))];
   if (!check.pipeline || pre.length) {
     run.result = "failed";
     run.errors = pre.map((e) => `/${pipe.yamlPath} (Line: ${e.line}, Col: ${e.col}): ${e.message}`);
   } else {
-    const results = new Map<string, RunResult>();
-    for (const stage of stageOrder(check.pipeline.stages)) {
-      const runIt = stage.dependsOn.every((d) => ok(results.get(d) ?? "succeeded"));
-      const jobs: RunJob[] = [];
-      const jobResults = new Map<string, RunResult>();
-      for (const job of stage.jobs) {
-        const go = runIt && job.dependsOn.every((d) => ok(jobResults.get(d) ?? "succeeded"));
-        const ws: JobWs = { tfInit: false, plans: new Map() };
-        const steps: RunStep[] = [];
-        let failed = false;
-        for (const s of job.steps) {
-          if (!go || failed) { steps.push({ name: expandMacros(s.displayName, ctx.vars), result: "skipped", log: [] }); continue; }
-          const r = runStep(ctx, ws, s);
-          steps.push(r);
-          if (r.result === "failed") failed = true;
-        }
-        const result: RunResult = !go ? "skipped" : failed ? "failed" : worst(steps.map((s) => s.result).filter((r) => r !== "skipped"));
-        jobResults.set(job.name, result);
-        jobs.push({ name: job.name, displayName: job.displayName, result, environment: job.environment, steps });
-      }
-      const result: RunResult = !runIt ? "skipped" : worst(jobs.map((j) => j.result));
-      results.set(stage.name, result);
-      run.stages.push({ name: stage.name, displayName: stage.implicit ? "Jobs" : stage.displayName, result, jobs });
-    }
-    run.result = [...results.values()].some((r) => r === "failed") ? "failed" : "succeeded";
+    execute(ctx, run, check.pipeline, 0, false);
+    if (run.result === "waiting") run.snapshot = project.repo.files;
   }
-  if (ctx.denied.length) run.denied = ctx.denied;
-  const devops: DevOpsProject = { ...project, runs: [run, ...(project.runs ?? [])].slice(0, MAX_RUNS), ...(project.format === "terraform" || project.tfState ? { tfState: ctx.tfState } : {}) };
-  return { run, topology: { ...ctx.net, directory: t.directory, devops } };
+  return finish(t, ctx, run, false);
+}
+
+/** Can this user decide the run's pending approval? Returns why not, or null. */
+export function approvalRefusal(t: Topology, run: PipelineRun, a: RunApproval, userId: string, decision: "approve" | "reject"): string | null {
+  if (a.status !== "pending") return `This approval was already ${a.status}.`;
+  const mine = principalIds(directoryOf(t), userId);
+  if (!a.approvers.some((x) => mine.includes(x))) return "You aren't one of the approvers for this check.";
+  if (decision === "approve" && !a.allowSelfApproval && run.requestedById === userId) return "You requested this run, and this check doesn't allow approvers to approve their own runs.";
+  return null;
+}
+
+/**
+ * Approve or reject a waiting run's pending approval for an environment. When every approval for
+ * the stage is approved, the run carries on from that stage (against the network as it is now);
+ * a rejection fails the stage and skips what depends on it.
+ */
+export function decideApproval(t: Topology, runId: number, environment: string, decision: "approve" | "reject", user: { id: string; displayName: string }, comment?: string): { run?: PipelineRun; topology: Topology; error?: string } {
+  const project = t.devops;
+  const old = project?.runs?.find((r) => r.id === runId);
+  if (!project || !old || old.result !== "waiting") return { topology: t, error: `Run #${runId} isn't waiting for approval.` };
+  const idx = (old.approvals ?? []).findIndex((a) => a.status === "pending" && a.environment === environment);
+  if (idx < 0) return { topology: t, error: `Run #${runId} has no pending approval for ${environment}.` };
+  const refusal = approvalRefusal(t, old, old.approvals![idx], user.id, decision);
+  if (refusal) return { topology: t, error: refusal };
+  const run: PipelineRun = { ...old, changed: { ...old.changed }, approvals: old.approvals!.map((a, i) => (i === idx ? { ...a, status: decision === "approve" ? "approved" as const : "rejected" as const, by: user.displayName, ...(comment?.trim() ? { comment: comment.trim() } : {}) } : a)), stages: [...old.stages] };
+  const waitingStage = run.stages.pop()!;
+  const pending = run.approvals!.filter((a) => a.stage === waitingStage.name && a.status === "pending");
+  const pipe = project.pipelines.find((p) => p.id === run.pipelineId) ?? project.pipelines[0];
+  const asRun: DevOpsProject = { ...project, repo: { ...project.repo, files: run.snapshot ?? project.repo.files } };
+  const check = checkPipeline(asRun, pipe);
+  const ctx = makeCtx(t, asRun, check.pipeline, run);
+  if (decision === "reject") {
+    // Other pending checks on the stage no longer matter.
+    run.approvals = run.approvals!.map((a) => (a.stage === waitingStage.name && a.status === "pending" ? { ...a, status: "rejected" as const } : a));
+    run.stages.push({ ...waitingStage, result: "failed", jobs: waitingStage.jobs.map((j) => ({ ...j, result: "skipped", steps: j.steps.map((s) => ({ ...s, result: "skipped" })) })) });
+  } else if (pending.length) {
+    run.stages.push(waitingStage);
+    return finish(t, ctx, run, true);
+  }
+  if (!check.pipeline) { run.result = "failed"; return finish(t, ctx, run, true); }
+  const order = stageOrder(check.pipeline.stages);
+  const at = order.findIndex((s) => s.name === waitingStage.name);
+  execute(ctx, run, check.pipeline, decision === "reject" ? at + 1 : at, decision === "approve");
+  return finish(t, ctx, run, true);
 }

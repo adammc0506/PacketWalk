@@ -12,7 +12,7 @@
 //   exposes the service principal to the script (Learn azure-cli-v2: "Adds the service principal
 //   ID, service principal key ... of the Azure endpoint you chose to the script's execution
 //   environment"). The plan is saved with -out and applied as-is.
-// A deployment job targets an environment, which is where approvals go (a later slice).
+// A deployment job targets an environment, which is where approvals go (see Environments below).
 
 import { armIds } from "./deploy";
 import { toBicep, toTerraform } from "./iac";
@@ -69,10 +69,48 @@ export interface DevOpsProject {
    * starts as if the network had been applied from its main.tf, so it manages everything.
    */
   tfState?: string[];
+  /** Pipeline environments (absent in saves from before environments = just packetwalk-prod, no checks). */
+  environments?: DevOpsEnvironment[];
+}
+
+/**
+ * An Approvals check on an environment (Learn pipelines/process/approvals): "Add users or groups as
+ * your designated Approvers, and, if desired, provide instructions for the approvers. Specify if you
+ * want to permit or restrict approvers from approving their own runs". "If a group is designated as
+ * an approver, only one user within the group needs to approve". The timeout isn't modelled
+ * (PacketWalk has no clock), so a run waits until someone approves or rejects it.
+ */
+export interface ApprovalCheck {
+  /** User or group ids (Directory). */
+  approvers: string[];
+  instructions?: string;
+  /** False = the person who requested the run can't approve it. */
+  allowSelfApproval: boolean;
+}
+
+export interface DevOpsEnvironment {
+  id: string;
+  name: string;
+  description?: string;
+  /** Absent = no checks: deployment jobs targeting it run straight away. */
+  approval?: ApprovalCheck;
 }
 
 export const PIPELINE_FILE = "azure-pipelines.yml";
 export const DEFAULT_SERVICE_CONNECTION = "sc-packetwalk";
+export const DEFAULT_ENVIRONMENT = "packetwalk-prod";
+
+/** The project's environments. The generated pipeline's environment exists from the start (the YAML wizard creates it). */
+export function projectEnvironments(p: DevOpsProject): DevOpsEnvironment[] {
+  return p.environments ?? [{ id: "env-1", name: DEFAULT_ENVIRONMENT }];
+}
+
+/** Environment names must be unique in the project and not empty. */
+export function environmentNameIssue(p: DevOpsProject, name: string, exceptId?: string): string | null {
+  if (!name.trim()) return "Enter an environment name";
+  if (projectEnvironments(p).some((e) => e.id !== exceptId && e.name.toLowerCase() === name.trim().toLowerCase())) return `An environment named ${name.trim()} already exists`;
+  return null;
+}
 
 export function templatePath(format: IacFormat): string {
   return format === "bicep" ? "main.bicep" : "main.tf";
@@ -126,7 +164,7 @@ stages:
   jobs:
   - deployment: DeployNetwork
     displayName: Deploy network
-    environment: packetwalk-prod
+    environment: ${DEFAULT_ENVIRONMENT}
     strategy:
       runOnce:
         deploy:
@@ -180,7 +218,7 @@ stages:
   jobs:
   - deployment: ApplyNetwork
     displayName: Apply network
-    environment: packetwalk-prod
+    environment: ${DEFAULT_ENVIRONMENT}
     strategy:
       runOnce:
         deploy:
@@ -273,6 +311,15 @@ export function checkPipeline(p: DevOpsProject, pipeline: DevOpsPipeline): Pipel
   if (r.pipeline) {
     const vars: Record<string, string> = { ...r.pipeline.variables, "Build.BuildId": "1" };
     const expand = (s: string) => s.replace(/\$\(([\w.]+)\)/g, (m, n: string) => vars[n] ?? m);
+    const envs = projectEnvironments(p);
+    for (const stage of r.pipeline.stages) for (const job of stage.jobs) {
+      // Learn pipelines/process/environments: a run that refers to an environment that doesn't exist
+      // fails ("Job XXXX: Environment XXXX could not be found. The environment does not exist or has
+      // not been authorized for use."); only the web editor/wizard creates it automatically.
+      if (job.environment && !envs.some((e) => e.name.toLowerCase() === job.environment!.toLowerCase())) {
+        resourceErrors.push({ line: job.line, col: 1, message: `Job ${job.name}: Environment ${job.environment} could not be found. The environment does not exist or has not been authorized for use.` });
+      }
+    }
     for (const stage of r.pipeline.stages) for (const job of stage.jobs) for (const s of job.steps) {
       if (s.serviceConnection !== undefined) {
         const name = expand(s.serviceConnection);

@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { armIds, assignIps, ensureConnectionIdentities, withDevOpsProject, runPipeline, type PipelineRun, parseNetworkText, authorizationErrors, compliancePoliciesOf, defaultDirectory, devicesOf, directoryChangeErrors, directoryOf, directoryRoleAssignmentsOf, evaluateSignIn, portalSignIn, validate, visibleResources, type DirectoryUser, type ResourceKind, type Topology, type Trace } from "@packetwalk/engine";
+import { armIds, assignIps, ensureConnectionIdentities, withDevOpsProject, runPipeline, decideApproval, type PipelineRun, parseNetworkText, authorizationErrors, compliancePoliciesOf, defaultDirectory, devicesOf, directoryChangeErrors, directoryOf, directoryRoleAssignmentsOf, evaluateSignIn, portalSignIn, validate, visibleResources, type DirectoryUser, type ResourceKind, type Topology, type Trace } from "@packetwalk/engine";
 import { galleryById } from "./gallery";
 import { labById } from "./labs";
 
@@ -17,6 +17,8 @@ interface Store {
    * signed-in user (service connection permissions come later). Returns the run.
    */
   runDevOpsPipeline: (pipelineId: string) => PipelineRun;
+  /** Approve or reject a waiting run's approval for an environment as the signed-in user. Returns an error, or null. */
+  decideDevOpsApproval: (runId: number, environment: string, decision: "approve" | "reject", comment?: string) => string | null;
   reset: () => void;
   /** The last connection test, drawn on the topology map. */
   lastTest: LastTest | null;
@@ -260,13 +262,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return [];
   };
   const runDevOpsPipeline = (pipelineId: string): PipelineRun => {
-    const r = runPipeline(current.current, pipelineId, user?.displayName ?? "Lab Admin");
-    const changed = r.run.changed.create + r.run.changed.modify + r.run.changed.delete > 0;
+    const r = runPipeline(current.current, pipelineId, user?.displayName ?? "Lab Admin", user?.id);
+    recordRun(r.topology, r.run, []);
+    return r.run;
+  };
+  const recordRun = (after: Topology, run: PipelineRun, extra: string[]) => {
+    const changed = run.changed.create + run.changed.modify + run.changed.delete > 0;
     if (changed) setLastTest(null);
     setAuthErrors([]);
-    commit(r.topology);
-    mark([`pipeline-run:${r.run.result}`, ...(changed ? ["pipeline-deployed"] : []), ...(r.run.denied ?? []).map((a) => `pipeline-denied:${a}`)]);
-    return r.run;
+    commit(after);
+    mark([`pipeline-run:${run.result}`, ...extra, ...(changed && run.result !== "waiting" ? ["pipeline-deployed"] : []), ...(run.denied ?? []).map((a) => `pipeline-denied:${a}`)]);
+  };
+  const decideDevOpsApproval = (runId: number, environment: string, decision: "approve" | "reject", comment?: string): string | null => {
+    const who = user ?? { id: "user-admin", displayName: "Lab Admin" };
+    const r = decideApproval(current.current, runId, environment, decision, who, comment);
+    if (r.error || !r.run) return r.error ?? "Nothing to decide";
+    recordRun(r.topology, r.run, [`pipeline-${decision === "approve" ? "approved" : "rejected"}:${who.id}`]);
+    return null;
   };
   const recordTest = (src: string, d: string, label: string, result: Trace) => {
     const marks = [`test:${src}:${d}`];
@@ -301,7 +313,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const startSandbox = (galleryId: string) => { clearSession(); setSandbox(newSandbox(galleryId)); setGuide((g) => ({ ...g, mode: "sandbox" })); };
   const startSandboxFromText = (text: string) => { clearSession(); setSandbox(newSandbox(QUICK_BUILD_START, text)); setGuide((g) => ({ ...g, mode: "sandbox" })); };
   return (
-    <Ctx.Provider value={{ topology, update, tryUpdate, runDevOpsPipeline, reset, lastTest, setLastTest, guided: mode === "lab" && guide.guided, setGuided, visited: session.visited, markVisited, labId, startLab, mode, setMode, sandboxStartId: sandbox.startId, startSandbox, startSandboxFromText, sandboxQuickText: sandbox.quickText, fwLog, addFwLog, terminals, setTerminal, recordTest, user, signIn, signInBlocked, clearSignInBlocked: () => setSignInBlocked(null), authErrors, clearAuthErrors: () => setAuthErrors([]), canSee }}>
+    <Ctx.Provider value={{ topology, update, tryUpdate, runDevOpsPipeline, decideDevOpsApproval, reset, lastTest, setLastTest, guided: mode === "lab" && guide.guided, setGuided, visited: session.visited, markVisited, labId, startLab, mode, setMode, sandboxStartId: sandbox.startId, startSandbox, startSandboxFromText, sandboxQuickText: sandbox.quickText, fwLog, addFwLog, terminals, setTerminal, recordTest, user, signIn, signInBlocked, clearSignInBlocked: () => setSignInBlocked(null), authErrors, clearAuthErrors: () => setAuthErrors([]), canSee }}>
       {children}
     </Ctx.Provider>
   );

@@ -1,4 +1,4 @@
-import { checkPipeline, connectionNameIssue, createAutomaticIdentity, directoryOf, effectiveAssignments, RESOURCE_GROUP, RG_SCOPE, scopeName, withDevOpsProject, type ServiceConnection, type Topology, expandMacros, type PipelineRun, type RunResult, commitFiles, defaultDevOpsProject, repoPathIssue, stageOrder, templatePath, toBicep, toTerraform, type DevOpsProject, type IacFormat, type PipelineCommand, type PipelineIssue, type PipelineStep } from "@packetwalk/engine";
+import { approvalRefusal, environmentNameIssue, principalName, projectEnvironments, type DevOpsEnvironment, type RunApproval, checkPipeline, connectionNameIssue, createAutomaticIdentity, directoryOf, effectiveAssignments, RESOURCE_GROUP, RG_SCOPE, scopeName, withDevOpsProject, type ServiceConnection, type Topology, expandMacros, type PipelineRun, type RunResult, commitFiles, defaultDevOpsProject, repoPathIssue, stageOrder, templatePath, toBicep, toTerraform, type DevOpsProject, type IacFormat, type PipelineCommand, type PipelineIssue, type PipelineStep } from "@packetwalk/engine";
 import { useState, type ReactNode } from "react";
 import { href, useStore } from "../store";
 import { Blade, Cmd, Empty, Essentials, Status } from "../ui";
@@ -10,6 +10,7 @@ const MENU = [
   { key: "commits", label: "Commits", group: "Repos" },
   { key: "pipelines", label: "Pipelines", group: "Pipelines" },
   { key: "runs", label: "Runs", group: "Pipelines" },
+  { key: "environments", label: "Environments", group: "Pipelines" },
   { key: "connections", label: "Service connections", group: "Project settings" },
 ];
 
@@ -30,6 +31,7 @@ export function DevOpsPage({ tab = "overview", arg }: { tab?: string; arg?: stri
       {tab === "commits" && <Commits />}
       {tab === "pipelines" && <Pipelines />}
       {tab === "runs" && (arg ? <RunDetail id={Number(arg)} /> : <Runs />)}
+      {tab === "environments" && (arg ? <EnvironmentDetail id={decodeURIComponent(arg)} /> : <Environments />)}
       {tab === "connections" && <Connections />}
     </Blade>
   );
@@ -53,6 +55,7 @@ function Overview() {
         ["Pipelines", p.pipelines.map((x) => x.name).join(", ") || "None"],
         ["Pipeline YAML", pipe ? <a href={href("devops", "pipelines")}><Status value={bad ? "Failed" : "Succeeded"} /> {bad ? `${bad} problem${bad === 1 ? "" : "s"}` : "Valid"}</a> : "None"],
         ["Service connections", p.serviceConnections.map((c) => c.name).join(", ") || "None"],
+        ["Environments", projectEnvironments(p).map((e) => `${e.name}${e.approval ? " (approval required)" : ""}`).join(", ") || "None"],
         ["Last run", p.runs?.[0] ? <a href={href("devops", "runs", String(p.runs[0].id))}><RunBadge r={p.runs[0].result} /> #{p.runs[0].id} {p.runs[0].commitMessage}</a> : "Never run"],
       ]} />
       <div className="panel">
@@ -67,7 +70,8 @@ function Overview() {
           Run the pipeline from <a href={href("devops", "pipelines")}>Pipelines</a>: it previews the change against this network (what-if or terraform plan) and then deploys it,
           so whatever you commit really changes the lab. Bicep deploys use incremental mode unless the YAML says <code>--mode Complete</code>; Terraform only touches what its state tracks.
           The pipeline signs in through its <a href={href("devops", "connections")}>service connection</a>, so it can only change what that identity's Azure roles allow.
-          Environment approvals come next. Nothing here reaches real Azure DevOps or Azure.
+          Add an approval check to an <a href={href("devops", "environments")}>environment</a> and runs pause before deploying until an approver says yes.
+          Nothing here reaches real Azure DevOps or Azure.
         </p>
         <div className="actions">
           <Cmd onClick={() => restart("bicep")}>Start over with Bicep</Cmd>
@@ -337,7 +341,7 @@ function Connections() {
   );
 }
 
-const RESULT_LABEL: Record<RunResult, string> = { succeeded: "Succeeded", failed: "Failed", skipped: "Skipped", succeededWithIssues: "Partially succeeded" };
+const RESULT_LABEL: Record<RunResult, string> = { succeeded: "Succeeded", failed: "Failed", skipped: "Skipped", succeededWithIssues: "Partially succeeded", waiting: "Waiting" };
 
 function RunBadge({ r }: { r: RunResult }) {
   return <Status value={RESULT_LABEL[r]} />;
@@ -399,6 +403,7 @@ function RunDetail({ id }: { id: number }) {
         ...(run.denied?.length ? [["Refused operations", <span className="mono">{run.denied.join(", ")}</span>] as [string, ReactNode]] : []),
         ["Network changes", <span>{changeSummary(run)}{run.changed.create + run.changed.modify + run.changed.delete > 0 && <> · <a href={href("topology")}>see the map</a></>}</span>],
       ]} />
+      {(run.approvals ?? []).map((a, i) => <ApprovalPanel key={i} run={run} a={a} />)}
       {run.errors.length > 0 && (
         <div className="banner bad" role="alert">
           <strong>The run couldn't start.</strong>
@@ -415,7 +420,7 @@ function RunDetail({ id }: { id: number }) {
                 {j.steps.map((st, i) => (
                   <details key={i} className="run-step" open={st.result === "failed"}>
                     <summary><RunBadge r={st.result} /> {st.name}</summary>
-                    {st.log.length ? <pre className="code" tabIndex={0} aria-label={`${st.name} log`}><code>{st.log.join("\n")}</code></pre> : <p className="hint">{st.result === "skipped" ? "Skipped: an earlier step, job or stage failed." : "No output."}</p>}
+                    {st.log.length ? <pre className="code" tabIndex={0} aria-label={`${st.name} log`}><code>{st.log.join("\n")}</code></pre> : <p className="hint">{st.result === "skipped" ? "Skipped: an earlier step, job or stage failed, or an approval was rejected." : st.result === "waiting" ? "Not started: the stage is waiting for approval." : "No output."}</p>}
                   </details>
                 ))}
               </div>
@@ -423,6 +428,175 @@ function RunDetail({ id }: { id: number }) {
           </li>
         ))}
       </ol>
+    </>
+  );
+}
+
+function ApprovalPanel({ run, a }: { run: PipelineRun; a: RunApproval }) {
+  const { topology: t, user, decideDevOpsApproval } = useProject();
+  const d = directoryOf(t);
+  const [comment, setComment] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const names = a.approvers.map((x) => principalName(d, x)).join(", ");
+  const decide = (decision: "approve" | "reject") => setError(decideDevOpsApproval(run.id, a.environment, decision, comment));
+  if (a.status !== "pending") {
+    return (
+      <p className={`banner ${a.status === "approved" ? "" : "bad"}`}>
+        Approval for <strong>{a.environment}</strong> (stage {a.stage}): <Status value={a.status === "approved" ? "Succeeded" : "Failed"} /> {a.status}{a.by ? ` by ${a.by}` : " (another check on the stage was rejected)"}{a.comment ? `: "${a.comment}"` : ""}
+      </p>
+    );
+  }
+  const me = user?.id ?? "user-admin";
+  const blocked = approvalRefusal(t, run, a, me, "approve");
+  return (
+    <div className="panel" role="region" aria-label={`Approval for ${a.environment}`}>
+      <h3>Waiting for approval: {a.environment}</h3>
+      <p>Stage <strong>{a.stage}</strong> deploys to environment <a href={href("devops", "environments", encodeURIComponent(a.environment))}>{a.environment}</a>, which has an Approvals check. The run is paused until an approver decides.</p>
+      <p className="hint">Approvers: {names || "none"}{a.allowSelfApproval ? "" : " · the person who requested the run can't approve it"}. One member of a group is enough.</p>
+      {a.instructions && <p><strong>Instructions:</strong> {a.instructions}</p>}
+      <p className="hint">Check the preview in the stage before it (what-if or terraform plan), then decide. Approving runs the stage against the network as it is now.</p>
+      <label>Comment (optional)<input value={comment} onChange={(e) => setComment(e.target.value)} /></label>
+      {blocked && <p className="hint">Signed in as {user?.displayName ?? "Lab Admin"}: {blocked}</p>}
+      {error && <div className="banner bad" role="alert">{error}</div>}
+      <div className="actions">
+        <Cmd primary onClick={() => decide("approve")}>Approve</Cmd>
+        <Cmd onClick={() => decide("reject")}>Reject</Cmd>
+      </div>
+    </div>
+  );
+}
+
+/** Jobs that deployed (or tried to) to an environment, newest first. */
+function deploymentsTo(runs: PipelineRun[], env: string) {
+  return runs.flatMap((r) => r.stages.flatMap((s) => s.jobs.filter((j) => j.environment?.toLowerCase() === env.toLowerCase()).map((j) => ({ run: r, stage: s, job: j }))));
+}
+
+function Environments() {
+  const { project: p, save } = useProject();
+  const [creating, setCreating] = useState(false);
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const envs = projectEnvironments(p);
+  const create = (): string[] => {
+    const issue = environmentNameIssue(p, name);
+    if (issue) return [issue];
+    const env: DevOpsEnvironment = { id: `env-${Date.now().toString(36)}`, name: name.trim(), ...(description.trim() ? { description: description.trim() } : {}) };
+    save((x) => ({ ...x, environments: [...projectEnvironments(x), env] }));
+    return [];
+  };
+  return (
+    <>
+      <p className="hint">
+        A deployment job names an <code>environment</code>. Checks on the environment run before the stage that uses it starts: with an Approvals check, the run waits until an approver approves it.
+        A run that names an environment that doesn't exist fails before it starts.
+      </p>
+      <div className="commandbar"><Cmd onClick={() => setCreating(true)}>+ New environment</Cmd></div>
+      {creating && (
+        <CreatePanel title="New environment" onClose={() => { setCreating(false); setName(""); setDescription(""); }} apply={create}>
+          <label>Name<input value={name} onChange={(e) => setName(e.target.value)} placeholder="packetwalk-test" required /></label>
+          <label>Description<input value={description} onChange={(e) => setDescription(e.target.value)} /></label>
+          <p className="hint">Resource: None (PacketWalk doesn't model Kubernetes or VM resources in environments).</p>
+        </CreatePanel>
+      )}
+      {!envs.length ? <Empty>No environments.</Empty> : (
+        <div className="grid-wrap">
+          <table className="grid">
+            <thead><tr><th>Name</th><th>Checks</th><th>Last deployment</th></tr></thead>
+            <tbody>
+              {envs.map((e) => {
+                const last = deploymentsTo(p.runs ?? [], e.name)[0];
+                return (
+                  <tr key={e.id}>
+                    <td><a href={href("devops", "environments", encodeURIComponent(e.id))}>{e.name}</a>{e.description && <div className="hint">{e.description}</div>}</td>
+                    <td>{e.approval ? "Approvals" : "None"}</td>
+                    <td>{last ? <a href={href("devops", "runs", String(last.run.id))}><RunBadge r={last.job.result} /> #{last.run.id} {last.run.commitMessage}</a> : "Never deployed"}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  );
+}
+
+function EnvironmentDetail({ id }: { id: string }) {
+  const { project: p, topology: t, save } = useProject();
+  const d = directoryOf(t);
+  const env = projectEnvironments(p).find((e) => e.id === id || e.name === id);
+  const [editing, setEditing] = useState(false);
+  const [approvers, setApprovers] = useState<string[]>(env?.approval?.approvers ?? []);
+  const [instructions, setInstructions] = useState(env?.approval?.instructions ?? "");
+  const [allowSelf, setAllowSelf] = useState(env?.approval?.allowSelfApproval ?? true);
+  if (!env) return <Empty>That environment isn't in the project. <a href={href("devops", "environments")}>All environments</a></Empty>;
+  const setEnv = (fn: (e: DevOpsEnvironment) => DevOpsEnvironment | null) => save((x) => ({ ...x, environments: projectEnvironments(x).flatMap((e) => (e.id === env.id ? (fn(e) ? [fn(e)!] : []) : [e])) }));
+  const used = p.pipelines.some((pipe) => checkPipeline(p, pipe).pipeline?.stages.some((s) => s.jobs.some((j) => j.environment?.toLowerCase() === env.name.toLowerCase())));
+  const history = deploymentsTo(p.runs ?? [], env.name);
+  const saveCheck = (): string[] => {
+    if (!approvers.length) return ["Add at least one approver"];
+    setEnv((e) => ({ ...e, approval: { approvers, allowSelfApproval: allowSelf, ...(instructions.trim() ? { instructions: instructions.trim() } : {}) } }));
+    return [];
+  };
+  const toggle = (pid: string) => setApprovers((a) => (a.includes(pid) ? a.filter((x) => x !== pid) : [...a, pid]));
+  return (
+    <>
+      <div className="commandbar">
+        <Cmd onClick={() => { window.location.hash = href("devops", "environments"); }}>All environments</Cmd>
+        <Cmd onClick={() => { if (confirm(`Delete environment ${env.name}?${used ? " A pipeline uses it, so its runs will fail until it exists again." : ""}`)) { setEnv(() => null); window.location.hash = href("devops", "environments"); } }}>Delete</Cmd>
+      </div>
+      <Essentials rows={[
+        ["Environment", env.name],
+        ["Description", env.description ?? "None"],
+        ["Used by a pipeline", used ? "Yes" : "No"],
+        ["Approvals", env.approval ? `${env.approval.approvers.map((x) => principalName(d, x)).join(", ")}${env.approval.allowSelfApproval ? "" : " (can't approve own runs)"}` : "No checks"],
+      ]} />
+      <div className="panel">
+        <h3>Approvals and checks</h3>
+        {!editing && (env.approval
+          ? <>
+              <p>Approvals: one of <strong>{env.approval.approvers.map((x) => principalName(d, x)).join(", ")}</strong> must approve before a stage deploys here.{env.approval.instructions && <> Instructions: “{env.approval.instructions}”.</>}</p>
+              <div className="actions">
+                <Cmd onClick={() => { setApprovers(env.approval!.approvers); setInstructions(env.approval!.instructions ?? ""); setAllowSelf(env.approval!.allowSelfApproval); setEditing(true); }}>Edit approvals</Cmd>
+                <Cmd onClick={() => setEnv((e) => { const { approval: _, ...rest } = e; return rest; })}>Remove check</Cmd>
+              </div>
+            </>
+          : <><p>No checks: deployment jobs targeting {env.name} start as soon as their stage can run.</p><Cmd onClick={() => { setApprovers([]); setInstructions(""); setAllowSelf(true); setEditing(true); }}>+ Add approvals</Cmd></>)}
+        {editing && (
+          <CreatePanel title="Approvals" submit="Save" onClose={() => setEditing(false)} apply={saveCheck}>
+            <fieldset>
+              <legend>Approvers (users or groups)</legend>
+              {[...d.users.map((u) => ({ id: u.id, name: u.displayName, kind: "User" })), ...d.groups.map((g) => ({ id: g.id, name: g.displayName, kind: "Group" }))].map((x) => (
+                <label key={x.id} className="inline-label"><input type="checkbox" checked={approvers.includes(x.id)} onChange={() => toggle(x.id)} /> {x.name} <span className="hint">({x.kind})</span></label>
+              ))}
+            </fieldset>
+            <label>Instructions to approvers<input value={instructions} onChange={(e) => setInstructions(e.target.value)} placeholder="Read the what-if before approving" /></label>
+            <label className="inline-label"><input type="checkbox" checked={allowSelf} onChange={(e) => setAllowSelf(e.target.checked)} /> Allow approvers to approve their own runs</label>
+            <p className="hint">Changes don't affect runs already waiting: the approver list is fixed when the check starts.</p>
+          </CreatePanel>
+        )}
+      </div>
+      <div className="panel">
+        <h3>Deployments</h3>
+        {!history.length ? <p className="hint">Nothing has deployed to {env.name} yet.</p> : (
+          <div className="grid-wrap">
+            <table className="grid">
+              <thead><tr><th>Run</th><th>Job</th><th>Result</th><th>Commit</th><th>Requested by</th></tr></thead>
+              <tbody>
+                {history.map((h, i) => (
+                  <tr key={i}>
+                    <td><a href={href("devops", "runs", String(h.run.id))}>#{h.run.id}</a></td>
+                    <td>{h.job.displayName}</td>
+                    <td><RunBadge r={h.job.result} /></td>
+                    <td><code>{h.run.commit}</code> {h.run.commitMessage}</td>
+                    <td>{h.run.requestedBy}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
     </>
   );
 }
