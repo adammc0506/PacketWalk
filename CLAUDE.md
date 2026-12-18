@@ -214,6 +214,18 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
 - Landing page (`pages/landing.tsx`, `#/welcome`, styles under `.lp` in styles.css): shown at `#/` on a
   first visit only (`FIRST_VISIT`: no `packetwalk.*` keys saved; `packetwalk.welcomed.v1` set on
   entering), "About PacketWalk" in the side nav reopens it. Lab list comes from `LABS`.
+- Topology map refresh (`pages/topology.tsx`): dot-grid canvas, VNet cards with header band and
+  icon, device badges by kind (VM/NVA/FW/PE), legend. Peerings are curves between evenly spread
+  ports (top/bottom across rows, sides within a row, an arc underneath for same-row VNets that
+  aren't neighbours) with a Peered/Initiated pill (+ "fwd"), flowing dashes when Connected and a
+  one-way arrow when Initiated. The tested path (`hopPath`) runs like a circuit: out of the device
+  to its VNet's gutter, out of the VNet edge facing the next hop, a curve across, then in the same
+  way; it draws in, has marching dashes and a travelling packet (SMIL `animateMotion`), devices on
+  the path glow, a failed path ends in a red ✕. `useReducedMotion` (ui.tsx) drops the animations.
+- Terminal sessions persist per VM (store `terminals` / `setTerminal`, in memory, cleared by
+  `clearSession` on lab/sandbox start, reset and mode switch): output and arrow-key history survive
+  moving between pages and VMs, e.g. fail a ping, add the peering, come back and ping again.
+  "Clear screen" link in the hint.
 
 ## Next, in order
 

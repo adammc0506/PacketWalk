@@ -176,34 +176,82 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 }
 
 /* Topology map */
-.topo { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 8px; overflow-x: auto; }
+.topo { --dev-vm: #7c5cff; --dev-nva: #e8792b; --dev-fw: #e5484d; --dev-pe: #12a594; --peer: var(--accent);
+  background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 10px; overflow-x: auto; }
 .topo svg { display: block; width: 100%; min-width: 560px; height: auto; font-family: var(--font); }
-.topo.compact svg { max-height: 420px; }
-.topo a { cursor: pointer; }
-.vnet-box { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.5; }
-.vnet-name { font-size: 15px; font-weight: 600; fill: var(--text); }
-.vnet-space { font-size: 12px; fill: var(--text-2); font-family: var(--mono); }
-.subnet-box { fill: var(--surface); stroke: var(--line-strong); stroke-dasharray: 4 3; }
+.topo.compact svg { max-height: 440px; }
+.topo a { cursor: pointer; text-decoration: none; }
+.topo-dot { fill: var(--line-strong); opacity: 0.55; }
+.topo-head-a { stop-color: var(--accent); stop-opacity: 0.16; } .topo-head-b { stop-color: #7c5cff; stop-opacity: 0.10; }
+.vnet-box { fill: var(--surface); stroke: color-mix(in srgb, var(--accent) 45%, var(--line)); stroke-width: 1.4;
+  filter: drop-shadow(0 6px 14px rgba(15, 23, 42, 0.10)); transition: stroke .15s ease; }
+.vnet a:hover .vnet-box { stroke: var(--accent); stroke-width: 2; }
+.vnet-head { pointer-events: none; }
+.vnet-icon { fill: var(--accent); } .vnet-icon-glyph { fill: none; stroke: #fff; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; } .vnet-icon-dot { fill: #fff; }
+.vnet-name { font-size: 15px; font-weight: 650; fill: var(--text); }
+.vnet-space { font-size: 11.5px; fill: var(--text-2); font-family: var(--mono); }
+.subnet-box { fill: color-mix(in srgb, var(--bg) 70%, var(--surface)); stroke: var(--line-strong); stroke-dasharray: 5 4; transition: stroke .15s ease; }
+.topo a:hover .subnet-box { stroke: var(--accent); }
 .subnet-name { font-size: 12.5px; font-weight: 600; fill: var(--text); }
-.subnet-prefix { font-weight: 400; fill: var(--text-2); font-family: var(--mono); }
-.vm-box { fill: var(--bg); stroke: #6b4bd8; stroke-width: 1.25; }
-.vm-box.nva { stroke: #c4570c; stroke-width: 2; }
-.topo a:hover .vm-box, .topo a:hover .vnet-box, .topo a:hover .subnet-box { stroke-width: 2.5; }
+.subnet-prefix { font-weight: 400; fill: var(--text-2); font-family: var(--mono); font-size: 11.5px; }
+.vm-box { fill: var(--surface); stroke: var(--line-strong); stroke-width: 1; transition: stroke .15s ease, filter .15s ease; }
+.dev:hover .vm-box { stroke: var(--dev); stroke-width: 1.8; filter: drop-shadow(0 3px 8px color-mix(in srgb, var(--dev) 35%, transparent)); }
+.dev-vm { --dev: var(--dev-vm); } .dev-nva { --dev: var(--dev-nva); } .dev-fw { --dev: var(--dev-fw); } .dev-pe { --dev: var(--dev-pe); }
+.dev-badge { fill: var(--dev); }
+.dev-badge-text { font-size: 9px; font-weight: 800; fill: #fff; text-anchor: middle; letter-spacing: 0.02em; }
+.dev.on-path .vm-box { stroke-width: 2; }
+.dev.on-path.ok .vm-box { stroke: var(--good); filter: drop-shadow(0 0 6px color-mix(in srgb, var(--good) 45%, transparent)); }
+.dev.on-path.bad .vm-box { stroke: var(--bad); filter: drop-shadow(0 0 6px color-mix(in srgb, var(--bad) 45%, transparent)); }
 .vm-name { font-size: 13px; font-weight: 600; fill: var(--text); }
-.vm-ip { font-size: 12px; fill: var(--text-2); font-family: var(--mono); }
+.vm-ip { font-size: 11.5px; fill: var(--text-2); font-family: var(--mono); }
 .vm-empty { font-size: 12px; fill: var(--text-2); font-style: italic; }
 .chip-nsg { fill: #138a5b; } .chip-rt { fill: #c4570c; }
-.chip-text { font-size: 10px; font-weight: 700; fill: #fff; text-anchor: middle; }
-.peer line { stroke: var(--accent); stroke-width: 2.5; }
-.peer.initiated line { stroke-dasharray: 6 5; stroke: var(--text-2); }
-.peer-label { font-size: 11.5px; fill: var(--text-2); }
-.path path { fill: none; stroke-width: 3.5; stroke-linejoin: round; }
-.path.ok path { stroke: var(--good); }
-.path.bad path { stroke: var(--bad); stroke-dasharray: 8 6; }
-.path.ok circle { fill: var(--good); } .path.bad circle { fill: var(--bad); }
-.path-ok-fill { fill: var(--good); } .path-bad-fill { fill: var(--bad); }
-.path-caption { margin: 8px 4px 2px; font-size: 13px; }
+.chip-text { font-size: 9.5px; font-weight: 800; fill: #fff; text-anchor: middle; letter-spacing: 0.03em; }
+/* Peerings */
+.peer-glow { fill: none; stroke: var(--peer); stroke-width: 9; opacity: 0.10; }
+.peer-line { fill: none; stroke: var(--peer); stroke-width: 2.4; stroke-linecap: round; }
+.peer-flow { fill: none; stroke: var(--surface); stroke-width: 2.4; stroke-dasharray: 2 14; stroke-linecap: round; opacity: 0.9; animation: topo-flow 1.6s linear infinite; }
+.peer.initiated .peer-line { stroke: var(--text-2); stroke-dasharray: 7 6; }
+.peer.initiated .peer-glow { stroke: var(--text-2); opacity: 0.06; }
+.arrow-peer { fill: none; stroke: var(--text-2); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.peer-port { fill: var(--surface); stroke: var(--peer); stroke-width: 2; }
+.peer.initiated .peer-port { stroke: var(--text-2); }
+.peer-pill { fill: var(--surface); stroke: color-mix(in srgb, var(--peer) 50%, var(--line)); filter: drop-shadow(0 2px 5px rgba(15,23,42,0.12)); }
+.peer.initiated .peer-pill { stroke: var(--warn); }
+.peer-pill-text { font-size: 11.5px; font-weight: 600; fill: var(--text); }
+.peer.initiated .peer-pill-text { fill: var(--warn); }
+.peer-fwd { fill: var(--accent-soft); } .peer-fwd-text { font-size: 9.5px; font-weight: 700; fill: var(--accent); text-anchor: middle; }
+/* Tested path */
+.path-glow { fill: none; stroke-width: 12; opacity: 0.16; stroke-linecap: round; }
+.path-line { fill: none; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1; stroke-dashoffset: 1; animation: topo-draw 0.9s cubic-bezier(.4,0,.2,1) forwards; }
+.path-flow { fill: none; stroke: #fff; stroke-width: 3; stroke-dasharray: 3 16; stroke-linecap: round; opacity: 0.75; animation: topo-flow 0.9s linear infinite; }
+.path.ok .path-glow, .path.ok .path-line { stroke: var(--good); }
+.path.bad .path-glow, .path.bad .path-line { stroke: var(--bad); }
+.path.bad .path-flow { stroke-dasharray: 3 10; }
+.arrow-ok, .arrow-bad { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.arrow-ok { stroke: var(--good); } .arrow-bad { stroke: var(--bad); }
+.packet-core { fill: #fff; stroke-width: 2.5; } .packet-halo { opacity: 0.28; }
+.path.ok .packet-core { stroke: var(--good); } .path.ok .packet-halo { fill: var(--good); }
+.path.bad .packet-core { stroke: var(--bad); } .path.bad .packet-halo { fill: var(--bad); }
+.path-x circle { fill: var(--bad); stroke: var(--surface); stroke-width: 2.5; }
+.path-x path { stroke: #fff; stroke-width: 2.2; stroke-linecap: round; }
+.path-x { animation: topo-pop 0.35s 0.8s ease-out both; }
+@keyframes topo-flow { to { stroke-dashoffset: -16; } }
+@keyframes topo-draw { to { stroke-dashoffset: 0; } }
+@keyframes topo-pop { from { opacity: 0; transform-box: fill-box; } to { opacity: 1; } }
+/* Legend and caption */
+.topo-legend { list-style: none; display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 10px 4px 2px; padding: 0; font-size: 12px; color: var(--text-2); }
+.topo-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.lg-badge { font-size: 9px; font-weight: 800; color: #fff; border-radius: 4px; padding: 1px 4px; }
+.lg-vm { background: var(--dev-vm); } .lg-nva { background: var(--dev-nva); } .lg-fw { background: var(--dev-fw); } .lg-pe { background: var(--dev-pe); }
+.lg-line { width: 22px; height: 0; border-top: 2.5px solid; border-radius: 2px; }
+.lg-peer { border-color: var(--accent); } .lg-init { border-top-style: dashed; border-color: var(--text-2); }
+.lg-ok { border-color: var(--good); } .lg-bad { border-color: var(--bad); border-top-style: dashed; }
+.path-caption { margin: 8px 4px 2px; font-size: 13px; display: flex; align-items: baseline; gap: 8px; }
+.path-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 20%, transparent); }
 .path-caption.ok { color: var(--good); } .path-caption.bad { color: var(--bad); }
+@media (prefers-color-scheme: dark) { .vnet-box { filter: drop-shadow(0 6px 16px rgba(0,0,0,0.45)); } .topo-dot { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .path-line { animation: none; stroke-dashoffset: 0; } .path-x { animation: none; } .peer-flow, .path-flow { animation: none; } }
 .small-link { font-size: 12px; font-weight: 400; margin-left: 8px; }
 
 /* Labs and guided mode */

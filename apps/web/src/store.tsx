@@ -38,6 +38,13 @@ interface Store {
   sandboxQuickText: string | undefined;
   /** Firewall log lines from tests in this session, newest first. */
   fwLog: { at: string; firewall: string; line: string; allowed: boolean }[];
+  /**
+   * Each VM's terminal (output and command history), kept while you move between pages and VMs,
+   * so you can fail a ping, fix the network and come back to the same session. Cleared when a lab
+   * or sandbox starts, resets or you switch between them (kept in memory only).
+   */
+  terminals: Record<string, TerminalSession>;
+  setTerminal: (vmId: string, fn: (s: TerminalSession) => TerminalSession) => void;
   addFwLog: (entries: { firewall: string; line: string; allowed: boolean }[]) => void;
   /** Record a connection test from troubleshoot or the terminal: map path, lab progress, firewall log. */
   recordTest: (sourceVmId: string, destinationIp: string, label: string, trace: Trace) => void;
@@ -61,6 +68,10 @@ interface Store {
 export type Mode = "lab" | "sandbox";
 
 export interface SignInBlocked { userName: string; error: string; summary: string }
+
+export interface TerminalEntry { prompt: string; cmd: string; lines: string[] }
+export interface TerminalSession { entries: TerminalEntry[]; history: string[] }
+export const EMPTY_TERMINAL: TerminalSession = { entries: [], history: [] };
 
 export interface LastTest {
   sourceVmId: string;
@@ -141,6 +152,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   /** Change the active workspace's marks or account. */
   const patchSession = (fn: (s: Session) => Partial<Session>) => (mode === "sandbox" ? setSandbox((s) => ({ ...s, ...fn(s) })) : setGuide((g) => ({ ...g, ...fn(g) })));
   const [fwLog, setFwLog] = useState<Store["fwLog"]>([]);
+  const [terminals, setTerminals] = useState<Record<string, TerminalSession>>({});
+  const setTerminal = (vmId: string, fn: (s: TerminalSession) => TerminalSession) => setTerminals((all) => ({ ...all, [vmId]: fn(all[vmId] ?? EMPTY_TERMINAL) }));
   const addFwLog = (entries: { firewall: string; line: string; allowed: boolean }[]) => {
     const at = new Date().toLocaleTimeString();
     setFwLog((l) => [...entries.map((e) => ({ ...e, at })).reverse(), ...l].slice(0, 200));
@@ -252,7 +265,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setLastTest({ sourceVmId: src, destinationIp: d, label, trace: result });
   };
   const labId = labById(guide.labId).id;
-  const clearSession = () => { setLastTest(null); setFwLog([]); setSignInBlocked(null); setAuthErrors([]); };
+  const clearSession = () => { setLastTest(null); setFwLog([]); setTerminals({}); setSignInBlocked(null); setAuthErrors([]); };
   const reset = () => {
     clearSession();
     if (mode === "sandbox") { setSandbox((s) => newSandbox(s.startId, s.quickText)); return; }
@@ -265,7 +278,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const startSandbox = (galleryId: string) => { clearSession(); setSandbox(newSandbox(galleryId)); setGuide((g) => ({ ...g, mode: "sandbox" })); };
   const startSandboxFromText = (text: string) => { clearSession(); setSandbox(newSandbox(QUICK_BUILD_START, text)); setGuide((g) => ({ ...g, mode: "sandbox" })); };
   return (
-    <Ctx.Provider value={{ topology, update, tryUpdate, reset, lastTest, setLastTest, guided: mode === "lab" && guide.guided, setGuided, visited: session.visited, markVisited, labId, startLab, mode, setMode, sandboxStartId: sandbox.startId, startSandbox, startSandboxFromText, sandboxQuickText: sandbox.quickText, fwLog, addFwLog, recordTest, user, signIn, signInBlocked, clearSignInBlocked: () => setSignInBlocked(null), authErrors, clearAuthErrors: () => setAuthErrors([]), canSee }}>
+    <Ctx.Provider value={{ topology, update, tryUpdate, reset, lastTest, setLastTest, guided: mode === "lab" && guide.guided, setGuided, visited: session.visited, markVisited, labId, startLab, mode, setMode, sandboxStartId: sandbox.startId, startSandbox, startSandboxFromText, sandboxQuickText: sandbox.quickText, fwLog, addFwLog, terminals, setTerminal, recordTest, user, signIn, signInBlocked, clearSignInBlocked: () => setSignInBlocked(null), authErrors, clearAuthErrors: () => setAuthErrors([]), canSee }}>
       {children}
     </Ctx.Provider>
   );

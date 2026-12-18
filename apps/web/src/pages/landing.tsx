@@ -1,9 +1,10 @@
 // The welcome page first-time visitors see before the portal. Also reachable at #/welcome.
 // PacketWalk's own branding only: no Microsoft logos or claims of affiliation.
 
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { href, useStore } from "../store";
 import { LABS } from "../labs";
+import { useReducedMotion } from "../ui";
 
 const WELCOMED_KEY = "packetwalk.welcomed.v1";
 const REPO = "https://github.com/adammc0506/PacketWalk";
@@ -25,17 +26,6 @@ export function markWelcomed() {
   try { localStorage.setItem(WELCOMED_KEY, "1"); } catch { /* storage unavailable */ }
 }
 
-function useReducedMotion() {
-  const q = typeof window !== "undefined" && window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
-  const [reduced, setReduced] = useState(!!q?.matches);
-  useEffect(() => {
-    if (!q) return;
-    const on = () => setReduced(q.matches);
-    q.addEventListener?.("change", on);
-    return () => q.removeEventListener?.("change", on);
-  }, [q]);
-  return reduced;
-}
 
 /** Hub and spoke with packets walking spoke → hub firewall → spoke, and one dropped at an NSG. */
 function HeroDiagram() {

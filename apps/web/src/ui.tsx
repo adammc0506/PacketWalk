@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { readDeniedMessage, RESOURCE_TYPES, resourceScope, type ResourceKind } from "@packetwalk/engine";
 import { href, useStore } from "./store";
 import { IamPanel } from "./pages/iam";
@@ -144,4 +144,17 @@ export function DeleteCmd({ what, blocker, onDelete, back }: { what: string; blo
 /** Banner title for refused edits: ARM checks authorization before it validates. */
 export function failTitle(errors: string[]): string {
   return errors.some((e) => e.startsWith("AuthorizationFailed") || e.startsWith("Authorization_RequestDenied") || e.startsWith("Removing self")) ? "Authorization failed." : "Validation failed.";
+}
+
+/** True when the visitor's device asks for reduced motion; SVG animations are left out then. */
+export function useReducedMotion() {
+  const q = typeof window !== "undefined" && window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+  const [reduced, setReduced] = useState(!!q?.matches);
+  useEffect(() => {
+    if (!q) return;
+    const on = () => setReduced(q.matches);
+    q.addEventListener?.("change", on);
+    return () => q.removeEventListener?.("change", on);
+  }, [q]);
+  return reduced;
 }

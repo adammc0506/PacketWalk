@@ -1,28 +1,28 @@
 import { runCommand } from "@packetwalk/engine";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { useStore } from "../store";
-
-interface Entry { prompt: string; cmd: string; lines: string[] }
+import { EMPTY_TERMINAL, useStore } from "../store";
 
 /** A shell on a test machine. Commands are simulated by the engine; tests also feed the map and labs. */
 export function Terminal({ vmId }: { vmId: string }) {
-  const { topology: t, recordTest, markVisited } = useStore();
+  const { topology: t, recordTest, markVisited, terminals, setTerminal } = useStore();
   const vm = t.vms.find((v) => v.id === vmId);
   const win = vm?.os === "Windows";
   const prompt = win ? "PS C:\\Users\\labadmin>" : `labadmin@${vm?.name}:~$`;
-  const [entries, setEntries] = useState<Entry[]>([]);
+  // Output and history live in the store, so they survive switching pages or VMs.
+  const { entries, history } = terminals[vmId] ?? EMPTY_TERMINAL;
   const [input, setInput] = useState("");
-  const [history, setHistory] = useState<string[]>([]);
   const [pos, setPos] = useState(-1);
   const end = useRef<HTMLDivElement>(null);
-  useEffect(() => { end.current?.scrollIntoView({ block: "nearest" }); }, [entries]);
+  useEffect(() => { end.current?.scrollIntoView({ block: "nearest" }); }, [entries.length, vmId]);
+  useEffect(() => { setInput(""); setPos(-1); }, [vmId]);
   if (!vm) return null;
 
   const run = (line: string) => {
     const r = runCommand(t, vmId, line);
-    if (r.clear) setEntries([]);
-    else setEntries((e) => [...e, { prompt, cmd: line, lines: r.lines }]);
-    if (line.trim()) setHistory((h) => [line, ...h.filter((x) => x !== line)].slice(0, 50));
+    setTerminal(vmId, (s) => ({
+      entries: r.clear ? [] : [...s.entries, { prompt, cmd: line, lines: r.lines }].slice(-200),
+      history: line.trim() ? [line, ...s.history.filter((x) => x !== line)].slice(0, 50) : s.history,
+    }));
     setPos(-1);
     if (r.lookup) markVisited(`dns:${vmId}:${r.lookup.name}:${r.lookup.addresses.join(",") || "nx"}`);
     if (r.trace && r.destinationIp) recordTest(vmId, r.destinationIp, `${vm.name}: ${line.trim()}`, r.trace);
@@ -37,7 +37,7 @@ export function Terminal({ vmId }: { vmId: string }) {
     : ["ip addr", "ping 10.2.1.4", "nc -zv 10.2.1.4 443", "curl -v https://10.2.1.4/", "traceroute 10.2.1.4"];
   return (
     <div className="stack">
-      <p className="hint">A simulated {win ? "PowerShell" : "bash"} session on {vm.name}. Results come from the same engine as Connection troubleshoot, and each test is drawn on the map. Type <code>help</code> for commands.</p>
+      <p className="hint">A simulated {win ? "PowerShell" : "bash"} session on {vm.name}. Results come from the same engine as Connection troubleshoot, and each test is drawn on the map. Type <code>help</code> for commands. Output stays here while you switch pages or VMs.{entries.length > 0 && <> <button type="button" className="link" onClick={() => setTerminal(vmId, (s) => ({ ...s, entries: [] }))}>Clear screen</button></>}</p>
       <div className="term" onClick={() => document.getElementById(`term-in-${vmId}`)?.focus()}>
         {entries.map((e, i) => (
           <div key={i}>
