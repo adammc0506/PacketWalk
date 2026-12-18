@@ -478,3 +478,12 @@ fieldset.device-state legend { font-weight: 600; width: 100%; margin-bottom: 4px
   .lp-terminal { width: 100%; margin-top: 8px; }
 }
 @media (prefers-reduced-motion: reduce) { .lp *, .lp *::before { transition: none !important; } }
+
+/* DevOps project */
+.i-devops { background: #0a5bb5; } .i-devops::before { content: "⟳"; font-size: 1.3em; }
+.pipeline-stages { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+.pipeline-stages h3 { margin: 0 0 4px; }
+.pipeline-stages ol { margin: 4px 0 8px; padding-left: 22px; }
+.pipeline-stages ol ul { margin: 2px 0 4px; padding-left: 18px; }
+.grid tr[aria-selected="true"] td { background: var(--accent-soft); }
+.cmd:disabled, .cmd.primary:disabled { opacity: 0.5; cursor: not-allowed; }

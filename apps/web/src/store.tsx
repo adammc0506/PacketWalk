@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { assignIps, parseNetworkText, authorizationErrors, compliancePoliciesOf, defaultDirectory, devicesOf, directoryChangeErrors, directoryOf, directoryRoleAssignmentsOf, evaluateSignIn, portalSignIn, validate, visibleResources, type DirectoryUser, type ResourceKind, type Topology, type Trace } from "@packetwalk/engine";
+import { assignIps, defaultDevOpsProject, parseNetworkText, authorizationErrors, compliancePoliciesOf, defaultDirectory, devicesOf, directoryChangeErrors, directoryOf, directoryRoleAssignmentsOf, evaluateSignIn, portalSignIn, validate, visibleResources, type DirectoryUser, type ResourceKind, type Topology, type Trace } from "@packetwalk/engine";
 import { galleryById } from "./gallery";
 import { labById } from "./labs";
 
@@ -127,7 +127,9 @@ function loadGuide(): GuideState {
 /** Fill in collections added after a topology was saved, so older saves keep working. */
 function normalise(t: Topology): Topology {
   const directory = t.directory ? { ...t.directory, devices: devicesOf(t.directory), compliancePolicies: compliancePoliciesOf(t.directory), directoryRoleAssignments: directoryRoleAssignmentsOf(t.directory) } : defaultDirectory();
-  return { ...t, directory, firewalls: t.firewalls ?? [], firewallPolicies: t.firewallPolicies ?? [], privateDnsZones: t.privateDnsZones ?? [], storageAccounts: t.storageAccounts ?? [], privateEndpoints: t.privateEndpoints ?? [] };
+  const base = { ...t, directory, firewalls: t.firewalls ?? [], firewallPolicies: t.firewallPolicies ?? [], privateDnsZones: t.privateDnsZones ?? [], storageAccounts: t.storageAccounts ?? [], privateEndpoints: t.privateEndpoints ?? [] };
+  // The DevOps repo starts as a snapshot of the network as it was loaded (later portal edits are drift).
+  return { ...base, devops: t.devops ?? defaultDevOpsProject(base) };
 }
 
 function load(): Topology {

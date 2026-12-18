@@ -288,6 +288,8 @@ export interface Topology {
   privateEndpoints?: PrivateEndpoint[];
   /** The lab tenant: users, groups and Azure RBAC role assignments. Absent means the default tenant. */
   directory?: Directory;
+  /** The simulated Azure DevOps project (repo + pipelines) that deploys this network. Absent = created on load. */
+  devops?: import("./devops").DevOpsProject;
 }
 
 export function emptyTopology(): Topology {

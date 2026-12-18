@@ -14,6 +14,7 @@ import { DnsZonePage } from "./pages/dns";
 import { PrivateEndpointPage, StoragePage } from "./pages/storage";
 import { GuideBar } from "./guide";
 import { AccountSwitcher, DirectoryPage, ResourceGroupPage, SubscriptionPage } from "./pages/iam";
+import { DevOpsPage } from "./pages/devops";
 import { FIRST_VISIT, LandingPage } from "./pages/landing";
 import "./styles.css";
 
@@ -27,6 +28,7 @@ function Page({ route }: { route: string[] }) {
   if (kind === "subscription") return <SubscriptionPage tab={id} />;
   if (kind === "resourcegroup") return <ResourceGroupPage tab={id} />;
   if (kind === "directory") return <DirectoryPage tab={id} />;
+  if (kind === "devops") return <DevOpsPage tab={id} arg={tab} />;
   if (!(kind in TYPES)) return <HomePage />;
   if (!id) return <ListPage key={kind} kind={kind as TypeKey} />;
   if (kind === "vnets") return <VnetPage id={id} tab={tab} />;
@@ -87,6 +89,7 @@ const NAV: { to: string; label: string; icon: string; key: string }[] = [
   { to: href("directory"), label: "Directory (users, devices)", icon: "i-dir", key: "directory" },
   { to: href("troubleshoot"), label: "Connection troubleshoot", icon: "i-watch", key: "troubleshoot" },
   { to: href("export"), label: "Export template", icon: "i-code", key: "export" },
+  { to: href("devops"), label: "DevOps (repo, pipelines)", icon: "i-devops", key: "devops" },
 ];
 
 function App() {
