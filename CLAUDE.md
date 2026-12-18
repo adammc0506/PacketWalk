@@ -261,11 +261,24 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   (`SecurityQuestion` in guide.tsx, mark `answer:<step id>`); NSG rules are editable (name read-only);
   store marks `denied-by:<nsg name>:<src>:<dst>` on NSG drops. Gallery "Two tiers behind two NSGs".
   Engine tests nsglab.test.ts.
+- Paste-back IaC import part 1: Bicep (`bicep.ts`: `parseBicepFile`, a reader for the Bicep subset
+  we generate plus common hand-written forms; `iacImport.ts`: `parseBicep`, `detectFormat`,
+  `parseNetworkText`). Maps VNets/subnets (inline or child), peerings, NSGs/rules (inline or child),
+  route tables/routes, NIC + VM pairs (OS from image publisher / windowsConfiguration), firewall
+  policies + rule collection groups (DNAT destination `pip.properties.ipAddress` -> the firewall's
+  simulated 203.0.113.x), Azure Firewall, private DNS zones/A/CNAME/links, storage, blob private
+  endpoints + zone groups. Resolves params with literal defaults, vars and `'${x}'` interpolation;
+  loops are errors, modules/`existing`/unknown types/role assignments are notes; ids `bi-<kind>-<slug>`.
+  Errors carry line numbers. Engine test iacImport.test.ts (round-trips a rich topology; every web
+  lab template also round-tripped during development). Sandbox card "Build from text" takes
+  quick-build or Bicep (store's `newSandbox` uses `parseNetworkText`, so `quickText` may be Bicep),
+  shows notes, "Copy current sandbox as Bicep"; Export page points back to it.
 
 ## Next, in order
 
-1. Template gallery, continued: paste-back IaC import (Bicep/Terraform produced by our own export
-   first; could reuse the quick-build pipeline: parse into a Topology, then `validate`), more gallery
+1. Template gallery, continued: paste-back IaC import part 2 = Terraform (an HCL subset reader like
+   bicep.ts; map the azurerm 4 resources `toTerraform` writes, incl. association resources,
+   `var.`/`local.` resolution; add to `detectFormat`/`parseNetworkText`), then more gallery
    templates and more labs. Sandbox mode, the first gallery and quick-build text are done (see Done). The six core
    networking labs Adam asked for are all done (see Done).
 2. Lightweight Azure DevOps (Adam asked for this; needs item 1's IaC import first). A simulated
