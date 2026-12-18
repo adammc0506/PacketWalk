@@ -141,14 +141,21 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   codes, trusted only on IP ranges, controls required, lockout warning). Directory tabs Policies,
   Named locations, What If (records `whatif:<user>:<app>:<blocked|granted>` marks for a future lab).
   Not exported to IaC. Sign-in risk, authentication strengths, session controls not modelled.
+- Identity part 2e: CA on sign-in + lab 6. `portalSignIn(d, user)` (conditionalAccess.ts): Windows
+  Azure Service Management API, Browser, the user's own device (computer before phone, managed
+  first; none = unregistered Windows), IP 198.51.100.10 / GB (outside Head office). The store's
+  `signIn` runs `evaluateSignIn` on it: Blocked keeps the current account, sets `signInBlocked`
+  (banner with the AADSTS error and a What If link) and marks `signin-blocked:<user>`. Lab 6
+  "Victor is blocked from the Azure portal" (`caLab()`: Server Admins group, policy
+  `ca-server-admins` requires a compliant device; VICTOR-PC has BitLocker and firewall off). The
+  fix step only counts if the policy is still On and still applies to Victor.
 
 ## Next, in order
 
-1. Identity, continued. Parts 1, 2a-2d are done (2d = Conditional Access + What If). Next slices,
-   in order: (e) a Conditional Access lab (e.g. "Victor is blocked from the Azure portal": a policy
-   requiring a compliant device, fix the device or the policy; check with `evaluateSignIn` and the
-   `whatif:` marks), optionally making the account switcher's sign-in run CA for Windows Azure
-   Service Management API; (f) Entra directory roles.
+1. Identity, continued. Parts 1, 2a-2e are done (2e = CA on account sign-in + lab 6). Next:
+   (f) Entra directory roles (e.g. Global Administrator, Conditional Access Administrator, Intune
+   Administrator, User Administrator; gate Directory/CA/device edits on them the way RBAC gates
+   ARM edits, keeping a way back so nobody locks themselves out), then a lab for them.
 2. Template gallery, quick-build text, paste-back IaC import, more labs. Include a Sandbox mode:
    start from an empty network or a gallery template, no lab guide, Reset returns to that start,
    and sandbox work is saved separately so starting a lab doesn't wipe it.
