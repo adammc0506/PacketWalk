@@ -237,7 +237,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const recordTest = (src: string, d: string, label: string, result: Trace) => {
     const marks = [`test:${src}:${d}`];
     // Outcomes are recorded too, so lab steps stay ticked after later edits clear the last test.
-    if (result.ok) {
+    // A storage account refusing the request (403, public access disabled) connected but failed.
+    if (result.ok && result.service?.denied) {
+      marks.push(`fail-at:service:${src}:${d}`);
+    } else if (result.ok) {
       marks.push(`pass:${src}:${d}`, ...result.hops.map((h) => `pass-via:${h}:${src}:${d}`));
     } else {
       const failed = [...result.steps].reverse().find((x) => x.verdict === "fail");

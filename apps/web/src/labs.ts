@@ -1,7 +1,7 @@
-import { checkAccess, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
+import { BLOB_PRIVATELINK_ZONE, checkAccess, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
 import type { LastTest } from "./store";
 import { href } from "./nav";
-import { caLab, customDnsLab, dnsLab, entraRolesLab, firewallLab, hubAndSpoke, peeringLab, rbacLab } from "./templates";
+import { caLab, customDnsLab, dnsLab, entraRolesLab, firewallLab, hubAndSpoke, peeringLab, privateEndpointLab, rbacLab } from "./templates";
 
 export interface LabContext {
   t: Topology;
@@ -649,7 +649,100 @@ export const PEERING_LAB: Lab = {
   ],
 };
 
-export const LABS: Lab[] = [PEERING_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB];
+const DATA_BLOB = "stpacketwalkdata.blob.core.windows.net";
+const dataPublicIp = (t: Topology) => { const sa = t.storageAccounts?.find((x) => x.id === "st-data"); return sa ? storagePublicIp(t, sa) : ""; };
+/** Blob private endpoints for stpacketwalkdata in vnet-app. */
+const dataEndpoints = (t: Topology) => {
+  const subnets = t.vnets.find((v) => v.id === "vnet-app")?.subnets.map((s) => s.id) ?? [];
+  return (t.privateEndpoints ?? []).filter((pe) => pe.storageAccountId === "st-data" && pe.subresource === "blob" && subnets.includes(pe.subnetId));
+};
+const dataEndpointIps = (t: Topology) => dataEndpoints(t).map((pe) => pe.privateIp).filter((ip): ip is string => !!ip);
+/** An endpoint's zone group holds privatelink.blob.core.windows.net, and that zone is linked to vnet-app. */
+const dataDnsWired = (t: Topology) => dataEndpoints(t).some((pe) => (pe.privateDnsZoneIds ?? []).some((zid) => {
+  const z = t.privateDnsZones?.find((x) => x.id === zid);
+  return z?.name.toLowerCase() === BLOB_PRIVATELINK_ZONE && z.links.some((l) => l.vnetId === "vnet-app");
+}));
+
+// Learn private-endpoint-overview / private-endpoint-dns-integration: the endpoint gets a private IP
+// from the subnet; clients keep the public name, which is a CNAME to <acct>.privatelink.blob...
+// The privatelink zone (A record written by the endpoint's DNS zone group) must be linked to the
+// client's VNet. Learn storage-network-security: public network access Disabled leaves private
+// endpoints as the only way in.
+export const PRIVATE_ENDPOINT_LAB: Lab = {
+  id: "private-endpoint-scratch",
+  title: "Build a private endpoint from scratch",
+  goal: "app01 reaches storage account stpacketwalkdata over the internet. Give the account a blob private endpoint in snet-pe with working DNS, turn off public network access, and prove app01 still connects, now to a private IP.",
+  hint: "An endpoint alone isn't enough: the storage name must resolve to the endpoint's IP inside vnet-app. That needs the privatelink zone, a record in it and a link to the network.",
+  doneText: "app01 resolves stpacketwalkdata to the private endpoint and connects privately, with the public endpoint closed.",
+  template: privateEndpointLab,
+  steps: [
+    {
+      id: "lookup-public",
+      title: "Look the name up",
+      todo: `Open app01's Terminal and run nslookup ${DATA_BLOB}.`,
+      why: "With no private endpoint, the storage name resolves to the account's public IP (simulated from 192.0.2.0/24).",
+      link: href("vms", "vm-app01", "terminal"),
+      linkLabel: "Open app01's terminal",
+      done: (c) => c.visited.includes(`dns:vm-app01:${DATA_BLOB}:${dataPublicIp(c.t)}`),
+    },
+    {
+      id: "curl-public",
+      title: "Connect over the internet",
+      todo: `Run curl https://${DATA_BLOB}/ from app01.`,
+      why: "It works, but the traffic leaves the virtual network for the account's public endpoint. That's what a private endpoint replaces.",
+      link: href("vms", "vm-app01", "terminal"),
+      linkLabel: "Open app01's terminal",
+      done: (c) => c.visited.includes(`pass:vm-app01:${dataPublicIp(c.t)}`),
+    },
+    {
+      id: "create-pe",
+      title: "Create the private endpoint",
+      todo: "On Private endpoints, choose + Create: storage account stpacketwalkdata, sub-resource blob, in vnet-app / snet-pe. Leave \"Integrate with private DNS zone\" ticked.",
+      why: "The endpoint is a network interface in your subnet with a private IP (10.40.2.4) that maps to the storage account's blob service.",
+      link: href("privateendpoints"),
+      linkLabel: "Open Private endpoints",
+      done: (c) => dataEndpoints(c.t).length > 0,
+    },
+    {
+      id: "dns",
+      title: "Check the DNS wiring",
+      todo: "Open private DNS zone privatelink.blob.core.windows.net: it needs an A record for stpacketwalkdata and a link to vnet-app. If you didn't integrate DNS, create the zone, link it to vnet-app and add it to the endpoint's DNS configuration.",
+      why: "The public name is a CNAME to stpacketwalkdata.privatelink.blob.core.windows.net. The endpoint's DNS zone group writes the A record into the zone, and the link lets vnet-app's VMs see it.",
+      link: href("dnszones"),
+      linkLabel: "Open private DNS zones",
+      done: (c) => dataDnsWired(c.t),
+    },
+    {
+      id: "lookup-private",
+      title: "Resolve it again",
+      todo: `Run nslookup ${DATA_BLOB} from app01.`,
+      why: "Same name, new answer: the CNAME now lands in the linked privatelink zone, which returns the endpoint's private IP.",
+      link: href("vms", "vm-app01", "terminal"),
+      linkLabel: "Open app01's terminal",
+      done: (c) => dataEndpointIps(c.t).some((ip) => c.visited.includes(`dns:vm-app01:${DATA_BLOB}:${ip}`)),
+    },
+    {
+      id: "disable-public",
+      title: "Close the public endpoint",
+      todo: "On storage account stpacketwalkdata, set Public network access to Disabled.",
+      why: "A private endpoint doesn't close the public one. Until public access is off, anyone the account's other settings allow can still use it from the internet.",
+      link: href("storage", "st-data", "networking"),
+      linkLabel: "Open stpacketwalkdata networking",
+      done: (c) => c.t.storageAccounts?.find((x) => x.id === "st-data")?.publicNetworkAccess === "Disabled",
+    },
+    {
+      id: "curl-private",
+      title: "Prove it's private",
+      todo: `Run curl https://${DATA_BLOB}/ from app01 once more.`,
+      why: "curl uses the same name but connects to 10.40.2.4 inside vnet-app. Apps don't change their connection strings; DNS does the switch.",
+      link: href("vms", "vm-app01", "terminal"),
+      linkLabel: "Open app01's terminal",
+      done: (c) => c.t.storageAccounts?.find((x) => x.id === "st-data")?.publicNetworkAccess === "Disabled" && dataEndpointIps(c.t).some((ip) => c.visited.includes(`pass:vm-app01:${ip}`)),
+    },
+  ],
+};
+
+export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB];
 export const labById = (id: string | undefined) => LABS.find((l) => l.id === id) ?? LABS[0];
 
 export function progress(lab: Lab, c: LabContext) {

@@ -180,3 +180,28 @@ export function peeringLab(): Topology {
     firewallPolicies: [],
   });
 }
+
+/**
+ * Core lab "Build a private endpoint from scratch": one VNet with app01 (default outbound access on,
+ * so it can reach public endpoints) and an empty snet-pe, plus a storage account with public
+ * network access enabled and no private endpoint, zone or link yet.
+ */
+export function privateEndpointLab(): Topology {
+  return assignIps({
+    vnets: [{
+      id: "vnet-app", name: "vnet-app", addressSpaces: ["10.40.0.0/16"], subnets: [
+        { id: "snet-app", name: "snet-app", prefix: "10.40.1.0/24", defaultOutboundAccess: true },
+        { id: "snet-pe", name: "snet-pe", prefix: "10.40.2.0/24" },
+      ],
+    }],
+    peerings: [],
+    nsgs: [],
+    routeTables: [],
+    vms: [{ id: "vm-app01", name: "app01", os: "Linux", subnetId: "snet-app" }],
+    firewalls: [],
+    firewallPolicies: [],
+    storageAccounts: [{ id: "st-data", name: "stpacketwalkdata" }],
+    privateEndpoints: [],
+    privateDnsZones: [],
+  });
+}
