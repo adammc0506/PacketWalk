@@ -322,6 +322,19 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   (newest first, max 20) and `tfState`. Store `runDevOpsPipeline` commits it (not gated by the signed-in
   user; marks `pipeline-run:<result>`, `pipeline-deployed`). Engine tests deploy.test.ts.
 
+- DevOps part 2c: service connection identities. `Directory.servicePrincipals` (id, displayName, appId,
+  credential); `findPrincipal` kind "ServicePrincipal" (IAM picker, assignments list, IaC principalType).
+  `createAutomaticIdentity` (devops.ts): app `packetwalk-<project>-<connection>` + Contributor at the
+  connection's scope (Learn azure-rm-endpoint); `withDevOpsProject` creates it before the repo snapshot
+  (store normalise for new projects, "Start over"); `ensureConnectionIdentities` for older saves.
+  `principalDenied` / `readActionForId` (identity.ts). Runs: AzureCLI@2 signs in as the principal
+  (missing = AADSTS700016); Bicep needs `Microsoft.Resources/deployments/write` (validate/whatIf action)
+  at `.../deployments/<name>`, and validate/create need `<type>/write` on every template resource plus
+  `requiredActions` deletes/joins ("Authorization failed for template resource ..."); Terraform refresh
+  needs read on state ids, apply needs `requiredActions` (403 AuthorizationFailed; no partial apply).
+  `PipelineRun.denied`, store marks `pipeline-denied:<action>`. Connections tab: identity, roles on the
+  RG, new connection (automatic or existing identity), delete when unused.
+
 ## Next, in order
 
 1. Lightweight Azure DevOps (Adam asked for this; the IaC import it needed is done: `parseNetworkText`). A simulated
@@ -329,16 +342,13 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    Build in slices, one or two per run:
    a. Repo + pipeline model: done (see Done, DevOps part 2a).
    b. Runs: done (see Done, DevOps part 2b).
-   c. Service connections (next): an Azure Resource Manager service connection backed by a service
-      principal (or workload identity federation) in the lab directory, scoped to the subscription
-      or resource group. The deploy runs as that principal through `checkAccess`, so a missing role
-      fails with ARM's AuthorizationFailed text in the run log. Hook: `runStep` in pipelineRun.ts (where
-      AzureCLI@2 "signs in") and `deployTemplate`'s result (use `requiredActions(current, after)` from
-      identity.ts with the principal). Needs service principals in the directory (identity.ts) and a
-      Service connections editor (pages/devops.tsx Connections).
-   d. Environments with an approval check before deploy (a run waits at the deployment job until
+   c. Service connections: done (see Done, DevOps part 2c).
+   d. (next) Environments with an approval check before deploy (a run waits at the deployment job until
       approved in the UI). Drift already shows in what-if (Modify/Ignore) and plan.
-   e. Labs: "The pipeline can't deploy" (service connection lacks Network Contributor on the RG),
+   e. Labs: "The pipeline can't deploy" (the connection's identity has only Virtual Machine Contributor
+      or similar; note a Bicep deploy needs write on every template resource, so the fix is a role that
+      covers network and compute, e.g. Network Contributor + VM Contributor, or Contributor; marks
+      `pipeline-denied:<action>`, `pipeline-run:<result>`, `pipeline-deployed`),
       "What-if wants to delete your peering" (complete mode / drift). Gallery template too.
    Not in scope: real Azure DevOps sign-in, agents, Boards, Artifacts, Test Plans.
 2. Template gallery, continued (ongoing, take when DevOps is done): more gallery templates and labs.
