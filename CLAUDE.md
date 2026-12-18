@@ -186,12 +186,20 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   false in sandbox), and Reset returns to its gallery template. Starting a lab switches to Labs and
   leaves the sandbox alone. Gallery: empty network, hub and spoke (unrouted), Azure Firewall, blob
   private endpoint, custom DNS server (built from the lab templates).
+- Gallery part 2: quick-build text (`quickbuild.ts`: `parseQuickBuild`, `toQuickBuild`,
+  `QUICK_BUILD_SYNTAX`). Statements vnet / subnet <vnet>/<name> / vm <vnet>/<subnet> / peer
+  (forwarded, oneway) / nsg / rule / rt / route, newline or ";" separated, "#" comments, any order,
+  line-numbered errors; ids are `qb-<kind>-<slug>`; IPs left out go through `assignIps`. Azure rules
+  are left to `validate` (the UI refuses the build on errors). `toQuickBuild` writes VNets, subnets,
+  NSGs, route tables, VMs and peerings and lists what it can't (firewalls, DNS, storage...) in a
+  closing comment. Sandbox card: editor, Check, Build sandbox, "Copy current sandbox as text"; store
+  `startSandboxFromText`, sandbox `startId` "quick-build" with `quickText` so Reset rebuilds from it.
 
 ## Next, in order
 
-1. Template gallery, continued: quick-build text (e.g. "vnet hub 10.0.0.0/16; subnet ..." into a
-   topology), paste-back IaC import (Bicep/Terraform produced by our own export first), more gallery
-   templates and more labs. Sandbox mode and the first gallery are done (see Done).
+1. Template gallery, continued: paste-back IaC import (Bicep/Terraform produced by our own export
+   first; could reuse the quick-build pipeline: parse into a Topology, then `validate`), more gallery
+   templates and more labs. Sandbox mode, the first gallery and quick-build text are done (see Done).
 2. v2 items from the requirements doc (App Gateway/WAF, LB, NAT GW, VPN/ExpressRoute, Route Server,
    Private Resolver, Front Door, governance/landing zone).
 
