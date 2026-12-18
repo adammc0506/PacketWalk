@@ -197,10 +197,25 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
 
 ## Next, in order
 
-1. Template gallery, continued: paste-back IaC import (Bicep/Terraform produced by our own export
+1. Core networking labs (Adam asked for these, build them first, one or two per run). Each needs a
+   template, steps with `done` checks from marks, and a browser run-through like the other labs:
+   a. "Peer two VNets so A can ping B": two unpeered VNets, ping fails, create the peering (both
+      links), ping works; then show peering isn't transitive (A-hub-B doesn't connect A to B).
+   b. "Build a private endpoint from scratch": public storage account, learner creates the blob
+      private endpoint, zone group + privatelink zone + VNet link, then disables public access and
+      proves curl lands on the private IP.
+   c. "Force spoke traffic through the firewall": from no routing at all, route table with
+      0.0.0.0/0 (or the other spoke's prefix) to the firewall's private IP on both spokes, a
+      network rule, then ping/tnc A to B through the firewall (firewall log shows it).
+   d. Azure Firewall DNS proxy (engine first, cite Learn azure-firewall dns-settings): firewall
+      policy DNS settings (custom DNS servers, `enableProxy`), firewall listens on TCP/UDP 53 and
+      forwards to Azure DNS or its custom servers, spoke VNets point DNS at the firewall's private
+      IP, FQDNs in network rules need the proxy. Then a lab: spokes resolve the private endpoint
+      through the firewall's DNS proxy.
+2. Template gallery, continued: paste-back IaC import (Bicep/Terraform produced by our own export
    first; could reuse the quick-build pipeline: parse into a Topology, then `validate`), more gallery
    templates and more labs. Sandbox mode, the first gallery and quick-build text are done (see Done).
-2. v2 items from the requirements doc (App Gateway/WAF, LB, NAT GW, VPN/ExpressRoute, Route Server,
+3. v2 items from the requirements doc (App Gateway/WAF, LB, NAT GW, VPN/ExpressRoute, Route Server,
    Private Resolver, Front Door, governance/landing zone).
 
 ## Needs a human
