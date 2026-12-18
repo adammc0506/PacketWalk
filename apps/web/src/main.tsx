@@ -14,6 +14,7 @@ import { DnsZonePage } from "./pages/dns";
 import { PrivateEndpointPage, StoragePage } from "./pages/storage";
 import { GuideBar } from "./guide";
 import { AccountSwitcher, DirectoryPage, ResourceGroupPage, SubscriptionPage } from "./pages/iam";
+import { FIRST_VISIT, LandingPage } from "./pages/landing";
 import "./styles.css";
 
 function Page({ route }: { route: string[] }) {
@@ -88,6 +89,13 @@ const NAV: { to: string; label: string; icon: string; key: string }[] = [
   { to: href("export"), label: "Export template", icon: "i-code", key: "export" },
 ];
 
+function App() {
+  const route = useRoute();
+  const [entered, setEntered] = useState(!FIRST_VISIT);
+  if (route[0] === "welcome" || (!entered && route.length === 0)) return <LandingPage onEnter={() => setEntered(true)} />;
+  return <Shell />;
+}
+
 function Shell() {
   const route = useRoute();
   const { markVisited, authErrors, clearAuthErrors, user, signInBlocked, clearSignInBlocked } = useStore();
@@ -110,6 +118,7 @@ function Shell() {
           {NAV.map((n) => (
             <a key={n.to} href={n.to} className={(route[0] ?? "") === n.key ? "active" : ""}><span className={`res-icon small ${n.icon}`} aria-hidden />{n.label}</a>
           ))}
+          <a href={href("welcome")} className={route[0] === "welcome" ? "active" : ""}><span className="res-icon small i-home" aria-hidden />About PacketWalk</a>
           <p className="nav-note">Simulated in your browser. Not affiliated with Microsoft.</p>
         </nav>
         <main className="main">
@@ -136,6 +145,6 @@ function Shell() {
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <StoreProvider><Shell /></StoreProvider>
+    <StoreProvider><App /></StoreProvider>
   </StrictMode>,
 );
