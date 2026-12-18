@@ -17,3 +17,4 @@ export * from "./conditionalAccess";
 export * from "./entraRoles";
 export * from "./quickbuild";
 export * from "./iacImport";
+export * from "./terraformImport";

@@ -1,4 +1,4 @@
-import { lookupRoute, effectiveRoutes, effectiveSecurityRules, securityVerdict, parseNetworkText, QUICK_BUILD_SYNTAX, toBicep, toQuickBuild, validate } from "@packetwalk/engine";
+import { lookupRoute, effectiveRoutes, effectiveSecurityRules, securityVerdict, parseNetworkText, QUICK_BUILD_SYNTAX, toBicep, toQuickBuild, toTerraform, validate } from "@packetwalk/engine";
 import { useEffect, useRef, useState } from "react";
 import { GALLERY, galleryById } from "./gallery";
 import { LABS, labById, progress } from "./labs";
@@ -29,7 +29,7 @@ export function ModeSwitch() {
 export function SandboxCard() {
   const { sandboxStartId, startSandbox } = useStore();
   const { sandboxQuickText } = useStore();
-  const start = sandboxStartId === QUICK_BUILD_START ? { title: sandboxQuickText && parseNetworkText(sandboxQuickText).format === "bicep" ? "pasted Bicep" : "quick-build text" } : galleryById(sandboxStartId);
+  const start = sandboxStartId === QUICK_BUILD_START ? { title: FORMAT_TITLE[sandboxQuickText ? parseNetworkText(sandboxQuickText).format : "quick-build"] } : galleryById(sandboxStartId);
   return (
     <div className="panel challenge">
       <div className="lab-head"><h3>Sandbox</h3></div>
@@ -61,7 +61,10 @@ nsg nsg-web
 rule nsg-web allow-http 100 in allow tcp 10.0.0.0/16 * 80,443
 peer hub spoke1`;
 
-/** Type a network as quick-build text or paste Bicep, and start the sandbox from it; or copy the sandbox out. */
+const FORMAT_LABEL = { "quick-build": "quick-build text", bicep: "Bicep", terraform: "Terraform" } as const;
+const FORMAT_TITLE = { "quick-build": "quick-build text", bicep: "pasted Bicep", terraform: "pasted Terraform" } as const;
+
+/** Type a network as quick-build text or paste Bicep or Terraform, and start the sandbox from it; or copy the sandbox out. */
 function QuickBuild() {
   const { topology, mode, sandboxStartId, sandboxQuickText, startSandboxFromText } = useStore();
   const [text, setText] = useState(() => (sandboxStartId === QUICK_BUILD_START && sandboxQuickText) || QUICK_EXAMPLE);
@@ -72,7 +75,7 @@ function QuickBuild() {
     const t = r.topology;
     const count = (n: number, what: string) => (n ? [`${n} ${what}`] : []);
     const result = {
-      format: r.format === "bicep" ? "Bicep" : "quick-build text",
+      format: FORMAT_LABEL[r.format],
       errors: [...r.errors.map((e) => `Line ${e.line}: ${e.message}`), ...issues.filter((i) => i.severity === "error").map((i) => `${i.resource}: ${i.message}`)],
       warnings: issues.filter((i) => i.severity === "warning").map((i) => `${i.resource}: ${i.message}`),
       notes: r.notes,
@@ -93,8 +96,8 @@ function QuickBuild() {
   const load = (s: string) => { setText(s); setChecked(null); };
   return (
     <section className="quick-build" aria-labelledby="qb-title">
-      <h4 id="qb-title">Or build from text: quick-build or Bicep</h4>
-      <p className="hint">Type quick-build statements (one per line, or separated by ";"), or paste Bicep: a template from Export template, or a hand-written one in the same shape. IPs left out are allocated from .4 like Azure does. The result is checked like a deployment, so overlaps, reserved subnet names and bad rules are refused.</p>
+      <h4 id="qb-title">Or build from text: quick-build, Bicep or Terraform</h4>
+      <p className="hint">Type quick-build statements (one per line, or separated by ";"), or paste Bicep or Terraform (azurerm): a template from Export template, or a hand-written one in the same shape. IPs left out are allocated from .4 like Azure does. The result is checked like a deployment, so overlaps, reserved subnet names and bad rules are refused.</p>
       <details>
         <summary>Quick-build statements</summary>
         <table className="grid qb-syntax">
@@ -103,16 +106,17 @@ function QuickBuild() {
         </table>
       </details>
       <details>
-        <summary>What Bicep can be imported</summary>
-        <p className="hint">Virtual networks and subnets (inline or as child resources), peerings, NSGs and security rules, route tables and routes, network interfaces with their VMs, firewall policies with rule collection groups, Azure Firewall, private DNS zones with A/CNAME records and links, storage accounts, blob private endpoints and DNS zone groups. Params with defaults, vars and <code>{"'${name}'"}</code> interpolation are resolved; loops and modules aren't. Other resource types are listed and skipped. Listening ports and DNS server roles are guest settings, so set them on the VM afterwards.</p>
+        <summary>What Bicep and Terraform can be imported</summary>
+        <p className="hint">Virtual networks and subnets (inline or as child resources), peerings, NSGs and security rules, route tables and routes, network interfaces with their VMs, firewall policies with rule collection groups, Azure Firewall, private DNS zones with A/CNAME records and links, storage accounts, blob private endpoints and DNS zone groups. In Terraform, the matching azurerm resources plus subnet/NIC association resources and inline <code>subnet</code> blocks. Bicep params with defaults and vars, Terraform variables with defaults and locals, and string interpolation of them are resolved; loops (<code>[for]</code>, <code>count</code>, <code>for_each</code>), dynamic blocks and modules aren't. Other resource types are listed and skipped. Listening ports and DNS server roles are guest settings, so set them on the VM afterwards.</p>
       </details>
-      <label className="sr-only" htmlFor="qb-text">Quick-build text or Bicep</label>
+      <label className="sr-only" htmlFor="qb-text">Quick-build text, Bicep or Terraform</label>
       <textarea id="qb-text" className="qb-text" spellCheck={false} rows={12} value={text} onChange={(e) => load(e.target.value)} />
       <div className="actions">
         <button type="button" className="cmd primary" onClick={build}>Build sandbox</button>
         <button type="button" className="cmd" onClick={check}>Check</button>
         {mode === "sandbox" && <button type="button" className="cmd" onClick={() => load(toQuickBuild(topology))}>Copy current sandbox as text</button>}
         {mode === "sandbox" && <button type="button" className="cmd" onClick={() => load(toBicep(topology))}>Copy current sandbox as Bicep</button>}
+        {mode === "sandbox" && <button type="button" className="cmd" onClick={() => load(toTerraform(topology))}>Copy current sandbox as Terraform</button>}
       </div>
       {checked && (
         <div role="status" className="qb-result">

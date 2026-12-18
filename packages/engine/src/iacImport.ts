@@ -10,6 +10,7 @@
 import { parseBicepFile, show, BicepSyntaxError, type BicepFile, type BicepResource, type BicepValue } from "./bicep";
 import { assignIps } from "./model";
 import { parseQuickBuild } from "./quickbuild";
+import { parseTerraform } from "./terraformImport";
 import type {
   DnsRecordSet, Firewall, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
   NsgProtocol, NsgRule, PeeringLink, PrivateDnsZone, PrivateEndpoint, PrivateEndpointNetworkPolicies, RouteTable, StorageAccount, Subnet, Topology, Vm, VNet,
@@ -29,10 +30,11 @@ export interface ImportResult {
   notes: string[];
 }
 
-export type NetworkTextFormat = "quick-build" | "bicep";
+export type NetworkTextFormat = "quick-build" | "bicep" | "terraform";
 
-/** Bicep if the text declares a resource with a type string, quick-build text otherwise. */
+/** Terraform if it has HCL resource/variable/terraform blocks, Bicep if it declares a typed resource or param, else quick-build. */
 export function detectFormat(text: string): NetworkTextFormat {
+  if (/^\s*(resource|data|variable|provider|terraform|locals|module)\s*("[^"]*"\s*)*\{/m.test(text)) return "terraform";
   return /^\s*resource\s+\w+\s+'[^']+@[^']+'/m.test(text) || /^\s*param\s+\w+\s+\w+/m.test(text) ? "bicep" : "quick-build";
 }
 
@@ -40,6 +42,7 @@ export function detectFormat(text: string): NetworkTextFormat {
 export function parseNetworkText(text: string): ImportResult & { format: NetworkTextFormat } {
   const format = detectFormat(text);
   if (format === "bicep") return { format, ...parseBicep(text) };
+  if (format === "terraform") return { format, ...parseTerraform(text) };
   const r = parseQuickBuild(text);
   return { format, topology: r.topology, errors: r.errors.map((e) => ({ line: e.line, message: e.message })), notes: [] };
 }

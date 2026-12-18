@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { detectFormat, parseBicep, parseNetworkText, toBicep, validate, type Topology } from "../src/index";
+import { detectFormat, parseBicep, parseNetworkText, parseTerraform, toBicep, toTerraform, validate, type Topology } from "../src/index";
 import { hubAndSpoke, withSpokeRouting } from "./fixtures";
 
 /** A topology with ids replaced by names, and without what a template can't carry. */
@@ -200,5 +200,135 @@ output hubId string = hub.id
     expect(r.format).toBe("quick-build");
     expect(r.errors).toEqual([]);
     expect(r.topology.vms[0].privateIp).toBe("10.0.1.4");
+  });
+});
+
+describe("Terraform import", () => {
+  it("round-trips our own export", () => {
+    for (const t of [hubAndSpoke(), withSpokeRouting(hubAndSpoke()), rich()]) {
+      const text = toTerraform(t);
+      expect(detectFormat(text)).toBe("terraform");
+      const r = parseTerraform(text);
+      expect(r.errors).toEqual([]);
+      expect(strip(canonical(r.topology))).toEqual(strip(canonical(t)));
+      expect(validate(r.topology).filter((i) => i.severity === "error")).toEqual([]);
+    }
+  });
+
+  it("gives DNAT rules the firewall's simulated public IP and notes the rest", () => {
+    const r = parseTerraform(toTerraform(rich()));
+    const fw = r.topology.firewalls![0];
+    const dnat = r.topology.firewallPolicies![0].ruleCollectionGroups.flatMap((g) => g.collections).find((c) => c.kind === "Dnat");
+    expect(dnat?.kind === "Dnat" && dnat.rules[0].destinationAddress).toBe(fw.publicIp);
+    expect(r.notes.join("\n")).toMatch(/guest settings/);
+  });
+
+  it("reads hand-written azurerm: variables, locals, interpolation, inline subnets, separate rules, provider defaults", () => {
+    const src = `
+variable "prefix" {
+  type    = string
+  default = "lab"
+}
+locals {
+  hub_space = "10.20.0.0/16"
+}
+resource "azurerm_resource_group" "rg" {
+  name     = "rg-\${var.prefix}"
+  location = "uksouth"
+}
+resource "azurerm_network_security_group" "web" {
+  name                = "nsg-web"
+  location            = azurerm_resource_group.rg.location
+  resource_group_name = azurerm_resource_group.rg.name
+}
+resource "azurerm_network_security_rule" "ssh" {
+  name                        = "allow-ssh"
+  priority                    = 100
+  direction                   = "Inbound"
+  access                      = "Allow"
+  protocol                    = "Tcp"
+  source_port_range           = "*"
+  destination_port_range      = "22"
+  source_address_prefix       = "VirtualNetwork"
+  destination_address_prefix  = "*"
+  resource_group_name         = azurerm_resource_group.rg.name
+  network_security_group_name = azurerm_network_security_group.web.name
+}
+/* hub with an inline subnet */
+resource "azurerm_virtual_network" "hub" {
+  name                = "\${var.prefix}-hub"
+  address_space       = [local.hub_space]
+  location            = azurerm_resource_group.rg.location
+  resource_group_name = azurerm_resource_group.rg.name
+  subnet {
+    name             = "snet-inline"
+    address_prefixes = ["10.20.9.0/24"]
+    security_group   = azurerm_network_security_group.web.id
+  }
+}
+resource "azurerm_subnet" "web" {
+  name                 = "snet-web"
+  resource_group_name  = azurerm_resource_group.rg.name
+  virtual_network_name = azurerm_virtual_network.hub.name
+  address_prefixes     = ["10.20.1.0/24"]
+}
+resource "azurerm_network_interface" "web01" {
+  name                = "web01-nic"
+  location            = azurerm_resource_group.rg.location
+  resource_group_name = azurerm_resource_group.rg.name
+  ip_configuration {
+    name                          = "internal"
+    subnet_id                     = azurerm_subnet.web.id
+    private_ip_address_allocation = "Dynamic"
+  }
+}
+resource "azurerm_windows_virtual_machine" "web01" {
+  name                  = "web01"
+  resource_group_name   = azurerm_resource_group.rg.name
+  location              = azurerm_resource_group.rg.location
+  size                  = "Standard_B2s"
+  admin_username        = "x"
+  admin_password        = "y"
+  network_interface_ids = [azurerm_network_interface.web01.id]
+  os_disk {
+    caching              = "ReadWrite"
+    storage_account_type = "Standard_LRS"
+  }
+}
+resource "azurerm_log_analytics_workspace" "law" {
+  name = "law"
+}
+output "hub_id" {
+  value = azurerm_virtual_network.hub.id
+}
+`;
+    expect(detectFormat(src)).toBe("terraform");
+    const r = parseTerraform(src);
+    expect(r.errors).toEqual([]);
+    const t = r.topology;
+    expect(t.vnets[0]).toMatchObject({ name: "lab-hub", addressSpaces: ["10.20.0.0/16"] });
+    expect(t.vnets[0].subnets.map((s) => s.name)).toEqual(["snet-inline", "snet-web"]);
+    expect(t.vnets[0].subnets[0].nsgId).toBe(t.nsgs[0].id);
+    // azurerm_subnet default_outbound_access_enabled defaults to true.
+    expect(t.vnets[0].subnets[1].defaultOutboundAccess).toBe(true);
+    expect(t.nsgs[0].rules[0]).toMatchObject({ name: "allow-ssh", source: "VirtualNetwork", destinationPorts: "22" });
+    expect(t.vms[0]).toMatchObject({ name: "web01", os: "Windows", privateIp: "10.20.1.4" });
+    expect(r.notes.some((n) => n.includes("azurerm_log_analytics_workspace.law"))).toBe(true);
+  });
+
+  it("reports errors with line numbers", () => {
+    expect(parseTerraform('resource "azurerm_virtual_network" "v" {\n  name = "v"\n').errors[0].message).toMatch(/Missing "}"/);
+    const bad = parseTerraform(`resource "azurerm_subnet" "s" {
+  name                 = "s"
+  virtual_network_name = azurerm_virtual_network.nope.name
+  address_prefixes     = ["10.0.0.0/24"]
+}`);
+    expect(bad.errors[0]).toMatchObject({ line: 3, message: expect.stringMatching(/azurerm_virtual_network.nope, which isn't declared/) });
+    const counted = parseTerraform(`resource "azurerm_virtual_network" "v" {
+  count         = 2
+  name          = "v"
+  address_space = ["10.0.0.0/16"]
+}`);
+    expect(counted.errors[0].message).toMatch(/count and for_each/);
   });
 });

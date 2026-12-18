@@ -1,0 +1,497 @@
+// Paste-back import, Terraform: azurerm configurations (as PacketWalk exports them, or hand-written
+// in the same shape) become a Topology. Resource ids are `tf-<kind>-<slug>`. Like the Bicep import,
+// guest settings (listening ports, DNS server roles), role assignments and public IPs come back as
+// notes; `validate` then applies Azure's rules.
+//
+// Defaults follow the azurerm provider docs (website/docs/r/*.html.markdown in
+// hashicorp/terraform-provider-azurerm): azurerm_subnet default_outbound_access_enabled defaults to
+// true and private_endpoint_network_policies to Disabled; azurerm_virtual_network_peering
+// allow_virtual_network_access defaults to true and allow_forwarded_traffic to false;
+// azurerm_route_table bgp_route_propagation_enabled defaults to true; azurerm_network_interface
+// ip_forwarding_enabled defaults to false; azurerm_private_dns_zone_virtual_network_link
+// registration_enabled defaults to false; azurerm_storage_account public network access defaults to
+// enabled (public_network_access_enabled in 4.x, public_network_access = "Enabled" later).
+
+import { parseHcl, show, HclSyntaxError, type HclBody, type HclValue } from "./hcl";
+import { assignIps } from "./model";
+import type {
+  DnsRecordSet, Firewall, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
+  NsgProtocol, NsgRule, PeeringLink, PrivateDnsZone, PrivateEndpoint, PrivateEndpointNetworkPolicies, Route, RouteTable, StorageAccount, Subnet, Topology, VNet,
+} from "./types";
+import { emptyTopology } from "./types";
+import type { ImportIssue, ImportResult } from "./iacImport";
+
+const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+
+class Fail extends Error {
+  constructor(message: string, public line: number) { super(message); }
+}
+
+interface Res { type: string; label: string; key: string; body: HclBody; line: number }
+
+/** Read Terraform (azurerm) into a Topology. */
+export function parseTerraform(text: string): ImportResult {
+  let root: HclBody;
+  try {
+    root = parseHcl(text);
+  } catch (e) {
+    if (e instanceof HclSyntaxError) return { topology: emptyTopology(), errors: [{ line: e.line, message: e.message }], notes: [] };
+    throw e;
+  }
+
+  const t = emptyTopology();
+  const errors: ImportIssue[] = [];
+  const notes: string[] = [];
+
+  // Variables with defaults and locals, so var.x / local.x / "${var.prefix}-hub" resolve.
+  const vars = new Map<string, HclValue>();
+  const locals = new Map<string, HclValue>();
+  const resources: Res[] = [];
+  const byKey = new Map<string, Res>();
+  for (const b of root.blocks) {
+    if (b.type === "variable" && b.labels[0]) { const d = b.body.attrs.get("default"); if (d) vars.set(b.labels[0], d); }
+    else if (b.type === "locals") for (const [k, v] of b.body.attrs) locals.set(k, v);
+    else if (b.type === "resource" && b.labels.length === 2) {
+      const r: Res = { type: b.labels[0], label: b.labels[1], key: `${b.labels[0]}.${b.labels[1]}`, body: b.body, line: b.line };
+      if (byKey.has(r.key)) errors.push({ line: b.line, message: `resource "${r.type}" "${r.label}" is declared twice.` });
+      byKey.set(r.key, r);
+      resources.push(r);
+    } else if (b.type === "data" && !["azurerm_subscription", "azurerm_client_config"].includes(b.labels[0])) notes.push(`data "${b.labels.join('" "')}" (line ${b.line}) reads existing infrastructure, so it isn't imported.`);
+    else if (b.type === "module") notes.push(`Module ${b.labels[0] ?? ""} (line ${b.line}) isn't followed: paste its resources in directly.`);
+  }
+
+  // ---- Reading values
+
+  const deref = (v: HclValue | undefined, depth = 0): HclValue | undefined => {
+    if (!v || depth > 20) return v;
+    if (v.k === "ref" && v.path.length === 2 && (v.path[0] === "var" || v.path[0] === "local")) {
+      const c = (v.path[0] === "var" ? vars : locals).get(String(v.path[1]));
+      return c ? deref(c, depth + 1) : v;
+    }
+    if (v.k === "str" && v.interpolated) {
+      let ok = true;
+      const out = v.v.replace(/\$\{\s*(var|local)\.([A-Za-z_][A-Za-z0-9_-]*)\s*\}/g, (m, kind: string, n: string) => {
+        const c = deref((kind === "var" ? vars : locals).get(n), depth + 1);
+        if (c?.k === "str" && !c.interpolated) return c.v;
+        if (c?.k === "num") return String(c.v);
+        ok = false;
+        return m;
+      });
+      if (ok && !/[$%]\{/.test(out)) return { k: "str", v: out, interpolated: false, line: v.line };
+    }
+    return v;
+  };
+  const attr = (b: HclBody, name: string) => deref(b.attrs.get(name));
+  const str = (b: HclBody, name: string, line: number, what = name): string => {
+    const v = attr(b, name);
+    if (!v) throw new Fail(`${what} is missing.`, line);
+    if (v.k === "str" && !v.interpolated) return v.v;
+    throw new Fail(`${what} must be a plain string, not ${show(v)}.`, v.line);
+  };
+  const optStr = (b: HclBody, name: string, line: number) => (b.attrs.has(name) ? str(b, name, line) : undefined);
+  const num = (b: HclBody, name: string, line: number): number => {
+    const v = attr(b, name);
+    if (v?.k === "num") return v.v;
+    if (v?.k === "str" && /^\d+$/.test(v.v)) return Number(v.v);
+    throw new Fail(`${name} must be a number${v ? `, not ${show(v)}` : ""}.`, v?.line ?? line);
+  };
+  const bool = (b: HclBody, name: string): boolean | undefined => {
+    const v = attr(b, name);
+    if (v === undefined) return undefined;
+    if (v.k === "bool") return v.v;
+    if (v.k === "str" && (v.v === "true" || v.v === "false")) return v.v === "true";
+    throw new Fail(`${name} must be true or false, not ${show(v)}.`, v.line);
+  };
+  const list = (b: HclBody, name: string, line: number): HclValue[] => {
+    const v = attr(b, name);
+    if (v === undefined) return [];
+    if (v.k !== "list") throw new Fail(`${name} must be a list, not ${show(v)}.`, v.line);
+    return v.items.map((x) => deref(x)!);
+  };
+  const strs = (b: HclBody, name: string, line: number): string[] =>
+    list(b, name, line).map((x) => {
+      if (x.k === "str" && !x.interpolated) return x.v;
+      if (x.k === "num") return String(x.v);
+      throw new Fail(`${name} must hold plain strings, not ${show(x)}.`, x.line);
+    });
+  const blocks = (b: HclBody, type: string) => b.blocks.filter((x) => x.type === type);
+
+  /** The resource a reference like azurerm_subnet.s.id points to, checked against the expected type(s). */
+  const refTo = (v: HclValue | undefined, types: string[], what: string, line: number): Res => {
+    if (v?.k !== "ref" || v.path.length < 2) throw new Fail(`${what} should reference a resource in this file (e.g. ${types[0]}.name.id)${v ? `, not ${show(v)}` : ""}.`, v?.line ?? line);
+    const key = `${v.path[0]}.${v.path[1]}`;
+    if (v.path[0] === "data") throw new Fail(`${what} references a data source (${show(v)}); only resources this file creates can be imported.`, v.line);
+    const r = byKey.get(key);
+    if (!r) throw new Fail(`${what} references ${key}, which isn't declared in this file.`, v.line);
+    if (!types.includes(r.type)) throw new Fail(`${what} references ${key}, not a ${types.join(" or ")}.`, v.line);
+    return r;
+  };
+  /** A name attribute (virtual_network_name = azurerm_virtual_network.x.name, or a literal name). */
+  const nameRef = <T extends { name: string }>(b: HclBody, attrName: string, type: string, byRes: Map<string, T>, list: T[], what: string, line: number): T => {
+    const v = attr(b, attrName);
+    if (v?.k === "str" && !v.interpolated) {
+      const found = list.find((x) => x.name.toLowerCase() === v.v.toLowerCase());
+      if (!found) throw new Fail(`${attrName}: there's no ${what} called ${v.v} in this file.`, v.line);
+      return found;
+    }
+    const r = refTo(v, [type], attrName, line);
+    const found = byRes.get(r.key);
+    if (!found) throw new Fail(`${attrName}: ${r.key} wasn't imported.`, line);
+    return found;
+  };
+  /** An id attribute that must point to an imported resource of one type. */
+  const idRef = <T>(b: HclBody, attrName: string, types: string[], byRes: Map<string, T>, line: number): T => {
+    const r = refTo(attr(b, attrName), types, attrName, line);
+    const found = byRes.get(r.key);
+    if (!found) throw new Fail(`${attrName}: ${r.key} wasn't imported.`, line);
+    return found;
+  };
+
+  const ofType = (...types: string[]) => resources.filter((r) => types.includes(r.type));
+  const each = (types: string | string[], fn: (r: Res) => void) => {
+    for (const r of ofType(...[types].flat())) {
+      try {
+        if (r.body.attrs.has("count") || r.body.attrs.has("for_each")) throw new Fail("count and for_each aren't supported by the importer: write each resource out.", r.line);
+        if (r.body.blocks.some((b) => b.type === "dynamic")) throw new Fail("dynamic blocks aren't supported by the importer: write each block out.", r.line);
+        fn(r);
+      } catch (e) {
+        if (e instanceof Fail) errors.push({ line: e.line, message: `${r.key}: ${e.message}` });
+        else throw e;
+      }
+    }
+  };
+  const nameOf = (r: Res) => str(r.body, "name", r.line);
+
+  // ---- NSGs
+  const PROTOCOLS: Record<string, NsgProtocol> = { tcp: "Tcp", udp: "Udp", icmp: "Icmp", "*": "*" };
+  const nsgRule = (b: HclBody, line: number): NsgRule => {
+    const name = str(b, "name", line, "rule name");
+    const proto = PROTOCOLS[str(b, "protocol", line).toLowerCase()];
+    if (!proto) throw new Fail(`rule ${name}: protocol must be Tcp, Udp, Icmp or * (other protocols aren't simulated).`, line);
+    const direction = str(b, "direction", line);
+    const access = str(b, "access", line);
+    if (direction !== "Inbound" && direction !== "Outbound") throw new Fail(`rule ${name}: direction must be Inbound or Outbound.`, line);
+    if (access !== "Allow" && access !== "Deny") throw new Fail(`rule ${name}: access must be Allow or Deny.`, line);
+    if (b.attrs.has("source_application_security_group_ids") || b.attrs.has("destination_application_security_group_ids")) throw new Fail(`rule ${name}: application security groups aren't simulated yet.`, line);
+    const pl = (single: string, multi: string) => {
+      const many = strs(b, multi, line);
+      return many.length ? many.join(",") : optStr(b, single, line);
+    };
+    const rule: NsgRule = {
+      name, priority: num(b, "priority", line), direction, access, protocol: proto,
+      source: pl("source_address_prefix", "source_address_prefixes") ?? "*",
+      destination: pl("destination_address_prefix", "destination_address_prefixes") ?? "*",
+      destinationPorts: pl("destination_port_range", "destination_port_ranges") ?? "*",
+    };
+    const sp = pl("source_port_range", "source_port_ranges");
+    if (sp && sp !== "*") rule.sourcePorts = sp;
+    return rule;
+  };
+  const nsgByKey = new Map<string, Nsg>();
+  each("azurerm_network_security_group", (r) => {
+    const name = nameOf(r);
+    const nsg: Nsg = { id: `tf-nsg-${slug(name)}`, name, rules: blocks(r.body, "security_rule").map((b) => nsgRule(b.body, b.line)) };
+    t.nsgs.push(nsg);
+    nsgByKey.set(r.key, nsg);
+  });
+  each("azurerm_network_security_rule", (r) => {
+    const nsg = nameRef(r.body, "network_security_group_name", "azurerm_network_security_group", nsgByKey, t.nsgs, "network security group", r.line);
+    nsg.rules.push(nsgRule(r.body, r.line));
+  });
+
+  // ---- Route tables
+  const HOPS: Record<string, NextHopType> = { virtualappliance: "VirtualAppliance", internet: "Internet", none: "None", vnetlocal: "VnetLocal", virtualnetworkgateway: "VirtualNetworkGateway" };
+  const route = (b: HclBody, line: number): Route => {
+    const name = str(b, "name", line, "route name");
+    const hop = HOPS[str(b, "next_hop_type", line).toLowerCase()];
+    if (!hop) throw new Fail(`route ${name}: next_hop_type must be VirtualAppliance, Internet, None, VnetLocal or VirtualNetworkGateway.`, line);
+    const x: Route = { name, prefix: str(b, "address_prefix", line), nextHopType: hop };
+    const ip = optStr(b, "next_hop_in_ip_address", line);
+    if (ip) x.nextHopIp = ip;
+    return x;
+  };
+  const rtByKey = new Map<string, RouteTable>();
+  each("azurerm_route_table", (r) => {
+    const name = nameOf(r);
+    const rt: RouteTable = { id: `tf-rt-${slug(name)}`, name, routes: blocks(r.body, "route").map((b) => route(b.body, b.line)) };
+    if (bool(r.body, "bgp_route_propagation_enabled") === false || bool(r.body, "disable_bgp_route_propagation") === true) rt.disableBgpRoutePropagation = true;
+    t.routeTables.push(rt);
+    rtByKey.set(r.key, rt);
+  });
+  each("azurerm_route", (r) => {
+    const rt = nameRef(r.body, "route_table_name", "azurerm_route_table", rtByKey, t.routeTables, "route table", r.line);
+    rt.routes.push(route(r.body, r.line));
+  });
+
+  // ---- VNets and subnets
+  const PE_POLICIES: PrivateEndpointNetworkPolicies[] = ["Disabled", "Enabled", "NetworkSecurityGroupEnabled", "RouteTableEnabled"];
+  const vnetByKey = new Map<string, VNet>();
+  const subnetByKey = new Map<string, Subnet>();
+  const subnetFrom = (vnet: VNet, b: HclBody, line: number): Subnet => {
+    const name = str(b, "name", line, "subnet name");
+    const prefixes = strs(b, "address_prefixes", line);
+    if (prefixes.length !== 1) throw new Fail(`subnet ${name}: exactly one address prefix is simulated (found ${prefixes.length}).`, line);
+    const s: Subnet = { id: `tf-snet-${slug(vnet.name)}-${slug(name)}`, name, prefix: prefixes[0] };
+    if (bool(b, "default_outbound_access_enabled") !== false) s.defaultOutboundAccess = true;
+    const pen = optStr(b, "private_endpoint_network_policies", line);
+    if (pen) {
+      const v = PE_POLICIES.find((x) => x.toLowerCase() === pen.toLowerCase());
+      if (!v) throw new Fail(`subnet ${name}: private_endpoint_network_policies must be one of ${PE_POLICIES.join(", ")}.`, line);
+      if (v !== "Disabled") s.privateEndpointNetworkPolicies = v;
+    }
+    return s;
+  };
+  each("azurerm_virtual_network", (r) => {
+    const name = nameOf(r);
+    const spaces = strs(r.body, "address_space", r.line);
+    if (!spaces.length) throw new Fail("a virtual network needs address_space.", r.line);
+    const v: VNet = { id: `tf-vnet-${slug(name)}`, name, addressSpaces: spaces, subnets: [] };
+    const dns = strs(r.body, "dns_servers", r.line);
+    if (dns.length) v.dnsServers = dns;
+    for (const b of blocks(r.body, "subnet")) {
+      const s = subnetFrom(v, b.body, b.line);
+      if (b.body.attrs.has("security_group")) s.nsgId = idRef(b.body, "security_group", ["azurerm_network_security_group"], nsgByKey, b.line).id;
+      if (b.body.attrs.has("route_table_id")) s.routeTableId = idRef(b.body, "route_table_id", ["azurerm_route_table"], rtByKey, b.line).id;
+      v.subnets.push(s);
+    }
+    t.vnets.push(v);
+    vnetByKey.set(r.key, v);
+  });
+  each("azurerm_subnet", (r) => {
+    const vnet = nameRef(r.body, "virtual_network_name", "azurerm_virtual_network", vnetByKey, t.vnets, "virtual network", r.line);
+    const s = subnetFrom(vnet, r.body, r.line);
+    vnet.subnets.push(s);
+    subnetByKey.set(r.key, s);
+  });
+  // Inline subnets can be referenced as azurerm_virtual_network.x.subnet[i].id: not supported, but say so.
+  const subnetRef = (b: HclBody, attrName: string, line: number): Subnet => {
+    const v = attr(b, attrName);
+    if (v?.k === "ref" && v.path[0] === "azurerm_virtual_network") throw new Fail(`${attrName}: reference an azurerm_subnet resource (inline subnets can't be referenced by index here).`, v.line);
+    return idRef(b, attrName, ["azurerm_subnet"], subnetByKey, line);
+  };
+  each("azurerm_subnet_network_security_group_association", (r) => {
+    subnetRef(r.body, "subnet_id", r.line).nsgId = idRef(r.body, "network_security_group_id", ["azurerm_network_security_group"], nsgByKey, r.line).id;
+  });
+  each("azurerm_subnet_route_table_association", (r) => {
+    subnetRef(r.body, "subnet_id", r.line).routeTableId = idRef(r.body, "route_table_id", ["azurerm_route_table"], rtByKey, r.line).id;
+  });
+  each("azurerm_virtual_network_peering", (r) => {
+    const name = nameOf(r);
+    const local = nameRef(r.body, "virtual_network_name", "azurerm_virtual_network", vnetByKey, t.vnets, "virtual network", r.line);
+    const remote = idRef(r.body, "remote_virtual_network_id", ["azurerm_virtual_network"], vnetByKey, r.line);
+    const p: PeeringLink = { id: `tf-peer-${slug(local.name)}-${slug(remote.name)}`, name, localVnetId: local.id, remoteVnetId: remote.id };
+    if (bool(r.body, "allow_virtual_network_access") === false) p.allowVirtualNetworkAccess = false;
+    if (bool(r.body, "allow_forwarded_traffic")) p.allowForwardedTraffic = true;
+    if (bool(r.body, "allow_gateway_transit") || bool(r.body, "use_remote_gateways")) notes.push(`${name}: gateway transit isn't simulated yet, so it was left off.`);
+    t.peerings.push(p);
+  });
+
+  // ---- NICs and VMs
+  type NicInfo = { name: string; subnetId: string; privateIp?: string; ipForwarding?: boolean; nicNsgId?: string; nicDnsServers?: string[] };
+  const nicByKey = new Map<string, NicInfo>();
+  each("azurerm_network_interface", (r) => {
+    const name = nameOf(r);
+    const cfgs = blocks(r.body, "ip_configuration");
+    if (cfgs.length !== 1) throw new Fail(`exactly one ip_configuration is simulated (found ${cfgs.length}).`, r.line);
+    const ip = cfgs[0].body;
+    if (ip.attrs.has("public_ip_address_id")) notes.push(`${name}: public IP addresses on VMs aren't simulated, so it was left off.`);
+    const nic: NicInfo = { name, subnetId: subnetRef(ip, "subnet_id", cfgs[0].line).id };
+    if (str(ip, "private_ip_address_allocation", cfgs[0].line).toLowerCase() === "static") nic.privateIp = str(ip, "private_ip_address", cfgs[0].line);
+    if (bool(r.body, "ip_forwarding_enabled") || bool(r.body, "enable_ip_forwarding")) nic.ipForwarding = true;
+    const dns = strs(r.body, "dns_servers", r.line);
+    if (dns.length) nic.nicDnsServers = dns;
+    nicByKey.set(r.key, nic);
+  });
+  each("azurerm_network_interface_security_group_association", (r) => {
+    idRef(r.body, "network_interface_id", ["azurerm_network_interface"], nicByKey, r.line).nicNsgId = idRef(r.body, "network_security_group_id", ["azurerm_network_security_group"], nsgByKey, r.line).id;
+  });
+  const usedNics = new Set<string>();
+  each(["azurerm_linux_virtual_machine", "azurerm_windows_virtual_machine", "azurerm_virtual_machine"], (r) => {
+    const name = nameOf(r);
+    const ids = list(r.body, "network_interface_ids", r.line);
+    if (ids.length !== 1) throw new Fail(`exactly one network interface is simulated (found ${ids.length}).`, r.line);
+    const nicRes = refTo(ids[0], ["azurerm_network_interface"], "network_interface_ids", r.line);
+    const nic = nicByKey.get(nicRes.key);
+    if (!nic) throw new Fail(`its network interface ${nicRes.key} wasn't imported.`, r.line);
+    if (usedNics.has(nicRes.key)) throw new Fail(`network interface ${nic.name} is already attached to another VM.`, r.line);
+    usedNics.add(nicRes.key);
+    const img = blocks(r.body, "source_image_reference")[0] ?? blocks(r.body, "storage_image_reference")[0];
+    const publisher = img ? attr(img.body, "publisher") : undefined;
+    const windows = r.type === "azurerm_windows_virtual_machine" || blocks(r.body, "os_profile_windows_config").length > 0 || (r.type === "azurerm_virtual_machine" && publisher?.k === "str" && /windows/i.test(publisher.v));
+    const { name: _nicName, ...rest } = nic;
+    t.vms.push({ id: `tf-vm-${slug(name)}`, name, os: windows ? "Windows" : "Linux", ...rest });
+  });
+  for (const [key, nic] of nicByKey) if (!usedNics.has(key)) notes.push(`Network interface ${nic.name} isn't attached to a VM, so it wasn't imported.`);
+
+  // ---- Firewall policies, rule collection groups, firewalls
+  const policyByKey = new Map<string, FirewallPolicy>();
+  each("azurerm_firewall_policy", (r) => {
+    const name = nameOf(r);
+    const p: FirewallPolicy = { id: `tf-afwp-${slug(name)}`, name, ruleCollectionGroups: [] };
+    const sku = optStr(r.body, "sku", r.line);
+    if (sku && sku !== "Standard") notes.push(`${name}: the ${sku} tier isn't simulated; imported as Standard.`);
+    const dns = blocks(r.body, "dns")[0];
+    if (dns) {
+      const servers = strs(dns.body, "servers", dns.line);
+      const proxy = bool(dns.body, "proxy_enabled");
+      if (servers.length || proxy) p.dnsSettings = { ...(servers.length ? { servers } : {}), ...(proxy ? { enableProxy: true } : {}) };
+    }
+    t.firewallPolicies!.push(p);
+    policyByKey.set(r.key, p);
+  });
+  const pick = <T extends string>(xs: string[], allowed: T[], what: string, line: number): T[] =>
+    xs.map((x) => {
+      const m = allowed.find((a) => a.toLowerCase() === x.toLowerCase());
+      if (!m) throw new Fail(`${what}: ${x} isn't one of ${allowed.join(", ")}.`, line);
+      return m;
+    });
+  const dnatPending: { rule: FirewallNatRule; pipKey: string; line: number }[] = [];
+  each("azurerm_firewall_policy_rule_collection_group", (r) => {
+    const policy = idRef(r.body, "firewall_policy_id", ["azurerm_firewall_policy"], policyByKey, r.line);
+    const collections: FirewallRuleCollection[] = [];
+    for (const c of r.body.blocks) {
+      if (!["nat_rule_collection", "network_rule_collection", "application_rule_collection"].includes(c.type)) continue;
+      const cname = str(c.body, "name", c.line, "rule collection name");
+      const priority = num(c.body, "priority", c.line);
+      const action = str(c.body, "action", c.line);
+      const rules = blocks(c.body, "rule");
+      if (c.type === "nat_rule_collection") {
+        collections.push({ kind: "Dnat", name: cname, priority, rules: rules.map((x) => {
+          const rn = str(x.body, "name", x.line, "rule name");
+          const ports = strs(x.body, "destination_ports", x.line);
+          if (ports.length !== 1) throw new Fail(`DNAT rule ${rn}: exactly one destination port is supported in a NAT rule.`, x.line);
+          if (x.body.attrs.has("translated_fqdn")) throw new Fail(`DNAT rule ${rn}: translated_fqdn isn't simulated; use translated_address.`, x.line);
+          const rule: FirewallNatRule = {
+            name: rn, sourceAddresses: strs(x.body, "source_addresses", x.line), protocols: pick(strs(x.body, "protocols", x.line), ["Tcp", "Udp"], `${rn} protocols`, x.line),
+            destinationAddress: "", destinationPort: Number(ports[0]), translatedAddress: str(x.body, "translated_address", x.line), translatedPort: num(x.body, "translated_port", x.line),
+          };
+          const dest = attr(x.body, "destination_address");
+          if (dest?.k === "ref" && dest.path[0] === "azurerm_public_ip") dnatPending.push({ rule, pipKey: refTo(dest, ["azurerm_public_ip"], "destination_address", x.line).key, line: x.line });
+          else rule.destinationAddress = str(x.body, "destination_address", x.line);
+          return rule;
+        }) });
+        continue;
+      }
+      if (action !== "Allow" && action !== "Deny") throw new Fail(`${cname}: action must be Allow or Deny.`, c.line);
+      if (c.type === "application_rule_collection") {
+        collections.push({ kind: "Application", name: cname, priority, action, rules: rules.map((x): FirewallApplicationRule => {
+          const rn = str(x.body, "name", x.line, "rule name");
+          if (x.body.attrs.has("destination_fqdn_tags") || x.body.attrs.has("web_categories")) throw new Fail(`application rule ${rn}: FQDN tags and web categories aren't simulated.`, x.line);
+          return {
+            name: rn, sourceAddresses: strs(x.body, "source_addresses", x.line), targetFqdns: strs(x.body, "destination_fqdns", x.line),
+            protocols: blocks(x.body, "protocols").map((pr) => {
+              const type = str(pr.body, "type", pr.line);
+              if (type !== "Http" && type !== "Https") throw new Fail(`${rn}: protocol type ${type} isn't simulated (Http or Https).`, pr.line);
+              return { type, port: num(pr.body, "port", pr.line) };
+            }),
+          };
+        }) });
+      } else {
+        collections.push({ kind: "Network", name: cname, priority, action, rules: rules.map((x): FirewallNetworkRule => {
+          const rn = str(x.body, "name", x.line, "rule name");
+          const rule: FirewallNetworkRule = {
+            name: rn, protocols: pick<FwNetProtocol>(strs(x.body, "protocols", x.line), ["Tcp", "Udp", "Icmp", "Any"], `${rn} protocols`, x.line),
+            sourceAddresses: strs(x.body, "source_addresses", x.line), destinationAddresses: strs(x.body, "destination_addresses", x.line), destinationPorts: strs(x.body, "destination_ports", x.line),
+          };
+          const fqdns = strs(x.body, "destination_fqdns", x.line);
+          if (fqdns.length) rule.destinationFqdns = fqdns;
+          return rule;
+        }) });
+      }
+    }
+    policy.ruleCollectionGroups.push({ name: nameOf(r), priority: num(r.body, "priority", r.line), collections });
+  });
+  const pipIp = new Map<string, string>();
+  let nextPip = 10;
+  each("azurerm_firewall", (r) => {
+    const name = nameOf(r);
+    const cfgs = blocks(r.body, "ip_configuration");
+    if (cfgs.length !== 1) throw new Fail(`exactly one ip_configuration is simulated (found ${cfgs.length}).`, r.line);
+    const sub = subnetRef(cfgs[0].body, "subnet_id", cfgs[0].line);
+    const fw: Firewall = { id: `tf-afw-${slug(name)}`, name, subnetId: sub.id, publicIp: `203.0.113.${nextPip++}` };
+    if (r.body.attrs.has("firewall_policy_id")) fw.policyId = idRef(r.body, "firewall_policy_id", ["azurerm_firewall_policy"], policyByKey, r.line).id;
+    else notes.push(`Firewall ${name} has no firewall policy (classic rules aren't simulated), so it denies everything.`);
+    const pipV = attr(cfgs[0].body, "public_ip_address_id");
+    if (pipV) pipIp.set(refTo(pipV, ["azurerm_public_ip"], "public_ip_address_id", cfgs[0].line).key, fw.publicIp);
+    t.firewalls!.push(fw);
+  });
+  if (t.firewalls!.length) notes.push(`Azure assigns public IPs at deployment, so the firewall(s) got simulated ones: ${t.firewalls!.map((f) => `${f.name} ${f.publicIp}`).join(", ")}.`);
+  for (const d of dnatPending) {
+    const ip = pipIp.get(d.pipKey);
+    if (ip) d.rule.destinationAddress = ip;
+    else errors.push({ line: d.line, message: `DNAT rule ${d.rule.name} points at ${d.pipKey}, which no firewall in this file uses.` });
+  }
+
+  // ---- Private DNS
+  const zoneByKey = new Map<string, PrivateDnsZone>();
+  each("azurerm_private_dns_zone", (r) => {
+    const name = nameOf(r);
+    const z: PrivateDnsZone = { id: `tf-pdz-${slug(name)}`, name, records: [], links: [] };
+    t.privateDnsZones!.push(z);
+    zoneByKey.set(r.key, z);
+  });
+  each(["azurerm_private_dns_a_record", "azurerm_private_dns_cname_record"], (r) => {
+    const zone = nameRef(r.body, "zone_name", "azurerm_private_dns_zone", zoneByKey, t.privateDnsZones!, "private DNS zone", r.line);
+    const a = r.type === "azurerm_private_dns_a_record";
+    const rec: DnsRecordSet = { name: nameOf(r), type: a ? "A" : "CNAME", ttl: num(r.body, "ttl", r.line), values: a ? strs(r.body, "records", r.line) : [str(r.body, "record", r.line)] };
+    zone.records.push(rec);
+  });
+  each("azurerm_private_dns_zone_virtual_network_link", (r) => {
+    const zone = nameRef(r.body, "private_dns_zone_name", "azurerm_private_dns_zone", zoneByKey, t.privateDnsZones!, "private DNS zone", r.line);
+    const vnet = idRef(r.body, "virtual_network_id", ["azurerm_virtual_network"], vnetByKey, r.line);
+    const link: PrivateDnsZone["links"][number] = { name: nameOf(r), vnetId: vnet.id };
+    if (bool(r.body, "registration_enabled")) link.registrationEnabled = true;
+    const rp = optStr(r.body, "resolution_policy", r.line);
+    if (rp && rp !== "Default" && rp !== "NxDomainRedirect") throw new Fail("resolution_policy must be Default or NxDomainRedirect.", r.line);
+    if (rp === "NxDomainRedirect") link.resolutionPolicy = rp;
+    zone.links.push(link);
+  });
+
+  // ---- Storage and private endpoints
+  const stByKey = new Map<string, StorageAccount>();
+  each("azurerm_storage_account", (r) => {
+    const name = nameOf(r);
+    const sa: StorageAccount = { id: `tf-st-${slug(name)}`, name };
+    const pna = optStr(r.body, "public_network_access", r.line);
+    if (bool(r.body, "public_network_access_enabled") === false || pna === "Disabled") sa.publicNetworkAccess = "Disabled";
+    else if (pna && pna !== "Enabled") throw new Fail(`public_network_access ${pna} isn't simulated (Enabled or Disabled).`, r.line);
+    t.storageAccounts!.push(sa);
+    stByKey.set(r.key, sa);
+  });
+  each("azurerm_private_endpoint", (r) => {
+    const name = nameOf(r);
+    const sub = subnetRef(r.body, "subnet_id", r.line);
+    const conns = blocks(r.body, "private_service_connection");
+    if (conns.length !== 1) throw new Fail("exactly one private_service_connection is simulated.", r.line);
+    const sa = idRef(conns[0].body, "private_connection_resource_id", ["azurerm_storage_account"], stByKey, conns[0].line);
+    const sub2 = strs(conns[0].body, "subresource_names", conns[0].line);
+    if (sub2.length !== 1 || sub2[0] !== "blob") throw new Fail('only the blob sub-resource is simulated (subresource_names = ["blob"]).', conns[0].line);
+    const pe: PrivateEndpoint = { id: `tf-pe-${slug(name)}`, name, subnetId: sub.id, storageAccountId: sa.id, subresource: "blob" };
+    const ipc = blocks(r.body, "ip_configuration")[0];
+    const ip = ipc ? optStr(ipc.body, "private_ip_address", ipc.line) : undefined;
+    if (ip) pe.privateIp = ip;
+    const zg = blocks(r.body, "private_dns_zone_group")[0];
+    if (zg) pe.privateDnsZoneIds = list(zg.body, "private_dns_zone_ids", zg.line).map((v) => {
+      const z = zoneByKey.get(refTo(v, ["azurerm_private_dns_zone"], "private_dns_zone_ids", zg.line).key);
+      if (!z) throw new Fail("its private DNS zone wasn't imported.", zg.line);
+      return z.id;
+    });
+    t.privateEndpoints!.push(pe);
+  });
+
+  // ---- What wasn't imported
+  const known = new Set([
+    "azurerm_resource_group", "azurerm_network_security_group", "azurerm_network_security_rule", "azurerm_route_table", "azurerm_route", "azurerm_virtual_network", "azurerm_subnet",
+    "azurerm_subnet_network_security_group_association", "azurerm_subnet_route_table_association", "azurerm_virtual_network_peering", "azurerm_network_interface",
+    "azurerm_network_interface_security_group_association", "azurerm_linux_virtual_machine", "azurerm_windows_virtual_machine", "azurerm_virtual_machine", "azurerm_public_ip",
+    "azurerm_firewall_policy", "azurerm_firewall_policy_rule_collection_group", "azurerm_firewall", "azurerm_private_dns_zone", "azurerm_private_dns_a_record",
+    "azurerm_private_dns_cname_record", "azurerm_private_dns_zone_virtual_network_link", "azurerm_storage_account", "azurerm_private_endpoint", "azurerm_role_assignment",
+  ]);
+  const ras = ofType("azurerm_role_assignment").length;
+  if (ras) notes.push(`${ras} role assignment(s) skipped: they name principals by object ID, so the lab tenant's own assignments are kept.`);
+  for (const r of resources) if (!known.has(r.type)) notes.push(`${r.key} isn't simulated, so it wasn't imported.`);
+  if (t.vms.length) notes.push("VM listening ports, ICMP blocking and DNS server roles are guest settings, not resource arguments: set them on each VM's blade.");
+
+  return { topology: assignIps(t), errors: errors.sort((a, b) => a.line - b.line), notes };
+}
+

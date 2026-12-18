@@ -32,7 +32,7 @@ interface Store {
   setMode: (m: Mode) => void;
   sandboxStartId: string;
   startSandbox: (galleryId: string) => void;
-  /** Start the sandbox from quick-build text or Bicep (already checked). Reset rebuilds from the same text. */
+  /** Start the sandbox from quick-build text, Bicep or Terraform (already checked). Reset rebuilds from the same text. */
   startSandboxFromText: (text: string) => void;
   /** The quick-build text the sandbox started from, when it did. */
   sandboxQuickText: string | undefined;
