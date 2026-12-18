@@ -205,15 +205,19 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   without a `labId` are migrated to the hub-and-spoke lab. A storage 403 is recorded as
   `fail-at:service` (fixes the DNS lab's "refuse you" step, which never ticked). Gallery: "Three
   VNets, one peering". Note: Windows VMs block ping (OS firewall), so ping labs use Linux targets.
+- Core networking labs part 2: lab 3 "Force spoke traffic through the firewall" (`forcedTunnelLab()`:
+  hub with afw-hub at 10.0.1.4 and an empty policy, two spokes with Linux vm-spoke1/vm-spoke2, spoke
+  peering links allow forwarded traffic, no route tables). Steps: ping fails, route question, create
+  and attach a route table per spoke (checked with `lookupRoute`, so 0.0.0.0/0 or the other spoke's
+  prefix both count), ping denied at the firewall, ICMP network rule, ping passes via afw-hub.
+  Engine tests forcedtunnel.test.ts; gallery "Azure Firewall hub, no routes yet".
 
 ## Next, in order
 
 1. Core networking labs (Adam asked for these, build them first, one or two per run). Each needs a
    template, steps with `done` checks from marks, and a browser run-through like the other labs:
-   (a "Peer two VNets" and b "Private endpoint from scratch" are done, see Done.)
-   c. "Force spoke traffic through the firewall": from no routing at all, route table with
-      0.0.0.0/0 (or the other spoke's prefix) to the firewall's private IP on both spokes, a
-      network rule, then ping/tnc A to B through the firewall (firewall log shows it).
+   (a "Peer two VNets", b "Private endpoint from scratch" and c "Force spoke traffic through the
+   firewall" are done, see Done.)
    d. Azure Firewall DNS proxy (engine first, cite Learn azure-firewall dns-settings): firewall
       policy DNS settings (custom DNS servers, `enableProxy`), firewall listens on TCP/UDP 53 and
       forwards to Azure DNS or its custom servers, spoke VNets point DNS at the firewall's private
