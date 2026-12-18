@@ -1,4 +1,4 @@
-import { checkPipeline, expandMacros, commitFiles, defaultDevOpsProject, repoPathIssue, stageOrder, templatePath, toBicep, toTerraform, type DevOpsProject, type IacFormat, type PipelineCommand, type PipelineIssue, type PipelineStep } from "@packetwalk/engine";
+import { checkPipeline, expandMacros, type PipelineRun, type RunResult, commitFiles, defaultDevOpsProject, repoPathIssue, stageOrder, templatePath, toBicep, toTerraform, type DevOpsProject, type IacFormat, type PipelineCommand, type PipelineIssue, type PipelineStep } from "@packetwalk/engine";
 import { useState } from "react";
 import { href, useStore } from "../store";
 import { Blade, Cmd, Empty, Essentials, Status } from "../ui";
@@ -8,6 +8,7 @@ const MENU = [
   { key: "repos", label: "Files", group: "Repos" },
   { key: "commits", label: "Commits", group: "Repos" },
   { key: "pipelines", label: "Pipelines", group: "Pipelines" },
+  { key: "runs", label: "Runs", group: "Pipelines" },
   { key: "connections", label: "Service connections", group: "Project settings" },
 ];
 
@@ -27,6 +28,7 @@ export function DevOpsPage({ tab = "overview", arg }: { tab?: string; arg?: stri
       {tab === "repos" && <Files path={arg ? decodeURIComponent(arg) : undefined} />}
       {tab === "commits" && <Commits />}
       {tab === "pipelines" && <Pipelines />}
+      {tab === "runs" && (arg ? <RunDetail id={Number(arg)} /> : <Runs />)}
       {tab === "connections" && <Connections />}
     </Blade>
   );
@@ -50,6 +52,7 @@ function Overview() {
         ["Pipelines", p.pipelines.map((x) => x.name).join(", ") || "None"],
         ["Pipeline YAML", pipe ? <a href={href("devops", "pipelines")}><Status value={bad ? "Failed" : "Succeeded"} /> {bad ? `${bad} problem${bad === 1 ? "" : "s"}` : "Valid"}</a> : "None"],
         ["Service connections", p.serviceConnections.map((c) => c.name).join(", ") || "None"],
+        ["Last run", p.runs?.[0] ? <a href={href("devops", "runs", String(p.runs[0].id))}><RunBadge r={p.runs[0].result} /> #{p.runs[0].id} {p.runs[0].commitMessage}</a> : "Never run"],
       ]} />
       <div className="panel">
         <h3>What this is</h3>
@@ -59,7 +62,11 @@ function Overview() {
           Edit files and commit them on the <a href={href("devops", "repos")}>Files</a> page; the <a href={href("devops", "pipelines")}>Pipelines</a> page checks the YAML the way
           Azure Pipelines does before a run (schema, stage graph, task inputs, service connections, template files).
         </p>
-        <p className="hint">Runs, what-if against the portal network, service connection permissions and environment approvals are coming in the next updates. Nothing here reaches real Azure DevOps or Azure.</p>
+        <p className="hint">
+          Run the pipeline from <a href={href("devops", "pipelines")}>Pipelines</a>: it previews the change against this network (what-if or terraform plan) and then deploys it,
+          so whatever you commit really changes the lab. Bicep deploys use incremental mode unless the YAML says <code>--mode Complete</code>; Terraform only touches what its state tracks.
+          Service connection permissions and environment approvals come next. Nothing here reaches real Azure DevOps or Azure.
+        </p>
         <div className="actions">
           <Cmd onClick={() => restart("bicep")}>Start over with Bicep</Cmd>
           <Cmd onClick={() => restart("terraform")}>Start over with Terraform</Cmd>
@@ -197,7 +204,7 @@ function StepItem({ s, vars }: { s: PipelineStep; vars: Record<string, string> }
 }
 
 function Pipelines() {
-  const { project: p } = useProject();
+  const { project: p, runDevOpsPipeline } = useProject();
   if (!p.pipelines.length) return <Empty>No pipelines.</Empty>;
   return (
     <>
@@ -238,9 +245,10 @@ function Pipelines() {
               </>
             )}
             <div className="actions">
-              <button type="button" className="cmd primary" disabled title="Runs arrive in the next update">Run pipeline</button>
-              <span className="hint">Runs (validate, what-if and deploy into this network) arrive in the next update.</span>
+              <Cmd primary onClick={() => { const run = runDevOpsPipeline(pipe.id); window.location.hash = href("devops", "runs", String(run.id)); }}>Run pipeline</Cmd>
+              <span className="hint">Runs the YAML on {p.repo.defaultBranch} at <code>{p.repo.commits[0]?.id}</code> against this network.</span>
             </div>
+            <RunTable runs={(p.runs ?? []).filter((x) => x.pipelineId === pipe.id).slice(0, 5)} />
           </div>
         );
       })}
@@ -263,7 +271,96 @@ function Connections() {
           </tbody>
         </table>
       </div>
-      <p className="hint">Permissions (which roles the connection's identity holds in the lab directory) arrive with pipeline runs.</p>
+      <p className="hint">Permissions (which roles the connection's identity holds in the lab directory) arrive in the next update; until then runs deploy whatever the template says.</p>
+    </>
+  );
+}
+
+const RESULT_LABEL: Record<RunResult, string> = { succeeded: "Succeeded", failed: "Failed", skipped: "Skipped", succeededWithIssues: "Partially succeeded" };
+
+function RunBadge({ r }: { r: RunResult }) {
+  return <Status value={RESULT_LABEL[r]} />;
+}
+
+function changeSummary(run: PipelineRun): string {
+  const c = run.changed;
+  const parts = [c.create && `${c.create} created`, c.modify && `${c.modify} modified`, c.delete && `${c.delete} deleted`].filter(Boolean);
+  return parts.length ? parts.join(", ") : "No changes";
+}
+
+function RunTable({ runs }: { runs: PipelineRun[] }) {
+  if (!runs.length) return <Empty>No runs yet.</Empty>;
+  return (
+    <div className="grid-wrap">
+      <table className="grid">
+        <thead><tr><th>Run</th><th>Result</th><th>Commit</th><th>Requested by</th><th>Network changes</th></tr></thead>
+        <tbody>
+          {runs.map((r) => (
+            <tr key={r.id}>
+              <td><a href={href("devops", "runs", String(r.id))}>#{r.id}</a></td>
+              <td><RunBadge r={r.result} /></td>
+              <td><code>{r.commit}</code> {r.commitMessage}</td>
+              <td>{r.requestedBy}</td>
+              <td>{changeSummary(r)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function Runs() {
+  const { project: p } = useProject();
+  return (
+    <>
+      <p className="hint">The latest {p.runs?.length ?? 0} run{p.runs?.length === 1 ? "" : "s"} (PacketWalk keeps up to 20). Start one from <a href={href("devops", "pipelines")}>Pipelines</a>.</p>
+      <RunTable runs={p.runs ?? []} />
+    </>
+  );
+}
+
+function RunDetail({ id }: { id: number }) {
+  const { project: p, runDevOpsPipeline } = useProject();
+  const run = p.runs?.find((r) => r.id === id);
+  if (!run) return <Empty>Run #{id} isn't in the project any more. <a href={href("devops", "runs")}>All runs</a></Empty>;
+  return (
+    <>
+      <div className="commandbar">
+        <Cmd onClick={() => { const r = runDevOpsPipeline(run.pipelineId); window.location.hash = href("devops", "runs", String(r.id)); }}>Run again</Cmd>
+        <Cmd onClick={() => { window.location.hash = href("devops", "runs"); }}>All runs</Cmd>
+      </div>
+      <Essentials rows={[
+        ["Run", `#${run.id} (${run.pipelineName})`],
+        ["Result", <RunBadge r={run.result} />],
+        ["Commit", <span><code>{run.commit}</code> {run.commitMessage}</span>],
+        ["Requested by", run.requestedBy],
+        ["Network changes", <span>{changeSummary(run)}{run.changed.create + run.changed.modify + run.changed.delete > 0 && <> · <a href={href("topology")}>see the map</a></>}</span>],
+      ]} />
+      {run.errors.length > 0 && (
+        <div className="banner bad" role="alert">
+          <strong>The run couldn't start.</strong>
+          <ul>{run.errors.map((e, i) => <li key={i} className="mono">{e}</li>)}</ul>
+        </div>
+      )}
+      <ol className="pipeline-stages">
+        {run.stages.map((s) => (
+          <li key={s.name} className="panel">
+            <h3><RunBadge r={s.result} /> {s.displayName}</h3>
+            {s.jobs.map((j) => (
+              <div key={j.name} className="run-job">
+                <p><strong>{j.displayName}</strong> <RunBadge r={j.result} />{j.environment && <span className="hint"> environment {j.environment}</span>}</p>
+                {j.steps.map((st, i) => (
+                  <details key={i} className="run-step" open={st.result === "failed"}>
+                    <summary><RunBadge r={st.result} /> {st.name}</summary>
+                    {st.log.length ? <pre className="code" tabIndex={0} aria-label={`${st.name} log`}><code>{st.log.join("\n")}</code></pre> : <p className="hint">{st.result === "skipped" ? "Skipped: an earlier step, job or stage failed." : "No output."}</p>}
+                  </details>
+                ))}
+              </div>
+            ))}
+          </li>
+        ))}
+      </ol>
     </>
   );
 }

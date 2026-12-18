@@ -14,7 +14,9 @@
 //   environment"). The plan is saved with -out and applied as-is.
 // A deployment job targets an environment, which is where approvals go (a later slice).
 
+import { armIds } from "./deploy";
 import { toBicep, toTerraform } from "./iac";
+import type { PipelineRun } from "./pipelineRun";
 import { parsePipeline, type PipelineIssue, type PipelineParseResult } from "./pipeline";
 import { SUBSCRIPTION_ID, RESOURCE_GROUP } from "./identity";
 import type { Topology } from "./types";
@@ -60,6 +62,13 @@ export interface DevOpsProject {
   repo: DevOpsRepo;
   pipelines: DevOpsPipeline[];
   serviceConnections: ServiceConnection[];
+  /** Pipeline runs, newest first (absent in saves from before runs). */
+  runs?: PipelineRun[];
+  /**
+   * Terraform state: ARM ids (lower case) of the resources Terraform manages. A Terraform project
+   * starts as if the network had been applied from its main.tf, so it manages everything.
+   */
+  tfState?: string[];
 }
 
 export const PIPELINE_FILE = "azure-pipelines.yml";
@@ -210,6 +219,7 @@ export function defaultDevOpsProject(t: Topology, format: IacFormat = "bicep", a
     repo: { name: "packetwalk-network", defaultBranch: "main", files, commits: [{ id: shortHash(files.map((f) => f.path + f.content).join("\n")), message: "Initial commit: network and pipeline", author, changed: files.map((f) => f.path) }] },
     pipelines: [{ id: "1", name: "packetwalk-network", yamlPath: PIPELINE_FILE }],
     serviceConnections: [{ id: "sc-1", name: DEFAULT_SERVICE_CONNECTION, kind: "AzureRM", scopeLevel: "resourceGroup" }],
+    ...(format === "terraform" ? { tfState: armIds(t) } : {}),
   };
 }
 

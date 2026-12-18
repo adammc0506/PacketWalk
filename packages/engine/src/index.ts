@@ -21,3 +21,5 @@ export * from "./terraformImport";
 export * from "./yaml";
 export * from "./pipeline";
 export * from "./devops";
+export * from "./deploy";
+export * from "./pipelineRun";

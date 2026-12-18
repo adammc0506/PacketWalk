@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { assignIps, defaultDevOpsProject, parseNetworkText, authorizationErrors, compliancePoliciesOf, defaultDirectory, devicesOf, directoryChangeErrors, directoryOf, directoryRoleAssignmentsOf, evaluateSignIn, portalSignIn, validate, visibleResources, type DirectoryUser, type ResourceKind, type Topology, type Trace } from "@packetwalk/engine";
+import { armIds, assignIps, defaultDevOpsProject, runPipeline, type PipelineRun, parseNetworkText, authorizationErrors, compliancePoliciesOf, defaultDirectory, devicesOf, directoryChangeErrors, directoryOf, directoryRoleAssignmentsOf, evaluateSignIn, portalSignIn, validate, visibleResources, type DirectoryUser, type ResourceKind, type Topology, type Trace } from "@packetwalk/engine";
 import { galleryById } from "./gallery";
 import { labById } from "./labs";
 
@@ -12,6 +12,11 @@ interface Store {
    * configuration errors, nothing changes and the errors are returned.
    */
   tryUpdate: (edit: (draft: Topology) => void) => string[];
+  /**
+   * Run a DevOps pipeline: its deployments change the network as the pipeline's identity, not the
+   * signed-in user (service connection permissions come later). Returns the run.
+   */
+  runDevOpsPipeline: (pipelineId: string) => PipelineRun;
   reset: () => void;
   /** The last connection test, drawn on the topology map. */
   lastTest: LastTest | null;
@@ -129,7 +134,9 @@ function normalise(t: Topology): Topology {
   const directory = t.directory ? { ...t.directory, devices: devicesOf(t.directory), compliancePolicies: compliancePoliciesOf(t.directory), directoryRoleAssignments: directoryRoleAssignmentsOf(t.directory) } : defaultDirectory();
   const base = { ...t, directory, firewalls: t.firewalls ?? [], firewallPolicies: t.firewallPolicies ?? [], privateDnsZones: t.privateDnsZones ?? [], storageAccounts: t.storageAccounts ?? [], privateEndpoints: t.privateEndpoints ?? [] };
   // The DevOps repo starts as a snapshot of the network as it was loaded (later portal edits are drift).
-  return { ...base, devops: t.devops ?? defaultDevOpsProject(base) };
+  const devops = t.devops ?? defaultDevOpsProject(base);
+  // Terraform projects saved before runs had no state: Terraform manages the network as it is.
+  return { ...base, devops: devops.format === "terraform" && !devops.tfState ? { ...devops, tfState: armIds(base) } : devops };
 }
 
 function load(): Topology {
@@ -249,6 +256,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     commitBy(after);
     return [];
   };
+  const runDevOpsPipeline = (pipelineId: string): PipelineRun => {
+    const r = runPipeline(current.current, pipelineId, user?.displayName ?? "Lab Admin");
+    const changed = r.run.changed.create + r.run.changed.modify + r.run.changed.delete > 0;
+    if (changed) setLastTest(null);
+    setAuthErrors([]);
+    commit(r.topology);
+    mark([`pipeline-run:${r.run.result}`, ...(changed ? ["pipeline-deployed"] : [])]);
+    return r.run;
+  };
   const recordTest = (src: string, d: string, label: string, result: Trace) => {
     const marks = [`test:${src}:${d}`];
     // Outcomes are recorded too, so lab steps stay ticked after later edits clear the last test.
@@ -282,7 +298,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const startSandbox = (galleryId: string) => { clearSession(); setSandbox(newSandbox(galleryId)); setGuide((g) => ({ ...g, mode: "sandbox" })); };
   const startSandboxFromText = (text: string) => { clearSession(); setSandbox(newSandbox(QUICK_BUILD_START, text)); setGuide((g) => ({ ...g, mode: "sandbox" })); };
   return (
-    <Ctx.Provider value={{ topology, update, tryUpdate, reset, lastTest, setLastTest, guided: mode === "lab" && guide.guided, setGuided, visited: session.visited, markVisited, labId, startLab, mode, setMode, sandboxStartId: sandbox.startId, startSandbox, startSandboxFromText, sandboxQuickText: sandbox.quickText, fwLog, addFwLog, terminals, setTerminal, recordTest, user, signIn, signInBlocked, clearSignInBlocked: () => setSignInBlocked(null), authErrors, clearAuthErrors: () => setAuthErrors([]), canSee }}>
+    <Ctx.Provider value={{ topology, update, tryUpdate, runDevOpsPipeline, reset, lastTest, setLastTest, guided: mode === "lab" && guide.guided, setGuided, visited: session.visited, markVisited, labId, startLab, mode, setMode, sandboxStartId: sandbox.startId, startSandbox, startSandboxFromText, sandboxQuickText: sandbox.quickText, fwLog, addFwLog, terminals, setTerminal, recordTest, user, signIn, signInBlocked, clearSignInBlocked: () => setSignInBlocked(null), authErrors, clearAuthErrors: () => setAuthErrors([]), canSee }}>
       {children}
     </Ctx.Provider>
   );

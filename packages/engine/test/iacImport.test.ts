@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { detectFormat, parseBicep, parseNetworkText, parseTerraform, toBicep, toTerraform, validate, type Topology } from "../src/index";
-import { hubAndSpoke, withSpokeRouting } from "./fixtures";
+import { hubAndSpoke, rich, withSpokeRouting } from "./fixtures";
 
 /** A topology with ids replaced by names, and without what a template can't carry. */
 export function canonical(t: Topology) {
@@ -28,47 +28,6 @@ export function canonical(t: Topology) {
 
 const strip = (x: unknown) => JSON.parse(JSON.stringify(x));
 
-/** A bit of everything: NSGs on subnet and NIC, UDRs, a firewall with DNAT/network/app rules, DNS, a private endpoint. */
-export function rich(): Topology {
-  const t = withSpokeRouting(hubAndSpoke());
-  t.nsgs.push({ id: "n1", name: "nsg-app", rules: [
-    { name: "allow-web", priority: 100, direction: "Inbound", access: "Allow", protocol: "Tcp", source: "10.1.0.0/16", destination: "*", destinationPorts: "80,443" },
-    { name: "deny-rest", priority: 4000, direction: "Inbound", access: "Deny", protocol: "*", source: "10.0.0.0/8,192.168.0.0/16", destination: "VirtualNetwork", destinationPorts: "*", sourcePorts: "1024-65535" },
-    { name: "dns-out", priority: 200, direction: "Outbound", access: "Allow", protocol: "Udp", source: "*", destination: "AzurePlatformDNS", destinationPorts: "53" },
-  ] });
-  t.vnets[2].subnets[0].nsgId = "n1";
-  t.vms[2].nicNsgId = "n1";
-  t.vms[1].nicDnsServers = ["10.0.1.4"];
-  t.vms[1].os = "Windows";
-  t.vnets[1].dnsServers = ["10.0.1.4", "168.63.129.16"];
-  t.vnets[0].subnets.push({ id: "afw", name: "AzureFirewallSubnet", prefix: "10.0.250.0/26" }, { id: "pe", name: "snet-pe", prefix: "10.0.2.0/24", privateEndpointNetworkPolicies: "Enabled", defaultOutboundAccess: false });
-  t.routeTables[0].disableBgpRoutePropagation = true;
-  t.routeTables[0].routes.push({ name: "blackhole", prefix: "192.168.0.0/16", nextHopType: "None" });
-  t.peerings[0].allowVirtualNetworkAccess = false;
-  t.firewallPolicies = [{ id: "p", name: "afwp-hub", dnsSettings: { enableProxy: true, servers: ["10.0.1.4"] }, ruleCollectionGroups: [
-    { name: "DefaultNetworkRuleCollectionGroup", priority: 200, collections: [
-      { kind: "Network", name: "net", priority: 100, action: "Allow", rules: [
-        { name: "icmp", protocols: ["Icmp"], sourceAddresses: ["10.1.0.0/16"], destinationAddresses: ["10.2.0.0/16"], destinationPorts: ["*"] },
-        { name: "sftp", protocols: ["Tcp"], sourceAddresses: ["*"], destinationAddresses: [], destinationFqdns: ["sftp.files.packetwalk.lab"], destinationPorts: ["22"] },
-      ] },
-    ] },
-    { name: "DefaultDnatRuleCollectionGroup", priority: 100, collections: [
-      { kind: "Dnat", name: "dnat", priority: 100, rules: [{ name: "rdp", sourceAddresses: ["*"], protocols: ["Tcp"], destinationAddress: "203.0.113.10", destinationPort: 3389, translatedAddress: "10.1.1.4", translatedPort: 3389 }] },
-    ] },
-    { name: "DefaultApplicationRuleCollectionGroup", priority: 300, collections: [
-      { kind: "Application", name: "web", priority: 100, action: "Deny", rules: [{ name: "bad", sourceAddresses: ["*"], protocols: [{ type: "Https", port: 443 }, { type: "Http", port: 80 }], targetFqdns: ["*.example.com"] }] },
-    ] },
-  ] }];
-  t.firewalls = [{ id: "f", name: "afw-hub", subnetId: "afw", publicIp: "203.0.113.10", policyId: "p" }];
-  t.storageAccounts = [{ id: "st", name: "stpacketwalk", publicNetworkAccess: "Disabled" }, { id: "st2", name: "stopen" }];
-  t.privateDnsZones = [
-    { id: "z", name: "privatelink.blob.core.windows.net", records: [], links: [{ name: "hub", vnetId: "hub", resolutionPolicy: "NxDomainRedirect" }] },
-    { id: "z2", name: "packetwalk.lab", records: [{ name: "sftp.files", type: "A", values: ["10.2.1.5", "10.2.1.6"], ttl: 300 }, { name: "www", type: "CNAME", values: ["web01.packetwalk.lab"] }, { name: "*", type: "A", values: ["10.0.1.4"] }, { name: "@", type: "A", values: ["10.0.1.5"] }],
-      links: [{ name: "spoke1", vnetId: "spoke1", registrationEnabled: true }] },
-  ];
-  t.privateEndpoints = [{ id: "pe1", name: "pe-stpacketwalk-blob", subnetId: "pe", privateIp: "10.0.2.4", storageAccountId: "st", subresource: "blob", privateDnsZoneIds: ["z"] }];
-  return t;
-}
 
 describe("Bicep import", () => {
   it("round-trips our own export", () => {

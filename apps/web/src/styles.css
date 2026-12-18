@@ -487,3 +487,10 @@ fieldset.device-state legend { font-weight: 600; width: 100%; margin-bottom: 4px
 .pipeline-stages ol ul { margin: 2px 0 4px; padding-left: 18px; }
 .grid tr[aria-selected="true"] td { background: var(--accent-soft); }
 .cmd:disabled, .cmd.primary:disabled { opacity: 0.5; cursor: not-allowed; }
+.run-step { margin: 4px 0; }
+.run-step summary { cursor: pointer; padding: 4px 0; }
+.run-step pre.code { margin-top: 6px; max-height: 50vh; white-space: pre; }
+.run-job { margin-top: 6px; }
+.pipeline-stages > li { min-width: 0; }
+.run-step pre.code { max-width: 100%; }
+.essentials + .pipeline-stages { margin-top: 12px; }

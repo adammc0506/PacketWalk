@@ -1,0 +1,523 @@
+// Deploying a template into the lab network, the way Azure Resource Manager and Terraform do it.
+// Everything works on PacketWalk's Topology: the template is read with parseNetworkText (Bicep or
+// Terraform) into a Topology, then compared with, or merged into, the current network.
+//
+// Rules, from Learn:
+// - azure-resource-manager/templates/deployment-modes: "In incremental mode, Resource Manager
+//   leaves unchanged resources that exist in the resource group but aren't specified in the
+//   template. Resources in the template are added to the resource group." And: "When redeploying
+//   an existing resource in incremental mode, all properties are reapplied. The properties aren't
+//   incrementally added." So a VNet redeployed without one of its inline subnets loses that subnet.
+//   "In complete mode, Resource Manager deletes resources that exist in the resource group but
+//   aren't specified in the template." Incremental is the default.
+// - azure-resource-manager/bicep/deploy-what-if: change types Create, Delete, Ignore ("The
+//   resource exists, but isn't defined in the Bicep file. The resource won't be deployed or
+//   modified"), NoChange and Modify, printed with the symbols + - * = ~.
+// - Deleting a subnet that still holds NICs fails with InUseSubnetCannotBeDeleted
+//   (virtual-network-manage-subnet: "you can't delete a subnet that has resources in it"); NSGs and
+//   route tables still associated with a subnet or NIC can't be deleted either
+//   (manage-network-security-group / manage-route-table: "dissociate ... before you delete").
+// Terraform (developer.hashicorp.com/terraform/language/state): Terraform changes only what its
+// state tracks. A resource in the configuration but not in state is planned as a create; if it
+// already exists in Azure the azurerm provider refuses it ("A resource with the ID ... already
+// exists - to be managed via Terraform this resource needs to be imported into the State").
+// Resources in state but no longer in the configuration are destroyed.
+//
+// Not modelled: guest settings (listening ports, ICMP blocking, DNS server roles) aren't ARM
+// properties, so deployments keep them; Azure assigns public IPs, so firewalls keep theirs.
+
+import { RG_SCOPE } from "./identity";
+import { assignIps } from "./model";
+import { validate } from "./validate";
+import type { Firewall, FirewallPolicy, PeeringLink, PrivateDnsZone, Topology } from "./types";
+
+export type DeploymentMode = "Incremental" | "Complete";
+
+/** One ARM resource as a flat list of property paths (references shown by name). */
+export interface ArmResource {
+  id: string;
+  type: string;
+  name: string;
+  props: Record<string, string>;
+}
+
+export type ChangeType = "Create" | "Delete" | "Modify" | "NoChange" | "Ignore";
+
+export interface PropertyChange {
+  path: string;
+  kind: "add" | "remove" | "modify";
+  before?: string;
+  after?: string;
+}
+
+export interface ResourceChange {
+  id: string;
+  type: string;
+  name: string;
+  change: ChangeType;
+  props: PropertyChange[];
+}
+
+const NET = "Microsoft.Network";
+
+/** Flatten an object into `a.b[name].c` paths. Arrays of named objects are keyed by name. */
+function flatten(v: unknown, path: string, out: Record<string, string>) {
+  if (v === undefined || v === null) return;
+  if (Array.isArray(v)) {
+    if (!v.length) return;
+    if (v.every((x) => x && typeof x === "object" && typeof (x as { name?: unknown }).name === "string")) {
+      for (const x of v as { name: string }[]) {
+        const { name, ...rest } = x;
+        const p = `${path}[${name}]`;
+        if (!Object.keys(rest).some((k) => (rest as Record<string, unknown>)[k] !== undefined)) out[p] = "{}";
+        flatten(rest, p, out);
+      }
+    } else out[path] = JSON.stringify(v);
+    return;
+  }
+  if (typeof v === "object") {
+    for (const [k, x] of Object.entries(v as Record<string, unknown>)) flatten(x, path ? `${path}.${k}` : k, out);
+    return;
+  }
+  out[path] = String(v);
+}
+
+const ref = (name: string | undefined) => (name === undefined ? undefined : { id: name });
+
+/** The network as ARM resources, ids in RG_SCOPE. Child resources (peerings, records...) are separate. */
+export function armResources(t: Topology): ArmResource[] {
+  const out: ArmResource[] = [];
+  const add = (type: string, name: string, props: unknown) => {
+    const flat: Record<string, string> = {};
+    flatten(props, "", flat);
+    out.push({ id: `${RG_SCOPE}/providers/${type}/${name}`, type, name, props: flat });
+  };
+  const vnetName = (id: string) => t.vnets.find((v) => v.id === id)?.name;
+  const subnetRef = (id: string) => {
+    for (const v of t.vnets) for (const s of v.subnets) if (s.id === id) return `${v.name}/subnets/${s.name}`;
+    return undefined;
+  };
+  const nsgName = (id?: string) => (id ? t.nsgs.find((n) => n.id === id)?.name ?? id : undefined);
+  const rtName = (id?: string) => (id ? t.routeTables.find((r) => r.id === id)?.name ?? id : undefined);
+  const pipOwner = new Map((t.firewalls ?? []).map((f) => [f.publicIp, `${f.name}-pip`]));
+
+  for (const v of t.vnets) add(`${NET}/virtualNetworks`, v.name, { properties: {
+    addressSpace: { addressPrefixes: v.addressSpaces },
+    dhcpOptions: { dnsServers: v.dnsServers },
+    subnets: v.subnets.map((s) => ({ name: s.name, properties: {
+      addressPrefix: s.prefix,
+      networkSecurityGroup: ref(nsgName(s.nsgId)),
+      routeTable: ref(rtName(s.routeTableId)),
+      defaultOutboundAccess: !!s.defaultOutboundAccess,
+      privateEndpointNetworkPolicies: s.privateEndpointNetworkPolicies ?? "Disabled",
+    } })),
+  } });
+  for (const p of t.peerings) add(`${NET}/virtualNetworks/${vnetName(p.localVnetId) ?? p.localVnetId}/virtualNetworkPeerings`, p.name, { properties: {
+    remoteVirtualNetwork: ref(vnetName(p.remoteVnetId) ?? p.remoteVnetId),
+    allowVirtualNetworkAccess: p.allowVirtualNetworkAccess !== false,
+    allowForwardedTraffic: !!p.allowForwardedTraffic,
+  } });
+  for (const n of t.nsgs) add(`${NET}/networkSecurityGroups`, n.name, { properties: { securityRules: n.rules.map((r) => ({ name: r.name, properties: {
+    priority: r.priority, direction: r.direction, access: r.access, protocol: r.protocol,
+    sourceAddressPrefix: r.source, sourcePortRange: r.sourcePorts ?? "*",
+    destinationAddressPrefix: r.destination, destinationPortRange: r.destinationPorts.replace(/\s+/g, ""),
+  } })) } });
+  for (const rt of t.routeTables) add(`${NET}/routeTables`, rt.name, { properties: {
+    disableBgpRoutePropagation: !!rt.disableBgpRoutePropagation,
+    routes: rt.routes.map((r) => ({ name: r.name, properties: { addressPrefix: r.prefix, nextHopType: r.nextHopType, nextHopIpAddress: r.nextHopIp } })),
+  } });
+  for (const vm of t.vms) {
+    add(`${NET}/networkInterfaces`, `${vm.name}-nic`, { properties: {
+      ipConfigurations: [{ name: "ipconfig1", properties: { subnet: ref(subnetRef(vm.subnetId) ?? vm.subnetId), privateIPAddress: vm.privateIp } }],
+      networkSecurityGroup: ref(nsgName(vm.nicNsgId)),
+      dnsSettings: { dnsServers: vm.nicDnsServers },
+      enableIPForwarding: !!vm.ipForwarding,
+    } });
+    add("Microsoft.Compute/virtualMachines", vm.name, { properties: { storageProfile: { osDisk: { osType: vm.os ?? "Linux" } }, networkProfile: { networkInterfaces: JSON.stringify([`${vm.name}-nic`]) } } });
+  }
+  for (const p of t.firewallPolicies ?? []) {
+    add(`${NET}/firewallPolicies`, p.name, { properties: { sku: { tier: "Standard" }, dnsSettings: { servers: p.dnsSettings?.servers, enableProxy: !!p.dnsSettings?.enableProxy } } });
+    for (const g of p.ruleCollectionGroups) add(`${NET}/firewallPolicies/${p.name}/ruleCollectionGroups`, g.name, { properties: {
+      priority: g.priority,
+      ruleCollections: g.collections.map((c) => ({ name: c.name, kind: c.kind, priority: c.priority, action: c.kind === "Dnat" ? "DNAT" : c.action,
+        rules: (c.rules as { name: string }[]).map((r) => {
+          const x = { ...r } as Record<string, unknown>;
+          if (c.kind === "Dnat") x.destinationAddress = pipOwner.get(String(x.destinationAddress)) ?? x.destinationAddress;
+          return x as { name: string };
+        }) })),
+    } });
+  }
+  for (const f of t.firewalls ?? []) add(`${NET}/azureFirewalls`, f.name, { properties: {
+    sku: { tier: "Standard" },
+    ipConfigurations: [{ name: "ipconfig1", properties: { subnet: ref(subnetRef(f.subnetId) ?? f.subnetId), publicIPAddress: ref(`${f.name}-pip`) } }],
+    firewallPolicy: ref((t.firewallPolicies ?? []).find((p) => p.id === f.policyId)?.name ?? f.policyId),
+  } });
+  for (const z of t.privateDnsZones ?? []) {
+    add(`${NET}/privateDnsZones`, z.name, { location: "global" });
+    for (const r of z.records) add(`${NET}/privateDnsZones/${z.name}/${r.type}`, r.name, { properties: r.type === "A"
+      ? { ttl: r.ttl ?? 3600, aRecords: r.values }
+      : { ttl: r.ttl ?? 3600, cnameRecord: { cname: r.values[0] } } });
+    for (const l of z.links) add(`${NET}/privateDnsZones/${z.name}/virtualNetworkLinks`, l.name, { properties: {
+      virtualNetwork: ref(vnetName(l.vnetId) ?? l.vnetId), registrationEnabled: !!l.registrationEnabled, resolutionPolicy: l.resolutionPolicy ?? "Default",
+    } });
+  }
+  for (const s of t.storageAccounts ?? []) add("Microsoft.Storage/storageAccounts", s.name, { properties: { publicNetworkAccess: s.publicNetworkAccess ?? "Enabled" } });
+  for (const pe of t.privateEndpoints ?? []) {
+    add(`${NET}/privateEndpoints`, pe.name, { properties: {
+      subnet: ref(subnetRef(pe.subnetId) ?? pe.subnetId),
+      privateLinkServiceConnections: [{ name: pe.name, properties: { privateLinkServiceId: (t.storageAccounts ?? []).find((s) => s.id === pe.storageAccountId)?.name ?? pe.storageAccountId, groupIds: [pe.subresource] } }],
+      ipConfigurations: pe.privateIp ? [{ name: "ipconfig1", properties: { privateIPAddress: pe.privateIp } }] : undefined,
+    } });
+    if (pe.privateDnsZoneIds?.length) add(`${NET}/privateEndpoints/${pe.name}/privateDnsZoneGroups`, "default", { properties: {
+      privateDnsZoneConfigs: pe.privateDnsZoneIds.map((id) => (t.privateDnsZones ?? []).find((z) => z.id === id)?.name ?? id),
+    } });
+  }
+  return out;
+}
+
+const key = (id: string) => id.toLowerCase();
+
+/** ARM ids (lower case) of everything in the network: Terraform's state after a full apply. */
+export function armIds(t: Topology): string[] {
+  return armResources(t).map((r) => key(r.id));
+}
+
+// ---- Merging a template into the network
+
+const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/** Template id -> current id for resources that already exist (same type and name). */
+function matchIds(current: Topology, tpl: Topology): Map<string, string> {
+  const map = new Map<string, string>();
+  const byName = <T extends { id: string; name: string }>(cur: T[] = [], tp: T[] = []) => {
+    for (const x of tp) { const c = cur.find((y) => same(y.name, x.name)); if (c) map.set(x.id, c.id); }
+  };
+  byName(current.vnets, tpl.vnets);
+  for (const tv of tpl.vnets) {
+    const cv = current.vnets.find((v) => same(v.name, tv.name));
+    if (cv) for (const s of tv.subnets) { const cs = cv.subnets.find((x) => same(x.name, s.name)); if (cs) map.set(s.id, cs.id); }
+  }
+  byName(current.nsgs, tpl.nsgs);
+  byName(current.routeTables, tpl.routeTables);
+  byName(current.vms, tpl.vms);
+  byName(current.firewalls, tpl.firewalls);
+  byName(current.firewallPolicies, tpl.firewallPolicies);
+  byName(current.privateDnsZones, tpl.privateDnsZones);
+  byName(current.storageAccounts, tpl.storageAccounts);
+  byName(current.privateEndpoints, tpl.privateEndpoints);
+  for (const p of tpl.peerings) {
+    const local = map.get(p.localVnetId) ?? p.localVnetId;
+    const c = current.peerings.find((q) => q.localVnetId === local && same(q.name, p.name));
+    if (c) map.set(p.id, c.id);
+  }
+  // New resources keep their template ids unless that id is already taken by something else.
+  const taken = new Set(allIds(current));
+  for (const id of allIds(tpl)) {
+    if (map.has(id) || !taken.has(id)) continue;
+    let n = 2;
+    while (taken.has(`${id}-${n}`)) n++;
+    map.set(id, `${id}-${n}`);
+    taken.add(`${id}-${n}`);
+  }
+  return map;
+}
+
+function allIds(t: Topology): string[] {
+  return [
+    ...t.vnets.flatMap((v) => [v.id, ...v.subnets.map((s) => s.id)]), ...t.peerings.map((p) => p.id), ...t.nsgs.map((n) => n.id),
+    ...t.routeTables.map((r) => r.id), ...t.vms.map((v) => v.id), ...(t.firewalls ?? []).map((f) => f.id),
+    ...(t.firewallPolicies ?? []).map((p) => p.id), ...(t.privateDnsZones ?? []).map((z) => z.id),
+    ...(t.storageAccounts ?? []).map((s) => s.id), ...(t.privateEndpoints ?? []).map((p) => p.id),
+  ];
+}
+
+/** Replace ids in every `id` / `...Id` / `...Ids` field. */
+function remap<T>(v: T, map: Map<string, string>, k = ""): T {
+  if (typeof v === "string") return (/(^id$|Id$|Ids$)/.test(k) ? map.get(v) ?? v : v) as T;
+  if (Array.isArray(v)) return v.map((x) => remap(x, map, k)) as T;
+  if (v && typeof v === "object") {
+    const o: Record<string, unknown> = {};
+    for (const [kk, x] of Object.entries(v)) o[kk] = remap(x, map, kk);
+    return o as T;
+  }
+  return v;
+}
+
+function mergeById<T extends { id: string }>(cur: T[] = [], tp: T[] = [], combine: (c: T, t: T) => T = (_c, t) => t): T[] {
+  return [...cur.map((c) => { const t = tp.find((x) => x.id === c.id); return t ? combine(c, t) : c; }), ...tp.filter((t) => !cur.some((c) => c.id === t.id))];
+}
+
+/** Child resources: the template's, plus (incremental) the current ones it doesn't mention. */
+function mergeChildren<T>(cur: T[], tp: T[], k: (x: T) => string): T[] {
+  return [...tp, ...cur.filter((c) => !tp.some((t) => same(k(t), k(c))))];
+}
+
+/** What changes when the template is deployed into the network. `remove` picks resources to delete afterwards. */
+function merge(current: Topology, template: Topology, remove: (armId: string, inTemplate: boolean) => boolean): Topology {
+  const tpl = remap(structuredClone(template), matchIds(current, template));
+  // Firewalls keep the public IP Azure gave them; DNAT rules that named the template's simulated one follow.
+  const pips = new Map<string, string>();
+  const usedPips = new Set((current.firewalls ?? []).map((f) => f.publicIp));
+  for (const f of tpl.firewalls ?? []) {
+    const c = (current.firewalls ?? []).find((x) => x.id === f.id);
+    let pip = c?.publicIp ?? f.publicIp;
+    if (!c && usedPips.has(pip)) { let n = 4; while (usedPips.has(`203.0.113.${n}`)) n++; pip = `203.0.113.${n}`; }
+    usedPips.add(pip);
+    if (pip !== f.publicIp) pips.set(f.publicIp, pip);
+    f.publicIp = pip;
+    if (c?.privateIp && !f.privateIp) f.privateIp = c.privateIp;
+  }
+  for (const p of tpl.firewallPolicies ?? []) for (const g of p.ruleCollectionGroups) for (const c of g.collections) {
+    if (c.kind === "Dnat") for (const r of c.rules) r.destinationAddress = pips.get(r.destinationAddress) ?? r.destinationAddress;
+  }
+
+  let t: Topology = {
+    ...current,
+    vnets: mergeById(current.vnets, tpl.vnets),
+    peerings: mergeById<PeeringLink>(current.peerings, tpl.peerings),
+    nsgs: mergeById(current.nsgs, tpl.nsgs),
+    routeTables: mergeById(current.routeTables, tpl.routeTables),
+    // Guest settings aren't in templates: the VM keeps them.
+    vms: mergeById(current.vms, tpl.vms, (c, x) => ({ ...x, listeners: c.listeners, blocksIcmp: c.blocksIcmp, dnsServer: c.dnsServer })),
+    firewalls: mergeById<Firewall>(current.firewalls, tpl.firewalls),
+    firewallPolicies: mergeById<FirewallPolicy>(current.firewallPolicies, tpl.firewallPolicies, (c, x) => ({ ...x, ruleCollectionGroups: mergeChildren(c.ruleCollectionGroups, x.ruleCollectionGroups, (g) => g.name) })),
+    privateDnsZones: mergeById<PrivateDnsZone>(current.privateDnsZones, tpl.privateDnsZones, (c, x) => ({ ...x, records: mergeChildren(c.records, x.records, (r) => `${r.type}/${r.name}`), links: mergeChildren(c.links, x.links, (l) => l.name) })),
+    storageAccounts: mergeById(current.storageAccounts, tpl.storageAccounts),
+    privateEndpoints: mergeById(current.privateEndpoints, tpl.privateEndpoints),
+  };
+  const inTemplate = new Set(armIds(tpl));
+  const drop = (id: string) => { const k = key(id); return remove(k, inTemplate.has(k)); };
+  t = removeResources(t, drop);
+  return assignIps(t);
+}
+
+/** Remove resources whose ARM id `drop` picks (children go with their parents). */
+function removeResources(t: Topology, drop: (armId: string) => boolean): Topology {
+  const idOf = (type: string, name: string) => `${RG_SCOPE}/providers/${type}/${name}`;
+  const vnetName = (id: string) => t.vnets.find((v) => v.id === id)?.name ?? id;
+  const vnets = t.vnets.filter((v) => !drop(idOf(`${NET}/virtualNetworks`, v.name)));
+  const policies = (t.firewallPolicies ?? []).filter((p) => !drop(idOf(`${NET}/firewallPolicies`, p.name)))
+    .map((p) => ({ ...p, ruleCollectionGroups: p.ruleCollectionGroups.filter((g) => !drop(idOf(`${NET}/firewallPolicies/${p.name}/ruleCollectionGroups`, g.name))) }));
+  const zones = (t.privateDnsZones ?? []).filter((z) => !drop(idOf(`${NET}/privateDnsZones`, z.name)))
+    .map((z) => ({ ...z,
+      records: z.records.filter((r) => !drop(idOf(`${NET}/privateDnsZones/${z.name}/${r.type}`, r.name))),
+      links: z.links.filter((l) => !drop(idOf(`${NET}/privateDnsZones/${z.name}/virtualNetworkLinks`, l.name))) }));
+  const pes = (t.privateEndpoints ?? []).filter((p) => !drop(idOf(`${NET}/privateEndpoints`, p.name)))
+    .map((p) => (p.privateDnsZoneIds?.length && drop(idOf(`${NET}/privateEndpoints/${p.name}/privateDnsZoneGroups`, "default")) ? { ...p, privateDnsZoneIds: undefined } : p));
+  return {
+    ...t,
+    vnets,
+    peerings: t.peerings.filter((p) => vnets.some((v) => v.id === p.localVnetId) && !drop(idOf(`${NET}/virtualNetworks/${vnetName(p.localVnetId)}/virtualNetworkPeerings`, p.name))),
+    nsgs: t.nsgs.filter((n) => !drop(idOf(`${NET}/networkSecurityGroups`, n.name))),
+    routeTables: t.routeTables.filter((r) => !drop(idOf(`${NET}/routeTables`, r.name))),
+    vms: t.vms.filter((v) => !drop(idOf("Microsoft.Compute/virtualMachines", v.name))),
+    firewalls: (t.firewalls ?? []).filter((f) => !drop(idOf(`${NET}/azureFirewalls`, f.name))),
+    firewallPolicies: policies,
+    privateDnsZones: zones,
+    storageAccounts: (t.storageAccounts ?? []).filter((s) => !drop(idOf("Microsoft.Storage/storageAccounts", s.name))),
+    privateEndpoints: pes,
+  };
+}
+
+/**
+ * Azure's refusals for a deployment: deleting things still in use (checked on the merged
+ * network before resources are dropped, so a resource and its user deleted together is fine),
+ * then any validation error the deployment adds.
+ */
+function deploymentErrors(before: Topology, after: Topology): string[] {
+  const errors: string[] = [];
+  const nicUsers = (subnetId: string) => [
+    ...after.vms.filter((v) => v.subnetId === subnetId).map((v) => `${RG_SCOPE}/providers/${NET}/networkInterfaces/${v.name}-nic/ipConfigurations/ipconfig1`),
+    ...(after.firewalls ?? []).filter((f) => f.subnetId === subnetId).map((f) => `${RG_SCOPE}/providers/${NET}/azureFirewalls/${f.name}/azureFirewallIpConfigurations/ipconfig1`),
+    ...(after.privateEndpoints ?? []).filter((p) => p.subnetId === subnetId).map((p) => `${RG_SCOPE}/providers/${NET}/privateEndpoints/${p.name}`),
+  ];
+  for (const v of before.vnets) for (const s of v.subnets) {
+    if (after.vnets.some((x) => x.subnets.some((y) => y.id === s.id))) continue;
+    const users = nicUsers(s.id);
+    if (users.length) errors.push(`InUseSubnetCannotBeDeleted: Subnet ${s.name} is in use by ${users[0]} and cannot be deleted. In order to delete the subnet, delete all the resources within the subnet. See aka.ms/deletesubnet.`);
+  }
+  for (const n of before.nsgs) {
+    if (after.nsgs.some((x) => x.id === n.id)) continue;
+    const users = [...after.vnets.flatMap((v) => v.subnets.filter((s) => s.nsgId === n.id).map((s) => `${v.name}/subnets/${s.name}`)), ...after.vms.filter((v) => v.nicNsgId === n.id).map((v) => `${v.name}-nic`)];
+    if (users.length) errors.push(`InUseNetworkSecurityGroupCannotBeDeleted: Network security group ${n.name} cannot be deleted because it is in use by the following resources: ${users.join(", ")}. In order to delete the Network security group, remove the association with the resource(s).`);
+  }
+  for (const r of before.routeTables) {
+    if (after.routeTables.some((x) => x.id === r.id)) continue;
+    const users = after.vnets.flatMap((v) => v.subnets.filter((s) => s.routeTableId === r.id).map((s) => `${v.name}/subnets/${s.name}`));
+    if (users.length) errors.push(`InUseRouteTableCannotBeDeleted: Route table ${r.name} is in use and cannot be deleted. In order to delete the route table, remove the association with the subnet(s): ${users.join(", ")}.`);
+  }
+  for (const p of before.firewallPolicies ?? []) {
+    if ((after.firewallPolicies ?? []).some((x) => x.id === p.id)) continue;
+    const users = (after.firewalls ?? []).filter((f) => f.policyId === p.id).map((f) => f.name);
+    if (users.length) errors.push(`FirewallPolicyInUse: Firewall policy ${p.name} is associated with ${users.join(", ")} and cannot be deleted.`);
+  }
+  if (errors.length) return errors;
+  const had = new Set(validate(before).filter((i) => i.severity === "error").map((i) => `${i.resource}: ${i.message}`));
+  return validate(after).filter((i) => i.severity === "error").map((i) => `${i.resource}: ${i.message}`).filter((m) => !had.has(m));
+}
+
+export interface DeploymentResult {
+  /** The network after the deployment (unchanged when it failed). */
+  after: Topology;
+  changes: ResourceChange[];
+  errors: string[];
+}
+
+/**
+ * Deploy a template (already read into a Topology) into the network. Complete mode deletes every
+ * resource the template doesn't have; `deleteIds` (ARM ids) deletes just those, if the template
+ * doesn't have them (Terraform destroying what left its configuration).
+ */
+export function deployTemplate(current: Topology, template: Topology, opts: { mode?: DeploymentMode; deleteIds?: Iterable<string> } = {}): DeploymentResult {
+  const del = new Set([...(opts.deleteIds ?? [])].map(key));
+  const remove = (id: string, inTemplate: boolean) => !inTemplate && (opts.mode === "Complete" || del.has(id));
+  const after = merge(current, template, remove);
+  const errors = deploymentErrors(current, after);
+  const tplIds = new Set(armIds(template));
+  const changes = diffResources(current, after, tplIds);
+  const acts = changes.some((c) => c.change === "Create" || c.change === "Modify" || c.change === "Delete");
+  return { after: errors.length || !acts ? current : after, changes, errors };
+}
+
+/** Compare two networks resource by resource. Resources in both that the template doesn't name are Ignore. */
+export function diffResources(before: Topology, after: Topology, templateIds: Set<string>): ResourceChange[] {
+  const a = new Map(armResources(before).map((r) => [key(r.id), r]));
+  const b = new Map(armResources(after).map((r) => [key(r.id), r]));
+  const ids = [...new Set([...a.keys(), ...b.keys()])].sort();
+  return ids.map((id) => {
+    const x = a.get(id);
+    const y = b.get(id);
+    const r = (y ?? x)!;
+    if (!x) return { id: r.id, type: r.type, name: r.name, change: "Create" as const, props: Object.entries(y!.props).map(([path, v]) => ({ path, kind: "add" as const, after: v })) };
+    if (!y) return { id: r.id, type: r.type, name: r.name, change: "Delete" as const, props: Object.entries(x.props).map(([path, v]) => ({ path, kind: "remove" as const, before: v })) };
+    const props: PropertyChange[] = [];
+    for (const path of [...new Set([...Object.keys(x.props), ...Object.keys(y.props)])].sort()) {
+      const p = x.props[path];
+      const q = y.props[path];
+      if (p === q) continue;
+      props.push(p === undefined ? { path, kind: "add", after: q } : q === undefined ? { path, kind: "remove", before: p } : { path, kind: "modify", before: p, after: q });
+    }
+    return { id: r.id, type: r.type, name: r.name, change: props.length ? "Modify" : templateIds.has(id) ? "NoChange" : "Ignore", props };
+  });
+}
+
+const resourcePath = (c: ResourceChange) => c.id.slice(`${RG_SCOPE}/providers/`.length);
+
+/** `az deployment group what-if` output. */
+export function formatWhatIf(changes: ResourceChange[]): string[] {
+  const sym: Record<ChangeType, string> = { Create: "+", Delete: "-", Modify: "~", NoChange: "=", Ignore: "*" };
+  const L = [
+    "Note: The result may contain false positive predictions (noise).",
+    "",
+    "Resource and property changes are indicated with these symbols:",
+    "  - Delete",
+    "  + Create",
+    "  ~ Modify",
+    "  = Nochange",
+    "  * Ignore",
+    "",
+    "The deployment will update the following scope:",
+    "",
+    `Scope: ${RG_SCOPE}`,
+    "",
+  ];
+  const order: ChangeType[] = ["Delete", "Create", "Modify", "NoChange", "Ignore"];
+  for (const kind of order) for (const c of changes.filter((x) => x.change === kind)) {
+    L.push(`  ${sym[kind]} ${resourcePath(c)}`);
+    if (kind === "Create" || kind === "Delete" || kind === "Modify") {
+      for (const p of c.props) {
+        const s = p.kind === "add" ? "+" : p.kind === "remove" ? "-" : "~";
+        L.push(`      ${s} ${p.path}: ${p.kind === "modify" ? `${p.before} => ${p.after}` : p.after ?? p.before}`);
+      }
+      L.push("");
+    }
+  }
+  const n = (k: ChangeType) => changes.filter((c) => c.change === k).length;
+  const parts = [n("Delete") && `${n("Delete")} to delete`, n("Create") && `${n("Create")} to create`, n("Modify") && `${n("Modify")} to modify`, n("NoChange") && `${n("NoChange")} no change`, n("Ignore") && `${n("Ignore")} to ignore`].filter(Boolean);
+  L.push("", `Resource changes: ${parts.length ? parts.join(", ") : "no change"}.`);
+  return L;
+}
+
+/** azurerm resource type for an ARM type, for Terraform's plan output. */
+export function azurermType(c: { type: string; props?: PropertyChange[] }): string {
+  const base = c.type.toLowerCase();
+  if (base.endsWith("/virtualnetworkpeerings")) return "azurerm_virtual_network_peering";
+  if (base.endsWith("/rulecollectiongroups")) return "azurerm_firewall_policy_rule_collection_group";
+  if (base.endsWith("/virtualnetworklinks")) return "azurerm_private_dns_zone_virtual_network_link";
+  if (base.endsWith("/privatednszonegroups")) return "azurerm_private_endpoint (private_dns_zone_group)";
+  if (/privatednszones\/[^/]+\/a$/.test(base)) return "azurerm_private_dns_a_record";
+  if (/privatednszones\/[^/]+\/cname$/.test(base)) return "azurerm_private_dns_cname_record";
+  const map: Record<string, string> = {
+    "microsoft.network/virtualnetworks": "azurerm_virtual_network",
+    "microsoft.network/networksecuritygroups": "azurerm_network_security_group",
+    "microsoft.network/routetables": "azurerm_route_table",
+    "microsoft.network/networkinterfaces": "azurerm_network_interface",
+    "microsoft.compute/virtualmachines": c.props?.some((p) => p.path === "properties.storageProfile.osDisk.osType" && (p.after ?? p.before) === "Windows") ? "azurerm_windows_virtual_machine" : "azurerm_linux_virtual_machine",
+    "microsoft.network/azurefirewalls": "azurerm_firewall",
+    "microsoft.network/firewallpolicies": "azurerm_firewall_policy",
+    "microsoft.network/privatednszones": "azurerm_private_dns_zone",
+    "microsoft.storage/storageaccounts": "azurerm_storage_account",
+    "microsoft.network/privateendpoints": "azurerm_private_endpoint",
+  };
+  return map[base] ?? c.type;
+}
+
+export interface TerraformPlan {
+  changes: ResourceChange[];
+  /** Config resources that exist in Azure but not in state: apply refuses them. */
+  unmanaged: ResourceChange[];
+  add: number;
+  change: number;
+  destroy: number;
+}
+
+/**
+ * Terraform's view: config resources missing from state are creates (even if Azure has them; apply
+ * then refuses those), resources in state but not in config are destroyed, the rest are updates or
+ * no-ops. Anything Azure has outside state and config is invisible to Terraform.
+ */
+export function terraformPlan(current: Topology, config: Topology, state: Iterable<string>): TerraformPlan & { after: Topology; errors: string[] } {
+  const st = new Set([...state].map(key));
+  const cfgIds = new Set(armIds(config));
+  const cur = new Map(armResources(current).map((r) => [key(r.id), r]));
+  const destroyIds = [...st].filter((id) => !cfgIds.has(id) && cur.has(id));
+  const r = deployTemplate(current, config, { deleteIds: destroyIds });
+  const cfg = new Map(armResources(config).map((x) => [key(x.id), x]));
+  const changes: ResourceChange[] = [];
+  const unmanaged: ResourceChange[] = [];
+  for (const c of r.changes) {
+    const id = key(c.id);
+    if (cfgIds.has(id) && !st.has(id)) {
+      const create = { ...c, change: "Create" as const, props: Object.entries(cfg.get(id)!.props).map(([path, v]) => ({ path, kind: "add" as const, after: v })) };
+      changes.push(create);
+      if (cur.has(id)) unmanaged.push(create);
+    } else if (cfgIds.has(id) || destroyIds.includes(id)) changes.push(c);
+  }
+  const n = (k: ChangeType) => changes.filter((c) => c.change === k).length;
+  return { ...r, changes, unmanaged, add: n("Create"), change: n("Modify"), destroy: n("Delete") };
+}
+
+/** Terraform's plan text. */
+export function formatTerraformPlan(plan: TerraformPlan): string[] {
+  const acting = plan.changes.filter((c) => c.change !== "NoChange" && c.change !== "Ignore");
+  if (!acting.length) return ["No changes. Your infrastructure matches the configuration.", "", "Terraform has compared your real infrastructure against your configuration and found no differences, so no changes are needed."];
+  const L = ["Terraform used the selected providers to generate the following execution plan. Resource actions are indicated with the following symbols:"];
+  if (plan.add) L.push("  + create");
+  if (plan.change) L.push("  ~ update in-place");
+  if (plan.destroy) L.push("  - destroy");
+  L.push("", "Terraform will perform the following actions:", "");
+  for (const c of acting) {
+    const ty = azurermType(c);
+    const label = c.name.replace(/[^A-Za-z0-9_-]/g, "_");
+    const verb = c.change === "Create" ? "will be created" : c.change === "Delete" ? "will be destroyed" : "will be updated in-place";
+    const s = c.change === "Create" ? "+" : c.change === "Delete" ? "-" : "~";
+    L.push(`  # ${ty}.${label} ${verb}`, `  ${s} resource "${ty.split(" ")[0]}" "${label}" {`);
+    for (const p of c.props) {
+      const ps = p.kind === "add" ? "+" : p.kind === "remove" ? "-" : "~";
+      L.push(`      ${ps} ${p.path} = ${p.kind === "modify" ? `${p.before} -> ${p.after}` : p.after ?? p.before}`);
+    }
+    L.push("    }", "");
+  }
+  L.push(`Plan: ${plan.add} to add, ${plan.change} to change, ${plan.destroy} to destroy.`);
+  return L;
+}
