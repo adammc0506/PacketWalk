@@ -12,13 +12,17 @@
 // - AzureCLI@2 signs the Azure CLI in with the step's service connection before the script runs
 //   (Learn tasks/reference/azure-cli-v2). Plain script steps aren't signed in, so `az` commands in
 //   them fail with "Please run 'az login' to setup account."
-// Who the service connection signs in as, and what it may do, is the next slice (2c); for now it
-// deploys whatever the template says.
+// The service connection signs in as its service principal, and ARM checks that principal's Azure
+// RBAC roles (checkAccess): `Microsoft.Resources/deployments/write` (or validate/whatIf action) for
+// the deployment, then every resource operation the deployment performs, refused with
+// "Authorization failed for template resource ..." in validation. Learn azure-rm-endpoint: at run
+// time the client and object id in AuthorizationFailed "refer to the service principal that backs
+// your service connection". Terraform's refresh needs read on what's in state, apply needs write.
 
-import { deployTemplate, formatTerraformPlan, formatWhatIf, terraformPlan, armIds, type ResourceChange } from "./deploy";
+import { armResources, deployTemplate, formatTerraformPlan, formatWhatIf, terraformPlan, armIds, type ResourceChange } from "./deploy";
 import { checkPipeline, repoFile, type DevOpsPipeline, type DevOpsProject } from "./devops";
 import { parseBicep, type ImportResult } from "./iacImport";
-import { RESOURCE_GROUP, SUBSCRIPTION_ID } from "./identity";
+import { directoryOf, principalDenied, readActionForId, requiredActions, RESOURCE_GROUP, RG_SCOPE, SUBSCRIPTION_ID, type RequiredAction } from "./identity";
 import { expandMacros, stageOrder, type PipelineCommand, type PipelineStep } from "./pipeline";
 import { parseTerraform } from "./terraformImport";
 import type { Topology } from "./types";
@@ -43,6 +47,8 @@ export interface PipelineRun {
   stages: RunStage[];
   /** What the run's deployments changed in the network, for the summary. */
   changed: { create: number; modify: number; delete: number };
+  /** ARM operations the service connection's identity was refused. */
+  denied?: string[];
 }
 
 /** Runs kept in the project (newest first), so saved labs stay small. */
@@ -56,6 +62,14 @@ interface Ctx {
   tfSerial: number;
   vars: Record<string, string>;
   changed: { create: number; modify: number; delete: number };
+  denied: string[];
+}
+
+interface SignedIn { principalId: string; appId: string }
+
+/** Record refused operations on the run (labs look for them). */
+function deny(ctx: Ctx, d: { action: RequiredAction }[]) {
+  for (const x of d) if (!ctx.denied.includes(x.action.action)) ctx.denied.push(x.action.action);
 }
 
 interface JobWs {
@@ -106,7 +120,8 @@ const armError = (code: string, errors: string[]) => [
 ];
 
 /** Run one script command. Returns false when the step fails. */
-function runCommand(ctx: Ctx, ws: JobWs, c: PipelineCommand, signedIn: boolean, log: string[]): boolean {
+function runCommand(ctx: Ctx, ws: JobWs, c: PipelineCommand, as: SignedIn | null, log: string[]): boolean {
+  const signedIn = !!as;
   const x = (s: string | undefined) => (s === undefined ? undefined : expandMacros(s, ctx.vars));
   if (c.kind === "other") {
     const text = x(c.text)!;
@@ -131,6 +146,28 @@ function runCommand(ctx: Ctx, ws: JobWs, c: PipelineCommand, signedIn: boolean, 
     const tpl = readTemplate(ctx, file, log);
     if (!tpl) return false;
     const r = deployTemplate(ctx.net, tpl.topology, { mode: c.mode });
+    // The deployment itself is an ARM operation on Microsoft.Resources/deployments.
+    const depName = x(c.name) ?? file.replace(/\.bicep$/, "");
+    const depAction = c.action === "what-if" ? "Microsoft.Resources/deployments/whatIf/action" : c.action === "validate" ? "Microsoft.Resources/deployments/validate/action" : "Microsoft.Resources/deployments/write";
+    const depDenied = principalDenied(ctx.net, as!.principalId, [{ action: depAction, scope: `${RG_SCOPE}/providers/Microsoft.Resources/deployments/${depName}` }]);
+    if (depDenied.length) {
+      deny(ctx, depDenied);
+      log.push(`ERROR: (AuthorizationFailed) ${depDenied[0].message} If access was recently granted, please refresh your credentials.`, "Code: AuthorizationFailed");
+      return false;
+    }
+    // Validation (also run by create) checks the caller may write every resource in the template (ARM
+    // PUTs each one, changed or not), plus deletes (complete mode) and join actions on what they use.
+    if (c.action !== "what-if" && !r.errors.length) {
+      const writes = armResources(tpl.topology).map((res) => ({ action: readActionForId(res.id).replace(/\/read$/, "/write"), scope: res.id }));
+      const needs = [...writes, ...requiredActions(ctx.net, r.after).filter((a) => !writes.some((w) => w.action === a.action && w.scope.toLowerCase() === a.scope.toLowerCase()))];
+      const denied = principalDenied(ctx.net, as!.principalId, needs);
+      if (denied.length) {
+        deny(ctx, denied);
+        const parts = denied.map((d) => { const seg = d.action.scope.split("/"); return `Authorization failed for template resource '${seg[seg.length - 1]}' of type '${readActionForId(d.action.scope).replace(/\/read$/, "")}'. The client '${as!.appId}' with object id '${as!.principalId}' does not have permission to perform action '${d.action.action}' at scope '${d.action.scope}'.`; });
+        log.push(`ERROR: {"code":"InvalidTemplateDeployment","message":${JSON.stringify(parts.length === 1 ? `The template deployment failed with error: '${parts[0]}'` : `Deployment failed with multiple errors: '${parts.join(" ")}'`)}}`);
+        return false;
+      }
+    }
     if (c.mode === "Complete") log.push("WARNING: Complete mode deletes every resource in the resource group that the template doesn't define.");
     if (c.action === "what-if") {
       if (r.errors.length) { log.push(...armError("InvalidTemplateDeployment", r.errors)); return false; }
@@ -142,7 +179,7 @@ function runCommand(ctx: Ctx, ws: JobWs, c: PipelineCommand, signedIn: boolean, 
       log.push(`{ "properties": { "mode": "${c.mode}", "provisioningState": "Succeeded" } }`);
       return true;
     }
-    const name = x(c.name) ?? file.replace(/\.bicep$/, "");
+    const name = depName;
     log.push(` - Running ..`);
     if (r.errors.length) { log.push(...armError("DeploymentFailed", r.errors)); return false; }
     ctx.net = r.after;
@@ -169,6 +206,14 @@ function runCommand(ctx: Ctx, ws: JobWs, c: PipelineCommand, signedIn: boolean, 
   if (c.action === "validate") { log.push("Success! The configuration is valid."); return true; }
   // plan / apply need credentials: the azurerm provider uses the Azure CLI's sign-in.
   if (!signedIn) { log.push("╷", "│ Error: building account: could not acquire access token to parse claims: running Azure CLI: exit status 1: ERROR: Please run 'az login' to setup account.", "╵"); return false; }
+  // Refresh reads every resource Terraform tracks.
+  const reads = ctx.tfState.filter((id) => armIds(ctx.net).includes(id)).map((id) => ({ action: readActionForId(id), scope: id }));
+  const cantRead = principalDenied(ctx.net, as!.principalId, reads);
+  if (cantRead.length) {
+    deny(ctx, cantRead);
+    for (const d of cantRead.slice(0, 3)) log.push("╷", `│ Error: retrieving ${d.action.scope}: unexpected status 403 (403 Forbidden) with error: AuthorizationFailed: ${d.message}`, "╵");
+    return false;
+  }
   if (c.action === "plan") {
     const plan = terraformPlan(ctx.net, cfg.topology, ctx.tfState);
     log.push(...formatTerraformPlan(plan));
@@ -192,6 +237,14 @@ function runCommand(ctx: Ctx, ws: JobWs, c: PipelineCommand, signedIn: boolean, 
     return false;
   }
   if (plan.errors.length) { for (const e of plan.errors) log.push("╷", `│ Error: ${e}`, "╵"); return false; }
+  // The azurerm provider calls ARM per resource; PacketWalk stops before changing anything if any call
+  // would be refused (real Terraform applies what it can first and records it in state).
+  const refused = principalDenied(ctx.net, as!.principalId, requiredActions(ctx.net, plan.after));
+  if (refused.length) {
+    deny(ctx, refused);
+    for (const d of refused) log.push("╷", `│ Error: unexpected status 403 (403 Forbidden) with error: AuthorizationFailed: ${d.message}`, "╵");
+    return false;
+  }
   for (const ch of plan.changes.filter((y) => y.change !== "NoChange" && y.change !== "Ignore")) log.push(`${ch.name}: ${ch.change === "Create" ? "Creation complete" : ch.change === "Delete" ? "Destruction complete" : "Modifications complete"}`);
   ctx.net = plan.after;
   count(ctx, plan.changes);
@@ -211,17 +264,20 @@ function runStep(ctx: Ctx, ws: JobWs, s: PipelineStep): RunStep {
     return { name, result: "succeeded", log };
   }
   if (s.kind === "task" && s.task !== "AzureCLI@2") return { name, result: "succeededWithIssues", log: [`##[warning]${s.task} isn't simulated by PacketWalk, so this step was skipped.`] };
-  let signedIn = false;
+  let as: SignedIn | null = null;
   if (s.kind === "task") {
     const conn = expandMacros(s.serviceConnection ?? "", ctx.vars);
     const sc = ctx.project.serviceConnections.find((c) => c.name === conn || c.id === conn);
     if (!sc) { log.push(`##[error]The service connection ${conn} could not be found.`); return { name, result: "failed", log }; }
     log.push(`Setting AzureCloud`, `az login --service-principal (service connection ${sc.name}, scope ${sc.scopeLevel === "subscription" ? "subscription" : `resource group ${RESOURCE_GROUP}`})`, `az account set --subscription ${SUBSCRIPTION_ID}`);
     if (s.inputs.scriptLocation !== "inlineScript") return { name, result: "succeededWithIssues", log: [...log, `##[warning]Script files (${s.inputs.scriptPath ?? ""}) aren't run in PacketWalk.`] };
-    signedIn = true;
+    if (!sc.principalId) { log.push(`##[error]The service connection ${sc.name} has no identity (service principal) to sign in with.`); return { name, result: "failed", log }; }
+    const sp = directoryOf(ctx.net).servicePrincipals?.find((x) => x.id === sc.principalId);
+    if (!sp) { log.push(`##[error]AADSTS700016: Application with identifier for service connection ${sc.name} was not found in the directory '${directoryOf(ctx.net).tenantName}'. The application may have been deleted.`); return { name, result: "failed", log }; }
+    as = { principalId: sp.id, appId: sp.appId };
   }
   for (const c of s.commands) {
-    if (!runCommand(ctx, ws, c, signedIn, log)) {
+    if (!runCommand(ctx, ws, c, as, log)) {
       log.push(s.kind === "task" ? "##[error]Script failed with exit code: 1" : "##[error]Bash exited with code '1'.");
       return { name, result: "failed", log };
     }
@@ -251,6 +307,7 @@ export function runPipeline(t: Topology, pipelineId: string, requestedBy: string
     tfSerial: 0,
     vars: { ...(check.pipeline?.variables ?? {}), "Build.BuildId": String(id), "Build.BuildNumber": String(id), "Build.SourceVersion": head?.id ?? "", "Build.Repository.Name": project.repo.name, "System.TeamProject": project.name, "Build.SourcesDirectory": AGENT_DIR },
     changed: run.changed,
+    denied: [],
   };
   // The service checks the YAML and what it refers to before anything runs.
   const pre = [...check.errors.map((e) => ({ ...e })), ...check.resourceErrors.filter((e) => /references service connection|not found in repository/.test(e.message))];
@@ -284,6 +341,7 @@ export function runPipeline(t: Topology, pipelineId: string, requestedBy: string
     }
     run.result = [...results.values()].some((r) => r === "failed") ? "failed" : "succeeded";
   }
+  if (ctx.denied.length) run.denied = ctx.denied;
   const devops: DevOpsProject = { ...project, runs: [run, ...(project.runs ?? [])].slice(0, MAX_RUNS), ...(project.format === "terraform" || project.tfState ? { tfState: ctx.tfState } : {}) };
   return { run, topology: { ...ctx.net, directory: t.directory, devops } };
 }

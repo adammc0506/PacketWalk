@@ -35,7 +35,7 @@ function probesFor(scope: string): string[] {
 
 const principalLabel = (d: Directory, id: string) => {
   const p = findPrincipal(d, id);
-  return !p ? "Unknown" : p.kind === "User" ? "User" : "Group";
+  return !p ? "Unknown" : p.kind === "User" ? "User" : p.kind === "Group" ? "Group" : "Service principal";
 };
 
 function scopeCell(scope: string, at: string) {
@@ -76,7 +76,7 @@ export function IamPanel({ scope }: { scope: string }) {
             <tbody>
               {list.map((a) => (
                 <tr key={a.id}>
-                  <td>{findPrincipal(d, a.principalId) ? <a href={href("directory", principalLabel(d, a.principalId) === "User" ? "users" : "groups")}>{principalName(d, a.principalId)}</a> : <em>Identity not found</em>}</td>
+                  <td>{findPrincipal(d, a.principalId) ? <a href={principalLabel(d, a.principalId) === "Service principal" ? href("devops", "connections") : href("directory", principalLabel(d, a.principalId) === "User" ? "users" : "groups")}>{principalName(d, a.principalId)}</a> : <em>Identity not found</em>}</td>
                   <td>{principalLabel(d, a.principalId)}</td>
                   <td>{roleById(a.roleDefinitionId)?.name ?? a.roleDefinitionId}</td>
                   <td>{scopeCell(a.scope, scope)}</td>
@@ -113,6 +113,7 @@ function AddAssignment({ scope, onClose }: { scope: string; onClose: () => void 
         <select value={principalId} onChange={(e) => setPrincipalId(e.target.value)}>
           <optgroup label="Users">{d.users.map((u) => <option key={u.id} value={u.id}>{u.displayName} ({u.userPrincipalName})</option>)}</optgroup>
           {d.groups.length > 0 && <optgroup label="Groups">{d.groups.map((g) => <option key={g.id} value={g.id}>{g.displayName}</option>)}</optgroup>}
+          {(d.servicePrincipals ?? []).length > 0 && <optgroup label="Service principals">{d.servicePrincipals!.map((x) => <option key={x.id} value={x.id}>{x.displayName}</option>)}</optgroup>}
         </select>
       </label>
       <p className="hint">{role?.description} Assigned at <strong>{scopeName(scope)}</strong> ({scopeLevel(scope).toLowerCase()}), so it's inherited by everything below it.</p>
@@ -131,6 +132,7 @@ function CheckAccess({ scope }: { scope: string }) {
         <select value={who} onChange={(e) => setWho(e.target.value)} aria-label="User or group to check">
           <optgroup label="Users">{d.users.map((u) => <option key={u.id} value={u.id}>{u.displayName}</option>)}</optgroup>
           {d.groups.length > 0 && <optgroup label="Groups">{d.groups.map((g) => <option key={g.id} value={g.id}>{g.displayName}</option>)}</optgroup>}
+          {(d.servicePrincipals ?? []).length > 0 && <optgroup label="Service principals">{d.servicePrincipals!.map((x) => <option key={x.id} value={x.id}>{x.displayName}</option>)}</optgroup>}
         </select>
       </label>
       <h2 className="section-title">Current role assignments at this scope</h2>

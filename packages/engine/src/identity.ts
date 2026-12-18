@@ -27,6 +27,22 @@ export interface DirectoryGroup {
   isAssignableToRole?: boolean;
 }
 
+/**
+ * A service principal (an app registration's identity in the tenant), such as the one behind an
+ * Azure Resource Manager service connection. Learn (azure-rm-endpoint): the automatic setup
+ * "Assigns the application as a contributor to the selected subscription" (or resource group), and
+ * at run time AuthorizationFailed names it as "The client '<ClientName>' with object id '<ObjectId>'".
+ */
+export interface ServicePrincipal {
+  /** Object id. */
+  id: string;
+  displayName: string;
+  /** Application (client) id. */
+  appId: string;
+  /** Workload identity federation (no secret) or a client secret. */
+  credential: "federated" | "secret";
+}
+
 export interface RoleAssignment {
   id: string;
   /** A user or group id. If the principal is deleted the assignment stays ("Identity not found"). */
@@ -44,6 +60,8 @@ export interface Directory {
   users: DirectoryUser[];
   groups: DirectoryGroup[];
   roleAssignments: RoleAssignment[];
+  /** Service principals (apps). Absent = none. */
+  servicePrincipals?: ServicePrincipal[];
   /** Devices registered or joined to the tenant (devices.ts). Absent = the sample devices. */
   devices?: Device[];
   /** Intune-style device compliance policies. Absent = the sample Windows policy. */
@@ -247,20 +265,22 @@ export function directoryOf(t: Topology): Directory {
   return t.directory ?? defaultDirectory();
 }
 
-export type Principal = { kind: "User"; user: DirectoryUser } | { kind: "Group"; group: DirectoryGroup };
+export type Principal = { kind: "User"; user: DirectoryUser } | { kind: "Group"; group: DirectoryGroup } | { kind: "ServicePrincipal"; sp: ServicePrincipal };
 
 export function findPrincipal(d: Directory, id: string): Principal | undefined {
   const user = d.users.find((u) => u.id === id);
   if (user) return { kind: "User", user };
   const group = d.groups.find((g) => g.id === id);
-  return group ? { kind: "Group", group } : undefined;
+  if (group) return { kind: "Group", group };
+  const sp = d.servicePrincipals?.find((x) => x.id === id);
+  return sp ? { kind: "ServicePrincipal", sp } : undefined;
 }
 
 export function principalName(d: Directory, id: string): string {
   const p = findPrincipal(d, id);
   const device = d.devices?.find((x) => x.id === id);
   if (!p && device) return `${device.displayName} (device)`;
-  return !p ? "Identity not found" : p.kind === "User" ? p.user.displayName : p.group.displayName;
+  return !p ? "Identity not found" : p.kind === "User" ? p.user.displayName : p.kind === "Group" ? p.group.displayName : p.sp.displayName;
 }
 
 /** The principal plus every group it belongs to, directly or through nested groups (transitive). */
@@ -473,6 +493,25 @@ export function authorizationErrors(before: Topology, after: Topology, userId: s
   return requiredActions(before, after)
     .filter((r) => !checkAccess(before, userId, r.action, r.scope).allowed)
     .map((r) => `AuthorizationFailed: The client '${user.userPrincipalName}' with object id '${user.id}' does not have authorization to perform action '${r.action}' over scope '${r.scope}' or the scope is invalid.`);
+}
+
+/** The ARM operation needed to read the resource with this id: <namespace>/<type>[/<child type>...]/read. */
+export function readActionForId(id: string): string {
+  const m = /\/providers\/(.+)$/i.exec(id);
+  if (!m) return "Microsoft.Resources/subscriptions/resourceGroups/read";
+  const parts = m[1].split("/");
+  const types = [parts[0]];
+  for (let i = 1; i < parts.length; i += 2) types.push(parts[i]);
+  return `${types.join("/")}/read`;
+}
+
+/** Operations a service principal isn't allowed, in ARM's AuthorizationFailed wording (client = app id). */
+export function principalDenied(t: Topology, principalId: string, actions: RequiredAction[]): { action: RequiredAction; message: string }[] {
+  const d = directoryOf(t);
+  const sp = d.servicePrincipals?.find((x) => x.id === principalId);
+  const client = sp?.appId ?? principalId;
+  return actions.filter((r) => !checkAccess(t, principalId, r.action, r.scope).allowed)
+    .map((r) => ({ action: r, message: `The client '${client}' with object id '${principalId}' does not have authorization to perform action '${r.action}' over scope '${r.scope}' or the scope is invalid.` }));
 }
 
 // ---- Validation ----

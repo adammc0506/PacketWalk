@@ -18,7 +18,7 @@ import { armIds } from "./deploy";
 import { toBicep, toTerraform } from "./iac";
 import type { PipelineRun } from "./pipelineRun";
 import { parsePipeline, type PipelineIssue, type PipelineParseResult } from "./pipeline";
-import { SUBSCRIPTION_ID, RESOURCE_GROUP } from "./identity";
+import { directoryOf, roleByName, RG_SCOPE, SUBSCRIPTION_ID, SUBSCRIPTION_SCOPE, RESOURCE_GROUP } from "./identity";
 import type { Topology } from "./types";
 
 export type IacFormat = "bicep" | "terraform";
@@ -51,7 +51,7 @@ export interface ServiceConnection {
   kind: "AzureRM";
   /** "subscription" or "resourceGroup" (scope of the connection). */
   scopeLevel: "subscription" | "resourceGroup";
-  /** Directory principal it signs in as (a later slice gives these roles). */
+  /** The service principal it signs in as (Directory.servicePrincipals). Absent in saves from before identities. */
   principalId?: string;
 }
 
@@ -292,4 +292,65 @@ export function checkPipeline(p: DevOpsProject, pipeline: DevOpsPipeline): Pipel
     }
   }
   return { ...r, resourceErrors };
+}
+
+// ---- Service connections and their identities
+
+/** A GUID-shaped id from a name, so ids stay stable across reloads. */
+function guidFrom(s: string): string {
+  const h = [0, 1, 2, 3].map((i) => shortHash(`${i}:${s}`) + shortHash(`${s}:${i}`).slice(0, 1)).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32).padEnd(12, "0")}`;
+}
+
+export const connectionScope = (c: Pick<ServiceConnection, "scopeLevel">) => (c.scopeLevel === "subscription" ? SUBSCRIPTION_SCOPE : RG_SCOPE);
+
+/** The app name the automatic setup gives a connection's identity: <organization>-<project>-<id>. */
+export const automaticSpName = (projectName: string, connection: string) => `packetwalk-${projectName}-${connection}`;
+
+/**
+ * Create the identity the automatic (workload identity federation) setup creates: an app
+ * registration + service principal in the tenant, assigned Contributor at the connection's scope
+ * (Learn azure-rm-endpoint: "Assigns the application as a contributor to the selected
+ * subscription"; a resource group narrows the scope). Reuses an existing principal of that name.
+ * Returns the topology with the directory changed, and the principal's id.
+ */
+export function createAutomaticIdentity(t: Topology, projectName: string, connection: Pick<ServiceConnection, "name" | "scopeLevel">): { topology: Topology; principalId: string } {
+  const d = directoryOf(t);
+  const name = automaticSpName(projectName, connection.name);
+  const existing = d.servicePrincipals?.find((x) => x.displayName === name);
+  const principalId = existing?.id ?? `sp-${guidFrom(name)}`;
+  const sps = existing ? d.servicePrincipals! : [...(d.servicePrincipals ?? []), { id: principalId, displayName: name, appId: guidFrom(`app:${name}`), credential: "federated" as const }];
+  const scope = connectionScope(connection);
+  const contributor = roleByName("Contributor").id;
+  const has = d.roleAssignments.some((a) => a.principalId === principalId && a.roleDefinitionId === contributor && a.scope.toLowerCase() === scope.toLowerCase());
+  const roleAssignments = has ? d.roleAssignments : [...d.roleAssignments, { id: `ra-${principalId}-${connection.scopeLevel}`, principalId, roleDefinitionId: contributor, scope }];
+  return { topology: { ...t, directory: { ...d, servicePrincipals: sps, roleAssignments } }, principalId };
+}
+
+/** A topology with a new DevOps project whose service connection has its identity (created first, so the repo's snapshot includes it). */
+export function withDevOpsProject(t: Topology, format: IacFormat = "bicep", author = "Lab Admin"): Topology {
+  const { topology, principalId } = createAutomaticIdentity(t, "PacketWalk", { name: DEFAULT_SERVICE_CONNECTION, scopeLevel: "resourceGroup" });
+  const p = defaultDevOpsProject(topology, format, author);
+  return { ...topology, devops: { ...p, serviceConnections: p.serviceConnections.map((c) => ({ ...c, principalId })) } };
+}
+
+/** Saves from before identities: give every connection without one its automatic identity. */
+export function ensureConnectionIdentities(t: Topology): Topology {
+  if (!t.devops || t.devops.serviceConnections.every((c) => c.principalId)) return t;
+  let cur = t;
+  const conns = t.devops.serviceConnections.map((c) => {
+    if (c.principalId) return c;
+    const r = createAutomaticIdentity(cur, t.devops!.name, c);
+    cur = r.topology;
+    return { ...c, principalId: r.principalId };
+  });
+  return { ...cur, devops: { ...t.devops, serviceConnections: conns } };
+}
+
+/** Service connection names: Azure DevOps requires a unique, non-empty name. */
+export function connectionNameIssue(p: DevOpsProject, name: string, exceptId?: string): string | null {
+  if (!name.trim()) return "Enter a service connection name";
+  if (name.length > 256) return "The name can be at most 256 characters";
+  if (p.serviceConnections.some((c) => c.id !== exceptId && c.name.toLowerCase() === name.trim().toLowerCase())) return `A service connection named ${name.trim()} already exists`;
+  return null;
 }

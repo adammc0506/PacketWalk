@@ -538,7 +538,7 @@ interface ExportedAssignment {
   roleName: string;
   roleId: string;
   principalLabel: string;
-  principalType: "User" | "Group";
+  principalType: "User" | "Group" | "ServicePrincipal";
   param: string;
   scope: ExportScope;
 }
@@ -556,8 +556,8 @@ export function exportedRoleAssignments(t: Topology): { assignments: ExportedAss
     if (!role) { skipped.push(`${what}: unknown role definition`); continue; }
     if (!p) { skipped.push(`${what}: Identity not found (the user or group was deleted)`); continue; }
     if (!scope) { skipped.push(`${what}: the scope no longer exists`); continue; }
-    const label = p.kind === "User" ? `${p.user.displayName} (${p.user.userPrincipalName})` : `${p.group.displayName} (group)`;
-    const nameForParam = p.kind === "User" ? p.user.userPrincipalName.split("@")[0] : p.group.displayName;
+    const label = p.kind === "User" ? `${p.user.displayName} (${p.user.userPrincipalName})` : p.kind === "Group" ? `${p.group.displayName} (group)` : `${p.sp.displayName} (service principal)`;
+    const nameForParam = p.kind === "User" ? p.user.userPrincipalName.split("@")[0] : p.kind === "Group" ? p.group.displayName : p.sp.displayName;
     assignments.push({ roleName: role.name, roleId: role.id, principalLabel: label, principalType: p.kind, param: ident("principalId", nameForParam), scope });
   }
   return { assignments, skipped };

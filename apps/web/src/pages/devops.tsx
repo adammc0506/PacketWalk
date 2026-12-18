@@ -1,7 +1,8 @@
-import { checkPipeline, expandMacros, type PipelineRun, type RunResult, commitFiles, defaultDevOpsProject, repoPathIssue, stageOrder, templatePath, toBicep, toTerraform, type DevOpsProject, type IacFormat, type PipelineCommand, type PipelineIssue, type PipelineStep } from "@packetwalk/engine";
-import { useState } from "react";
+import { checkPipeline, connectionNameIssue, createAutomaticIdentity, directoryOf, effectiveAssignments, RESOURCE_GROUP, RG_SCOPE, scopeName, withDevOpsProject, type ServiceConnection, type Topology, expandMacros, type PipelineRun, type RunResult, commitFiles, defaultDevOpsProject, repoPathIssue, stageOrder, templatePath, toBicep, toTerraform, type DevOpsProject, type IacFormat, type PipelineCommand, type PipelineIssue, type PipelineStep } from "@packetwalk/engine";
+import { useState, type ReactNode } from "react";
 import { href, useStore } from "../store";
 import { Blade, Cmd, Empty, Essentials, Status } from "../ui";
+import { CreatePanel } from "./create";
 
 const MENU = [
   { key: "overview", label: "Overview" },
@@ -35,12 +36,12 @@ export function DevOpsPage({ tab = "overview", arg }: { tab?: string; arg?: stri
 }
 
 function Overview() {
-  const { project: p, topology: t, save, author } = useProject();
+  const { project: p, update, author } = useProject();
   const pipe = p.pipelines[0];
   const check = pipe ? checkPipeline(p, pipe) : undefined;
   const bad = check ? check.errors.length + check.resourceErrors.length : 0;
   const restart = (format: IacFormat) => {
-    if (confirm(`Replace the repo with a new ${format === "bicep" ? "Bicep" : "Terraform"} project built from the current network? Its history is lost.`)) save(() => defaultDevOpsProject(t, format, author));
+    if (confirm(`Replace the repo with a new ${format === "bicep" ? "Bicep" : "Terraform"} project built from the current network? Its history is lost.`)) update((d) => { Object.assign(d, withDevOpsProject({ ...d, devops: undefined }, format, author)); });
   };
   return (
     <>
@@ -65,7 +66,8 @@ function Overview() {
         <p className="hint">
           Run the pipeline from <a href={href("devops", "pipelines")}>Pipelines</a>: it previews the change against this network (what-if or terraform plan) and then deploys it,
           so whatever you commit really changes the lab. Bicep deploys use incremental mode unless the YAML says <code>--mode Complete</code>; Terraform only touches what its state tracks.
-          Service connection permissions and environment approvals come next. Nothing here reaches real Azure DevOps or Azure.
+          The pipeline signs in through its <a href={href("devops", "connections")}>service connection</a>, so it can only change what that identity's Azure roles allow.
+          Environment approvals come next. Nothing here reaches real Azure DevOps or Azure.
         </p>
         <div className="actions">
           <Cmd onClick={() => restart("bicep")}>Start over with Bicep</Cmd>
@@ -257,21 +259,80 @@ function Pipelines() {
 }
 
 function Connections() {
-  const { project: p } = useProject();
+  const { project: p, topology: t, update, tryUpdate } = useProject();
+  const d = directoryOf(t);
+  const [creating, setCreating] = useState(false);
+  const [name, setName] = useState("");
+  const [scopeLevel, setScopeLevel] = useState<"resourceGroup" | "subscription">("resourceGroup");
+  const [identity, setIdentity] = useState("automatic");
+  const used = (c: ServiceConnection) => p.pipelines.some((pipe) => { const r = checkPipeline(p, pipe); return r.pipeline?.stages.some((s) => s.jobs.some((j) => j.steps.some((st) => st.serviceConnection && expandMacros(st.serviceConnection, r.pipeline!.variables) === c.name))); });
+  const create = (): string[] => {
+    const issue = connectionNameIssue(p, name);
+    if (issue) return [issue];
+    const conn: ServiceConnection = { id: `sc-${Date.now().toString(36)}`, name: name.trim(), kind: "AzureRM", scopeLevel };
+    return tryUpdate((x) => {
+      let next: Topology = x;
+      if (identity === "automatic") { const r = createAutomaticIdentity(x, p.name, conn); next = r.topology; conn.principalId = r.principalId; }
+      else conn.principalId = identity;
+      Object.assign(x, next, { devops: { ...p, serviceConnections: [...p.serviceConnections, conn] } });
+    });
+  };
   return (
     <>
-      <p className="hint">Pipelines sign in to Azure through an Azure Resource Manager service connection, backed by a service principal or workload identity federation. Steps name it with the <code>azureSubscription</code> input.</p>
+      <p className="hint">
+        Pipelines sign in to Azure through an Azure Resource Manager service connection, backed by a service principal (here with workload identity federation, so there's no secret).
+        Steps name it with the <code>azureSubscription</code> input. ARM checks that principal's Azure roles on every operation the run performs, exactly as it would for a person.
+      </p>
+      <div className="commandbar">
+        <Cmd onClick={() => setCreating(true)}>+ New service connection</Cmd>
+        <Cmd onClick={() => { window.location.hash = href("resourcegroup", "iam"); }}>Resource group access control (IAM)</Cmd>
+      </div>
+      {creating && (
+        <CreatePanel title="New Azure service connection" submit="Save" onClose={() => { setCreating(false); setName(""); }} apply={create}>
+          <label>Service connection name<input value={name} onChange={(e) => setName(e.target.value)} placeholder="sc-network-deploy" required /></label>
+          <label>Scope level
+            <select value={scopeLevel} onChange={(e) => setScopeLevel(e.target.value as "resourceGroup" | "subscription")}>
+              <option value="resourceGroup">Subscription, narrowed to resource group {RESOURCE_GROUP}</option>
+              <option value="subscription">Subscription (PacketWalk Lab)</option>
+            </select>
+          </label>
+          <label>Identity
+            <select value={identity} onChange={(e) => setIdentity(e.target.value)}>
+              <option value="automatic">Create a new identity (workload identity federation, automatic)</option>
+              {(d.servicePrincipals ?? []).map((x) => <option key={x.id} value={x.id}>Existing app registration: {x.displayName} (manual, no roles added)</option>)}
+            </select>
+          </label>
+          <p className="hint">
+            {identity === "automatic"
+              ? <>Azure DevOps creates an app registration and assigns it <strong>Contributor</strong> at the scope you pick, which needs you to be allowed to assign roles there (Owner or User Access Administrator).</>
+              : <>An existing identity keeps the roles it has. Give it what the pipeline needs in Access control (IAM).</>}
+          </p>
+        </CreatePanel>
+      )}
       <div className="grid-wrap">
         <table className="grid">
-          <thead><tr><th>Name</th><th>Type</th><th>Scope</th></tr></thead>
+          <thead><tr><th>Name</th><th>Type</th><th>Scope</th><th>Identity</th><th>Azure roles</th><th /></tr></thead>
           <tbody>
-            {p.serviceConnections.map((c) => (
-              <tr key={c.id}><td>{c.name}</td><td>Azure Resource Manager</td><td>{c.scopeLevel === "subscription" ? "Subscription: PacketWalk Lab" : "Resource group: rg-packetwalk"}</td></tr>
-            ))}
+            {p.serviceConnections.map((c) => {
+              const sp = d.servicePrincipals?.find((x) => x.id === c.principalId);
+              const roles = sp ? effectiveAssignments(t, sp.id, RG_SCOPE) : [];
+              return (
+                <tr key={c.id}>
+                  <td>{c.name}</td>
+                  <td>Azure Resource Manager</td>
+                  <td>{c.scopeLevel === "subscription" ? "Subscription: PacketWalk Lab" : `Resource group: ${RESOURCE_GROUP}`}</td>
+                  <td>{sp ? <span>{sp.displayName}<br /><span className="hint mono">App (client) ID {sp.appId}</span></span> : <Status value="Failed" />}{!sp && " Identity not found"}</td>
+                  <td>{roles.length ? roles.map((r) => `${r.role?.name ?? "?"} (${scopeName(r.assignment.scope)})`).join(", ") : "None on the resource group"}</td>
+                  <td>{used(c)
+                    ? <span className="hint">Used by a pipeline</span>
+                    : <button type="button" className="link" onClick={() => { if (confirm(`Delete service connection ${c.name}? Its identity and role assignments stay in the directory.`)) update((x) => { x.devops = { ...p, serviceConnections: p.serviceConnections.filter((y) => y.id !== c.id) }; }); }}>Delete</button>}</td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
-      <p className="hint">Permissions (which roles the connection's identity holds in the lab directory) arrive in the next update; until then runs deploy whatever the template says.</p>
+      <p className="hint">Roles are what ARM checks when a run deploys: a Bicep deployment needs <code>Microsoft.Resources/deployments/write</code> and write on every resource in the template; Terraform needs read on what it tracks and write on what it changes. Add or remove roles for the identity in the resource group's <a href={href("resourcegroup", "iam")}>Access control (IAM)</a>.</p>
     </>
   );
 }
@@ -335,6 +396,7 @@ function RunDetail({ id }: { id: number }) {
         ["Result", <RunBadge r={run.result} />],
         ["Commit", <span><code>{run.commit}</code> {run.commitMessage}</span>],
         ["Requested by", run.requestedBy],
+        ...(run.denied?.length ? [["Refused operations", <span className="mono">{run.denied.join(", ")}</span>] as [string, ReactNode]] : []),
         ["Network changes", <span>{changeSummary(run)}{run.changed.create + run.changed.modify + run.changed.delete > 0 && <> · <a href={href("topology")}>see the map</a></>}</span>],
       ]} />
       {run.errors.length > 0 && (

@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { armIds, assignIps, defaultDevOpsProject, runPipeline, type PipelineRun, parseNetworkText, authorizationErrors, compliancePoliciesOf, defaultDirectory, devicesOf, directoryChangeErrors, directoryOf, directoryRoleAssignmentsOf, evaluateSignIn, portalSignIn, validate, visibleResources, type DirectoryUser, type ResourceKind, type Topology, type Trace } from "@packetwalk/engine";
+import { armIds, assignIps, ensureConnectionIdentities, withDevOpsProject, runPipeline, type PipelineRun, parseNetworkText, authorizationErrors, compliancePoliciesOf, defaultDirectory, devicesOf, directoryChangeErrors, directoryOf, directoryRoleAssignmentsOf, evaluateSignIn, portalSignIn, validate, visibleResources, type DirectoryUser, type ResourceKind, type Topology, type Trace } from "@packetwalk/engine";
 import { galleryById } from "./gallery";
 import { labById } from "./labs";
 
@@ -134,9 +134,12 @@ function normalise(t: Topology): Topology {
   const directory = t.directory ? { ...t.directory, devices: devicesOf(t.directory), compliancePolicies: compliancePoliciesOf(t.directory), directoryRoleAssignments: directoryRoleAssignmentsOf(t.directory) } : defaultDirectory();
   const base = { ...t, directory, firewalls: t.firewalls ?? [], firewallPolicies: t.firewallPolicies ?? [], privateDnsZones: t.privateDnsZones ?? [], storageAccounts: t.storageAccounts ?? [], privateEndpoints: t.privateEndpoints ?? [] };
   // The DevOps repo starts as a snapshot of the network as it was loaded (later portal edits are drift).
-  const devops = t.devops ?? defaultDevOpsProject(base);
+  // A new project's service connection gets its automatic identity (a service principal with
+  // Contributor on the resource group) before the repo snapshot is taken.
+  if (!t.devops) return withDevOpsProject(base);
+  const devops = t.devops;
   // Terraform projects saved before runs had no state: Terraform manages the network as it is.
-  return { ...base, devops: devops.format === "terraform" && !devops.tfState ? { ...devops, tfState: armIds(base) } : devops };
+  return ensureConnectionIdentities({ ...base, devops: devops.format === "terraform" && !devops.tfState ? { ...devops, tfState: armIds(base) } : devops });
 }
 
 function load(): Topology {
@@ -262,7 +265,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (changed) setLastTest(null);
     setAuthErrors([]);
     commit(r.topology);
-    mark([`pipeline-run:${r.run.result}`, ...(changed ? ["pipeline-deployed"] : [])]);
+    mark([`pipeline-run:${r.run.result}`, ...(changed ? ["pipeline-deployed"] : []), ...(r.run.denied ?? []).map((a) => `pipeline-denied:${a}`)]);
     return r.run;
   };
   const recordTest = (src: string, d: string, label: string, result: Trace) => {
