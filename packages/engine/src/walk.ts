@@ -258,7 +258,7 @@ function forward(t: Topology, src: Node, startFlow: Flow, steps: TraceStep[], st
           steps.push({ kind: "firewall", resource: fw.name, detail: d.log, verdict: d.action === "Allow" ? "pass" : "fail" });
           if (d.action !== "Allow") {
             const why = d.kind === "Default" ? "no rule allows it (deny by default)" : `rule ${d.rule} in ${d.collection} denies it`;
-            return fail("timeout", `${fw.name} dropped it: ${why}.`);
+            return fail("timeout", `${fw.name} dropped it: ${why}.${d.note ? ` ${d.note}` : ""}`);
           }
           hops.push(appliance.id);
           if (d.snat) {

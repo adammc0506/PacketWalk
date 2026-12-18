@@ -73,6 +73,8 @@ export interface FirewallDecision {
   snat: boolean;
   /** One line in the style of the firewall's resource-specific logs. */
   log: string;
+  /** For a default deny: why an FQDN in a network rule didn't match, in plain words. */
+  note?: string;
 }
 
 function addrMatch(list: string[], ip: string): boolean {
@@ -184,10 +186,13 @@ export function evaluateFirewall(t: Topology, fw: Firewall, flow: Flow): Firewal
     }
   }
 
-  const hint = fqdnMiss
-    ? ` (A network rule names FQDNs, but ${proxy ? `the firewall's own DNS lookup didn't return ${flow.dstIp}; clients should use the firewall as their DNS server so both see the same answer` : "DNS proxy is off, so the firewall can't resolve them"}.)`
+  const note = fqdnMiss
+    ? `A network rule names FQDNs, but ${proxy ? `the firewall's own DNS lookup didn't return ${flow.dstIp}; clients should use the firewall as their DNS server so both see the same answer` : "DNS proxy is off, so the firewall can't resolve them"}.`
+    : undefined;
+  const hint = note
+    ? ` (${note})`
     : flow.protocol === "Tcp" && !flow.fqdn && (flow.port === 80 || flow.port === 443)
       ? " (Application rules need a host name; this flow has only an IP.)"
       : "";
-  return { action: "Deny", kind: "Default", snat: false, log: `AZFWNetworkRule: ${what} No rule matched. Action: Deny${hint}` };
+  return { action: "Deny", kind: "Default", snat: false, note, log: `AZFWNetworkRule: ${what} No rule matched. Action: Deny${hint}` };
 }

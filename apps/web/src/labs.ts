@@ -1,7 +1,7 @@
 import { BLOB_PRIVATELINK_ZONE, checkAccess, firewallDns, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
 import type { LastTest } from "./store";
 import { href } from "./nav";
-import { caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, hubAndSpoke, peeringLab, privateEndpointLab, rbacLab } from "./templates";
+import { caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, peeringLab, privateEndpointLab, rbacLab } from "./templates";
 
 export interface LabContext {
   t: Topology;
@@ -915,7 +915,97 @@ export const FIREWALL_DNS_LAB: Lab = {
   ],
 };
 
-export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB];
+// Learn (azure-firewall fqdn-filtering-network-rules): FQDNs in network rules filter any TCP/UDP
+// protocol (NTP, SSH, RDP...), need DNS proxy, and the firewall translates the FQDN to IPs with
+// its own DNS settings; no wildcards, and HTTP/S or MSSQL belong in application rules. Learn
+// (dns-settings): clients that don't use the firewall as their DNS proxy "might be resolved at
+// different times or return different results than those seen by the Azure Firewall".
+const SFTP = "sftp.files.packetwalk.lab";
+const fqdnRule = (t: Topology) => {
+  const pol = t.firewallPolicies?.find((p) => p.id === "afwp-hub");
+  return (pol?.ruleCollectionGroups ?? []).some((g) => g.collections.some((c) => c.kind === "Network" && c.action === "Allow"
+    && c.rules.some((r) => (r.destinationFqdns ?? []).some((f) => f.trim().toLowerCase().replace(/\.$/, "") === SFTP))));
+};
+const sftpAllowed = (t: Topology) => {
+  const fw = ftFw(t);
+  return !!fw && fqdnRule(t) && evaluateFirewall(t, fw, { srcIp: "10.1.1.4", dstIp: "10.2.1.5", protocol: "Tcp", port: 22 }).action === "Allow";
+};
+
+export const FQDN_RULE_LAB: Lab = {
+  id: "firewall-fqdn-rule",
+  title: "Allow SSH to a server by name through the firewall",
+  goal: `vm-spoke1 needs SSH (TCP 22) to the file server ${SFTP} in spoke 2, and nothing else. Both spokes already route through Azure Firewall afw-hub (10.0.1.4). Allow it with a network rule that names the server by FQDN, then find out why the firewall and vm-spoke1 don't agree on where that name points.`,
+  hint: "FQDNs in network rules need DNS proxy. The firewall resolves the name itself, with its own DNS, so the client must get the same answer: point the spoke's DNS servers at the firewall.",
+  doneText: "afw-hub allows SSH to the server by name, and vm-spoke1 now asks the firewall for DNS, so both always see the same address. A stale zone, a different DNS server or a cached answer can no longer split them.",
+  template: fqdnRuleLab,
+  steps: [
+    {
+      id: "lookup-client",
+      title: "Ask vm-spoke1 where the server is",
+      todo: `Open vm-spoke1's Terminal and run nslookup ${SFTP}.`,
+      why: "vm-spoke1 uses Azure-provided DNS, which answers from the private DNS zones linked to vnet-spoke1. Note the address it gets: 10.2.1.4.",
+      link: href("vms", "vm-spoke1-vm", "terminal"),
+      linkLabel: "Open vm-spoke1's terminal",
+      done: (c) => c.visited.includes(`dns:vm-spoke1-vm:${SFTP}:10.2.1.4`),
+    },
+    {
+      id: "enable-proxy",
+      title: "Turn on DNS proxy",
+      todo: "Open firewall policy afwp-hub, DNS, set DNS proxy to Enabled (keep Azure DNS as the server) and apply.",
+      why: "A network rule that names an FQDN only works with DNS proxy on: the firewall has to resolve the name itself to know which IPs the rule allows. Azure refuses the rule without it.",
+      link: href("fwpolicies", "afwp-hub", "dns"),
+      linkLabel: "Open afwp-hub DNS settings",
+      done: (c) => { const fw = ftFw(c.t); return !!fw && firewallDns(c.t, fw).proxy; },
+    },
+    {
+      id: "fqdn-rule",
+      title: "Allow SSH to the server by name",
+      todo: `In afwp-hub, Network rules: add an Allow rule collection with a rule from 10.1.0.0/16, protocol TCP, port 22, Destination type FQDN, destination ${SFTP}.`,
+      why: "Network rules can name FQDNs for any TCP or UDP protocol, like SSH, RDP or NTP. Application rules are for HTTP/S and MSSQL. The firewall turns the FQDN into IPs with its own DNS: from the hub, packetwalk.lab says 10.2.1.5.",
+      link: href("fwpolicies", "afwp-hub", "network"),
+      linkLabel: "Open afwp-hub network rules",
+      done: (c) => sftpAllowed(c.t),
+    },
+    {
+      id: "see-mismatch",
+      title: "Connect, and get denied",
+      todo: `Run nc -zv ${SFTP} 22 from vm-spoke1, then read the firewall's log line in the output (or afw-hub's Logs).`,
+      why: "vm-spoke1 connects to 10.2.1.4, the address its own DNS gave it, but the rule only allows what the firewall resolved: 10.2.1.5. Spoke 1 is still linked to an old pilot zone, files.packetwalk.lab, which is more specific than packetwalk.lab and still points at the retired pilot server.",
+      link: href("vms", "vm-spoke1-vm", "terminal"),
+      linkLabel: "Open vm-spoke1's terminal",
+      done: (c) => sftpAllowed(c.t) && c.visited.includes("fail-at:firewall:vm-spoke1-vm:10.2.1.4"),
+    },
+    {
+      id: "spoke1-dns",
+      title: "Make spoke 1 ask the firewall",
+      todo: "Open vnet-spoke1, DNS servers, choose Custom, enter 10.0.1.4 (afw-hub's private IP) and save.",
+      why: "Microsoft's guidance for FQDNs in network rules: point clients at the firewall's DNS proxy, so every client gets the answer the firewall uses for its rules. Deleting the stale link would fix this one name, but only the proxy keeps them in step for good.",
+      link: href("vnets", "vnet-spoke1", "dns"),
+      linkLabel: "Open spoke 1's DNS servers",
+      done: (c) => !!c.t.vnets.find((v) => v.id === "vnet-spoke1")?.dnsServers?.includes("10.0.1.4") && resolveForVnet(c.t, "vnet-spoke1", SFTP).addresses.includes("10.2.1.5"),
+    },
+    {
+      id: "lookup-again",
+      title: "Resolve it again",
+      todo: `Run nslookup ${SFTP} from vm-spoke1 once more.`,
+      why: "The Server line is now 10.0.1.4. The firewall forwarded the query to Azure DNS from the hub, so vm-spoke1 gets 10.2.1.5: the same answer the rule uses.",
+      link: href("vms", "vm-spoke1-vm", "terminal"),
+      linkLabel: "Open vm-spoke1's terminal",
+      done: (c) => c.visited.includes(`dns:vm-spoke1-vm:${SFTP}:10.2.1.5`),
+    },
+    {
+      id: "connect",
+      title: "Connect through the firewall",
+      todo: `Run nc -zv ${SFTP} 22 from vm-spoke1 again.`,
+      why: "Now the client and the firewall agree on 10.2.1.5, so the FQDN rule matches and afw-hub's log names it. Network rules match on IPs only: if two names shared one IP, the rule couldn't tell them apart (application rules can, using the TLS SNI).",
+      link: href("vms", "vm-spoke1-vm", "terminal"),
+      linkLabel: "Open vm-spoke1's terminal",
+      done: (c) => c.visited.includes("pass-via:afw-hub:vm-spoke1-vm:10.2.1.5"),
+    },
+  ],
+};
+
+export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB];
 export const labById = (id: string | undefined) => LABS.find((l) => l.id === id) ?? LABS[0];
 
 export function progress(lab: Lab, c: LabContext) {

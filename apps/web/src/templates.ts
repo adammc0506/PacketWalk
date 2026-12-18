@@ -252,3 +252,35 @@ export function firewallDnsLab(): Topology {
   t.privateDnsZones = [{ id: "pdz-blob", name: "privatelink.blob.core.windows.net", records: [], links: [{ name: "link-vnet-hub", vnetId: "vnet-hub" }] }];
   return t;
 }
+
+/**
+ * Core lab "Allow SSH to a server by name": forcedTunnelLab with both spokes already routed
+ * through afw-hub (10.0.1.4), DNS proxy off and no rules. Spoke 2 holds the SFTP server vm-sftp01
+ * (10.2.1.5) and the retired pilot server vm-sftp-pilot (10.2.1.4), both listening on TCP 22. The
+ * company zone packetwalk.lab, linked to the hub, says sftp.files -> 10.2.1.5; a pilot zone
+ * files.packetwalk.lab, still linked to spoke 1, says sftp -> 10.2.1.4 (the more specific zone
+ * wins for spoke 1). Learn (azure-firewall dns-settings): clients that don't use the firewall as
+ * their DNS proxy "might be resolved at different times or return different results than those
+ * seen by the Azure Firewall".
+ */
+export function fqdnRuleLab(): Topology {
+  const t = forcedTunnelLab();
+  for (const v of t.vnets) for (const s of v.subnets) {
+    if (s.id === "snet-spoke1-workload") s.routeTableId = "rt-spoke1";
+    if (s.id === "snet-spoke2-workload") s.routeTableId = "rt-spoke2";
+  }
+  t.routeTables = [
+    { id: "rt-spoke1", name: "rt-spoke1", routes: [{ name: "default", prefix: "0.0.0.0/0", nextHopType: "VirtualAppliance", nextHopIp: "10.0.1.4" }] },
+    { id: "rt-spoke2", name: "rt-spoke2", routes: [{ name: "default", prefix: "0.0.0.0/0", nextHopType: "VirtualAppliance", nextHopIp: "10.0.1.4" }] },
+  ];
+  t.vms = [
+    ...t.vms.filter((v) => v.id === "vm-spoke1-vm"),
+    { id: "vm-sftp-pilot", name: "vm-sftp-pilot", os: "Linux", subnetId: "snet-spoke2-workload", privateIp: "10.2.1.4", listeners: [{ protocol: "Tcp", port: 22 }] },
+    { id: "vm-sftp01", name: "vm-sftp01", os: "Linux", subnetId: "snet-spoke2-workload", privateIp: "10.2.1.5", listeners: [{ protocol: "Tcp", port: 22 }] },
+  ];
+  t.privateDnsZones = [
+    { id: "pdz-company", name: "packetwalk.lab", records: [{ name: "sftp.files", type: "A", values: ["10.2.1.5"] }], links: [{ name: "link-vnet-hub", vnetId: "vnet-hub" }] },
+    { id: "pdz-pilot", name: "files.packetwalk.lab", records: [{ name: "sftp", type: "A", values: ["10.2.1.4"] }], links: [{ name: "link-vnet-spoke1", vnetId: "vnet-spoke1" }] },
+  ];
+  return t;
+}

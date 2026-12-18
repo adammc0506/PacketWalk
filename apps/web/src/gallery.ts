@@ -2,7 +2,7 @@
 // lab guide, and "Reset sandbox" returns to the same starting point.
 
 import { emptyTopology, type Topology } from "@packetwalk/engine";
-import { customDnsLab, dnsLab, firewallDnsLab, firewallLab, forcedTunnelLab, hubAndSpoke, peeringLab } from "./templates";
+import { customDnsLab, dnsLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, peeringLab } from "./templates";
 
 export interface GalleryTemplate {
   id: string;
@@ -59,6 +59,12 @@ export const GALLERY: GalleryTemplate[] = [
     title: "Azure Firewall hub with a private endpoint",
     description: "Azure Firewall in the hub (DNS proxy off), a blob private endpoint beside it with its privatelink zone linked to the hub only, and two spokes on Azure-provided DNS.",
     build: firewallDnsLab,
+  },
+  {
+    id: "firewall-fqdn",
+    title: "Azure Firewall hub with two DNS views",
+    description: "Both spokes routed through Azure Firewall (DNS proxy off, no rules). Spoke 2 holds two SFTP servers, and the hub and spoke 1 are linked to different private zones that disagree about sftp.files.packetwalk.lab.",
+    build: fqdnRuleLab,
   },
 ];
 
