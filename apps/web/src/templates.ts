@@ -284,3 +284,43 @@ export function fqdnRuleLab(): Topology {
   ];
   return t;
 }
+
+/**
+ * Core lab "Find the NSG rule that blocks the app": one VNet, web01 in snet-web and app01 in snet-app
+ * listening on TCP 8080. Two NSGs stand in the way, one after the other. The subnet NSG on snet-app
+ * has a broad Deny-Web-Tier (priority 200) that beats Allow-Web-8080 (priority 300); app01's NIC NSG
+ * only allows 443 before a custom Deny-All-Inbound (4000), which overrides the default
+ * AllowVnetInBound (65000). Inbound, Azure checks the subnet NSG first, then the NIC's.
+ */
+export function nsgLab(): Topology {
+  return assignIps({
+    vnets: [{
+      id: "vnet-shop", name: "vnet-shop", addressSpaces: ["10.50.0.0/16"], subnets: [
+        { id: "snet-web", name: "snet-web", prefix: "10.50.1.0/24" },
+        { id: "snet-app", name: "snet-app", prefix: "10.50.2.0/24", nsgId: "nsg-snet-app" },
+      ],
+    }],
+    peerings: [],
+    nsgs: [
+      {
+        id: "nsg-snet-app", name: "nsg-snet-app", rules: [
+          { name: "Deny-Web-Tier", priority: 200, direction: "Inbound", access: "Deny", protocol: "*", source: "10.50.1.0/24", destination: "*", destinationPorts: "*" },
+          { name: "Allow-Web-8080", priority: 300, direction: "Inbound", access: "Allow", protocol: "Tcp", source: "10.50.1.0/24", destination: "10.50.2.0/24", destinationPorts: "8080" },
+        ],
+      },
+      {
+        id: "nsg-app01-nic", name: "nsg-app01-nic", rules: [
+          { name: "Allow-HTTPS", priority: 1000, direction: "Inbound", access: "Allow", protocol: "Tcp", source: "VirtualNetwork", destination: "*", destinationPorts: "443" },
+          { name: "Deny-All-Inbound", priority: 4000, direction: "Inbound", access: "Deny", protocol: "*", source: "*", destination: "*", destinationPorts: "*" },
+        ],
+      },
+    ],
+    routeTables: [],
+    vms: [
+      { id: "vm-web01", name: "web01", os: "Linux", subnetId: "snet-web" },
+      { id: "vm-app01", name: "app01", os: "Linux", subnetId: "snet-app", nicNsgId: "nsg-app01-nic", listeners: [{ protocol: "Tcp", port: 8080, body: "orders-api: ok" }, { protocol: "Tcp", port: 443 }] },
+    ],
+    firewalls: [],
+    firewallPolicies: [],
+  });
+}

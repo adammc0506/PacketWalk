@@ -112,3 +112,94 @@ export function platformDnsDecision(t: Topology, vm: { subnetId: string; private
   }
   return undefined;
 }
+
+/** Where an NSG is associated, as the portal's Effective security rules view labels it. */
+export type NsgLevel = "Subnet" | "Network interface";
+
+export interface EffectiveSecurityRule extends NsgRule {
+  isDefault: boolean;
+  /** Address prefixes the source/destination stand for (service tags expanded); empty when not expanded (Internet). */
+  expandedSource: string[];
+  expandedDestination: string[];
+}
+
+export interface EffectiveNsg {
+  level: NsgLevel;
+  nsg: Nsg;
+  /** Custom and default rules, inbound then outbound, each by priority. */
+  rules: EffectiveSecurityRule[];
+}
+
+/**
+ * The prefixes an NSG address field stands for on a NIC in `subnetId`, like the "Expanded" lists in
+ * the portal's Effective security rules view (Learn network-security-group-how-it-works / diagnose
+ * network traffic filter problem: "the VirtualNetwork service tag ... expands to" the VNet's address
+ * space, peered VNets' spaces and the prefixes of user-defined routes). Internet isn't expanded.
+ */
+export function expandAddress(t: Topology, field: string, subnetId: string): string[] {
+  const f = field.trim();
+  if (f === "*" || f === "Any") return ["0.0.0.0/0"];
+  if (f === "VirtualNetwork") {
+    const loc = findSubnet(t, subnetId);
+    if (!loc) return [];
+    const spaces = [loc.vnet, ...peeredVnets(t, loc.vnet.id)].flatMap((v) => v.addressSpaces);
+    const table = loc.subnet.routeTableId ? t.routeTables.find((r) => r.id === loc.subnet.routeTableId) : undefined;
+    return [...new Set([...spaces, ...(table?.routes.map((r) => r.prefix) ?? [])])];
+  }
+  if (f === "AzureLoadBalancer" || f === "AzurePlatformDNS") return ["168.63.129.16/32"];
+  if (f === "Internet") return [];
+  return f.split(",").map((p) => p.trim()).filter(Boolean).map((p) => (p.includes("/") ? p : `${p}/32`));
+}
+
+/** The NSGs that apply to a VM's NIC: the subnet's and the NIC's own, with the default rules added. */
+export function effectiveSecurityRules(t: Topology, vm: { subnetId: string; nicNsgId?: string }): EffectiveNsg[] {
+  const loc = findSubnet(t, vm.subnetId);
+  if (!loc) return [];
+  const pairs: [NsgLevel, Nsg | undefined][] = [
+    ["Subnet", t.nsgs.find((n) => n.id === loc.subnet.nsgId)],
+    ["Network interface", t.nsgs.find((n) => n.id === vm.nicNsgId)],
+  ];
+  const dirOrder = (d: Direction) => (d === "Inbound" ? 0 : 1);
+  return pairs
+    .filter((p): p is [NsgLevel, Nsg] => !!p[1])
+    .map(([level, nsg]) => ({
+      level,
+      nsg,
+      rules: [...nsg.rules.map((r) => ({ r, isDefault: false })), ...DEFAULT_RULES.map((r) => ({ r, isDefault: true }))]
+        .sort((a, b) => dirOrder(a.r.direction) - dirOrder(b.r.direction) || a.r.priority - b.r.priority)
+        .map(({ r, isDefault }) => ({ ...r, isDefault, expandedSource: expandAddress(t, r.source, vm.subnetId), expandedDestination: expandAddress(t, r.destination, vm.subnetId) })),
+    }));
+}
+
+export interface SecurityCheck {
+  level: NsgLevel;
+  nsg: Nsg;
+  decision: NsgDecision;
+}
+
+export interface SecurityVerdict {
+  allowed: boolean;
+  /** Each NSG evaluated, in Azure's order, until one denies. */
+  checks: SecurityCheck[];
+  /** The rule that decided: the denying one, or the last allowing one. Absent when no NSG applies (allowed). */
+  decisive?: SecurityCheck;
+}
+
+/**
+ * Does a VM's NSGs let a flow through in one direction? Learn (network-security-group-how-it-works):
+ * inbound, the subnet's NSG is processed first, then the NIC's; outbound, the NIC's first, then the
+ * subnet's. Within an NSG the lowest priority number that matches wins and processing stops. Both
+ * NSGs must allow the flow; with no NSG at all, everything is allowed. Like Network Watcher's
+ * IP flow verify, it names the rule that decided.
+ */
+export function securityVerdict(t: Topology, vm: { subnetId: string; nicNsgId?: string }, flow: Flow, direction: Direction): SecurityVerdict {
+  const applied = effectiveSecurityRules(t, vm);
+  const ordered = direction === "Inbound" ? applied : [...applied].reverse();
+  const checks: SecurityCheck[] = [];
+  for (const { level, nsg } of ordered) {
+    const decision = evaluateNsg(t, nsg, flow, direction, vm.subnetId);
+    checks.push({ level, nsg, decision });
+    if (decision.access === "Deny") return { allowed: false, checks, decisive: checks[checks.length - 1] };
+  }
+  return { allowed: true, checks, decisive: checks[checks.length - 1] };
+}

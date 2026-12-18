@@ -45,6 +45,7 @@ function Rules({ id, direction }: { id: string; direction: Direction }) {
   const { topology: t, update, tryUpdate } = useStore();
   const nsg = t.nsgs.find((n) => n.id === id);
   const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState<string | null>(null);
   const [errors, setErrors] = useState<string[]>([]);
   const custom = nsg!.rules.filter((r) => r.direction === direction).sort((a, b) => a.priority - b.priority);
   const defaults = DEFAULT_RULES.filter((r) => r.direction === direction);
@@ -54,13 +55,25 @@ function Rules({ id, direction }: { id: string; direction: Direction }) {
       <td>{r.priority}</td><td>{r.name}</td><td>{r.destinationPorts === "*" ? "Any" : r.destinationPorts}</td>
       <td>{r.protocol === "*" ? "Any" : r.protocol}</td><td className="mono">{r.source === "*" ? "Any" : r.source}</td>
       <td className="mono">{r.destination === "*" ? "Any" : r.destination}</td><td><Status value={r.access} /></td>
-      <td>{isDefault ? null : <button type="button" className="link" onClick={() => remove(r.name)} aria-label={`Delete ${r.name}`}>Delete</button>}</td>
+      <td>{isDefault ? null : <span className="row-actions">
+        <button type="button" className="link" onClick={() => { setAdding(false); setErrors([]); setEditing(r.name); }} aria-label={`Edit ${r.name}`}>Edit</button>{" "}
+        <button type="button" className="link" onClick={() => remove(r.name)} aria-label={`Delete ${r.name}`}>Delete</button>
+      </span>}</td>
     </tr>
   );
   return (
     <>
-      <div className="commandbar"><Cmd onClick={() => setAdding(true)}>+ Add</Cmd></div>
+      <div className="commandbar"><Cmd onClick={() => { setEditing(null); setAdding(true); }}>+ Add</Cmd></div>
       {errors.length > 0 && <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong><ul>{errors.map((x) => <li key={x}>{x}</li>)}</ul></div>}
+        {editing && (() => {
+          const orig = custom.find((r) => r.name === editing);
+          if (!orig) return null;
+          // Learn (manage-network-security-group): an existing rule's name can't be changed; everything else can.
+          return <RuleForm key={editing} direction={direction} initial={orig} onCancel={() => { setEditing(null); setErrors([]); }} onSave={(r) => {
+            const errs = tryUpdate((d) => { const n = d.nsgs.find((x) => x.id === id)!; n.rules = n.rules.map((x) => (x.name === orig.name && x.direction === direction ? r : x)); });
+            setErrors(errs); if (!errs.length) setEditing(null);
+          }} />;
+        })()}
         {adding && <RuleForm direction={direction} onCancel={() => { setAdding(false); setErrors([]); }} onSave={(r) => { const errs = tryUpdate((d) => { d.nsgs.find((x) => x.id === id)!.rules.push(r); }); setErrors(errs); if (!errs.length) setAdding(false); }} />}
       <div className="grid-wrap">
         <table className="grid">
@@ -72,12 +85,12 @@ function Rules({ id, direction }: { id: string; direction: Direction }) {
   );
 }
 
-function RuleForm({ direction, onSave, onCancel }: { direction: Direction; onSave: (r: NsgRule) => void; onCancel: () => void }) {
-  const [r, setR] = useState<NsgRule>({ name: `rule-${direction === "Inbound" ? "in" : "out"}`, priority: 100, direction, access: "Allow", protocol: "Tcp", source: "*", destination: "*", destinationPorts: "443" });
+function RuleForm({ direction, initial, onSave, onCancel }: { direction: Direction; initial?: NsgRule; onSave: (r: NsgRule) => void; onCancel: () => void }) {
+  const [r, setR] = useState<NsgRule>(initial ?? { name: `rule-${direction === "Inbound" ? "in" : "out"}`, priority: 100, direction, access: "Allow", protocol: "Tcp", source: "*", destination: "*", destinationPorts: "443" });
   const f = <K extends keyof NsgRule>(k: K, v: NsgRule[K]) => setR({ ...r, [k]: v });
   return (
     <form className="panel" onSubmit={(e) => { e.preventDefault(); onSave(r); }}>
-      <h3>Add {direction.toLowerCase()} security rule</h3>
+      <h3>{initial ? `Edit ${initial.name}` : `Add ${direction.toLowerCase()} security rule`}</h3>
       <div className="form-grid">
         <label>Source<input className="mono" value={r.source} onChange={(e) => f("source", e.target.value)} placeholder="* , 10.1.0.0/16, VirtualNetwork, Internet" /></label>
         <label>Destination<input className="mono" value={r.destination} onChange={(e) => f("destination", e.target.value)} placeholder={direction === "Outbound" ? "* , 10.0.1.10, VirtualNetwork, AzurePlatformDNS" : "* , 10.0.1.0/24, VirtualNetwork"} /></label>
@@ -85,10 +98,10 @@ function RuleForm({ direction, onSave, onCancel }: { direction: Direction; onSav
         <label>Protocol<select value={r.protocol} onChange={(e) => f("protocol", e.target.value as NsgRule["protocol"])}><option value="*">Any</option><option>Tcp</option><option>Udp</option><option>Icmp</option></select></label>
         <label>Action<select value={r.access} onChange={(e) => f("access", e.target.value as NsgRule["access"])}><option>Allow</option><option>Deny</option></select></label>
         <label>Priority<input type="number" min={100} max={4096} value={r.priority} onChange={(e) => f("priority", Number(e.target.value))} /></label>
-        <label>Name<input value={r.name} onChange={(e) => f("name", e.target.value)} required /></label>
+        <label>Name<input value={r.name} onChange={(e) => f("name", e.target.value)} required readOnly={!!initial} /></label>
       </div>
       {direction === "Outbound" && <p className="hint">Azure DNS (168.63.129.16) isn't affected by NSG rules, not even a deny-all, unless a rule's destination is the AzurePlatformDNS service tag. Traffic to a custom DNS server on a VM is filtered like any other traffic.</p>}
-      <div className="actions"><button className="cmd primary" type="submit">Add</button><button className="cmd" type="button" onClick={onCancel}>Cancel</button></div>
+      <div className="actions"><button className="cmd primary" type="submit">{initial ? "Save" : "Add"}</button><button className="cmd" type="button" onClick={onCancel}>Cancel</button></div>
     </form>
   );
 }

@@ -277,6 +277,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 .guide-text { flex: 1; min-width: 200px; }
 .guide-actions { display: flex; gap: 14px; white-space: nowrap; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.hint-inline { color: var(--text-2); font-size: 0.85em; }
 @media (max-width: 760px) { .guidebar { padding: 8px 12px; } }
 .guide-done { background: var(--good-soft); color: var(--text); border-bottom: 1px solid var(--line); padding: 8px 20px; font-size: 13px; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
 .guide-done strong { color: var(--good); }

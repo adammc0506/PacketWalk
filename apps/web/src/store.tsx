@@ -258,6 +258,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     } else {
       const failed = [...result.steps].reverse().find((x) => x.verdict === "fail");
       if (failed) marks.push(`fail-at:${failed.kind}:${src}:${d}`);
+      // Which NSG dropped it ("nsg-x (subnet of vm)"), so labs can tell a subnet NSG from a NIC NSG.
+      if (failed?.kind === "nsg") marks.push(`denied-by:${failed.resource.split(" ")[0]}:${src}:${d}`);
     }
     mark(marks);
     const fws = new Set((topology.firewalls ?? []).map((f) => f.name));

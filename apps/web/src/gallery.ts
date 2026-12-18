@@ -2,7 +2,7 @@
 // lab guide, and "Reset sandbox" returns to the same starting point.
 
 import { emptyTopology, type Topology } from "@packetwalk/engine";
-import { customDnsLab, dnsLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, peeringLab } from "./templates";
+import { customDnsLab, dnsLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, nsgLab, peeringLab } from "./templates";
 
 export interface GalleryTemplate {
   id: string;
@@ -23,6 +23,12 @@ export const GALLERY: GalleryTemplate[] = [
     title: "Three VNets, one peering",
     description: "vnet-a, vnet-b and vnet-c with a Linux VM each. Only vnet-b and vnet-c are peered.",
     build: peeringLab,
+  },
+  {
+    id: "two-tier-nsgs",
+    title: "Two tiers behind two NSGs",
+    description: "web01 and app01 (TCP 8080) in one VNet. app01's subnet NSG and NIC NSG both block the web tier: a deny that outranks an allow, and a custom deny-all.",
+    build: nsgLab,
   },
   {
     id: "hub-spoke",

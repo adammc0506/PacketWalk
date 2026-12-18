@@ -1,4 +1,4 @@
-import { lookupRoute, effectiveRoutes, parseQuickBuild, QUICK_BUILD_SYNTAX, toQuickBuild, validate } from "@packetwalk/engine";
+import { lookupRoute, effectiveRoutes, effectiveSecurityRules, securityVerdict, parseQuickBuild, QUICK_BUILD_SYNTAX, toQuickBuild, validate } from "@packetwalk/engine";
 import { useEffect, useRef, useState } from "react";
 import { GALLERY, galleryById } from "./gallery";
 import { LABS, labById, progress } from "./labs";
@@ -251,6 +251,39 @@ export function RouteQuestion({ vmId, subnetId }: { vmId: string; subnetId: stri
       </div>
       {picked && right && picked !== key(right) && <p className="bad-text">Not that one. Check which prefixes actually contain {q.ip}, then pick the longest.</p>}
       {picked && right && picked === key(right) && <p className="good-text">Right: {right.prefix} is the longest prefix containing {q.ip}, and its next hop is {hopLabel(right.nextHopType)}{right.nextHopType === "None" ? ", so the traffic is dropped" : ""}.</p>}
+    </div>
+  );
+}
+
+/** A step's security question on a VM's Effective security rules tab: pick the rule that decides a flow. */
+export function SecurityQuestion({ vmId }: { vmId: string }) {
+  const { topology: t, guided, visited, markVisited } = useStore();
+  const [picked, setPicked] = useState<string | null>(null);
+  const LAB = useLab();
+  const p = useProgress();
+  const step = LAB.steps[p.current];
+  const q = step?.securityQuestion;
+  const vm = t.vms.find((v) => v.id === vmId);
+  if (!guided || !q || !vm || q.vmId !== vmId || visited.includes(`answer:${step.id}`)) return null;
+  const applied = effectiveSecurityRules(t, vm);
+  const ordered = q.direction === "Inbound" ? applied : [...applied].reverse();
+  const choices = ordered.flatMap((e) => e.rules.filter((r) => r.direction === q.direction).map((r) => ({ key: `${e.nsg.name}/${r.name}`, nsg: e.nsg.name, rule: r })));
+  const verdict = securityVerdict(t, vm, { srcIp: q.srcIp, dstIp: q.dstIp, protocol: q.protocol, port: q.port }, q.direction);
+  const right = verdict.decisive ? `${verdict.decisive.nsg.name}/${verdict.decisive.decision.rule.name}` : null;
+  return (
+    <div className="panel question" key={step.id}>
+      <h3>Question: which rule decides {q.direction.toLowerCase()} {q.label}?</h3>
+      <p className="hint">Listed in the order Azure reads them for {q.direction.toLowerCase()} traffic: {ordered.map((e) => e.nsg.name).join(", then ")}.</p>
+      <div className="choices" role="radiogroup" aria-label="Security rules">
+        {choices.map((c) => (
+          <button key={c.key} type="button" role="radio" aria-checked={picked === c.key} className={picked === c.key ? (c.key === right ? "choice right" : "choice wrong") : "choice"}
+            onClick={() => { setPicked(c.key); if (c.key === right) setTimeout(() => markVisited(`answer:${step.id}`), 900); }}>
+            {c.nsg}: {c.rule.priority} {c.rule.name} ({c.rule.access})
+          </button>
+        ))}
+      </div>
+      {picked && picked !== right && <p className="bad-text">Not that one. Go down the first NSG by priority and stop at the first rule whose protocol, source, destination and port all match. If it allows, carry on into the next NSG.</p>}
+      {picked && picked === right && verdict.decisive && <p className="good-text">Right: {verdict.decisive.decision.rule.name} (priority {verdict.decisive.decision.rule.priority}) in {verdict.decisive.nsg.name} is the first match, so the flow is {verdict.allowed ? "allowed" : "denied"}{verdict.allowed ? "" : " and no later rule is read"}.</p>}
     </div>
   );
 }

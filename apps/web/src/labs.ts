@@ -1,7 +1,7 @@
-import { BLOB_PRIVATELINK_ZONE, checkAccess, firewallDns, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
+import { BLOB_PRIVATELINK_ZONE, securityVerdict, checkAccess, firewallDns, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
 import type { LastTest } from "./store";
 import { href } from "./nav";
-import { caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, peeringLab, privateEndpointLab, rbacLab } from "./templates";
+import { caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, nsgLab, peeringLab, privateEndpointLab, rbacLab } from "./templates";
 
 export interface LabContext {
   t: Topology;
@@ -24,6 +24,11 @@ export interface LabStep {
    * right marks `answer:<step id>`, which the step's `done` should check.
    */
   routeQuestion?: { vmId: string; ip: string; target: string };
+  /**
+   * Optional question on a VM's Effective security rules tab: pick the rule that decides an inbound
+   * or outbound flow (`securityVerdict`'s decisive rule). Answering right marks `answer:<step id>`.
+   */
+  securityQuestion?: { vmId: string; srcIp: string; dstIp: string; protocol: "Tcp" | "Udp" | "Icmp"; port?: number; direction: "Inbound" | "Outbound"; label: string };
 }
 
 export interface Lab {
@@ -1005,7 +1010,89 @@ export const FQDN_RULE_LAB: Lab = {
   ],
 };
 
-export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB];
+// Learn (network-security-group-how-it-works): inbound traffic is checked against the subnet's NSG
+// first, then the NIC's; outbound the NIC's first. Within an NSG rules are processed by priority
+// (lowest number first) and processing stops at the first match. Both NSGs must allow a flow.
+// Learn (diagnose-network-traffic-filter-problem): read a VM's effective security rules to see
+// every rule that applies to its NIC, from both NSGs, including the default rules.
+const APP = "10.50.2.4";
+const WEB = "10.50.1.4";
+const appVm = (t: Topology) => t.vms.find((v) => v.id === "vm-app01");
+const appCheck = (t: Topology, level: "Subnet" | "Network interface") => {
+  const vm = appVm(t);
+  if (!vm) return undefined;
+  return securityVerdict(t, vm, { srcIp: WEB, dstIp: APP, protocol: "Tcp", port: 8080 }, "Inbound").checks.find((c) => c.level === level);
+};
+const subnetAllows = (t: Topology) => appCheck(t, "Subnet")?.decision.access === "Allow";
+const nicAllows = (t: Topology) => appCheck(t, "Network interface")?.decision.access === "Allow";
+
+export const NSG_LAB: Lab = {
+  id: "nsg-troubleshoot",
+  title: "Find the NSG rule that blocks the app",
+  goal: "web01 (10.50.1.4) can't open TCP 8080 on app01 (10.50.2.4), even though an NSG rule called Allow-Web-8080 exists. Find out which rules block it, using app01's effective security rules, and fix both NSGs in its way.",
+  hint: "Inbound traffic meets the subnet's NSG first, then the NIC's. In each, the lowest priority number that matches wins, and nothing after it is read.",
+  doneText: "web01 reaches app01 on 8080 through both NSGs. When an allow rule \"doesn't work\", look for a deny with a lower number, in either NSG.",
+  template: nsgLab,
+  steps: [
+    {
+      id: "see-failure",
+      title: "See the connection fail",
+      todo: `Open web01's Terminal and run nc -zv ${APP} 8080.`,
+      why: "Start from evidence. The output names the NSG and the rule that dropped the packet. NSG drops are silent, so a real client just times out.",
+      link: href("vms", "vm-web01", "terminal"),
+      linkLabel: "Open web01's terminal",
+      done: (c) => c.visited.includes(`denied-by:nsg-snet-app:vm-web01:${APP}`) || c.visited.includes(`fail-at:nsg:vm-web01:${APP}`),
+    },
+    {
+      id: "read-rules",
+      title: "Read app01's effective security rules",
+      todo: "Open app01's Effective security rules and answer the question there: which rule decides TCP 8080 from web01?",
+      why: "Effective security rules lists every rule on the NIC from both NSGs, default rules included, in the order Azure reads them. Deny-Web-Tier (200) matches any protocol from the web subnet, and 200 comes before Allow-Web-8080 (300), so the allow is never reached.",
+      link: href("vms", "vm-app01", "security"),
+      linkLabel: "Open app01's effective security rules",
+      done: (c) => c.visited.includes("answer:read-rules"),
+      securityQuestion: { vmId: "vm-app01", srcIp: WEB, dstIp: APP, protocol: "Tcp", port: 8080, direction: "Inbound", label: "TCP 8080 from web01 (10.50.1.4)" },
+    },
+    {
+      id: "fix-priority",
+      title: "Put the allow before the deny",
+      todo: "Open nsg-snet-app, Inbound security rules, edit Allow-Web-8080 and give it a priority below 200, for example 150.",
+      why: "Priorities run from 100 to 4096 and must be unique per direction in an NSG. A narrow allow with a lower number than a broad deny lets just that traffic through and keeps the deny for everything else from the web tier.",
+      link: href("nsgs", "nsg-snet-app", "inbound"),
+      linkLabel: "Open nsg-snet-app inbound rules",
+      done: (c) => subnetAllows(c.t),
+    },
+    {
+      id: "see-nic",
+      title: "Try again: a second NSG",
+      todo: `Run nc -zv ${APP} 8080 from web01 again, and see which NSG drops it now.`,
+      why: "The subnet NSG lets it in, but app01's NIC has its own NSG, and both must allow the flow. Its custom Deny-All-Inbound (4000) beats the default AllowVnetInBound (65000), so only 443 is open.",
+      link: href("vms", "vm-web01", "terminal"),
+      linkLabel: "Open web01's terminal",
+      done: (c) => subnetAllows(c.t) && (c.visited.includes(`denied-by:nsg-app01-nic:vm-web01:${APP}`) || nicAllows(c.t)),
+    },
+    {
+      id: "fix-nic",
+      title: "Allow 8080 on the NIC NSG",
+      todo: "Open nsg-app01-nic, Inbound security rules, and add an Allow rule: source 10.50.1.0/24, TCP, port 8080, priority below 4000 (say 1100).",
+      why: "Microsoft recommends one level of NSG (usually the subnet) unless you need both, because two layers are easy to get out of step. While both exist, a flow needs an allow in each.",
+      link: href("nsgs", "nsg-app01-nic", "inbound"),
+      linkLabel: "Open nsg-app01-nic inbound rules",
+      done: (c) => subnetAllows(c.t) && nicAllows(c.t),
+    },
+    {
+      id: "prove-it",
+      title: "Connect",
+      todo: `Run nc -zv ${APP} 8080 from web01 once more (or curl http://${APP}:8080).`,
+      why: "Both NSGs allow it now. Replies need no rule: NSGs are stateful, so the return traffic of an allowed flow is let back automatically.",
+      link: href("vms", "vm-web01", "terminal"),
+      linkLabel: "Open web01's terminal",
+      done: (c) => subnetAllows(c.t) && nicAllows(c.t) && c.visited.includes(`pass:vm-web01:${APP}`),
+    },
+  ],
+};
+
+export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, NSG_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB];
 export const labById = (id: string | undefined) => LABS.find((l) => l.id === id) ?? LABS[0];
 
 export function progress(lab: Lab, c: LabContext) {

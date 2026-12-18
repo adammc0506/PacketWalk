@@ -5,11 +5,13 @@ import { Blade, DeleteCmd, Empty, Essentials, Status, Toggle, failTitle } from "
 import { Troubleshoot } from "./troubleshoot";
 import { Terminal } from "./terminal";
 import { RouteQuestion } from "../guide";
+import { EffectiveSecurity } from "./security";
 
 const MENU = [
   { key: "overview", label: "Overview" },
   { key: "networking", label: "Networking", group: "Networking" },
   { key: "routes", label: "Effective routes", group: "Networking" },
+  { key: "security", label: "Effective security rules", group: "Networking" },
   { key: "terminal", label: "Terminal", group: "Help" },
   { key: "troubleshoot", label: "Connection troubleshoot", group: "Help" },
 ];
@@ -85,6 +87,7 @@ export function VmPage({ id, tab = "overview" }: { id: string; tab?: string }) {
           </div>
         </>
       )}
+      {tab === "security" && <EffectiveSecurity vm={vm} />}
       {tab === "troubleshoot" && <Troubleshoot fixedSource={id} />}
     </Blade>
   );
