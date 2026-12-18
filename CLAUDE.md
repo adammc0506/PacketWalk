@@ -304,25 +304,40 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   button disabled until 2b), Service connections. Edits go through `update` (not RBAC-gated yet).
   Engine tests devops.test.ts.
 
+- DevOps part 2b: pipeline runs (`deploy.ts`, `pipelineRun.ts`, Runs tab + run log in pages/devops.tsx,
+  route `#/devops/runs/<n>`). `armResources(t)`: the network as ARM resources with flattened property
+  paths (references by name; peerings, rule collection groups, DNS records/links, PE zone groups and NICs
+  are their own resources; guest settings and firewall public IPs left out). `deployTemplate(current,
+  template, {mode, deleteIds})`: matches by type+name, remaps ids, replaces properties (inline subnets/
+  rules/routes reapplied, Learn deployment-modes), merges child resources, keeps VM guest settings and
+  firewall PIPs; Complete deletes what the template lacks; refuses InUseSubnetCannotBeDeleted / InUse NSG /
+  route table / policy, then any new `validate` error; no-op deploys return the same object.
+  `diffResources` / `formatWhatIf` (Create/Delete/Modify/NoChange/Ignore). Terraform: `terraformPlan` with
+  `DevOpsProject.tfState` (ARM ids; new Terraform projects and old saves start managing everything): config
+  not in state = create (apply refuses ones Azure has: "already exists ... imported into the State"),
+  state not in config = destroy; `formatTerraformPlan` with azurerm types. `runPipeline(t, pipelineId,
+  user)`: pre-run YAML/service-connection errors, stages in order (skipped when a dependency failed), job
+  workspaces (terraform init, plan files, stale plans), AzureCLI@2 signs in, script steps get "Please run
+  'az login'", non-simulated tasks = partially succeeded; returns the network + project with `runs`
+  (newest first, max 20) and `tfState`. Store `runDevOpsPipeline` commits it (not gated by the signed-in
+  user; marks `pipeline-run:<result>`, `pipeline-deployed`). Engine tests deploy.test.ts.
+
 ## Next, in order
 
 1. Lightweight Azure DevOps (Adam asked for this; the IaC import it needed is done: `parseNetworkText`). A simulated
    project inside PacketWalk, not a link to real Azure DevOps: data plus pure functions, no servers.
    Build in slices, one or two per run:
    a. Repo + pipeline model: done (see Done, DevOps part 2a).
-   b. Runs (next): a run log page (stages, jobs, step output). Validate stage = parse the template into a
-      Topology and run `validate`; "what-if"/plan stage = a diff of the current network vs the
-      template (create/modify/delete, like `az deployment group what-if`); deploy stage applies it
-      through the same path as `tryUpdate`. Incremental vs complete deployment mode (Learn
-      deployment-modes). Start from `checkPipeline(...).pipeline` (stageOrder, step `commands` with
-      `$(vars)` via `expandMacros`) and `parseNetworkText` on the repo's template file; enable the
-      disabled "Run pipeline" button in pages/devops.tsx; store runs in `DevOpsProject` (optional).
-   c. Service connections: an Azure Resource Manager service connection backed by a service
+   b. Runs: done (see Done, DevOps part 2b).
+   c. Service connections (next): an Azure Resource Manager service connection backed by a service
       principal (or workload identity federation) in the lab directory, scoped to the subscription
       or resource group. The deploy runs as that principal through `checkAccess`, so a missing role
-      fails with ARM's AuthorizationFailed text in the run log.
-   d. Environments with an approval check before deploy, and drift: portal edits that aren't in
-      the repo show up in the next what-if.
+      fails with ARM's AuthorizationFailed text in the run log. Hook: `runStep` in pipelineRun.ts (where
+      AzureCLI@2 "signs in") and `deployTemplate`'s result (use `requiredActions(current, after)` from
+      identity.ts with the principal). Needs service principals in the directory (identity.ts) and a
+      Service connections editor (pages/devops.tsx Connections).
+   d. Environments with an approval check before deploy (a run waits at the deployment job until
+      approved in the UI). Drift already shows in what-if (Modify/Ignore) and plan.
    e. Labs: "The pipeline can't deploy" (service connection lacks Network Contributor on the RG),
       "What-if wants to delete your peering" (complete mode / drift). Gallery template too.
    Not in scope: real Azure DevOps sign-in, agents, Boards, Artifacts, Test Plans.
