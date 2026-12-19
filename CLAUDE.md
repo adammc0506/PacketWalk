@@ -451,6 +451,15 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   timeout); VNet Subnets tab "NAT gateway" column (tryUpdate). Not yet in IaC: Bicep/Terraform print a "Not exported yet"
   comment, quick-build lists them, role assignments on them are "Not exported", and a pipeline deploy of main.bicep drops
   subnet associations (fixed by slice 2). Engine tests natgateway.test.ts.
+- NAT Gateway slice 2: IaC. Bicep: Standard static `publicIPAddresses` named `<ng>-pip<N>` + `Microsoft.Network/natGateways`
+  (sku Standard, idleTimeoutInMinutes, publicIpAddresses [{ id }]) + subnet `natGateway: { id }` (Learn template reference);
+  Terraform: `azurerm_public_ip`, `azurerm_nat_gateway` (sku_name, idle_timeout_in_minutes), `azurerm_nat_gateway_public_ip_association`,
+  `azurerm_subnet_nat_gateway_association`. Both importers read them back (simulated IPs from 203.0.113.150 via `nextNatPublicIp`,
+  NAT gateways mapped last so subnet refs resolve afterwards; prefixes/other SKUs are notes). Quick-build
+  `nat <name> [<vnet>/<subnet>[,<subnet>…]] [ips N|ip a,b] [idle M]` (toQuickBuild writes exact IPs). deploy.ts: NAT gateway ARM
+  resource, subnet `natGateway` property (pipeline deploys keep associations), template IPs keep the current addresses, deleting
+  one still on a subnet is refused, azurerm type. Role assignments on NAT gateways export. `natNet()` moved to test/fixtures.ts;
+  engine tests natiac.test.ts.
 
 ## Next, in order
 
@@ -458,11 +467,7 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    Gateway, Application Gateway/WAF, Private Resolver, Route Server, VPN/ExpressRoute, Front Door,
    governance/landing zone. One feature at a time: build it in slices, add its lab and gallery template,
    then start the next. Load Balancer is done (parts 1-4).
-   NAT Gateway in progress: slice 1 (engine + UI) done. Next: slice 2 = IaC (Bicep `Microsoft.Network/natGateways`
-   + `publicIPAddresses` + subnet `natGateway: { id }`; Terraform `azurerm_nat_gateway`, `azurerm_public_ip`,
-   `azurerm_nat_gateway_public_ip_association`, `azurerm_subnet_nat_gateway_association`), both importers, quick-build
-   (`nat <name> <vnet>/<subnet>[,<subnet>] [ips N]`), deploy.ts (ARM resource + subnet property, azurerm type, InUse on
-   delete), role assignment export. Slice 3 = lab (e.g. private subnet can't reach the internet -> add NAT gateway ->
+   NAT Gateway in progress: slices 1 (engine + UI) and 2 (IaC) done. Next: slice 3 = lab (e.g. private subnet can't reach the internet -> add NAT gateway ->
    curl ifconfig.me; then a 0.0.0.0/0 UDR to the firewall bypasses it, or NAT on AzureFirewallSubnet) + gallery template. Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
    rules, VM-to-public-frontend hairpin.
 
