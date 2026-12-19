@@ -578,9 +578,20 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   domains. RBAC kinds `dnsresolvers` / `dnsrulesets` (endpoints join subnets, links join VNets). UI: list/create for both,
   resolver blade (Inbound / Outbound endpoints with add + delegate checkbox, rulesets), ruleset blade (rules add/edit/toggle,
   VNet links, "Test a name"), VNet Subnets "Delegated to" column, VNet DNS tab lists inbound endpoints and the linked ruleset.
-  Not yet in IaC: Bicep/Terraform print "Not exported yet: ...", quick-build lists them, role assignments on them are
-  "Not exported"; deploy.ts doesn't know them and a pipeline deploy drops subnet delegations (validation then refuses
-  the deploy). Engine tests resolver.test.ts (`resolverNet()` in fixtures).
+  Engine tests resolver.test.ts (`resolverNet()` in fixtures).
+- DNS Private Resolver slice 2: IaC. Bicep API 2022-07-01 (Learn's quickstart): `dnsResolvers` (virtualNetwork) +
+  `/inboundEndpoints` (ipConfigurations privateIpAllocationMethod Dynamic/Static, privateIpAddress, subnet) + `/outboundEndpoints`,
+  `dnsForwardingRulesets` (dnsResolverOutboundEndpoints) + `/forwardingRules` (domainName, targetDnsServers, forwardingRuleState)
+  + `/virtualNetworkLinks`, subnet `delegations` [{ name 'Microsoft.Network.dnsResolvers', serviceName }]. Terraform
+  azurerm_private_dns_resolver(_inbound_endpoint ip_configurations / _outbound_endpoint / _dns_forwarding_ruleset / _forwarding_rule
+  enabled + target_dns_servers / _virtual_network_link) + azurerm_subnet `delegation { service_delegation }`. Both importers read
+  them back (Bicep also takes Learn's `'${vnet.id}/subnets/<name>'` subnet ids; dynamic IPs stay unset). Quick-build
+  `subnet ... delegate dnsresolvers`, `resolver <name> <vnet> [in [<ep>:]<subnet>[@ip]] [out [<ep>:]<subnet>]` (delegates the
+  subnets), `ruleset <name> <resolver>/<out ep>[,…] [link [<link>:]<vnet>,…]` (default link name `link-<vnet>`),
+  `fwd <ruleset> <domain> <ip>[:port],… [name <rule>] [disabled]` (`defaultRuleName` from the domain). deploy.ts: resolver /
+  endpoint / ruleset / rule / link ARM resources, delegations as a subnet property, endpoint subnets InUseSubnetCannotBeDeleted,
+  complete mode per Learn deployment-complete-mode-deletion (resolvers, endpoints, rulesets Yes; rules, links No), azurerm types.
+  Role assignments on resolvers/rulesets export. Sandbox "Check" summary counts them. Engine tests resolveriac.test.ts.
 
 ## Next, in order
 
@@ -589,13 +600,10 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    governance/landing zone. One feature at a time: build it in slices, add its lab and gallery template,
    then start the next. Load Balancer is done (parts 1-4).
    NAT Gateway is done (slices 1-3). Application Gateway/WAF is done (slices 1-6).
-   Next: Azure DNS Private Resolver slice 2 = IaC: Bicep `Microsoft.Network/dnsResolvers` (+ /inboundEndpoints with
-   ipConfigurations privateIpAllocationMethod, /outboundEndpoints), `dnsForwardingRulesets` (+ /forwardingRules, /virtualNetworkLinks),
-   subnet `delegations`; Terraform azurerm_private_dns_resolver(_inbound_endpoint/_outbound_endpoint/_dns_forwarding_ruleset/
-   _forwarding_rule/_virtual_network_link) + subnet `delegation` blocks; both importers; quick-build syntax; deploy.ts
-   resources (subnet delegations as subnet properties); role assignments export. Check API versions and argument names on
-   Learn / the azurerm docs first. Then slice 3: a lab (e.g. spoke VNets resolving a hub private zone through the inbound
-   endpoint, and a ruleset forwarding an "on-premises" domain) + gallery template.
+   Private Resolver slices 1-2 are done (engine + UI, IaC).
+   Next: Azure DNS Private Resolver slice 3 = a guided lab (e.g. spoke VNets resolving a hub private zone through the
+   inbound endpoint, and a ruleset forwarding an "on-premises" domain to a DNS VM) + a gallery template, with engine
+   scenario tests like the other labs. Then Route Server.
    Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
    rules, VM-to-public-frontend hairpin.
 
