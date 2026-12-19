@@ -16,8 +16,8 @@ const ARC = 64; // depth of the arc between same-row VNets that aren't side by s
 interface Box { x: number; y: number; w: number; h: number }
 interface Pt { x: number; y: number }
 
-type Kind = "vm" | "nva" | "fw" | "pe";
-/** Things drawn inside subnets: VMs, appliances, firewalls and private endpoints. */
+type Kind = "vm" | "nva" | "fw" | "pe" | "lb";
+/** Things drawn inside subnets: VMs, appliances, firewalls, private endpoints and load balancer frontends. */
 interface Device { id: string; name: string; subnetId: string; ip?: string; kind: Kind; to: string }
 
 const KIND: Record<Kind, { badge: string; label: string }> = {
@@ -25,6 +25,7 @@ const KIND: Record<Kind, { badge: string; label: string }> = {
   nva: { badge: "NVA", label: "Network virtual appliance (IP forwarding on)" },
   fw: { badge: "FW", label: "Azure Firewall" },
   pe: { badge: "PE", label: "Private endpoint" },
+  lb: { badge: "LB", label: "Load balancer frontend" },
 };
 
 function devices(t: Topology): Device[] {
@@ -32,6 +33,7 @@ function devices(t: Topology): Device[] {
     ...t.vms.map((v) => ({ id: v.id, name: v.name, subnetId: v.subnetId, ip: v.privateIp, kind: v.ipForwarding ? ("nva" as const) : ("vm" as const), to: href("vms", v.id) })),
     ...(t.firewalls ?? []).map((f) => ({ id: f.id, name: f.name, subnetId: f.subnetId, ip: firewallPrivateIp(t, f), kind: "fw" as const, to: href("firewalls", f.id) })),
     ...(t.privateEndpoints ?? []).map((p) => ({ id: p.id, name: p.name, subnetId: p.subnetId, ip: p.privateIp, kind: "pe" as const, to: href("privateendpoints", p.id) })),
+    ...(t.loadBalancers ?? []).flatMap((l) => l.frontends.map((fe) => ({ id: `lbfe:${l.id}:${fe.name}`, name: l.frontends.length > 1 ? `${l.name}/${fe.name}` : l.name, subnetId: fe.subnetId, ip: fe.privateIp, kind: "lb" as const, to: href("loadbalancers", l.id) }))),
   ];
 }
 
@@ -247,8 +249,10 @@ export function TopologyMap({ compact = false }: { compact?: boolean }) {
     vms: full.vms.filter((v) => canSee("vms", v.id)),
     firewalls: (full.firewalls ?? []).filter((x) => canSee("firewalls", x.id)),
     privateEndpoints: (full.privateEndpoints ?? []).filter((p) => canSee("privateendpoints", p.id)),
+    loadBalancers: (full.loadBalancers ?? []).filter((l) => canSee("loadbalancers", l.id)),
   };
-  const hidden = full.vnets.length - t.vnets.length + full.vms.length - t.vms.length + (full.firewalls ?? []).length - (t.firewalls ?? []).length + (full.privateEndpoints ?? []).length - (t.privateEndpoints ?? []).length;
+  const hidden = full.vnets.length - t.vnets.length + full.vms.length - t.vms.length + (full.firewalls ?? []).length - (t.firewalls ?? []).length + (full.privateEndpoints ?? []).length - (t.privateEndpoints ?? []).length
+    + (full.loadBalancers ?? []).length - (t.loadBalancers ?? []).length;
   const L = layout(t);
   const devs = devices(t);
   const pairs = t.peerings.filter((p) => p.localVnetId < p.remoteVnetId || !t.peerings.some((q) => q.localVnetId === p.remoteVnetId && q.remoteVnetId === p.localVnetId));
@@ -369,6 +373,7 @@ export function TopologyMap({ compact = false }: { compact?: boolean }) {
         <li><span className="lg-badge lg-nva">NVA</span>Appliance</li>
         <li><span className="lg-badge lg-fw">FW</span>Firewall</li>
         <li><span className="lg-badge lg-pe">PE</span>Private endpoint</li>
+        <li><span className="lg-badge lg-lb">LB</span>Load balancer</li>
         <li><span className="lg-line lg-peer" />Peered</li>
         <li><span className="lg-line lg-init" />Initiated</li>
         <li><span className="lg-line lg-ok" />Path works</li>
@@ -389,7 +394,11 @@ function pathIds(t: Topology, test: LastTest): { ids: string[] } {
   const ids = [test.sourceVmId, ...test.trace.hops];
   // After DNAT the real destination is the translated address.
   const dstIp = test.trace.delivered?.dstIp ?? test.destinationIp;
-  const dst = devices(t).find((v) => v.ip === dstIp);
+  const devs = devices(t);
+  // Through a load balancer: the packet goes to the frontend first, then to the backend it picked.
+  const fe = test.trace.steps.some((s) => s.kind === "loadbalancer") ? devs.find((v) => v.kind === "lb" && v.ip === test.destinationIp) : undefined;
+  if (fe && dstIp !== test.destinationIp) ids.push(fe.id);
+  const dst = devs.find((v) => v.ip === dstIp);
   const reached = test.trace.ok || test.trace.symptom === "refused";
   if (dst && (reached || !ids.includes(dst.id))) ids.push(dst.id);
   return { ids };

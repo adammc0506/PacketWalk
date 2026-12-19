@@ -83,6 +83,7 @@ function QuickBuild() {
         `${t.vnets.length} VNet(s)`, `${t.vnets.reduce((n, v) => n + v.subnets.length, 0)} subnet(s)`, `${t.vms.length} VM(s)`, `${t.peerings.length} peering link(s)`, `${t.nsgs.length} NSG(s)`, `${t.routeTables.length} route table(s)`,
         ...count(t.firewalls?.length ?? 0, "firewall(s)"), ...count(t.firewallPolicies?.length ?? 0, "firewall policy(ies)"), ...count(t.privateDnsZones?.length ?? 0, "private DNS zone(s)"),
         ...count(t.storageAccounts?.length ?? 0, "storage account(s)"), ...count(t.privateEndpoints?.length ?? 0, "private endpoint(s)"),
+        ...count(t.loadBalancers?.length ?? 0, "load balancer(s)"),
       ].join(", "),
     };
     setChecked(result);
@@ -107,7 +108,7 @@ function QuickBuild() {
       </details>
       <details>
         <summary>What Bicep and Terraform can be imported</summary>
-        <p className="hint">Virtual networks and subnets (inline or as child resources), peerings, NSGs and security rules, route tables and routes, network interfaces with their VMs, firewall policies with rule collection groups, Azure Firewall, private DNS zones with A/CNAME records and links, storage accounts, blob private endpoints and DNS zone groups. In Terraform, the matching azurerm resources plus subnet/NIC association resources and inline <code>subnet</code> blocks. Bicep params with defaults and vars, Terraform variables with defaults and locals, and string interpolation of them are resolved; loops (<code>[for]</code>, <code>count</code>, <code>for_each</code>), dynamic blocks and modules aren't. Other resource types are listed and skipped. Listening ports and DNS server roles are guest settings, so set them on the VM afterwards.</p>
+        <p className="hint">Virtual networks and subnets (inline or as child resources), peerings, NSGs and security rules, route tables and routes, network interfaces with their VMs, firewall policies with rule collection groups, Azure Firewall, private DNS zones with A/CNAME records and links, storage accounts, blob private endpoints and DNS zone groups, and Standard internal load balancers (frontends, NIC-based pools set on the network interfaces, probes, rules). In Terraform, the matching azurerm resources plus subnet/NIC/pool association resources and inline <code>subnet</code> blocks. Bicep params with defaults and vars, Terraform variables with defaults and locals, and string interpolation of them are resolved; loops (<code>[for]</code>, <code>count</code>, <code>for_each</code>), dynamic blocks and modules aren't. Other resource types are listed and skipped. Listening ports and DNS server roles are guest settings, so set them on the VM afterwards.</p>
       </details>
       <label className="sr-only" htmlFor="qb-text">Quick-build text, Bicep or Terraform</label>
       <textarea id="qb-text" className="qb-text" spellCheck={false} rows={12} value={text} onChange={(e) => load(e.target.value)} />

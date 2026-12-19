@@ -12,7 +12,7 @@ import { assignIps } from "./model";
 import { parseQuickBuild } from "./quickbuild";
 import { parseTerraform } from "./terraformImport";
 import type {
-  DnsRecordSet, Firewall, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
+  DnsRecordSet, Firewall, LbProbeProtocol, LoadBalancer, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
   NsgProtocol, NsgRule, PeeringLink, PrivateDnsZone, PrivateEndpoint, PrivateEndpointNetworkPolicies, RouteTable, StorageAccount, Subnet, Topology, Vm, VNet,
 } from "./types";
 import { emptyTopology } from "./types";
@@ -161,6 +161,7 @@ const TYPES = {
   storage: "microsoft.storage/storageaccounts",
   pe: "microsoft.network/privateendpoints",
   zoneGroup: "microsoft.network/privateendpoints/privatednszonegroups",
+  lb: "microsoft.network/loadbalancers",
   roleAssignment: "microsoft.authorization/roleassignments",
 } as const;
 
@@ -365,7 +366,7 @@ function mapBicep(file: BicepFile): ImportResult {
   };
 
   // NICs and VMs. A NIC on its own isn't a test machine; it becomes one through the VM that uses it.
-  const nicBySym = new Map<string, { name: string; vm: Omit<Vm, "id" | "name"> }>();
+  const nicBySym = new Map<string, { name: string; vm: Omit<Vm, "id" | "name">; pools: BicepValue[] }>();
   each(TYPES.nic, (r, body) => {
     const name = nameOf(r, body);
     const cfgs = objs(get(body, "properties", "ipConfigurations"), "ipConfigurations");
@@ -380,9 +381,16 @@ function mapBicep(file: BicepFile): ImportResult {
     if (nsg) vm.nicNsgId = nsgBySym.get(refTo(nsg, TYPES.nsg, `network interface ${name} networkSecurityGroup`, r.line).symbol)?.id;
     const dns = strs(get(body, "properties", "dnsSettings", "dnsServers"), "dnsSettings.dnsServers", r.line);
     if (dns.length) vm.nicDnsServers = dns;
-    nicBySym.set(r.symbol, { name, vm });
+    const pv = deref(get(ip, "loadBalancerBackendAddressPools"));
+    if (pv !== undefined && pv.k !== "arr") throw new Fail(`network interface ${name}: loadBalancerBackendAddressPools must be an array.`, pv.line);
+    const pools = (pv?.k === "arr" ? pv.items : []).map((x) => {
+      if (x.k !== "obj" || !get(x, "id")) throw new Fail(`network interface ${name}: each load balancer pool needs an id.`, x.line);
+      return get(x, "id")!;
+    });
+    nicBySym.set(r.symbol, { name, vm, pools });
   });
   const usedNics = new Set<string>();
+  const vmByNic = new Map<string, Vm>();
   each(TYPES.vm, (r, body) => {
     const name = nameOf(r, body);
     const nics = objs(get(body, "properties", "networkProfile", "networkInterfaces"), "networkInterfaces");
@@ -394,7 +402,9 @@ function mapBicep(file: BicepFile): ImportResult {
     usedNics.add(nicRes.symbol);
     const publisher = get(body, "properties", "storageProfile", "imageReference", "publisher");
     const windows = (publisher?.k === "str" && /windows/i.test(publisher.v)) || !!get(body, "properties", "osProfile", "windowsConfiguration");
-    t.vms.push({ id: `bi-vm-${slug(name)}`, name, ...nic.vm, os: windows ? "Windows" : "Linux" });
+    const vm: Vm = { id: `bi-vm-${slug(name)}`, name, ...nic.vm, os: windows ? "Windows" : "Linux" };
+    t.vms.push(vm);
+    vmByNic.set(nicRes.symbol, vm);
   });
   for (const [sym, nic] of nicBySym) if (!usedNics.has(sym)) notes.push(`Network interface ${nic.name} isn't attached to a VM, so it wasn't imported.`);
 
@@ -580,6 +590,102 @@ function mapBicep(file: BicepFile): ImportResult {
       return z.id;
     });
   });
+
+  // Load balancers (Standard, internal frontends). Rules and NICs name the load balancer's children
+  // by resourceId('Microsoft.Network/loadBalancers/<child>', '<lb>', '<name>') or <lb>.properties.<child>[i].id.
+  const lbBySym = new Map<string, LoadBalancer>();
+  const lbChild = (v0: BicepValue | undefined, child: string, what: string, line: number, self?: LoadBalancer): { lb: LoadBalancer; name: string } => {
+    const v = deref(v0);
+    const childList = (lb: LoadBalancer) => (child === "frontendIPConfigurations" ? lb.frontends : child === "backendAddressPools" ? lb.backendPools : lb.probes) as { name: string }[];
+    if (v?.k === "call" && v.fn === "resourceId" && v.args.length === 3 && deref(v.args[0])?.k === "str" && (deref(v.args[0]) as { v: string }).v.toLowerCase() === `microsoft.network/loadbalancers/${child.toLowerCase()}`) {
+      const lbArg = v.args[1];
+      let lb: LoadBalancer | undefined;
+      if (lbArg.k === "ref" && lbBySym.has(String(lbArg.path[0])) && lbArg.path[1] === "name") lb = lbBySym.get(String(lbArg.path[0]));
+      else {
+        const lbName = str(lbArg, `${what} load balancer name`, line);
+        lb = self && self.name.toLowerCase() === lbName.toLowerCase() ? self : t.loadBalancers!.find((x) => x.name.toLowerCase() === lbName.toLowerCase());
+        if (!lb) throw new Fail(`${what}: load balancer ${lbName} isn't in this file.`, v.line);
+      }
+      const name = str(v.args[2], `${what} name`, line);
+      const found = childList(lb!).find((x) => x.name.toLowerCase() === name.toLowerCase());
+      if (!found) throw new Fail(`${what}: ${lb!.name} has no ${child} entry called ${name}.`, v.line);
+      return { lb: lb!, name: found.name };
+    }
+    if (v?.k === "ref" && lbBySym.has(String(v.path[0])) && v.path[1] === "properties" && String(v.path[2]).toLowerCase() === child.toLowerCase() && typeof v.path[3] === "number") {
+      const lb = lbBySym.get(String(v.path[0]))!;
+      const found = childList(lb)[v.path[3]];
+      if (!found) throw new Fail(`${what}: ${lb.name} has no ${child}[${v.path[3]}].`, v.line);
+      return { lb, name: found.name };
+    }
+    throw new Fail(`${what} should be resourceId('Microsoft.Network/loadBalancers/${child}', '<load balancer>', '<name>')${v ? `, not ${show(v)}` : ""}.`, v?.line ?? line);
+  };
+  each(TYPES.lb, (r, body) => {
+    const name = nameOf(r, body);
+    const sku = get(body, "sku", "name");
+    if (sku?.k === "str" && sku.v !== "Standard") notes.push(`${name}: the ${sku.v} SKU isn't simulated (Basic was retired in September 2025); imported as Standard.`);
+    const props = get(body, "properties");
+    const lb: LoadBalancer = { id: `bi-lb-${slug(name)}`, name, frontends: [], backendPools: [], probes: [], rules: [] };
+    for (const f of objs(get(props as Obj, "frontendIPConfigurations"), "frontendIPConfigurations")) {
+      const fname = str(get(f, "name"), "frontend name", f.line);
+      const fp = get(f, "properties");
+      if (fp?.k !== "obj") throw new Fail(`frontend ${fname} has no properties.`, f.line);
+      if (get(fp, "publicIPAddress")) throw new Fail(`frontend ${fname}: public frontends aren't simulated yet (internal load balancers only).`, f.line);
+      const loc = subnetRef(get(fp, "subnet", "id"), `frontend ${fname} subnet`, f.line);
+      const fe: LoadBalancer["frontends"][number] = { name: fname, subnetId: loc.subnet.id };
+      if (optStr(get(fp, "privateIPAllocationMethod"), "privateIPAllocationMethod", f.line)?.toLowerCase() === "static") fe.privateIp = str(get(fp, "privateIPAddress"), `frontend ${fname} privateIPAddress`, f.line);
+      lb.frontends.push(fe);
+    }
+    for (const p of objs(get(props as Obj, "backendAddressPools"), "backendAddressPools")) {
+      if (objs(get(p, "properties", "loadBalancerBackendAddresses"), "loadBalancerBackendAddresses").length) throw new Fail("IP-based backend pools aren't simulated: put the pool on each VM's network interface.", p.line);
+      lb.backendPools.push({ name: str(get(p, "name"), "backend pool name", p.line), vmIds: [] });
+    }
+    for (const p of objs(get(props as Obj, "probes"), "probes")) {
+      const pname = str(get(p, "name"), "probe name", p.line);
+      const proto = str(get(p, "properties", "protocol"), `probe ${pname} protocol`, p.line);
+      const protocol = (["Tcp", "Http", "Https"] as LbProbeProtocol[]).find((x) => x.toLowerCase() === proto.toLowerCase());
+      if (!protocol) throw new Fail(`probe ${pname}: protocol must be Tcp, Http or Https.`, p.line);
+      const probe: LoadBalancer["probes"][number] = { name: pname, protocol, port: num(get(p, "properties", "port"), `probe ${pname} port`, p.line) };
+      const path = optStr(get(p, "properties", "requestPath"), "requestPath", p.line);
+      if (path && protocol !== "Tcp") probe.requestPath = path;
+      lb.probes.push(probe);
+    }
+    for (const x of objs(get(props as Obj, "loadBalancingRules"), "loadBalancingRules")) {
+      const rname = str(get(x, "name"), "rule name", x.line);
+      const rp = get(x, "properties");
+      if (rp?.k !== "obj") throw new Fail(`rule ${rname} has no properties.`, x.line);
+      const proto = str(get(rp, "protocol"), `rule ${rname} protocol`, x.line);
+      const protocol = (["Tcp", "Udp", "All"] as const).find((y) => y.toLowerCase() === proto.toLowerCase());
+      if (!protocol) throw new Fail(`rule ${rname}: protocol must be Tcp, Udp or All.`, x.line);
+      if (bool(get(rp, "enableFloatingIP"), "enableFloatingIP")) notes.push(`${name}/${rname}: floating IP isn't simulated yet, so it was left off.`);
+      const probe = get(rp, "probe", "id");
+      if (!probe) throw new Fail(`rule ${rname}: a health probe is required in the simulator.`, x.line);
+      lb.rules.push({
+        name: rname, protocol,
+        frontend: lbChild(get(rp, "frontendIPConfiguration", "id"), "frontendIPConfigurations", `rule ${rname} frontendIPConfiguration`, x.line, lb).name,
+        backendPool: lbChild(get(rp, "backendAddressPool", "id"), "backendAddressPools", `rule ${rname} backendAddressPool`, x.line, lb).name,
+        probe: lbChild(probe, "probes", `rule ${rname} probe`, x.line, lb).name,
+        frontendPort: num(get(rp, "frontendPort"), `rule ${rname} frontendPort`, x.line), backendPort: num(get(rp, "backendPort"), `rule ${rname} backendPort`, x.line),
+      });
+    }
+    if (get(props as Obj, "inboundNatRules") || get(props as Obj, "outboundRules") || get(props as Obj, "inboundNatPools")) notes.push(`${name}: inbound NAT and outbound rules aren't simulated yet, so they were left off.`);
+    t.loadBalancers!.push(lb);
+    lbBySym.set(r.symbol, lb);
+  });
+  // NIC pool memberships, now the load balancers exist.
+  for (const [sym, nic] of nicBySym) {
+    const vm = vmByNic.get(sym);
+    if (!vm) continue;
+    for (const v of nic.pools) {
+      try {
+        const { lb, name } = lbChild(v, "backendAddressPools", `network interface ${nic.name} loadBalancerBackendAddressPools`, v.line);
+        const pool = lb.backendPools.find((p) => p.name === name)!;
+        if (!pool.vmIds.includes(vm.id)) pool.vmIds.push(vm.id);
+      } catch (e) {
+        if (e instanceof Fail) errors.push({ line: e.line, message: `${sym}: ${e.message}` });
+        else throw e;
+      }
+    }
+  }
 
   // What wasn't imported
   const known = new Set<string>(Object.values(TYPES));

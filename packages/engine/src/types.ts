@@ -343,5 +343,5 @@ export interface Topology {
 }
 
 export function emptyTopology(): Topology {
-  return { vnets: [], peerings: [], nsgs: [], routeTables: [], vms: [], firewalls: [], firewallPolicies: [], privateDnsZones: [], storageAccounts: [], privateEndpoints: [] };
+  return { vnets: [], peerings: [], nsgs: [], routeTables: [], vms: [], firewalls: [], firewallPolicies: [], privateDnsZones: [], storageAccounts: [], privateEndpoints: [], loadBalancers: [] };
 }

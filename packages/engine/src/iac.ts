@@ -4,6 +4,7 @@
 import { dnsZones } from "./dns";
 import { firewalls, policies } from "./firewall";
 import { directoryOf, findPrincipal, resourceScopeByName, roleById, RESOURCE_TYPES, RG_SCOPE, SUBSCRIPTION_SCOPE, type ResourceKind } from "./identity";
+import { loadBalancers } from "./loadBalancer";
 import { findSubnet } from "./model";
 import { privateEndpoints, storageAccounts } from "./privatelink";
 import type { FirewallRuleCollection, NsgRule, Topology, Vm } from "./types";
@@ -111,6 +112,7 @@ export function toBicep(t: Topology): string {
   L.push(...bicepFirewalls(t, NET));
   L.push(...bicepDns(t));
   L.push(...bicepPrivateLink(t, NET));
+  L.push(...bicepLoadBalancers(t, NET));
   L.push(...bicepRoleAssignments(t));
   return L.join("\n") + "\n";
 }
@@ -198,10 +200,14 @@ function bicepVm(t: Topology, vm: Vm, NET: string): string[] {
   const img = IMAGES[os];
   const nsg = t.nsgs.find((n) => n.id === vm.nicNsgId);
   const nic = ident("nic", vm.name);
+  const pools = poolsOf(t, vm);
   const L: string[] = [];
   if (vm.dnsServer) L.push("", `// ${vm.name} runs a DNS server: install the DNS role in the guest and set its forwarders${dnsRoleSummary(vm)}.`);
   L.push("", `resource ${nic} 'Microsoft.Network/networkInterfaces@${NET}' = {`);
-  L.push(`  name: ${q(`${vm.name}-nic`)}`, "  location: location", "  properties: {");
+  L.push(`  name: ${q(`${vm.name}-nic`)}`, "  location: location");
+  // The pool is named by resourceId (a load balancer can't reference itself), so say what to wait for.
+  if (pools.length) L.push(`  dependsOn: [ ${[...new Set(pools.map((x) => ident("lb", x.lb)))].join(", ")} ]`);
+  L.push("  properties: {");
   L.push(`    enableIPForwarding: ${vm.ipForwarding ? "true" : "false"}`);
   if (nsg) L.push(`    networkSecurityGroup: { id: ${ident("nsg", nsg.name)}.id }`);
   if (vm.nicDnsServers?.length) L.push(`    dnsSettings: { dnsServers: [ ${vm.nicDnsServers.map(q).join(", ")} ] }`);
@@ -209,6 +215,7 @@ function bicepVm(t: Topology, vm: Vm, NET: string): string[] {
   L.push(`          subnet: { id: resourceId('Microsoft.Network/virtualNetworks/subnets', ${ident("vnet", loc.vnet.name)}.name, ${q(loc.subnet.name)}) }`);
   if (vm.privateIp) L.push("          privateIPAllocationMethod: 'Static'", `          privateIPAddress: ${q(vm.privateIp)}`);
   else L.push("          privateIPAllocationMethod: 'Dynamic'");
+  if (pools.length) L.push(`          loadBalancerBackendAddressPools: [ ${pools.map((x) => `{ id: ${lbChildId("backendAddressPools", x.lb, x.pool)} }`).join(", ")} ]`);
   L.push("        }", "      }", "    ]", "  }", "}");
   L.push("", `resource ${ident("vm", vm.name)} 'Microsoft.Compute/virtualMachines@2024-07-01' = {`);
   L.push(`  name: ${q(vm.name)}`, "  location: location", "  properties: {", "    hardwareProfile: { vmSize: vmSize }");
@@ -315,6 +322,7 @@ export function toTerraform(t: Topology): string {
   L.push(...terraformFirewalls(t, RGL));
   L.push(...terraformDns(t));
   L.push(...terraformPrivateLink(t, RGL));
+  L.push(...terraformLoadBalancers(t, RGL));
   L.push(...terraformRoleAssignments(t));
   return L.join("\n") + "\n";
 }
@@ -490,6 +498,90 @@ function terraformPrivateLink(t: Topology, RGL: string[]): string[] {
   return L;
 }
 
+// ---------------------------------------------------------------- Load balancers
+// Standard SKU, internal frontends. Learn (load-balancer/quickstart-load-balancer-standard-internal-bicep,
+// Microsoft.Network/loadBalancers template reference): frontendIPConfigurations, backendAddressPools,
+// probes and loadBalancingRules are properties of the load balancer; rules and NICs point at its
+// children by resource id. NIC-based pools are joined from the NIC's IP configuration
+// (loadBalancerBackendAddressPools). An HA ports rule is protocol 'All' with ports 0.
+
+/** The load balancer pools a VM's NIC is in. */
+function poolsOf(t: Topology, vm: Vm): { lb: string; pool: string }[] {
+  return loadBalancers(t).flatMap((lb) => lb.backendPools.filter((p) => p.vmIds.includes(vm.id)).map((p) => ({ lb: lb.name, pool: p.name })));
+}
+
+const lbChildId = (child: string, lb: string, name: string) => `resourceId('Microsoft.Network/loadBalancers/${child}', ${q(lb)}, ${q(name)})`;
+
+function bicepLoadBalancers(t: Topology, NET: string): string[] {
+  const L: string[] = [];
+  for (const lb of loadBalancers(t)) {
+    L.push("", `resource ${ident("lb", lb.name)} 'Microsoft.Network/loadBalancers@${NET}' = {`, `  name: ${q(lb.name)}`, "  location: location", "  sku: { name: 'Standard', tier: 'Regional' }", "  properties: {", "    frontendIPConfigurations: [");
+    for (const f of lb.frontends) {
+      const loc = findSubnet(t, f.subnetId);
+      if (!loc) continue;
+      L.push("      {", `        name: ${q(f.name)}`, "        properties: {", `          subnet: { id: resourceId('Microsoft.Network/virtualNetworks/subnets', ${ident("vnet", loc.vnet.name)}.name, ${q(loc.subnet.name)}) }`);
+      if (f.privateIp) L.push("          privateIPAllocationMethod: 'Static'", `          privateIPAddress: ${q(f.privateIp)}`);
+      else L.push("          privateIPAllocationMethod: 'Dynamic'");
+      L.push("        }", "      }");
+    }
+    L.push("    ]", `    backendAddressPools: [ ${lb.backendPools.map((p) => `{ name: ${q(p.name)} }`).join(", ")} ]`, "    probes: [");
+    for (const p of lb.probes) {
+      L.push("      {", `        name: ${q(p.name)}`, "        properties: {", `          protocol: ${q(p.protocol)}`, `          port: ${p.port}`);
+      if (p.protocol !== "Tcp") L.push(`          requestPath: ${q(p.requestPath ?? "/")}`);
+      L.push("          intervalInSeconds: 5", "          probeThreshold: 1", "        }", "      }");
+    }
+    L.push("    ]", "    loadBalancingRules: [");
+    for (const r of lb.rules) {
+      L.push("      {", `        name: ${q(r.name)}`, "        properties: {");
+      L.push(`          frontendIPConfiguration: { id: ${lbChildId("frontendIPConfigurations", lb.name, r.frontend)} }`);
+      L.push(`          backendAddressPool: { id: ${lbChildId("backendAddressPools", lb.name, r.backendPool)} }`);
+      L.push(`          probe: { id: ${lbChildId("probes", lb.name, r.probe)} }`);
+      L.push(`          protocol: ${q(r.protocol)}`, `          frontendPort: ${r.frontendPort}`, `          backendPort: ${r.backendPort}`, "          enableFloatingIP: false", "          idleTimeoutInMinutes: 4", "          loadDistribution: 'Default'", "        }", "      }");
+    }
+    L.push("    ]", "  }", "}");
+  }
+  return L;
+}
+
+// azurerm 4: azurerm_lb with frontend_ip_configuration blocks, and the pool, probes, rules and NIC
+// pool associations as their own resources (registry.terraform.io/providers/hashicorp/azurerm docs).
+function terraformLoadBalancers(t: Topology, RGL: string[]): string[] {
+  const L: string[] = [];
+  for (const lb of loadBalancers(t)) {
+    const sym = ident("lb", lb.name);
+    const ref = `azurerm_lb.${sym}.id`;
+    const poolSym = (p: string) => ident("lbpool", `${lb.name}_${p}`);
+    const probeSym = (p: string) => ident("lbprobe", `${lb.name}_${p}`);
+    L.push("", `resource "azurerm_lb" "${sym}" {`, `  name                = ${tq(lb.name)}`, ...RGL, '  sku                 = "Standard"');
+    for (const f of lb.frontends) {
+      const loc = findSubnet(t, f.subnetId);
+      if (!loc) continue;
+      L.push("", "  frontend_ip_configuration {", `    name                          = ${tq(f.name)}`, `    subnet_id                     = azurerm_subnet.${ident("snet", `${loc.vnet.name}_${loc.subnet.name}`)}.id`);
+      if (f.privateIp) L.push('    private_ip_address_allocation = "Static"', `    private_ip_address            = ${tq(f.privateIp)}`);
+      else L.push('    private_ip_address_allocation = "Dynamic"');
+      L.push("  }");
+    }
+    L.push("}");
+    for (const p of lb.backendPools) L.push("", `resource "azurerm_lb_backend_address_pool" "${poolSym(p.name)}" {`, `  name            = ${tq(p.name)}`, `  loadbalancer_id = ${ref}`, "}");
+    for (const p of lb.probes) {
+      L.push("", `resource "azurerm_lb_probe" "${probeSym(p.name)}" {`, `  name                = ${tq(p.name)}`, `  loadbalancer_id     = ${ref}`, `  protocol            = ${tq(p.protocol)}`, `  port                = ${p.port}`);
+      if (p.protocol !== "Tcp") L.push(`  request_path        = ${tq(p.requestPath ?? "/")}`);
+      L.push("  interval_in_seconds = 5", "}");
+    }
+    for (const r of lb.rules) {
+      L.push("", `resource "azurerm_lb_rule" "${ident("lbrule", `${lb.name}_${r.name}`)}" {`, `  name                           = ${tq(r.name)}`, `  loadbalancer_id                = ${ref}`);
+      L.push(`  protocol                       = ${tq(r.protocol)}`, `  frontend_port                  = ${r.frontendPort}`, `  backend_port                   = ${r.backendPort}`, `  frontend_ip_configuration_name = ${tq(r.frontend)}`);
+      L.push(`  backend_address_pool_ids       = [azurerm_lb_backend_address_pool.${poolSym(r.backendPool)}.id]`, `  probe_id                       = azurerm_lb_probe.${probeSym(r.probe)}.id`, "}");
+    }
+    for (const p of lb.backendPools) for (const id of p.vmIds) {
+      const vm = t.vms.find((v) => v.id === id);
+      if (!vm) continue;
+      L.push("", `resource "azurerm_network_interface_backend_address_pool_association" "${ident("lbnic", `${vm.name}_${lb.name}_${p.name}`)}" {`, `  network_interface_id    = azurerm_network_interface.${ident("nic", vm.name)}.id`, '  ip_configuration_name   = "ipconfig1"', `  backend_address_pool_id = azurerm_lb_backend_address_pool.${poolSym(p.name)}.id`, "}");
+    }
+  }
+  return L;
+}
+
 /** The DNS server role's forwarding, for a comment (it's guest configuration, not an Azure resource). */
 function dnsRoleSummary(vm: Vm): string {
   const r = vm.dnsServer ?? {};
@@ -526,10 +618,8 @@ function exportScope(t: Topology, scope: string): ExportScope | undefined {
   if (s === SUBSCRIPTION_SCOPE.toLowerCase()) return { level: "Subscription" };
   if (s === RG_SCOPE.toLowerCase()) return { level: "Resource group" };
   for (const kind of Object.keys(RESOURCE_TYPES) as ResourceKind[]) {
-    // Load balancers aren't in the exported templates yet, so assignments on them are listed as not exported.
-    if (kind === "loadbalancers") continue;
     const list: { id: string; name: string; os?: string }[] = kind === "vnets" ? t.vnets : kind === "vms" ? t.vms : kind === "nsgs" ? t.nsgs : kind === "routetables" ? t.routeTables
-      : kind === "firewalls" ? firewalls(t) : kind === "fwpolicies" ? policies(t) : kind === "dnszones" ? dnsZones(t) : kind === "storage" ? storageAccounts(t) : privateEndpoints(t);
+      : kind === "firewalls" ? firewalls(t) : kind === "fwpolicies" ? policies(t) : kind === "dnszones" ? dnsZones(t) : kind === "storage" ? storageAccounts(t) : kind === "loadbalancers" ? loadBalancers(t) : privateEndpoints(t);
     const r = list.find((x) => resourceScopeByName(kind, x.name).toLowerCase() === s);
     if (r) return { level: "Resource", kind, name: r.name, os: r.os };
   }

@@ -1,43 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { assignIps, poolHealth, requiredActions, ruleHealth, runCommand, validate, walk, type LoadBalancer, type Topology } from "../src/index";
-import { peer } from "./fixtures";
+import { poolHealth, requiredActions, ruleHealth, runCommand, validate, walk, type LoadBalancer, type Topology } from "../src/index";
+import { lbLab as lab } from "./fixtures";
 
 const errors = (t: Topology) => validate(t).filter((i) => i.severity === "error").map((i) => i.message);
-
-/**
- * vnet-app with two web servers behind an internal load balancer (frontend 10.70.2.10, TCP 80 ->
- * 8080, TCP probe on 8080), a client in another subnet and a peered client VNet.
- */
-function lab(lbPatch: Partial<LoadBalancer> = {}): Topology {
-  const lb: LoadBalancer = {
-    id: "lb", name: "lb-web",
-    frontends: [{ name: "fe-web", subnetId: "snet-lb", privateIp: "10.70.2.10" }],
-    backendPools: [{ name: "pool-web", vmIds: ["web1", "web2"] }],
-    probes: [{ name: "probe-8080", protocol: "Tcp", port: 8080 }],
-    rules: [{ name: "rule-http", frontend: "fe-web", backendPool: "pool-web", probe: "probe-8080", protocol: "Tcp", frontendPort: 80, backendPort: 8080 }],
-    ...lbPatch,
-  };
-  return assignIps({
-    vnets: [
-      { id: "app", name: "vnet-app", addressSpaces: ["10.70.0.0/16"], subnets: [
-        { id: "snet-web", name: "snet-web", prefix: "10.70.1.0/24", nsgId: "nsg-web" },
-        { id: "snet-lb", name: "snet-lb", prefix: "10.70.2.0/24" },
-        { id: "snet-client", name: "snet-client", prefix: "10.70.3.0/24" },
-      ] },
-      { id: "other", name: "vnet-other", addressSpaces: ["10.80.0.0/16"], subnets: [{ id: "snet-o", name: "snet-o", prefix: "10.80.1.0/24" }] },
-    ],
-    peerings: peer("app", "other"),
-    nsgs: [{ id: "nsg-web", name: "nsg-web", rules: [] }],
-    routeTables: [],
-    vms: [
-      { id: "web1", name: "web1", os: "Linux", subnetId: "snet-web", privateIp: "10.70.1.4", listeners: [{ protocol: "Tcp", port: 8080 }] },
-      { id: "web2", name: "web2", os: "Linux", subnetId: "snet-web", privateIp: "10.70.1.5", listeners: [{ protocol: "Tcp", port: 8080 }] },
-      { id: "client", name: "client", os: "Linux", subnetId: "snet-client" },
-      { id: "far", name: "far", os: "Linux", subnetId: "snet-o" },
-    ],
-    loadBalancers: [lb],
-  });
-}
 
 const tcp = (t: Topology, from: string, port = 80) => walk(t, { sourceVmId: from, destinationIp: "10.70.2.10", protocol: "Tcp", port });
 

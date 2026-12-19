@@ -15,7 +15,7 @@
 import { parseHcl, show, HclSyntaxError, type HclBody, type HclValue } from "./hcl";
 import { assignIps } from "./model";
 import type {
-  DnsRecordSet, Firewall, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
+  DnsRecordSet, Firewall, LbBackendPool, LbProbeProtocol, LoadBalancer, Vm, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
   NsgProtocol, NsgRule, PeeringLink, PrivateDnsZone, PrivateEndpoint, PrivateEndpointNetworkPolicies, Route, RouteTable, StorageAccount, Subnet, Topology, VNet,
 } from "./types";
 import { emptyTopology } from "./types";
@@ -306,6 +306,7 @@ export function parseTerraform(text: string): ImportResult {
     idRef(r.body, "network_interface_id", ["azurerm_network_interface"], nicByKey, r.line).nicNsgId = idRef(r.body, "network_security_group_id", ["azurerm_network_security_group"], nsgByKey, r.line).id;
   });
   const usedNics = new Set<string>();
+  const vmByNic = new Map<string, Vm>();
   each(["azurerm_linux_virtual_machine", "azurerm_windows_virtual_machine", "azurerm_virtual_machine"], (r) => {
     const name = nameOf(r);
     const ids = list(r.body, "network_interface_ids", r.line);
@@ -319,7 +320,9 @@ export function parseTerraform(text: string): ImportResult {
     const publisher = img ? attr(img.body, "publisher") : undefined;
     const windows = r.type === "azurerm_windows_virtual_machine" || blocks(r.body, "os_profile_windows_config").length > 0 || (r.type === "azurerm_virtual_machine" && publisher?.k === "str" && /windows/i.test(publisher.v));
     const { name: _nicName, ...rest } = nic;
-    t.vms.push({ id: `tf-vm-${slug(name)}`, name, os: windows ? "Windows" : "Linux", ...rest });
+    const vm: Vm = { id: `tf-vm-${slug(name)}`, name, os: windows ? "Windows" : "Linux", ...rest };
+    t.vms.push(vm);
+    vmByNic.set(nicRes.key, vm);
   });
   for (const [key, nic] of nicByKey) if (!usedNics.has(key)) notes.push(`Network interface ${nic.name} isn't attached to a VM, so it wasn't imported.`);
 
@@ -479,6 +482,73 @@ export function parseTerraform(text: string): ImportResult {
     t.privateEndpoints!.push(pe);
   });
 
+  // ---- Load balancers (Standard, internal frontends). azurerm 4: azurerm_lb holds the frontends;
+  // pools, probes and rules are their own resources; NICs join pools through
+  // azurerm_network_interface_backend_address_pool_association. Probe interval defaults to 15 s
+  // and request_path is required for Http/Https (azurerm lb_probe docs).
+  const lbByKey = new Map<string, LoadBalancer>();
+  each("azurerm_lb", (r) => {
+    const name = nameOf(r);
+    const sku = optStr(r.body, "sku", r.line);
+    if (!sku || sku !== "Standard") notes.push(`${name}: ${sku ? `the ${sku} SKU` : "no sku (the provider default is Basic)"} isn't simulated (Basic was retired in September 2025); imported as Standard.`);
+    const lb: LoadBalancer = { id: `tf-lb-${slug(name)}`, name, frontends: [], backendPools: [], probes: [], rules: [] };
+    for (const f of blocks(r.body, "frontend_ip_configuration")) {
+      const fname = str(f.body, "name", f.line, "frontend name");
+      if (f.body.attrs.has("public_ip_address_id")) throw new Fail(`frontend ${fname}: public frontends aren't simulated yet (internal load balancers only).`, f.line);
+      const fe: LoadBalancer["frontends"][number] = { name: fname, subnetId: subnetRef(f.body, "subnet_id", f.line).id };
+      if ((optStr(f.body, "private_ip_address_allocation", f.line) ?? "Dynamic").toLowerCase() === "static") fe.privateIp = str(f.body, "private_ip_address", f.line);
+      lb.frontends.push(fe);
+    }
+    t.loadBalancers!.push(lb);
+    lbByKey.set(r.key, lb);
+  });
+  const poolByKey = new Map<string, LbBackendPool>();
+  const lbOf = (b: HclBody, line: number) => idRef(b, "loadbalancer_id", ["azurerm_lb"], lbByKey, line);
+  each("azurerm_lb_backend_address_pool", (r) => {
+    const pool: LbBackendPool = { name: nameOf(r), vmIds: [] };
+    lbOf(r.body, r.line).backendPools.push(pool);
+    poolByKey.set(r.key, pool);
+  });
+  const probeByKey = new Map<string, string>();
+  each("azurerm_lb_probe", (r) => {
+    const name = nameOf(r);
+    const proto = optStr(r.body, "protocol", r.line) ?? "Tcp";
+    const protocol = (["Tcp", "Http", "Https"] as LbProbeProtocol[]).find((x) => x.toLowerCase() === proto.toLowerCase());
+    if (!protocol) throw new Fail(`protocol must be Tcp, Http or Https.`, r.line);
+    const probe: LoadBalancer["probes"][number] = { name, protocol, port: num(r.body, "port", r.line) };
+    const path = optStr(r.body, "request_path", r.line);
+    if (protocol !== "Tcp") probe.requestPath = path ?? (() => { throw new Fail("request_path is required for an Http or Https probe.", r.line); })();
+    lbOf(r.body, r.line).probes.push(probe);
+    probeByKey.set(r.key, name);
+  });
+  each("azurerm_lb_rule", (r) => {
+    const name = nameOf(r);
+    const lb = lbOf(r.body, r.line);
+    const proto = str(r.body, "protocol", r.line);
+    const protocol = (["Tcp", "Udp", "All"] as const).find((x) => x.toLowerCase() === proto.toLowerCase());
+    if (!protocol) throw new Fail("protocol must be Tcp, Udp or All.", r.line);
+    const fe = str(r.body, "frontend_ip_configuration_name", r.line);
+    if (!lb.frontends.some((f) => f.name === fe)) throw new Fail(`frontend_ip_configuration_name: ${lb.name} has no frontend called ${fe}.`, r.line);
+    const pools = list(r.body, "backend_address_pool_ids", r.line);
+    if (pools.length !== 1) throw new Fail(`exactly one backend pool is simulated per rule (found ${pools.length}).`, r.line);
+    const pool = poolByKey.get(refTo(pools[0], ["azurerm_lb_backend_address_pool"], "backend_address_pool_ids", r.line).key);
+    if (!pool || !lb.backendPools.includes(pool)) throw new Fail("backend_address_pool_ids: the pool isn't on this load balancer.", r.line);
+    if (!r.body.attrs.has("probe_id")) throw new Fail("probe_id: a health probe is required in the simulator.", r.line);
+    const probe = idRef(r.body, "probe_id", ["azurerm_lb_probe"], probeByKey, r.line);
+    if (!lb.probes.some((p) => p.name === probe)) throw new Fail("probe_id: the probe isn't on this load balancer.", r.line);
+    if (bool(r.body, "floating_ip_enabled") || bool(r.body, "enable_floating_ip")) notes.push(`${lb.name}/${name}: floating IP isn't simulated yet, so it was left off.`);
+    lb.rules.push({ name, protocol, frontend: fe, backendPool: pool.name, probe, frontendPort: num(r.body, "frontend_port", r.line), backendPort: num(r.body, "backend_port", r.line) });
+  });
+  each("azurerm_network_interface_backend_address_pool_association", (r) => {
+    const nicRes = refTo(attr(r.body, "network_interface_id"), ["azurerm_network_interface"], "network_interface_id", r.line);
+    const vm = vmByNic.get(nicRes.key);
+    if (!vm) throw new Fail(`network_interface_id: ${nicRes.key} isn't attached to an imported VM.`, r.line);
+    const pool = idRef(r.body, "backend_address_pool_id", ["azurerm_lb_backend_address_pool"], poolByKey, r.line);
+    if (!pool.vmIds.includes(vm.id)) pool.vmIds.push(vm.id);
+  });
+  const lbExtras = ofType("azurerm_lb_nat_rule", "azurerm_lb_outbound_rule", "azurerm_lb_nat_pool", "azurerm_lb_backend_address_pool_address").length;
+  if (lbExtras) notes.push(`${lbExtras} load balancer NAT/outbound rule or IP-based pool address resource(s) skipped: not simulated yet.`);
+
   // ---- What wasn't imported
   const known = new Set([
     "azurerm_resource_group", "azurerm_network_security_group", "azurerm_network_security_rule", "azurerm_route_table", "azurerm_route", "azurerm_virtual_network", "azurerm_subnet",
@@ -486,6 +556,8 @@ export function parseTerraform(text: string): ImportResult {
     "azurerm_network_interface_security_group_association", "azurerm_linux_virtual_machine", "azurerm_windows_virtual_machine", "azurerm_virtual_machine", "azurerm_public_ip",
     "azurerm_firewall_policy", "azurerm_firewall_policy_rule_collection_group", "azurerm_firewall", "azurerm_private_dns_zone", "azurerm_private_dns_a_record",
     "azurerm_private_dns_cname_record", "azurerm_private_dns_zone_virtual_network_link", "azurerm_storage_account", "azurerm_private_endpoint", "azurerm_role_assignment",
+    "azurerm_lb", "azurerm_lb_backend_address_pool", "azurerm_lb_probe", "azurerm_lb_rule", "azurerm_network_interface_backend_address_pool_association",
+    "azurerm_lb_nat_rule", "azurerm_lb_outbound_rule", "azurerm_lb_nat_pool", "azurerm_lb_backend_address_pool_address",
   ]);
   const ras = ofType("azurerm_role_assignment").length;
   if (ras) notes.push(`${ras} role assignment(s) skipped: they name principals by object ID, so the lab tenant's own assignments are kept.`);

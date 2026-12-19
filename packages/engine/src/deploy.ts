@@ -31,13 +31,18 @@
 // exists - to be managed via Terraform this resource needs to be imported into the State").
 // Resources in state but no longer in the configuration are destroyed.
 //
+// Load balancers: NIC-based pool membership is a property of the NIC's IP configuration
+// (loadBalancerBackendAddressPools; the pool's backendIPConfigurations are read-only), so a NIC the
+// template redeploys has exactly the pools the template gives it, and NICs it doesn't mention keep
+// theirs. The load balancer is one resource with its frontends, pools, probes and rules inline.
+//
 // Not modelled: guest settings (listening ports, ICMP blocking, DNS server roles) aren't ARM
 // properties, so deployments keep them; Azure assigns public IPs, so firewalls keep theirs.
 
 import { RG_SCOPE } from "./identity";
 import { assignIps } from "./model";
 import { validate } from "./validate";
-import type { Firewall, FirewallPolicy, PeeringLink, PrivateDnsZone, Topology } from "./types";
+import type { Firewall, FirewallPolicy, LoadBalancer, PeeringLink, PrivateDnsZone, Topology } from "./types";
 
 export type DeploymentMode = "Incremental" | "Complete";
 
@@ -134,9 +139,11 @@ export function armResources(t: Topology): ArmResource[] {
     disableBgpRoutePropagation: !!rt.disableBgpRoutePropagation,
     routes: rt.routes.map((r) => ({ name: r.name, properties: { addressPrefix: r.prefix, nextHopType: r.nextHopType, nextHopIpAddress: r.nextHopIp } })),
   } });
+  const lbs = t.loadBalancers ?? [];
   for (const vm of t.vms) {
+    const pools = lbs.flatMap((lb) => lb.backendPools.filter((p) => p.vmIds.includes(vm.id)).map((p) => `${lb.name}/backendAddressPools/${p.name}`));
     add(`${NET}/networkInterfaces`, `${vm.name}-nic`, { properties: {
-      ipConfigurations: [{ name: "ipconfig1", properties: { subnet: ref(subnetRef(vm.subnetId) ?? vm.subnetId), privateIPAddress: vm.privateIp } }],
+      ipConfigurations: [{ name: "ipconfig1", properties: { subnet: ref(subnetRef(vm.subnetId) ?? vm.subnetId), privateIPAddress: vm.privateIp, loadBalancerBackendAddressPools: pools.length ? pools : undefined } }],
       networkSecurityGroup: ref(nsgName(vm.nicNsgId)),
       dnsSettings: { dnsServers: vm.nicDnsServers },
       enableIPForwarding: !!vm.ipForwarding,
@@ -180,6 +187,12 @@ export function armResources(t: Topology): ArmResource[] {
       privateDnsZoneConfigs: pe.privateDnsZoneIds.map((id) => (t.privateDnsZones ?? []).find((z) => z.id === id)?.name ?? id),
     } });
   }
+  for (const lb of lbs) add(`${NET}/loadBalancers`, lb.name, { sku: { name: "Standard" }, properties: {
+    frontendIPConfigurations: lb.frontends.map((f) => ({ name: f.name, properties: { subnet: ref(subnetRef(f.subnetId) ?? f.subnetId), privateIPAddress: f.privateIp } })),
+    backendAddressPools: lb.backendPools.map((p) => p.name),
+    probes: lb.probes.map((p) => ({ name: p.name, properties: { protocol: p.protocol, port: p.port, requestPath: p.protocol === "Tcp" ? undefined : p.requestPath ?? "/" } })),
+    loadBalancingRules: lb.rules.map((r) => ({ name: r.name, properties: { frontendIPConfiguration: r.frontend, backendAddressPool: r.backendPool, probe: r.probe, protocol: r.protocol, frontendPort: r.frontendPort, backendPort: r.backendPort } })),
+  } });
   return out;
 }
 
@@ -213,6 +226,7 @@ function matchIds(current: Topology, tpl: Topology): Map<string, string> {
   byName(current.privateDnsZones, tpl.privateDnsZones);
   byName(current.storageAccounts, tpl.storageAccounts);
   byName(current.privateEndpoints, tpl.privateEndpoints);
+  byName(current.loadBalancers, tpl.loadBalancers);
   for (const p of tpl.peerings) {
     const local = map.get(p.localVnetId) ?? p.localVnetId;
     const c = current.peerings.find((q) => q.localVnetId === local && same(q.name, p.name));
@@ -236,6 +250,7 @@ function allIds(t: Topology): string[] {
     ...t.routeTables.map((r) => r.id), ...t.vms.map((v) => v.id), ...(t.firewalls ?? []).map((f) => f.id),
     ...(t.firewallPolicies ?? []).map((p) => p.id), ...(t.privateDnsZones ?? []).map((z) => z.id),
     ...(t.storageAccounts ?? []).map((s) => s.id), ...(t.privateEndpoints ?? []).map((p) => p.id),
+    ...(t.loadBalancers ?? []).map((l) => l.id),
   ];
 }
 
@@ -292,11 +307,30 @@ function merge(current: Topology, template: Topology, remove: (armId: string, in
     privateDnsZones: mergeById<PrivateDnsZone>(current.privateDnsZones, tpl.privateDnsZones, (c, x) => ({ ...x, records: mergeChildren(c.records, x.records, (r) => `${r.type}/${r.name}`), links: mergeChildren(c.links, x.links, (l) => l.name) })),
     storageAccounts: mergeById(current.storageAccounts, tpl.storageAccounts),
     privateEndpoints: mergeById(current.privateEndpoints, tpl.privateEndpoints),
+    loadBalancers: mergeLoadBalancers(current, tpl),
   };
   const inTemplate = new Set(armIds(tpl));
   const drop = (id: string) => { const k = key(id); return remove(k, inTemplate.has(k)); };
   t = removeResources(t, drop);
   return assignIps(t);
+}
+
+/**
+ * Load balancers in the template replace the current ones; pool membership is the NICs' to say:
+ * VMs the template deploys are in the pools the template puts them in, others stay where they were.
+ */
+function mergeLoadBalancers(current: Topology, tpl: Topology): LoadBalancer[] | undefined {
+  if (!current.loadBalancers && !tpl.loadBalancers?.length) return current.loadBalancers;
+  const redeployed = new Set(tpl.vms.map((v) => v.id));
+  return mergeById<LoadBalancer>(current.loadBalancers, tpl.loadBalancers).map((lb) => {
+    const cur = (current.loadBalancers ?? []).find((x) => x.id === lb.id);
+    const fromTpl = (tpl.loadBalancers ?? []).find((x) => x.id === lb.id);
+    return { ...lb, backendPools: lb.backendPools.map((p) => {
+      const kept = (cur?.backendPools.find((c) => same(c.name, p.name))?.vmIds ?? []).filter((id) => !redeployed.has(id));
+      const given = fromTpl?.backendPools.find((c) => same(c.name, p.name))?.vmIds ?? [];
+      return { ...p, vmIds: [...new Set([...kept, ...given])] };
+    }) };
+  });
 }
 
 /** Remove resources whose ARM id `drop` picks (children go with their parents). */
@@ -310,6 +344,7 @@ function removeResources(t: Topology, drop: (armId: string) => boolean): Topolog
     .map((z) => ({ ...z,
       records: z.records.filter((r) => !drop(idOf(`${NET}/privateDnsZones/${z.name}/${r.type}`, r.name))),
       links: z.links.filter((l) => !drop(idOf(`${NET}/privateDnsZones/${z.name}/virtualNetworkLinks`, l.name))) }));
+  const vmsLeft = new Set(t.vms.filter((v) => !drop(idOf("Microsoft.Compute/virtualMachines", v.name))).map((v) => v.id));
   const pes = (t.privateEndpoints ?? []).filter((p) => !drop(idOf(`${NET}/privateEndpoints`, p.name)))
     .map((p) => (p.privateDnsZoneIds?.length && drop(idOf(`${NET}/privateEndpoints/${p.name}/privateDnsZoneGroups`, "default")) ? { ...p, privateDnsZoneIds: undefined } : p));
   return {
@@ -324,6 +359,7 @@ function removeResources(t: Topology, drop: (armId: string) => boolean): Topolog
     privateDnsZones: zones,
     storageAccounts: (t.storageAccounts ?? []).filter((s) => !drop(idOf("Microsoft.Storage/storageAccounts", s.name))),
     privateEndpoints: pes,
+    ...(t.loadBalancers ? { loadBalancers: t.loadBalancers.filter((l) => !drop(idOf(`${NET}/loadBalancers`, l.name))).map((l) => ({ ...l, backendPools: l.backendPools.map((p) => ({ ...p, vmIds: p.vmIds.filter((id) => vmsLeft.has(id)) })) })) } : {}),
   };
 }
 
@@ -338,6 +374,7 @@ function deploymentErrors(before: Topology, after: Topology): string[] {
     ...after.vms.filter((v) => v.subnetId === subnetId).map((v) => `${RG_SCOPE}/providers/${NET}/networkInterfaces/${v.name}-nic/ipConfigurations/ipconfig1`),
     ...(after.firewalls ?? []).filter((f) => f.subnetId === subnetId).map((f) => `${RG_SCOPE}/providers/${NET}/azureFirewalls/${f.name}/azureFirewallIpConfigurations/ipconfig1`),
     ...(after.privateEndpoints ?? []).filter((p) => p.subnetId === subnetId).map((p) => `${RG_SCOPE}/providers/${NET}/privateEndpoints/${p.name}`),
+    ...(after.loadBalancers ?? []).flatMap((l) => l.frontends.filter((f) => f.subnetId === subnetId).map((f) => `${RG_SCOPE}/providers/${NET}/loadBalancers/${l.name}/frontendIPConfigurations/${f.name}`)),
   ];
   for (const v of before.vnets) for (const s of v.subnets) {
     if (after.vnets.some((x) => x.subnets.some((y) => y.id === s.id))) continue;
@@ -478,6 +515,7 @@ export function azurermType(c: { type: string; props?: PropertyChange[] }): stri
     "microsoft.network/privatednszones": "azurerm_private_dns_zone",
     "microsoft.storage/storageaccounts": "azurerm_storage_account",
     "microsoft.network/privateendpoints": "azurerm_private_endpoint",
+    "microsoft.network/loadbalancers": "azurerm_lb",
   };
   return map[base] ?? c.type;
 }
