@@ -552,6 +552,14 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   ApplicationGatewayWebApplicationFirewallPolicies, azurerm type), gateway sku/firewallPolicy and listener firewallPolicy are
   properties (keep-current shim removed). Role assignments on policies export. Validation warns on disabled ids outside the rule
   set's groups. Engine tests wafiac.test.ts.
+- Application Gateway slice 6 (Application Gateway/WAF is done): lab "The WAF lets SQL injection through" (`wafLab()`:
+  agwHealthyTemplate on WAF_v2 with global waf-shop, DRS 2.2, Detection; bookshop pages). Steps: curl
+  `"http://10.80.0.10/product?id=1' or '1'='1"` from client01 is served with 942100 Detected, read waf-shop's Policy settings
+  (route mark), switch to Prevention, injection 403, `"…/search?q=sql union select tutorial"` is a false positive on ARGS:q,
+  add a RequestArgNames Equals q exclusion (checked with `evaluateWaf` on both URIs and 942100 still enabled), search passes.
+  `GatewayHit.path` (request path); store marks via `wafTestMarks`: `waf-uri:<blocked|detected|passed>:<src>:<dst><path>` and
+  `waf-match:<rule>:<target, e.g. ARGS:q>:<outcome>:<src>:<dst>`. Gallery "Application gateway with a tuned WAF"
+  (`wafTunedTemplate`). Engine tests waflab.test.ts.
 
 ## Next, in order
 
@@ -559,9 +567,11 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    Gateway, Application Gateway/WAF, Private Resolver, Route Server, VPN/ExpressRoute, Front Door,
    governance/landing zone. One feature at a time: build it in slices, add its lab and gallery template,
    then start the next. Load Balancer is done (parts 1-4).
-   NAT Gateway is done (slices 1-3). Application Gateway slices 1-5 (engine + UI, IaC, lab + gallery, WAF engine + UI, WAF IaC) are done.
-   Next: Application Gateway slice 6 = a WAF lab (e.g. a policy in Detection lets SQL injection through, switch to Prevention, then a
-   false positive on a search field fixed with an exclusion, not by disabling 949110) + gallery template. Then move on to Private Resolver. Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
+   NAT Gateway is done (slices 1-3). Application Gateway/WAF is done (slices 1-6).
+   Next: Azure DNS Private Resolver, slice 1 = engine + UI (resolver in a VNet with dedicated inbound/outbound endpoint subnets
+   delegated to Microsoft.Network/dnsResolvers, inbound endpoint IP answering like 168.63.129.16 from the resolver's VNet,
+   outbound endpoint + DNS forwarding rulesets linked to VNets). Check every rule (subnet sizes, delegation, limits, ruleset
+   link behaviour, precedence vs. VNet DNS servers) on Learn first. Then IaC, then a lab + gallery template. Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
    rules, VM-to-public-frontend hairpin.
 
 ## Needs a human
