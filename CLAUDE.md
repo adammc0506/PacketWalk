@@ -427,17 +427,27 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   the frontend's existing public IP. Quick-build `lb <name> public [ip <pip>] ...`. UI: create blade Type
   (Internal/Public, backend VNet), overview/frontend tab, troubleshoot datalist; public frontends aren't on
   the map yet. Engine tests publiclb.test.ts (`publicLbLab()` in fixtures).
+- Load Balancer part 4 (Load Balancer is done): lab "The load balancer has no healthy backends"
+  (`lbProbeLab()`: vnet-shop, internal lb-shop 10.40.2.10 TCP 80 -> 8080 on web01/web02, client01 in
+  snet-client; nsg-snet-web Allow-Clients-8080 100 then Deny-All-Inbound 4000, which blocks the probe).
+  Steps: nc from client01 fails at the LB (`fail-at:loadbalancer:...`), open lb-shop Backend pools (route
+  mark), security question on TCP 8080 from 168.63.129.16, allow AzureLoadBalancer (checked with
+  `probeInstance` on both), nc passes, then nc from web01 fails (backend can't use its own ILB). Gallery
+  "Internal load balancer, two web servers" (`lbHealthyTemplate`) and "Public load balancer, two web
+  servers" (`publicLbTemplate`, 203.0.113.100, HTTP probe, NSG allows Internet 80). Engine tests
+  lbprobelab.test.ts.
 
 ## Next, in order
 
-1. (next) v2 items from the requirements doc, in this order, each with one guided lab once it works: Load
-   Balancer, NAT Gateway, Application Gateway/WAF, Private Resolver, Route Server, VPN/ExpressRoute,
-   Front Door, governance/landing zone. One feature at a time: build it in slices, add its lab and
-   gallery template, then start the next.
-   Load Balancer progress: parts 1 (internal LB engine + UI), 2 (IaC, quick-build, deploy, map) and 3 (public
-   LB) done. Next slice: (4) guided lab (e.g. "the probe is blocked by a deny-all NSG rule" + backend calling
-   its own ILB, or a public LB with no NSG / forced tunnel) and a gallery template; then NAT Gateway. Optional
-   later: public frontends on the map, outbound rules, inbound NAT rules, VM-to-public-frontend hairpin.
+1. (next) v2 items from the requirements doc, in this order, each with one guided lab once it works: NAT
+   Gateway, Application Gateway/WAF, Private Resolver, Route Server, VPN/ExpressRoute, Front Door,
+   governance/landing zone. One feature at a time: build it in slices, add its lab and gallery template,
+   then start the next. Load Balancer is done (parts 1-4).
+   NAT Gateway next: slice 1 = engine + UI (NAT gateway resource with Standard public IPs, subnet
+   association, outbound walk uses it ahead of default outbound access / instance public IPs, Learn
+   nat-overview precedence: UDR to an NVA/firewall still wins), slice 2 = IaC/quick-build/deploy, slice 3 =
+   lab + gallery. Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
+   rules, VM-to-public-frontend hairpin.
 
 ## Needs a human
 
