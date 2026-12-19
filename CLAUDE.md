@@ -412,16 +412,32 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   frontend (`lbfe:<lb id>:<frontend>`), tested paths go client -> frontend -> chosen backend.
   Engine tests lbiac.test.ts.
 
+- Load Balancer part 3: public Standard LB. `LbFrontend.subnetId` is optional now; `publicIp` (simulated from
+  203.0.113.100 up: `nextPublicIp(usedPublicIps(t))`) makes a public frontend. `isPublicLb`, `frontendIp`,
+  `lbPublicFrontendAt`, `hasAnyNsg` in loadBalancer.ts. Walk (`walkPublicLb`): Internet client -> public
+  frontend -> rule -> backend with the client's IP kept; Learn "closed to inbound ... unless NSGs open them":
+  no NSG on backend subnet/NIC = dropped, then NSGs as usual; ping is answered by the LB itself (Learn
+  load-balancer-test-frontend-reachability: >=1 probed up = reply, all down = "Destination host unreachable",
+  no rules/backends = timeout, NSGs don't apply); the reply must route straight to Internet from the backend
+  subnet, a UDR to an appliance = asymmetric failure (Learn firewall integrate-lb). A VM testing a public
+  frontend says "not simulated yet, use the Internet client". Validation: all-public or all-private
+  frontends, valid/public/unique public IP (vs firewalls too), HA ports internal only, single backend VNet,
+  NIC in at most one internal and one public LB, warning for a backend without any NSG. IaC: Bicep/Terraform
+  public IP resource `<lb>-<fe>-pip` + frontend reference; importers give simulated IPs (note). Deploy keeps
+  the frontend's existing public IP. Quick-build `lb <name> public [ip <pip>] ...`. UI: create blade Type
+  (Internal/Public, backend VNet), overview/frontend tab, troubleshoot datalist; public frontends aren't on
+  the map yet. Engine tests publiclb.test.ts (`publicLbLab()` in fixtures).
+
 ## Next, in order
 
 1. (next) v2 items from the requirements doc, in this order, each with one guided lab once it works: Load
    Balancer, NAT Gateway, Application Gateway/WAF, Private Resolver, Route Server, VPN/ExpressRoute,
    Front Door, governance/landing zone. One feature at a time: build it in slices, add its lab and
    gallery template, then start the next.
-   Load Balancer progress: parts 1 (internal LB engine + UI) and 2 (IaC, quick-build, deploy, map) done.
-   Next slices: (3) public LB (public frontend from the Internet client, secure by default: backend needs an NSG
-   allowing it, Learn load-balancer-overview), outbound rules maybe; (4) guided lab (e.g. "the probe is
-   blocked by a deny-all NSG rule" + backend calling its own ILB) and a gallery template.
+   Load Balancer progress: parts 1 (internal LB engine + UI), 2 (IaC, quick-build, deploy, map) and 3 (public
+   LB) done. Next slice: (4) guided lab (e.g. "the probe is blocked by a deny-all NSG rule" + backend calling
+   its own ILB, or a public LB with no NSG / forced tunnel) and a gallery template; then NAT Gateway. Optional
+   later: public frontends on the map, outbound rules, inbound NAT rules, VM-to-public-frontend hairpin.
 
 ## Needs a human
 
