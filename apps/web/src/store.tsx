@@ -296,6 +296,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // Which NSG dropped it ("nsg-x (subnet of vm)"), so labs can tell a subnet NSG from a NIC NSG.
       if (failed?.kind === "nsg") marks.push(`denied-by:${failed.resource.split(" ")[0]}:${src}:${d}`);
     }
+    // An application gateway's HTTP answer (200, 404, 502): TCP connects either way.
+    if (result.gateway) marks.push(`http:${result.gateway.status}:${src}:${d}`);
     mark(marks);
     const fws = new Set((topology.firewalls ?? []).map((f) => f.name));
     addFwLog(result.steps.filter((x) => x.kind === "firewall" && fws.has(x.resource) && x.detail.startsWith("AZFW")).map((x) => ({ firewall: x.resource, line: x.detail, allowed: x.verdict === "pass" })));

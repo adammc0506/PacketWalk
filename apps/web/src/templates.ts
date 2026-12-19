@@ -632,3 +632,59 @@ export function natGatewayTemplate(): Topology {
   t.vnets[1].subnets[0].natGatewayId = "ng-app";
   return t;
 }
+
+/**
+ * Lab: "The application gateway returns 502". agw-shop (Standard_v2, public 203.0.113.60, private 10.80.0.10)
+ * in its own subnet sends HTTP 80 to web01 and web02. nsg-snet-web was written for clients: it allows TCP 80
+ * from snet-client, then denies the rest of the VNet. Application Gateway ends the client's connection and opens
+ * a new one from an instance address in its own subnet (Learn how-application-gateway-works,
+ * application-gateway-probe-overview), so both its health probes and its requests are denied: every backend is
+ * unhealthy and clients get 502 Bad Gateway (Learn http-response-codes). The fix is to allow the gateway subnet.
+ */
+export function agwLab(): Topology {
+  return assignIps({
+    vnets: [{
+      id: "vnet-shop", name: "vnet-shop", addressSpaces: ["10.80.0.0/16"], subnets: [
+        { id: "snet-agw", name: "snet-agw", prefix: "10.80.0.0/24" },
+        { id: "snet-web", name: "snet-web", prefix: "10.80.1.0/24", nsgId: "nsg-snet-web" },
+        { id: "snet-client", name: "snet-client", prefix: "10.80.2.0/24" },
+      ],
+    }],
+    peerings: [],
+    nsgs: [{
+      id: "nsg-snet-web", name: "nsg-snet-web", rules: [
+        { name: "Allow-Clients-80", priority: 100, direction: "Inbound", access: "Allow", protocol: "Tcp", source: "10.80.2.0/24", destination: "*", destinationPorts: "80" },
+        { name: "Deny-VNet-Inbound", priority: 4000, direction: "Inbound", access: "Deny", protocol: "*", source: "VirtualNetwork", destination: "*", destinationPorts: "*" },
+      ],
+    }],
+    routeTables: [],
+    vms: [
+      { id: "vm-web01", name: "web01", os: "Linux", subnetId: "snet-web", privateIp: "10.80.1.4", listeners: [{ protocol: "Tcp", port: 80, body: "shop: served by web01" }] },
+      { id: "vm-web02", name: "web02", os: "Linux", subnetId: "snet-web", privateIp: "10.80.1.5", listeners: [{ protocol: "Tcp", port: 80, body: "shop: served by web02" }] },
+      { id: "vm-client01", name: "client01", os: "Linux", subnetId: "snet-client", privateIp: "10.80.2.4" },
+    ],
+    firewalls: [],
+    firewallPolicies: [],
+    appGateways: [{
+      id: "agw-shop", name: "agw-shop", sku: "Standard_v2", subnetId: "snet-agw", publicIp: "203.0.113.60", privateIp: "10.80.0.10",
+      listeners: [
+        { name: "listener-public-80", frontend: "Public", protocol: "Http", port: 80 },
+        { name: "listener-private-80", frontend: "Private", protocol: "Http", port: 80 },
+      ],
+      backendPools: [{ name: "pool-web", vmIds: ["vm-web01", "vm-web02"] }],
+      backendSettings: [{ name: "settings-http-80", protocol: "Http", port: 80 }],
+      probes: [],
+      rules: [
+        { name: "rule-public", priority: 100, listener: "listener-public-80", backendPool: "pool-web", backendSettings: "settings-http-80" },
+        { name: "rule-private", priority: 110, listener: "listener-private-80", backendPool: "pool-web", backendSettings: "settings-http-80" },
+      ],
+    }],
+  });
+}
+
+/** Gallery: the application gateway lab finished (the web subnet NSG allows the gateway subnet). */
+export function agwHealthyTemplate(): Topology {
+  const t = agwLab();
+  t.nsgs[0].rules.push({ name: "Allow-AppGw-80", priority: 110, direction: "Inbound", access: "Allow", protocol: "Tcp", source: "10.80.0.0/24", destination: "*", destinationPorts: "80" });
+  return t;
+}

@@ -1,7 +1,7 @@
-import { probeInstance, automaticSpName, firewallEgress, natGatewayForSubnet, WHATS_MY_IP, deployTemplate, parseNetworkText, repoFile, RG_SCOPE, BLOB_PRIVATELINK_ZONE, securityVerdict, checkAccess, firewallDns, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
+import { agwBackendHealth, probeInstance, automaticSpName, firewallEgress, natGatewayForSubnet, WHATS_MY_IP, deployTemplate, parseNetworkText, repoFile, RG_SCOPE, BLOB_PRIVATELINK_ZONE, securityVerdict, checkAccess, firewallDns, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
 import type { LastTest } from "./store";
 import { href } from "./nav";
-import { caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbProbeLab, natLab, nsgLab, peeringLab, completeModeLab, pipelineAccessLab, pipelineLab, privateEndpointLab, rbacLab } from "./templates";
+import { agwLab, caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbProbeLab, natLab, nsgLab, peeringLab, completeModeLab, pipelineAccessLab, pipelineLab, privateEndpointLab, rbacLab } from "./templates";
 
 export interface LabContext {
   t: Topology;
@@ -1253,6 +1253,81 @@ export const NAT_LAB: Lab = {
   ],
 };
 
+const AGW_PRIVATE = "10.80.0.10";
+const AGW_PUBLIC = "203.0.113.60";
+/** Every target in agw-shop's pool is healthy for every rule's backend settings. */
+const agwHealthy = (t: Topology) => {
+  const gw = (t.appGateways ?? []).find((g) => g.id === "agw-shop");
+  if (!gw || !gw.rules.length) return false;
+  return gw.rules.every((r) => { const h = agwBackendHealth(t, gw, r.backendPool, r.backendSettings); return h.length > 0 && h.every((x) => x.healthy); });
+};
+
+export const AGW_LAB: Lab = {
+  id: "app-gateway-502",
+  title: "The application gateway returns 502",
+  goal: `agw-shop publishes the shop on HTTP 80 (private ${AGW_PRIVATE}, public ${AGW_PUBLIC}) from web01 and web02. Both web servers listen on 80 and their NSG lets the client subnet in, yet every request gets 502 Bad Gateway. Find out why, fix it, and check the shop from the internet too.`,
+  hint: "Application Gateway is a reverse proxy: it ends the client's connection and opens a new one to the backend from an address in its own subnet. Its health probes come from there too.",
+  doneText: "Both backends are healthy and the shop answers 200 from client01 and from the internet. Unlike Load Balancer, Application Gateway doesn't pass the client's IP through: backends see the gateway's instance addresses (the client is in X-Forwarded-For), so backend NSGs must allow the gateway subnet. Only the gateway subnet itself needs rules for the clients.",
+  template: agwLab,
+  steps: [
+    {
+      id: "see-502",
+      title: "See the 502",
+      todo: `Open client01's Terminal and run curl http://${AGW_PRIVATE}.`,
+      why: "The TCP connection to the listener works, so this isn't a routing or client-side NSG problem. 502 Bad Gateway is the gateway saying it has no healthy backend to send the request to.",
+      link: href("vms", "vm-client01", "terminal"),
+      linkLabel: "Open client01's terminal",
+      done: (c) => c.visited.includes(`http:502:vm-client01:${AGW_PRIVATE}`) || c.visited.includes(`http:200:vm-client01:${AGW_PRIVATE}`),
+    },
+    {
+      id: "read-health",
+      title: "Read the backend health",
+      todo: "Open agw-shop, Backend health, and read why web01 and web02 are unhealthy.",
+      why: "Backend health shows each target's probe result and the reason. The probe here is the default one: GET / on the backend setting's port, every 30 seconds, from the gateway's instances.",
+      link: href("appgateways", "agw-shop", "backendhealth"),
+      linkLabel: "Open agw-shop's backend health",
+      done: (c) => c.visited.includes("appgateways/agw-shop/backendhealth"),
+    },
+    {
+      id: "which-rule",
+      title: "Find the rule that blocks the gateway",
+      todo: "Open web01's Effective security rules and answer the question there: which rule decides TCP 80 from 10.80.0.4, one of agw-shop's instances?",
+      why: "Allow-Clients-80 only names snet-client. The gateway's own connections come from snet-agw, which is part of VirtualNetwork, so Deny-VNet-Inbound (4000) drops them before the default rules are read.",
+      link: href("vms", "vm-web01", "security"),
+      linkLabel: "Open web01's effective security rules",
+      done: (c) => c.visited.includes("answer:which-rule"),
+      securityQuestion: { vmId: "vm-web01", srcIp: "10.80.0.4", dstIp: "10.80.1.4", protocol: "Tcp", port: 80, direction: "Inbound", label: "TCP 80 from 10.80.0.4 (an agw-shop instance)" },
+    },
+    {
+      id: "allow-gateway",
+      title: "Let the gateway subnet in",
+      todo: "Open nsg-snet-web, Inbound security rules, and add an Allow rule for TCP 80 from 10.80.0.0/24 (snet-agw) with a priority below 4000 (say 110).",
+      why: "Allow the whole gateway subnet, not single addresses: instances are added and replaced as the gateway scales or is updated, and each takes a new address from the subnet.",
+      link: href("nsgs", "nsg-snet-web", "inbound"),
+      linkLabel: "Open nsg-snet-web inbound rules",
+      done: (c) => agwHealthy(c.t),
+    },
+    {
+      id: "prove-it",
+      title: "Get a 200",
+      todo: `Run curl http://${AGW_PRIVATE} on client01 again.`,
+      why: "The probes now pass, so the gateway forwards the request to web01 or web02 and returns its page. The backend sees an instance address as the source, which the new rule allows.",
+      link: href("vms", "vm-client01", "terminal"),
+      linkLabel: "Open client01's terminal",
+      done: (c) => agwHealthy(c.t) && c.visited.includes(`http:200:vm-client01:${AGW_PRIVATE}`),
+    },
+    {
+      id: "from-internet",
+      title: "Try it from the internet",
+      todo: `In Connection troubleshoot, test from the Internet client to ${AGW_PUBLIC} on TCP 80.`,
+      why: "The public listener uses the same pool, so it works too, and nsg-snet-web needs no Internet rule: the internet client's connection ends at the gateway. If snet-agw had an NSG, that's where you'd allow the clients (and GatewayManager on 65200-65535).",
+      link: href("troubleshoot"),
+      linkLabel: "Open Connection troubleshoot",
+      done: (c) => agwHealthy(c.t) && c.visited.includes(`http:200:internet:${AGW_PUBLIC}`),
+    },
+  ],
+};
+
 const ORDERS = "10.60.2.4";
 /** Has the deployed network got an inbound allow for TCP 8080 from web01 to app01? */
 const ordersOpen = (t: Topology) => {
@@ -1475,7 +1550,7 @@ export const COMPLETE_MODE_LAB: Lab = {
   ],
 };
 
-export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, NSG_LAB, LB_PROBE_LAB, NAT_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB, PIPELINE_LAB, PIPELINE_ACCESS_LAB, COMPLETE_MODE_LAB];
+export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, NSG_LAB, LB_PROBE_LAB, NAT_LAB, AGW_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB, PIPELINE_LAB, PIPELINE_ACCESS_LAB, COMPLETE_MODE_LAB];
 export const labById = (id: string | undefined) => LABS.find((l) => l.id === id) ?? LABS[0];
 
 export function progress(lab: Lab, c: LabContext) {

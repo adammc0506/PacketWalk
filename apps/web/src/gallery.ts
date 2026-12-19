@@ -2,7 +2,7 @@
 // lab guide, and "Reset sandbox" returns to the same starting point.
 
 import { emptyTopology, type Topology } from "@packetwalk/engine";
-import { centralDnsTemplate, customDnsLab, dnatWebTemplate, dnsLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbHealthyTemplate, natGatewayTemplate, publicLbTemplate, nsgLab, peeringLab, pipelineLab, securedHubTemplate } from "./templates";
+import { agwHealthyTemplate, centralDnsTemplate, customDnsLab, dnatWebTemplate, dnsLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbHealthyTemplate, natGatewayTemplate, publicLbTemplate, nsgLab, peeringLab, pipelineLab, securedHubTemplate } from "./templates";
 
 export interface GalleryTemplate {
   id: string;
@@ -47,6 +47,12 @@ export const GALLERY: GalleryTemplate[] = [
     title: "Private subnet behind a NAT gateway",
     description: "app01 sits in a private subnet whose internet traffic leaves through ng-app (203.0.113.150). Run curl ifconfig.me on app01, then attach rt-app and see the firewall take over.",
     build: natGatewayTemplate,
+  },
+  {
+    id: "app-gateway",
+    title: "Application gateway, two web servers",
+    description: "agw-shop (public 203.0.113.60, private 10.80.0.10) proxies HTTP 80 to web01 and web02, whose NSG allows the gateway subnet. curl it from client01, or from the Internet client in Connection troubleshoot.",
+    build: agwHealthyTemplate,
   },
   {
     id: "hub-spoke",
