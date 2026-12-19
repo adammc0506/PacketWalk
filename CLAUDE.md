@@ -460,6 +460,13 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   resource, subnet `natGateway` property (pipeline deploys keep associations), template IPs keep the current addresses, deleting
   one still on a subnet is refused, azurerm type. Role assignments on NAT gateways export. `natNet()` moved to test/fixtures.ts;
   engine tests natiac.test.ts.
+- NAT Gateway slice 3 (NAT Gateway is done): lab "The app server can't reach the internet" (`natLab()`: private
+  snet-app 10.50.1.0/24 with app01, hub afw-hub 10.0.1.4 / 203.0.113.20 whose policy allows TCP 80/443 out from
+  10.50.0.0/16, peered, rt-app 0.0.0.0/0 -> firewall unattached). Steps: curl ifconfig.me fails, read app01's
+  Outbound internet row (route mark), create a NAT gateway on snet-app, curl shows its IP, attach rt-app (UDR beats
+  NAT; validation warns), curl shows 203.0.113.20, NAT gateway on AzureFirewallSubnet, curl shows its IP. Store
+  `recordTest` now marks `egress:<vm>:<public ip>` for internet tests. Gallery "Private subnet behind a NAT gateway"
+  (`natGatewayTemplate`). Engine tests natlab.test.ts.
 
 ## Next, in order
 
@@ -467,8 +474,9 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    Gateway, Application Gateway/WAF, Private Resolver, Route Server, VPN/ExpressRoute, Front Door,
    governance/landing zone. One feature at a time: build it in slices, add its lab and gallery template,
    then start the next. Load Balancer is done (parts 1-4).
-   NAT Gateway in progress: slices 1 (engine + UI) and 2 (IaC) done. Next: slice 3 = lab (e.g. private subnet can't reach the internet -> add NAT gateway ->
-   curl ifconfig.me; then a 0.0.0.0/0 UDR to the firewall bypasses it, or NAT on AzureFirewallSubnet) + gallery template. Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
+   NAT Gateway is done (slices 1-3). Next: Application Gateway/WAF, slice 1 = engine + UI (Standard_v2: listeners,
+   backend pools, HTTP settings, rules, health probes; dedicated subnet; it's a reverse proxy, so the backend sees the
+   gateway's private IP as source), then IaC, then lab + gallery template. Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
    rules, VM-to-public-frontend hairpin.
 
 ## Needs a human
