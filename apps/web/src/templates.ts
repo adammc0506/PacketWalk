@@ -712,3 +712,58 @@ export function wafTunedTemplate(): Topology {
   t.wafPolicies![0] = { ...t.wafPolicies![0], mode: "Prevention", exclusions: [{ variable: "RequestArgNames", operator: "Equals", selector: "q" }] };
   return t;
 }
+
+/**
+ * Lab: "The spokes can't resolve hub or on-premises names". DNS Private Resolver dnspr-hub in vnet-hub has an
+ * inbound endpoint (in-01, Dynamic = 10.0.0.4, the subnet's fifth address) and an outbound endpoint (out-01), both in
+ * subnets delegated to Microsoft.Network/dnsResolvers, but nothing uses them yet. The private zone
+ * internal.contoso.com (api -> 10.0.1.4) is linked to the hub only, and corp.contoso.com is answered by dc01, the
+ * "on-premises" DNS server (vnet-onprem stands in for a site reached over VPN, which isn't simulated yet). app01 in
+ * vnet-spoke1 uses Azure-provided DNS, which only sees zones linked to its own VNet. Fix (Learn
+ * private-resolver-architecture, centralized DNS): point the spoke's DNS servers at the inbound endpoint, which
+ * answers with the hub's zone links, then add a forwarding ruleset on out-01 with corp.contoso.com. -> dc01 and link
+ * it to the hub ("If a ruleset is linked to the Hub, all DNS traffic sent to the inbound endpoint is processed by the
+ * ruleset", Learn private-resolver-endpoints-rulesets).
+ */
+export function resolverLab(): Topology {
+  const peerings = [...peer("vnet-hub", "hub", "vnet-spoke1", "spoke1"), ...peer("vnet-hub", "hub", "vnet-onprem", "onprem")];
+  return assignIps({
+    vnets: [
+      { id: "vnet-hub", name: "vnet-hub", addressSpaces: ["10.0.0.0/16"], subnets: [
+        { id: "snet-dns-in", name: "snet-dns-in", prefix: "10.0.0.0/28", delegations: ["Microsoft.Network/dnsResolvers"] },
+        { id: "snet-dns-out", name: "snet-dns-out", prefix: "10.0.0.16/28", delegations: ["Microsoft.Network/dnsResolvers"] },
+        { id: "snet-hub", name: "snet-hub", prefix: "10.0.1.0/24" },
+      ] },
+      { id: "vnet-spoke1", name: "vnet-spoke1", addressSpaces: ["10.1.0.0/16"], subnets: [{ id: "snet-app", name: "snet-app", prefix: "10.1.1.0/24" }] },
+      { id: "vnet-onprem", name: "vnet-onprem", addressSpaces: ["10.100.0.0/16"], subnets: [{ id: "snet-onprem", name: "snet-onprem", prefix: "10.100.1.0/24" }] },
+    ],
+    peerings,
+    nsgs: [],
+    routeTables: [],
+    vms: [
+      { id: "vm-api01", name: "api01", os: "Linux", subnetId: "snet-hub", privateIp: "10.0.1.4", listeners: [{ protocol: "Tcp", port: 443 }] },
+      { id: "vm-app01", name: "app01", os: "Linux", subnetId: "snet-app", privateIp: "10.1.1.4" },
+      { id: "vm-dc01", name: "dc01", os: "Windows", subnetId: "snet-onprem", privateIp: "10.100.1.4", dnsServer: { forwarders: ["168.63.129.16"] } },
+      { id: "vm-srv01", name: "srv01", os: "Linux", subnetId: "snet-onprem", privateIp: "10.100.1.20", listeners: [{ protocol: "Tcp", port: 443 }] },
+    ],
+    privateDnsZones: [
+      { id: "pdz-internal", name: "internal.contoso.com", records: [{ name: "api", type: "A", values: ["10.0.1.4"] }], links: [{ name: "link-hub", vnetId: "vnet-hub" }] },
+      // dc01's own zone: dc01 forwards to Azure DNS from vnet-onprem, so this zone is what it serves.
+      { id: "pdz-corp", name: "corp.contoso.com", records: [{ name: "srv", type: "A", values: ["10.100.1.20"] }], links: [{ name: "link-onprem", vnetId: "vnet-onprem" }] },
+    ],
+    dnsResolvers: [{ id: "dnspr-hub", name: "dnspr-hub", vnetId: "vnet-hub",
+      inboundEndpoints: [{ id: "in-01", name: "in-01", subnetId: "snet-dns-in" }],
+      outboundEndpoints: [{ id: "out-01", name: "out-01", subnetId: "snet-dns-out" }] }],
+    dnsForwardingRulesets: [],
+  });
+}
+
+/** Gallery: resolverLab finished: spoke DNS = inbound endpoint, ruleset frs-hub forwards corp.contoso.com to dc01. */
+export function resolverTemplate(): Topology {
+  const t = resolverLab();
+  t.vnets[1].dnsServers = ["10.0.0.4"];
+  t.dnsForwardingRulesets = [{ id: "frs-hub", name: "frs-hub", outboundEndpointIds: ["out-01"],
+    rules: [{ name: "corp", domainName: "corp.contoso.com.", targetDnsServers: [{ ipAddress: "10.100.1.4", port: 53 }] }],
+    vnetLinks: [{ name: "link-hub", vnetId: "vnet-hub" }] }];
+  return t;
+}

@@ -1,7 +1,7 @@
-import { agwBackendHealth, probeInstance, defaultRequest, effectiveWafPolicy, evaluateWaf, automaticSpName, firewallEgress, natGatewayForSubnet, WHATS_MY_IP, deployTemplate, parseNetworkText, repoFile, RG_SCOPE, BLOB_PRIVATELINK_ZONE, securityVerdict, checkAccess, firewallDns, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
+import { agwBackendHealth, probeInstance, defaultRequest, effectiveWafPolicy, evaluateWaf, automaticSpName, firewallEgress, natGatewayForSubnet, WHATS_MY_IP, deployTemplate, parseNetworkText, repoFile, RG_SCOPE, BLOB_PRIVATELINK_ZONE, securityVerdict, checkAccess, firewallDns, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, inboundEndpointIp, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
 import type { LastTest } from "./store";
 import { href } from "./nav";
-import { agwLab, wafLab, caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbProbeLab, natLab, nsgLab, peeringLab, completeModeLab, pipelineAccessLab, pipelineLab, privateEndpointLab, rbacLab } from "./templates";
+import { agwLab, wafLab, resolverLab, caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbProbeLab, natLab, nsgLab, peeringLab, completeModeLab, pipelineAccessLab, pipelineLab, privateEndpointLab, rbacLab } from "./templates";
 
 export interface LabContext {
   t: Topology;
@@ -1643,7 +1643,95 @@ export const COMPLETE_MODE_LAB: Lab = {
   ],
 };
 
-export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, NSG_LAB, LB_PROBE_LAB, NAT_LAB, AGW_LAB, WAF_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB, PIPELINE_LAB, PIPELINE_ACCESS_LAB, COMPLETE_MODE_LAB];
+
+// ---- DNS Private Resolver: spokes resolve the hub's private zone and an on-premises domain.
+const RES_API = "api.internal.contoso.com";
+const RES_SRV = "srv.corp.contoso.com";
+/** The resolver's inbound endpoint address (10.0.0.4 unless the learner changed it). */
+const resolverInbound = (t: Topology) => {
+  const ep = t.dnsResolvers?.find((r) => r.id === "dnspr-hub")?.inboundEndpoints[0];
+  return ep ? inboundEndpointIp(t, ep) : undefined;
+};
+const spokeUsesResolver = (t: Topology) => {
+  const ip = resolverInbound(t);
+  return !!ip && (t.vnets.find((v) => v.id === "vnet-spoke1")?.dnsServers ?? []).includes(ip);
+};
+
+export const RESOLVER_LAB: Lab = {
+  id: "dns-private-resolver",
+  title: "The spoke can't resolve hub or on-premises names",
+  goal: `app01 in vnet-spoke1 needs two names: ${RES_API} (a private zone linked to the hub only) and ${RES_SRV} (served by dc01, the on-premises DNS server at 10.100.1.4). A DNS Private Resolver, dnspr-hub, already sits in the hub with an inbound and an outbound endpoint, but nothing uses it yet. Make both names resolve from the spoke without linking the zone to every spoke or running DNS VMs in Azure.`,
+  hint: "The inbound endpoint is an IP address in the hub that answers like Azure DNS asked from the hub, so it sees the hub's zone links. A forwarding ruleset sends chosen domains out through the outbound endpoint to other DNS servers. vnet-onprem stands in for an on-premises site (VPN isn't simulated yet).",
+  doneText: "The spoke now asks the resolver's inbound endpoint, which answers the hub's private zones and, because frs-hub is linked to the hub, forwards corp.contoso.com through out-01 to dc01. That's the centralized design from Learn's Private Resolver architecture guide: one set of zone links and rules in the hub, and every spoke just points its DNS servers at the inbound endpoint. On-premises DNS servers can conditionally forward Azure names to the same inbound endpoint.",
+  template: resolverLab,
+  steps: [
+    {
+      id: "see-failure",
+      title: "See the hub's private name fail from the spoke",
+      todo: `Open app01's Terminal and run nslookup ${RES_API}.`,
+      why: "app01 uses Azure-provided DNS (168.63.129.16), which only answers from private zones linked to app01's own VNet. internal.contoso.com is linked to vnet-hub, so the spoke gets NXDOMAIN.",
+      link: href("vms", "vm-app01", "terminal"),
+      linkLabel: "Open app01's terminal",
+      done: (c) => c.visited.includes(`dns:vm-app01:${RES_API}:nx`),
+    },
+    {
+      id: "read-inbound",
+      title: "Find the inbound endpoint's address",
+      todo: "Open dnspr-hub, Inbound endpoints, and note in-01's IP address.",
+      why: "An inbound endpoint gets a private IP in its own delegated subnet. With Dynamic allocation that's the subnet's fifth address (10.0.0.4 in 10.0.0.0/28). Queries sent there are answered as if Azure DNS were asked from the hub.",
+      link: href("dnsresolvers", "dnspr-hub", "inbound"),
+      linkLabel: "Open dnspr-hub's inbound endpoints",
+      done: (c) => c.visited.includes("dnsresolvers/dnspr-hub/inbound"),
+    },
+    {
+      id: "spoke-dns",
+      title: "Point the spoke at the inbound endpoint",
+      todo: "In vnet-spoke1, DNS servers, choose Custom and add the inbound endpoint's IP.",
+      why: "Custom DNS servers on a VNet are handed to every VM by DHCP. The spoke doesn't need its own zone links any more: the hub's links answer for it.",
+      link: href("vnets", "vnet-spoke1", "dns"),
+      linkLabel: "Open vnet-spoke1's DNS servers",
+      done: (c) => spokeUsesResolver(c.t) && resolveForVnet(c.t, "vnet-spoke1", RES_API).addresses.includes("10.0.1.4"),
+    },
+    {
+      id: "lookup-api",
+      title: "Resolve the hub's private name",
+      todo: `Run nslookup ${RES_API} on app01 again.`,
+      why: "The answer, 10.0.1.4, comes from the inbound endpoint (Server: 10.0.0.4). app01 may need to renew its DHCP lease in real Azure (or restart) to pick up new DNS servers.",
+      link: href("vms", "vm-app01", "terminal"),
+      linkLabel: "Open app01's terminal",
+      done: (c) => spokeUsesResolver(c.t) && c.visited.includes(`dns:vm-app01:${RES_API}:10.0.1.4`),
+    },
+    {
+      id: "see-corp-fail",
+      title: "See the on-premises name fail",
+      todo: `Run nslookup ${RES_SRV} on app01.`,
+      why: "The inbound endpoint only knows Azure: the hub's zone links and public DNS. corp.contoso.com lives on dc01, so nothing sends the question there yet.",
+      link: href("vms", "vm-app01", "terminal"),
+      linkLabel: "Open app01's terminal",
+      done: (c) => spokeUsesResolver(c.t) && c.visited.includes(`dns:vm-app01:${RES_SRV}:nx`),
+    },
+    {
+      id: "ruleset",
+      title: "Forward corp.contoso.com to dc01",
+      todo: "Create a DNS forwarding ruleset (for example frs-hub) on dnspr-hub's outbound endpoint out-01, add a rule for corp.contoso.com. with destination 10.100.1.4:53, and link the ruleset to vnet-hub.",
+      why: "Rules are matched on the longest domain suffix and sent from the outbound endpoint's subnet. Link the ruleset to the hub, where the inbound endpoint lives: every query arriving there is processed by it. Linking it to the spoke wouldn't help, because the spoke now uses custom DNS servers.",
+      link: href("dnsrulesets"),
+      linkLabel: "Open DNS forwarding rulesets",
+      done: (c) => resolveForVnet(c.t, "vnet-spoke1", RES_SRV).addresses.includes("10.100.1.20"),
+    },
+    {
+      id: "lookup-corp",
+      title: "Resolve the on-premises name",
+      todo: `Run nslookup ${RES_SRV} on app01 again.`,
+      why: "app01 asks the inbound endpoint, the hub's ruleset matches corp.contoso.com, and out-01 forwards to dc01, which answers 10.100.1.20.",
+      link: href("vms", "vm-app01", "terminal"),
+      linkLabel: "Open app01's terminal",
+      done: (c) => c.visited.includes(`dns:vm-app01:${RES_SRV}:10.100.1.20`),
+    },
+  ],
+};
+
+export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, NSG_LAB, LB_PROBE_LAB, NAT_LAB, AGW_LAB, WAF_LAB, RESOLVER_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB, PIPELINE_LAB, PIPELINE_ACCESS_LAB, COMPLETE_MODE_LAB];
 export const labById = (id: string | undefined) => LABS.find((l) => l.id === id) ?? LABS[0];
 
 export function progress(lab: Lab, c: LabContext) {

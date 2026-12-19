@@ -2,7 +2,7 @@
 // lab guide, and "Reset sandbox" returns to the same starting point.
 
 import { emptyTopology, type Topology } from "@packetwalk/engine";
-import { agwHealthyTemplate, wafTunedTemplate, centralDnsTemplate, customDnsLab, dnatWebTemplate, dnsLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbHealthyTemplate, natGatewayTemplate, publicLbTemplate, nsgLab, peeringLab, pipelineLab, securedHubTemplate } from "./templates";
+import { agwHealthyTemplate, wafTunedTemplate, centralDnsTemplate, customDnsLab, dnatWebTemplate, dnsLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbHealthyTemplate, natGatewayTemplate, publicLbTemplate, resolverTemplate, nsgLab, peeringLab, pipelineLab, securedHubTemplate } from "./templates";
 
 export interface GalleryTemplate {
   id: string;
@@ -59,6 +59,12 @@ export const GALLERY: GalleryTemplate[] = [
     title: "Application gateway with a tuned WAF",
     description: "agw-shop on WAF_v2 with waf-shop in Prevention (DRS 2.2) and an exclusion for the search box's q argument. Try curl \"http://10.80.0.10/product?id=1' or '1'='1\" from client01, then a search.",
     build: wafTunedTemplate,
+  },
+  {
+    id: "dns-private-resolver",
+    title: "DNS Private Resolver in the hub",
+    description: "dnspr-hub's inbound endpoint (10.0.0.4) is vnet-spoke1's DNS server; frs-hub, linked to the hub, forwards corp.contoso.com through out-01 to dc01. Run nslookup api.internal.contoso.com and nslookup srv.corp.contoso.com on app01.",
+    build: resolverTemplate,
   },
   {
     id: "hub-spoke",
