@@ -17,7 +17,7 @@ import { assignIps } from "./model";
 import { nextPublicIp, usedPublicIps } from "./loadBalancer";
 import { nextNatPublicIp } from "./natGateway";
 import type {
-  DnsRecordSet, Firewall, LbBackendPool, LbProbeProtocol, LoadBalancer, NatGateway, Vm, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
+  AgwProtocol, AppGateway, DnsRecordSet, Firewall, LbBackendPool, LbProbeProtocol, LoadBalancer, NatGateway, Vm, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
   NsgProtocol, NsgRule, PeeringLink, PrivateDnsZone, PrivateEndpoint, PrivateEndpointNetworkPolicies, Route, RouteTable, StorageAccount, Subnet, Topology, VNet,
 } from "./types";
 import { emptyTopology } from "./types";
@@ -560,6 +560,131 @@ export function parseTerraform(text: string): ImportResult {
   const lbExtras = ofType("azurerm_lb_nat_rule", "azurerm_lb_outbound_rule", "azurerm_lb_nat_pool", "azurerm_lb_backend_address_pool_address").length;
   if (lbExtras) notes.push(`${lbExtras} load balancer NAT/outbound rule or IP-based pool address resource(s) skipped: not simulated yet.`);
 
+  // ---- Application gateways (azurerm 4: azurerm_application_gateway with nested blocks; children are
+  // referenced by name. NICs join pools with
+  // azurerm_network_interface_application_gateway_backend_address_pool_association, whose
+  // backend_address_pool_id is the pool's ARM id: "${azurerm_application_gateway.x.id}/backendAddressPools/<name>",
+  // or tolist/one(azurerm_application_gateway.x.backend_address_pool)[0].id for a single pool.)
+  const agwByKey = new Map<string, AppGateway>();
+  const agwProto = (b: HclBody, name: string, line: number, what: string): AgwProtocol => {
+    const p = str(b, name, line, what);
+    const m = (["Http", "Https"] as AgwProtocol[]).find((x) => x.toLowerCase() === p.toLowerCase());
+    if (!m) throw new Fail(`${what}: ${p} isn't simulated (Http or Https).`, line);
+    return m;
+  };
+  const byName = (names: string[], n: string, what: string, line: number) => {
+    const f = names.find((x) => x.toLowerCase() === n.toLowerCase());
+    if (!f) throw new Fail(`${what}: there's no ${n} on this application gateway.`, line);
+    return f;
+  };
+  each("azurerm_application_gateway", (r) => {
+    const name = nameOf(r);
+    const sku = blocks(r.body, "sku")[0];
+    if (!sku) throw new Fail("a sku block is required.", r.line);
+    const skuName = str(sku.body, "name", sku.line, "sku name");
+    if (skuName !== "Standard_v2") notes.push(`${name}: the ${skuName} SKU isn't simulated yet; imported as Standard_v2.`);
+    const gics = blocks(r.body, "gateway_ip_configuration");
+    if (gics.length !== 1) throw new Fail(`exactly one gateway_ip_configuration (its subnet) is needed (found ${gics.length}).`, r.line);
+    const gw: AppGateway = { id: `tf-agw-${slug(name)}`, name, sku: "Standard_v2", subnetId: subnetRef(gics[0].body, "subnet_id", gics[0].line).id, listeners: [], backendPools: [], backendSettings: [], probes: [], rules: [] };
+    if (sku.body.attrs.has("capacity")) gw.instances = num(sku.body, "capacity", sku.line);
+    const auto = blocks(r.body, "autoscale_configuration")[0];
+    if (auto) {
+      if (!sku.body.attrs.has("capacity") && auto.body.attrs.has("min_capacity")) gw.instances = Math.max(1, num(auto.body, "min_capacity", auto.line));
+      notes.push(`${name}: autoscaling isn't simulated, so it runs ${gw.instances ?? 2} fixed instance(s).`);
+    }
+    const fe = new Map<string, "Public" | "Private">();
+    for (const f of blocks(r.body, "frontend_ip_configuration")) {
+      const fname = str(f.body, "name", f.line, "frontend name");
+      if (f.body.attrs.has("public_ip_address_id")) {
+        refTo(attr(f.body, "public_ip_address_id"), ["azurerm_public_ip"], "public_ip_address_id", f.line);
+        if (gw.publicIp) throw new Fail(`frontend ${fname}: an application gateway has one public frontend IP.`, f.line);
+        gw.publicIp = nextPublicIp(usedPublicIps(t), 60);
+        fe.set(fname, "Public");
+        continue;
+      }
+      if ((optStr(f.body, "private_ip_address_allocation", f.line) ?? "Dynamic").toLowerCase() !== "static") throw new Fail(`frontend ${fname}: a private frontend needs private_ip_address_allocation = "Static" and a private_ip_address in the simulator.`, f.line);
+      if (gw.privateIp) throw new Fail(`frontend ${fname}: an application gateway has one private frontend IP.`, f.line);
+      if (f.body.attrs.has("subnet_id") && subnetRef(f.body, "subnet_id", f.line).id !== gw.subnetId) throw new Fail(`frontend ${fname}: the private frontend IP must be in the gateway's own subnet.`, f.line);
+      gw.privateIp = str(f.body, "private_ip_address", f.line);
+      fe.set(fname, "Private");
+    }
+    const ports = new Map<string, number>();
+    for (const p of blocks(r.body, "frontend_port")) ports.set(str(p.body, "name", p.line, "frontend port name"), num(p.body, "port", p.line));
+    for (const p of blocks(r.body, "backend_address_pool")) {
+      if (strs(p.body, "fqdns", p.line).length) throw new Fail("backend_address_pool: FQDN targets aren't simulated yet (use ip_addresses or VM network interfaces).", p.line);
+      const addresses = strs(p.body, "ip_addresses", p.line);
+      gw.backendPools.push({ name: str(p.body, "name", p.line, "backend pool name"), ...(addresses.length ? { addresses } : {}) });
+    }
+    for (const p of blocks(r.body, "probe")) {
+      const pname = str(p.body, "name", p.line, "probe name");
+      const probe: AppGateway["probes"][number] = { name: pname, protocol: agwProto(p.body, "protocol", p.line, `probe ${pname} protocol`), path: str(p.body, "path", p.line) };
+      if (p.body.attrs.has("port")) probe.port = num(p.body, "port", p.line);
+      gw.probes.push(probe);
+    }
+    for (const s of blocks(r.body, "backend_http_settings")) {
+      const sname = str(s.body, "name", s.line, "backend settings name");
+      const set: AppGateway["backendSettings"][number] = { name: sname, protocol: agwProto(s.body, "protocol", s.line, `backend settings ${sname} protocol`), port: num(s.body, "port", s.line) };
+      const probe = optStr(s.body, "probe_name", s.line);
+      if (probe) set.probe = byName(gw.probes.map((x) => x.name), probe, `backend settings ${sname} probe_name`, s.line);
+      gw.backendSettings.push(set);
+    }
+    let cert = blocks(r.body, "ssl_certificate").length > 0;
+    for (const l of blocks(r.body, "http_listener")) {
+      const lname = str(l.body, "name", l.line, "listener name");
+      const feName = byName([...fe.keys()], str(l.body, "frontend_ip_configuration_name", l.line), `listener ${lname} frontend_ip_configuration_name`, l.line);
+      const portName = byName([...ports.keys()], str(l.body, "frontend_port_name", l.line), `listener ${lname} frontend_port_name`, l.line);
+      const listener: AppGateway["listeners"][number] = { name: lname, frontend: fe.get(feName)!, protocol: agwProto(l.body, "protocol", l.line, `listener ${lname} protocol`), port: ports.get(portName)! };
+      const hosts = strs(l.body, "host_names", l.line);
+      const host = optStr(l.body, "host_name", l.line);
+      if (hosts.length || host) listener.hostNames = hosts.length ? hosts : [host!];
+      if (l.body.attrs.has("ssl_certificate_name")) cert = true;
+      gw.listeners.push(listener);
+    }
+    if (cert) notes.push(`${name}: certificates aren't simulated; Https listeners accept connections without one.`);
+    for (const x of blocks(r.body, "request_routing_rule")) {
+      const rname = str(x.body, "name", x.line, "rule name");
+      const type = str(x.body, "rule_type", x.line);
+      if (type !== "Basic") throw new Fail(`rule ${rname}: ${type} rules aren't simulated yet (Basic only).`, x.line);
+      if (x.body.attrs.has("redirect_configuration_name")) throw new Fail(`rule ${rname}: redirects aren't simulated yet.`, x.line);
+      if (!x.body.attrs.has("priority")) throw new Fail(`rule ${rname}: a priority (1-20000) is required in the simulator.`, x.line);
+      gw.rules.push({
+        name: rname, priority: num(x.body, "priority", x.line),
+        listener: byName(gw.listeners.map((y) => y.name), str(x.body, "http_listener_name", x.line), `rule ${rname} http_listener_name`, x.line),
+        backendPool: byName(gw.backendPools.map((y) => y.name), str(x.body, "backend_address_pool_name", x.line), `rule ${rname} backend_address_pool_name`, x.line),
+        backendSettings: byName(gw.backendSettings.map((y) => y.name), str(x.body, "backend_http_settings_name", x.line), `rule ${rname} backend_http_settings_name`, x.line),
+      });
+      if (x.body.attrs.has("rewrite_rule_set_name")) notes.push(`${name}/${rname}: rewrite rules aren't simulated yet, so they were left off.`);
+    }
+    const extras = ["url_path_map", "redirect_configuration", "rewrite_rule_set", "waf_configuration"].filter((k) => blocks(r.body, k).length);
+    if (r.body.attrs.has("firewall_policy_id")) extras.push("firewall_policy_id");
+    if (extras.length) notes.push(`${name}: ${extras.join(", ")} aren't simulated yet, so they were left off.`);
+    t.appGateways!.push(gw);
+    agwByKey.set(r.key, gw);
+    if (gw.publicIp) notes.push(`Azure assigns public IPs at deployment, so ${name}'s public frontend got a simulated one: ${gw.publicIp}.`);
+  });
+  /** A pool id: "${azurerm_application_gateway.x.id}/backendAddressPools/<name>", or one()/tolist() of the pools. */
+  const agwPoolRef = (b: HclBody, line: number): { gw: AppGateway; pool: string } => {
+    const v = b.attrs.get("backend_address_pool_id");
+    const raw = v?.k === "str" ? v.v : v?.k === "expr" ? v.text : v?.k === "ref" || v?.k === "call" ? show(v) : "";
+    const m = /azurerm_application_gateway\.([A-Za-z0-9_-]+)\.id\s*\}\/backendAddressPools\/([^"/\s]+)$/.exec(raw) ?? /azurerm_application_gateway\.([A-Za-z0-9_-]+)\.backend_address_pool\b/.exec(raw);
+    if (!m) throw new Fail(`backend_address_pool_id should be "\${azurerm_application_gateway.<name>.id}/backendAddressPools/<pool>"${v ? `, not ${show(v)}` : ""}.`, v?.line ?? line);
+    const gw = agwByKey.get(`azurerm_application_gateway.${m[1]}`);
+    if (!gw) throw new Fail(`backend_address_pool_id: azurerm_application_gateway.${m[1]} wasn't imported.`, line);
+    if (!m[2]) {
+      if (gw.backendPools.length !== 1) throw new Fail(`backend_address_pool_id: ${gw.name} has ${gw.backendPools.length} pools; name one with "\${azurerm_application_gateway.${m[1]}.id}/backendAddressPools/<pool>".`, line);
+      return { gw, pool: gw.backendPools[0].name };
+    }
+    return { gw, pool: byName(gw.backendPools.map((p) => p.name), m[2], "backend_address_pool_id", line) };
+  };
+  each("azurerm_network_interface_application_gateway_backend_address_pool_association", (r) => {
+    const nicRes = refTo(attr(r.body, "network_interface_id"), ["azurerm_network_interface"], "network_interface_id", r.line);
+    const vm = vmByNic.get(nicRes.key);
+    if (!vm) throw new Fail(`network_interface_id: ${nicRes.key} isn't attached to an imported VM.`, r.line);
+    const { gw, pool } = agwPoolRef(r.body, r.line);
+    const p = gw.backendPools.find((x) => x.name === pool)!;
+    p.vmIds = [...new Set([...(p.vmIds ?? []), vm.id])];
+  });
+
   // ---- NAT gateways (azurerm 4: azurerm_nat_gateway, sku_name defaults to Standard and
   // idle_timeout_in_minutes to 4; public IPs and subnets join through association resources).
   const ngByKey = new Map<string, NatGateway>();
@@ -595,6 +720,7 @@ export function parseTerraform(text: string): ImportResult {
     "azurerm_lb", "azurerm_lb_backend_address_pool", "azurerm_lb_probe", "azurerm_lb_rule", "azurerm_network_interface_backend_address_pool_association",
     "azurerm_lb_nat_rule", "azurerm_lb_outbound_rule", "azurerm_lb_nat_pool", "azurerm_lb_backend_address_pool_address",
     "azurerm_nat_gateway", "azurerm_nat_gateway_public_ip_association", "azurerm_subnet_nat_gateway_association", "azurerm_nat_gateway_public_ip_prefix_association",
+    "azurerm_application_gateway", "azurerm_network_interface_application_gateway_backend_address_pool_association",
   ]);
   const ras = ofType("azurerm_role_assignment").length;
   if (ras) notes.push(`${ras} role assignment(s) skipped: they name principals by object ID, so the lab tenant's own assignments are kept.`);

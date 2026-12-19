@@ -41,12 +41,19 @@
 // Deleting a NAT gateway a subnet still uses is refused (Learn nat-gateway manage-nat-gateway: remove
 // the subnet associations before deleting it). Its public IPs, like firewalls', keep their addresses.
 //
+// Application gateways: one resource with its frontends, ports, pools, settings, probes, listeners and
+// rules inline (Learn azure/templates/microsoft.network/applicationgateways). Like load balancers, NIC
+// targets join a pool from the NIC's IP configuration (applicationGatewayBackendAddressPools), so a NIC
+// the template redeploys has exactly the template's pools; IP targets are the gateway's own property.
+// Its public IP keeps the address Azure gave it, and a subnet holding a gateway can't be deleted.
+//
 // Not modelled: guest settings (listening ports, ICMP blocking, DNS server roles) aren't ARM
 // properties, so deployments keep them; Azure assigns public IPs, so firewalls keep theirs.
 
 import { RG_SCOPE } from "./identity";
 import { assignIps } from "./model";
 import { nextPublicIp, usedPublicIps } from "./loadBalancer";
+import type { AppGateway } from "./types";
 import { nextNatPublicIp } from "./natGateway";
 import { validate } from "./validate";
 import type { Firewall, FirewallPolicy, LoadBalancer, PeeringLink, PrivateDnsZone, Topology } from "./types";
@@ -148,10 +155,12 @@ export function armResources(t: Topology): ArmResource[] {
     routes: rt.routes.map((r) => ({ name: r.name, properties: { addressPrefix: r.prefix, nextHopType: r.nextHopType, nextHopIpAddress: r.nextHopIp } })),
   } });
   const lbs = t.loadBalancers ?? [];
+  const agws = t.appGateways ?? [];
   for (const vm of t.vms) {
     const pools = lbs.flatMap((lb) => lb.backendPools.filter((p) => p.vmIds.includes(vm.id)).map((p) => `${lb.name}/backendAddressPools/${p.name}`));
+    const agwPools = agws.flatMap((g) => g.backendPools.filter((p) => (p.vmIds ?? []).includes(vm.id)).map((p) => `${g.name}/backendAddressPools/${p.name}`));
     add(`${NET}/networkInterfaces`, `${vm.name}-nic`, { properties: {
-      ipConfigurations: [{ name: "ipconfig1", properties: { subnet: ref(subnetRef(vm.subnetId) ?? vm.subnetId), privateIPAddress: vm.privateIp, loadBalancerBackendAddressPools: pools.length ? pools : undefined } }],
+      ipConfigurations: [{ name: "ipconfig1", properties: { subnet: ref(subnetRef(vm.subnetId) ?? vm.subnetId), privateIPAddress: vm.privateIp, loadBalancerBackendAddressPools: pools.length ? pools : undefined, applicationGatewayBackendAddressPools: agwPools.length ? agwPools : undefined } }],
       networkSecurityGroup: ref(nsgName(vm.nicNsgId)),
       dnsSettings: { dnsServers: vm.nicDnsServers },
       enableIPForwarding: !!vm.ipForwarding,
@@ -203,6 +212,19 @@ export function armResources(t: Topology): ArmResource[] {
     probes: lb.probes.map((p) => ({ name: p.name, properties: { protocol: p.protocol, port: p.port, requestPath: p.protocol === "Tcp" ? undefined : p.requestPath ?? "/" } })),
     loadBalancingRules: lb.rules.map((r) => ({ name: r.name, properties: { frontendIPConfiguration: r.frontend, backendAddressPool: r.backendPool, probe: r.probe, protocol: r.protocol, frontendPort: r.frontendPort, backendPort: r.backendPort } })),
   } });
+  for (const g of agws) add(`${NET}/applicationGateways`, g.name, { properties: {
+    sku: { name: "Standard_v2", tier: "Standard_v2", capacity: g.instances ?? 2 },
+    gatewayIPConfigurations: [{ name: "appGatewayIpConfig", properties: { subnet: ref(subnetRef(g.subnetId) ?? g.subnetId) } }],
+    frontendIPConfigurations: [
+      ...(g.publicIp ? [{ name: "appGwPublicFrontendIp", properties: { publicIPAddress: ref(`${g.name}-pip`) } }] : []),
+      ...(g.privateIp ? [{ name: "appGwPrivateFrontendIp", properties: { privateIPAddress: g.privateIp } }] : []),
+    ],
+    backendAddressPools: g.backendPools.map((p) => ({ name: p.name, properties: { backendAddresses: p.addresses?.length ? p.addresses : undefined } })),
+    backendHttpSettingsCollection: g.backendSettings.map((x) => ({ name: x.name, properties: { protocol: x.protocol, port: x.port, probe: x.probe } })),
+    probes: g.probes.map((x) => ({ name: x.name, properties: { protocol: x.protocol, path: x.path, port: x.port } })),
+    httpListeners: g.listeners.map((l) => ({ name: l.name, properties: { frontendIPConfiguration: l.frontend === "Public" ? "appGwPublicFrontendIp" : "appGwPrivateFrontendIp", frontendPort: l.port, protocol: l.protocol, hostNames: l.hostNames?.length ? l.hostNames : undefined } })),
+    requestRoutingRules: g.rules.map((x) => ({ name: x.name, properties: { ruleType: "Basic", priority: x.priority, httpListener: x.listener, backendAddressPool: x.backendPool, backendHttpSettings: x.backendSettings } })),
+  } });
   for (const ng of t.natGateways ?? []) add(`${NET}/natGateways`, ng.name, { sku: { name: "Standard" }, properties: {
     idleTimeoutInMinutes: ng.idleTimeoutMinutes ?? 4,
     publicIpAddresses: ng.publicIps.length ? ng.publicIps.map((_ip, i) => ref(`${ng.name}-pip${i + 1}`)) : undefined,
@@ -242,6 +264,7 @@ function matchIds(current: Topology, tpl: Topology): Map<string, string> {
   byName(current.privateEndpoints, tpl.privateEndpoints);
   byName(current.loadBalancers, tpl.loadBalancers);
   byName(current.natGateways, tpl.natGateways);
+  byName(current.appGateways, tpl.appGateways);
   for (const p of tpl.peerings) {
     const local = map.get(p.localVnetId) ?? p.localVnetId;
     const c = current.peerings.find((q) => q.localVnetId === local && same(q.name, p.name));
@@ -265,7 +288,7 @@ function allIds(t: Topology): string[] {
     ...t.routeTables.map((r) => r.id), ...t.vms.map((v) => v.id), ...(t.firewalls ?? []).map((f) => f.id),
     ...(t.firewallPolicies ?? []).map((p) => p.id), ...(t.privateDnsZones ?? []).map((z) => z.id),
     ...(t.storageAccounts ?? []).map((s) => s.id), ...(t.privateEndpoints ?? []).map((p) => p.id),
-    ...(t.loadBalancers ?? []).map((l) => l.id), ...(t.natGateways ?? []).map((n) => n.id),
+    ...(t.loadBalancers ?? []).map((l) => l.id), ...(t.natGateways ?? []).map((n) => n.id), ...(t.appGateways ?? []).map((g) => g.id),
   ];
 }
 
@@ -321,6 +344,13 @@ function merge(current: Topology, template: Topology, remove: (armId: string, in
       return keep;
     });
   }
+  // Application gateways keep their public IP too.
+  for (const g of tpl.appGateways ?? []) {
+    if (!g.publicIp) continue;
+    const c = (current.appGateways ?? []).find((x) => x.id === g.id)?.publicIp;
+    g.publicIp = c ?? (usedPips.has(g.publicIp) ? nextPublicIp(usedPips, 60) : g.publicIp);
+    usedPips.add(g.publicIp);
+  }
   for (const p of tpl.firewallPolicies ?? []) for (const g of p.ruleCollectionGroups) for (const c of g.collections) {
     if (c.kind === "Dnat") for (const r of c.rules) r.destinationAddress = pips.get(r.destinationAddress) ?? r.destinationAddress;
   }
@@ -340,6 +370,7 @@ function merge(current: Topology, template: Topology, remove: (armId: string, in
     privateEndpoints: mergeById(current.privateEndpoints, tpl.privateEndpoints),
     loadBalancers: mergeLoadBalancers(current, tpl),
     ...(current.natGateways || tpl.natGateways?.length ? { natGateways: mergeById(current.natGateways, tpl.natGateways) } : {}),
+    ...(current.appGateways || tpl.appGateways?.length ? { appGateways: mergeAppGateways(current, tpl) } : {}),
   };
   const inTemplate = new Set(armIds(tpl));
   const drop = (id: string) => { const k = key(id); return remove(k, inTemplate.has(k)); };
@@ -361,6 +392,21 @@ function mergeLoadBalancers(current: Topology, tpl: Topology): LoadBalancer[] | 
       const kept = (cur?.backendPools.find((c) => same(c.name, p.name))?.vmIds ?? []).filter((id) => !redeployed.has(id));
       const given = fromTpl?.backendPools.find((c) => same(c.name, p.name))?.vmIds ?? [];
       return { ...p, vmIds: [...new Set([...kept, ...given])] };
+    }) };
+  });
+}
+
+/** Application gateways in the template replace the current ones; NIC targets follow the NICs, as for load balancers. */
+function mergeAppGateways(current: Topology, tpl: Topology): AppGateway[] {
+  const redeployed = new Set(tpl.vms.map((v) => v.id));
+  return mergeById<AppGateway>(current.appGateways, tpl.appGateways).map((g) => {
+    const cur = (current.appGateways ?? []).find((x) => x.id === g.id);
+    const fromTpl = (tpl.appGateways ?? []).find((x) => x.id === g.id);
+    return { ...g, backendPools: g.backendPools.map((p) => {
+      const kept = (cur?.backendPools.find((c) => same(c.name, p.name))?.vmIds ?? []).filter((id) => !redeployed.has(id));
+      const given = fromTpl?.backendPools.find((c) => same(c.name, p.name))?.vmIds ?? [];
+      const vmIds = [...new Set([...kept, ...given])];
+      return { ...p, vmIds: vmIds.length ? vmIds : undefined };
     }) };
   });
 }
@@ -392,6 +438,7 @@ function removeResources(t: Topology, drop: (armId: string) => boolean): Topolog
     storageAccounts: (t.storageAccounts ?? []).filter((s) => !drop(idOf("Microsoft.Storage/storageAccounts", s.name))),
     privateEndpoints: pes,
     ...(t.natGateways ? { natGateways: t.natGateways.filter((n) => !drop(idOf(`${NET}/natGateways`, n.name))) } : {}),
+    ...(t.appGateways ? { appGateways: t.appGateways.filter((g) => !drop(idOf(`${NET}/applicationGateways`, g.name))).map((g) => ({ ...g, backendPools: g.backendPools.map((p) => (p.vmIds ? { ...p, vmIds: p.vmIds.filter((id) => vmsLeft.has(id)) } : p)) })) } : {}),
     ...(t.loadBalancers ? { loadBalancers: t.loadBalancers.filter((l) => !drop(idOf(`${NET}/loadBalancers`, l.name))).map((l) => ({ ...l, backendPools: l.backendPools.map((p) => ({ ...p, vmIds: p.vmIds.filter((id) => vmsLeft.has(id)) })) })) } : {}),
   };
 }
@@ -408,6 +455,7 @@ function deploymentErrors(before: Topology, after: Topology): string[] {
     ...(after.firewalls ?? []).filter((f) => f.subnetId === subnetId).map((f) => `${RG_SCOPE}/providers/${NET}/azureFirewalls/${f.name}/azureFirewallIpConfigurations/ipconfig1`),
     ...(after.privateEndpoints ?? []).filter((p) => p.subnetId === subnetId).map((p) => `${RG_SCOPE}/providers/${NET}/privateEndpoints/${p.name}`),
     ...(after.loadBalancers ?? []).flatMap((l) => l.frontends.filter((f) => f.subnetId === subnetId).map((f) => `${RG_SCOPE}/providers/${NET}/loadBalancers/${l.name}/frontendIPConfigurations/${f.name}`)),
+    ...(after.appGateways ?? []).filter((g) => g.subnetId === subnetId).map((g) => `${RG_SCOPE}/providers/${NET}/applicationGateways/${g.name}/gatewayIPConfigurations/appGatewayIpConfig`),
   ];
   for (const v of before.vnets) for (const s of v.subnets) {
     if (after.vnets.some((x) => x.subnets.some((y) => y.id === s.id))) continue;
@@ -555,6 +603,7 @@ export function azurermType(c: { type: string; props?: PropertyChange[] }): stri
     "microsoft.network/privateendpoints": "azurerm_private_endpoint",
     "microsoft.network/loadbalancers": "azurerm_lb",
     "microsoft.network/natgateways": "azurerm_nat_gateway",
+    "microsoft.network/applicationgateways": "azurerm_application_gateway",
   };
   return map[base] ?? c.type;
 }

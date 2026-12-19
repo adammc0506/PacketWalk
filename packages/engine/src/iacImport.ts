@@ -14,7 +14,7 @@ import { nextNatPublicIp } from "./natGateway";
 import { parseQuickBuild } from "./quickbuild";
 import { parseTerraform } from "./terraformImport";
 import type {
-  DnsRecordSet, Firewall, LbProbeProtocol, LoadBalancer, NatGateway, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
+  AgwProtocol, AppGateway, DnsRecordSet, Firewall, LbProbeProtocol, LoadBalancer, NatGateway, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
   NsgProtocol, NsgRule, PeeringLink, PrivateDnsZone, PrivateEndpoint, PrivateEndpointNetworkPolicies, RouteTable, StorageAccount, Subnet, Topology, Vm, VNet,
 } from "./types";
 import { emptyTopology } from "./types";
@@ -165,6 +165,7 @@ const TYPES = {
   zoneGroup: "microsoft.network/privateendpoints/privatednszonegroups",
   lb: "microsoft.network/loadbalancers",
   ng: "microsoft.network/natgateways",
+  agw: "microsoft.network/applicationgateways",
   roleAssignment: "microsoft.authorization/roleassignments",
 } as const;
 
@@ -373,7 +374,7 @@ function mapBicep(file: BicepFile): ImportResult {
   };
 
   // NICs and VMs. A NIC on its own isn't a test machine; it becomes one through the VM that uses it.
-  const nicBySym = new Map<string, { name: string; vm: Omit<Vm, "id" | "name">; pools: BicepValue[] }>();
+  const nicBySym = new Map<string, { name: string; vm: Omit<Vm, "id" | "name">; pools: BicepValue[]; agwPools: BicepValue[] }>();
   each(TYPES.nic, (r, body) => {
     const name = nameOf(r, body);
     const cfgs = objs(get(body, "properties", "ipConfigurations"), "ipConfigurations");
@@ -394,7 +395,13 @@ function mapBicep(file: BicepFile): ImportResult {
       if (x.k !== "obj" || !get(x, "id")) throw new Fail(`network interface ${name}: each load balancer pool needs an id.`, x.line);
       return get(x, "id")!;
     });
-    nicBySym.set(r.symbol, { name, vm, pools });
+    const av = deref(get(ip, "applicationGatewayBackendAddressPools"));
+    if (av !== undefined && av.k !== "arr") throw new Fail(`network interface ${name}: applicationGatewayBackendAddressPools must be an array.`, av.line);
+    const agwPools = (av?.k === "arr" ? av.items : []).map((x) => {
+      if (x.k !== "obj" || !get(x, "id")) throw new Fail(`network interface ${name}: each application gateway pool needs an id.`, x.line);
+      return get(x, "id")!;
+    });
+    nicBySym.set(r.symbol, { name, vm, pools, agwPools });
   });
   const usedNics = new Set<string>();
   const vmByNic = new Map<string, Vm>();
@@ -697,6 +704,156 @@ function mapBicep(file: BicepFile): ImportResult {
         const { lb, name } = lbChild(v, "backendAddressPools", `network interface ${nic.name} loadBalancerBackendAddressPools`, v.line);
         const pool = lb.backendPools.find((p) => p.name === name)!;
         if (!pool.vmIds.includes(vm.id)) pool.vmIds.push(vm.id);
+      } catch (e) {
+        if (e instanceof Fail) errors.push({ line: e.line, message: `${sym}: ${e.message}` });
+        else throw e;
+      }
+    }
+  }
+
+  // Application gateways (Standard_v2). Children reference each other (and NICs reference pools) with
+  // resourceId('Microsoft.Network/applicationGateways/<child>', '<gateway>', '<name>'), as Learn's
+  // quickstart template does. The public frontend gets a simulated address, like the portal's create blade.
+  const agwBySym = new Map<string, AppGateway>();
+  const AGW_CHILD: Record<string, (g: AppGateway, fe: Map<string, unknown>, ports: Map<string, unknown>) => string[]> = {
+    frontendipconfigurations: (_g, fe) => [...fe.keys()],
+    frontendports: (_g, _fe, ports) => [...ports.keys()],
+    backendaddresspools: (g) => g.backendPools.map((x) => x.name),
+    probes: (g) => g.probes.map((x) => x.name),
+    backendhttpsettingscollection: (g) => g.backendSettings.map((x) => x.name),
+    httplisteners: (g) => g.listeners.map((x) => x.name),
+  };
+  const agwChild = (v0: BicepValue | undefined, child: string, what: string, line: number, self?: { gw: AppGateway; fe: Map<string, unknown>; ports: Map<string, unknown> }): { gw: AppGateway; name: string } => {
+    const v = deref(v0);
+    const ty = v?.k === "call" && v.fn === "resourceId" && v.args.length === 3 ? deref(v.args[0]) : undefined;
+    if (v?.k === "call" && ty?.k === "str" && ty.v.toLowerCase() === `microsoft.network/applicationgateways/${child.toLowerCase()}`) {
+      const gwArg = v.args[1];
+      const gwName = gwArg.k === "ref" && gwArg.path[1] === "name" && agwBySym.has(String(gwArg.path[0])) ? agwBySym.get(String(gwArg.path[0]))!.name : str(gwArg, `${what} gateway name`, line);
+      const gw = self && self.gw.name.toLowerCase() === gwName.toLowerCase() ? self.gw : t.appGateways!.find((g) => g.name.toLowerCase() === gwName.toLowerCase());
+      if (!gw) throw new Fail(`${what}: application gateway ${gwName} isn't in this file.`, v.line);
+      if (self && gw !== self.gw) throw new Fail(`${what} points at application gateway ${gwName}, not ${self.gw.name}.`, v.line);
+      const name = str(v.args[2], `${what} name`, line);
+      const found = AGW_CHILD[child.toLowerCase()](gw, self?.fe ?? new Map(), self?.ports ?? new Map()).find((x) => x.toLowerCase() === name.toLowerCase());
+      if (!found) throw new Fail(`${what}: ${gw.name} has no ${child} entry called ${name}.`, v.line);
+      return { gw, name: found };
+    }
+    throw new Fail(`${what} should be resourceId('Microsoft.Network/applicationGateways/${child}', '<gateway>', '<name>')${v ? `, not ${show(v)}` : ""}.`, v?.line ?? line);
+  };
+  const agwProto = (v: BicepValue | undefined, what: string, line: number): AgwProtocol => {
+    const p = str(v, what, line);
+    const m = (["Http", "Https"] as AgwProtocol[]).find((x) => x.toLowerCase() === p.toLowerCase());
+    if (!m) throw new Fail(`${what}: ${p} isn't simulated (Http or Https).`, line);
+    return m;
+  };
+  each(TYPES.agw, (r, body) => {
+    const name = nameOf(r, body);
+    const props = get(body, "properties");
+    if (props?.k !== "obj") throw new Fail(`application gateway ${name} has no properties.`, r.line);
+    const skuName = optStr(get(props, "sku", "name"), "sku.name", r.line);
+    if (skuName && skuName !== "Standard_v2") notes.push(`${name}: the ${skuName} SKU isn't simulated yet; imported as Standard_v2.`);
+    const gics = objs(get(props, "gatewayIPConfigurations"), "gatewayIPConfigurations");
+    if (gics.length !== 1) throw new Fail(`application gateway ${name}: exactly one gatewayIPConfigurations entry (its subnet) is needed (found ${gics.length}).`, r.line);
+    const loc = subnetRef(get(gics[0], "properties", "subnet", "id"), `application gateway ${name} subnet`, gics[0].line);
+    const gw: AppGateway = { id: `bi-agw-${slug(name)}`, name, sku: "Standard_v2", subnetId: loc.subnet.id, listeners: [], backendPools: [], backendSettings: [], probes: [], rules: [] };
+    const cap = get(props, "sku", "capacity");
+    const auto = get(props, "autoscaleConfiguration");
+    if (cap) gw.instances = num(cap, "sku.capacity", r.line);
+    else if (auto?.k === "obj") {
+      const min = get(auto, "minCapacity");
+      if (min) gw.instances = Math.max(1, num(min, "autoscaleConfiguration.minCapacity", r.line));
+      notes.push(`${name}: autoscaling isn't simulated, so it runs ${gw.instances ?? 2} fixed instance(s).`);
+    }
+    const fe = new Map<string, "Public" | "Private">();
+    for (const f of objs(get(props, "frontendIPConfigurations"), "frontendIPConfigurations")) {
+      const fname = str(get(f, "name"), "frontend name", f.line);
+      const fp = get(f, "properties");
+      if (fp?.k !== "obj") throw new Fail(`frontend ${fname} has no properties.`, f.line);
+      const pipRef = get(fp, "publicIPAddress", "id");
+      if (pipRef) {
+        refTo(pipRef, TYPES.pip, `frontend ${fname} publicIPAddress`, f.line);
+        if (gw.publicIp) throw new Fail(`frontend ${fname}: an application gateway has one public frontend IP.`, f.line);
+        gw.publicIp = nextPublicIp(usedPublicIps(t), 60);
+        fe.set(fname.toLowerCase(), "Public");
+        continue;
+      }
+      if (optStr(get(fp, "privateIPAllocationMethod"), "privateIPAllocationMethod", f.line)?.toLowerCase() !== "static") throw new Fail(`frontend ${fname}: a private frontend needs privateIPAllocationMethod 'Static' and a privateIPAddress in the simulator.`, f.line);
+      if (gw.privateIp) throw new Fail(`frontend ${fname}: an application gateway has one private frontend IP.`, f.line);
+      const sub = get(fp, "subnet", "id");
+      if (sub && subnetRef(sub, `frontend ${fname} subnet`, f.line).subnet.id !== gw.subnetId) throw new Fail(`frontend ${fname}: the private frontend IP must be in the gateway's own subnet.`, f.line);
+      gw.privateIp = str(get(fp, "privateIPAddress"), `frontend ${fname} privateIPAddress`, f.line);
+      fe.set(fname.toLowerCase(), "Private");
+    }
+    const ports = new Map<string, number>();
+    for (const p of objs(get(props, "frontendPorts"), "frontendPorts")) ports.set(str(get(p, "name"), "frontend port name", p.line).toLowerCase(), num(get(p, "properties", "port"), "frontend port", p.line));
+    // Child lookups are case-insensitive by name; the maps above keep lower-case keys.
+    const self = { gw, fe: new Map([...fe.keys()].map((k) => [k, k])), ports: new Map([...ports.keys()].map((k) => [k, k])) };
+    for (const p of objs(get(props, "backendAddressPools"), "backendAddressPools")) {
+      const pname = str(get(p, "name"), "backend pool name", p.line);
+      const addresses = objs(get(p, "properties", "backendAddresses"), `${pname} backendAddresses`).map((a) => {
+        if (get(a, "fqdn")) throw new Fail(`backend pool ${pname}: FQDN targets aren't simulated yet (use IP addresses or VM network interfaces).`, a.line);
+        return str(get(a, "ipAddress"), `${pname} ipAddress`, a.line);
+      });
+      gw.backendPools.push({ name: pname, ...(addresses.length ? { addresses } : {}) });
+    }
+    for (const p of objs(get(props, "probes"), "probes")) {
+      const pname = str(get(p, "name"), "probe name", p.line);
+      const probe: AppGateway["probes"][number] = { name: pname, protocol: agwProto(get(p, "properties", "protocol"), `probe ${pname} protocol`, p.line), path: optStr(get(p, "properties", "path"), `probe ${pname} path`, p.line) ?? "/" };
+      const port = get(p, "properties", "port");
+      if (port) probe.port = num(port, `probe ${pname} port`, p.line);
+      gw.probes.push(probe);
+    }
+    for (const s of objs(get(props, "backendHttpSettingsCollection"), "backendHttpSettingsCollection")) {
+      const sname = str(get(s, "name"), "backend settings name", s.line);
+      const set: AppGateway["backendSettings"][number] = { name: sname, protocol: agwProto(get(s, "properties", "protocol"), `backend settings ${sname} protocol`, s.line), port: num(get(s, "properties", "port"), `backend settings ${sname} port`, s.line) };
+      const probe = get(s, "properties", "probe", "id");
+      if (probe) set.probe = agwChild(probe, "probes", `backend settings ${sname} probe`, s.line, self).name;
+      gw.backendSettings.push(set);
+    }
+    let certNote = false;
+    for (const l of objs(get(props, "httpListeners"), "httpListeners")) {
+      const lname = str(get(l, "name"), "listener name", l.line);
+      const lp = get(l, "properties");
+      if (lp?.k !== "obj") throw new Fail(`listener ${lname} has no properties.`, l.line);
+      const feName = agwChild(get(lp, "frontendIPConfiguration", "id"), "frontendIPConfigurations", `listener ${lname} frontendIPConfiguration`, l.line, self).name;
+      const portName = agwChild(get(lp, "frontendPort", "id"), "frontendPorts", `listener ${lname} frontendPort`, l.line, self).name;
+      const listener: AppGateway["listeners"][number] = { name: lname, frontend: fe.get(feName)!, protocol: agwProto(get(lp, "protocol"), `listener ${lname} protocol`, l.line), port: ports.get(portName)! };
+      const hosts = strs(get(lp, "hostNames"), `listener ${lname} hostNames`, l.line);
+      const host = optStr(get(lp, "hostName"), `listener ${lname} hostName`, l.line);
+      if (hosts.length || host) listener.hostNames = hosts.length ? hosts : [host!];
+      if (get(lp, "sslCertificate")) certNote = true;
+      gw.listeners.push(listener);
+    }
+    if (certNote || objs(get(props, "sslCertificates"), "sslCertificates").length) notes.push(`${name}: certificates aren't simulated; Https listeners accept connections without one.`);
+    for (const x of objs(get(props, "requestRoutingRules"), "requestRoutingRules")) {
+      const rname = str(get(x, "name"), "rule name", x.line);
+      const rp = get(x, "properties");
+      if (rp?.k !== "obj") throw new Fail(`rule ${rname} has no properties.`, x.line);
+      const type = optStr(get(rp, "ruleType"), `rule ${rname} ruleType`, x.line) ?? "Basic";
+      if (type !== "Basic") throw new Fail(`rule ${rname}: ${type} rules aren't simulated yet (Basic only).`, x.line);
+      if (get(rp, "redirectConfiguration")) throw new Fail(`rule ${rname}: redirects aren't simulated yet.`, x.line);
+      if (!get(rp, "priority")) throw new Fail(`rule ${rname}: a priority (1-20000) is required in the simulator.`, x.line);
+      gw.rules.push({
+        name: rname, priority: num(get(rp, "priority"), `rule ${rname} priority`, x.line),
+        listener: agwChild(get(rp, "httpListener", "id"), "httpListeners", `rule ${rname} httpListener`, x.line, self).name,
+        backendPool: agwChild(get(rp, "backendAddressPool", "id"), "backendAddressPools", `rule ${rname} backendAddressPool`, x.line, self).name,
+        backendSettings: agwChild(get(rp, "backendHttpSettings", "id"), "backendHttpSettingsCollection", `rule ${rname} backendHttpSettings`, x.line, self).name,
+      });
+      if (get(rp, "rewriteRuleSet")) notes.push(`${name}/${rname}: rewrite rules aren't simulated yet, so they were left off.`);
+    }
+    const extras = ["urlPathMaps", "redirectConfigurations", "rewriteRuleSets", "webApplicationFirewallConfiguration", "firewallPolicy"].filter((k) => get(props, k));
+    if (extras.length) notes.push(`${name}: ${extras.join(", ")} aren't simulated yet, so they were left off.`);
+    t.appGateways!.push(gw);
+    agwBySym.set(r.symbol, gw);
+    if (gw.publicIp) notes.push(`Azure assigns public IPs at deployment, so ${name}'s public frontend got a simulated one: ${gw.publicIp}.`);
+  });
+  for (const [sym, nic] of nicBySym) {
+    const vm = vmByNic.get(sym);
+    if (!vm) continue;
+    for (const v of nic.agwPools) {
+      try {
+        const { gw, name } = agwChild(v, "backendAddressPools", `network interface ${nic.name} applicationGatewayBackendAddressPools`, v.line);
+        const pool = gw.backendPools.find((p) => p.name === name)!;
+        pool.vmIds = [...new Set([...(pool.vmIds ?? []), vm.id])];
       } catch (e) {
         if (e instanceof Fail) errors.push({ line: e.line, message: `${sym}: ${e.message}` });
         else throw e;

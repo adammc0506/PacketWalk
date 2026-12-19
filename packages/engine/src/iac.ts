@@ -4,11 +4,12 @@
 import { dnsZones } from "./dns";
 import { firewalls, policies } from "./firewall";
 import { directoryOf, findPrincipal, resourceScopeByName, roleById, RESOURCE_TYPES, RG_SCOPE, SUBSCRIPTION_SCOPE, type ResourceKind } from "./identity";
+import { agwInstanceCount, appGateways } from "./appGateway";
 import { loadBalancers } from "./loadBalancer";
 import { findSubnet } from "./model";
 import { NAT_IDLE_TIMEOUT_DEFAULT, natGateways } from "./natGateway";
 import { privateEndpoints, storageAccounts } from "./privatelink";
-import type { FirewallRuleCollection, NsgRule, Topology, Vm } from "./types";
+import type { AppGateway, FirewallRuleCollection, NsgRule, Topology, Vm } from "./types";
 
 /** Symbol for a resource: its name made safe, prefixed by type unless the name already starts with it. */
 const ident = (prefix: string, name: string) => {
@@ -41,7 +42,6 @@ export function toBicep(t: Topology): string {
   L.push("//   az deployment group create -g <resource-group> -f main.bicep");
   L.push("");
   L.push("param location string = resourceGroup().location");
-  if (t.appGateways?.length) L.push("// Not exported yet: application gateways (" + t.appGateways.map((g) => g.name).join(", ") + ").");
   if (t.vms.length) {
     L.push("param adminUsername string = 'labadmin'");
     L.push("@secure()");
@@ -119,6 +119,7 @@ export function toBicep(t: Topology): string {
   L.push(...bicepDns(t));
   L.push(...bicepPrivateLink(t, NET));
   L.push(...bicepLoadBalancers(t, NET));
+  L.push(...bicepAppGateways(t, NET));
   L.push(...bicepRoleAssignments(t));
   return L.join("\n") + "\n";
 }
@@ -207,12 +208,14 @@ function bicepVm(t: Topology, vm: Vm, NET: string): string[] {
   const nsg = t.nsgs.find((n) => n.id === vm.nicNsgId);
   const nic = ident("nic", vm.name);
   const pools = poolsOf(t, vm);
+  const agwPools = agwPoolsOf(t, vm);
   const L: string[] = [];
   if (vm.dnsServer) L.push("", `// ${vm.name} runs a DNS server: install the DNS role in the guest and set its forwarders${dnsRoleSummary(vm)}.`);
   L.push("", `resource ${nic} 'Microsoft.Network/networkInterfaces@${NET}' = {`);
   L.push(`  name: ${q(`${vm.name}-nic`)}`, "  location: location");
   // The pool is named by resourceId (a load balancer can't reference itself), so say what to wait for.
-  if (pools.length) L.push(`  dependsOn: [ ${[...new Set(pools.map((x) => ident("lb", x.lb)))].join(", ")} ]`);
+  const waits = [...new Set([...pools.map((x) => ident("lb", x.lb)), ...agwPools.map((x) => ident("agw", x.gw))])];
+  if (waits.length) L.push(`  dependsOn: [ ${waits.join(", ")} ]`);
   L.push("  properties: {");
   L.push(`    enableIPForwarding: ${vm.ipForwarding ? "true" : "false"}`);
   if (nsg) L.push(`    networkSecurityGroup: { id: ${ident("nsg", nsg.name)}.id }`);
@@ -222,6 +225,7 @@ function bicepVm(t: Topology, vm: Vm, NET: string): string[] {
   if (vm.privateIp) L.push("          privateIPAllocationMethod: 'Static'", `          privateIPAddress: ${q(vm.privateIp)}`);
   else L.push("          privateIPAllocationMethod: 'Dynamic'");
   if (pools.length) L.push(`          loadBalancerBackendAddressPools: [ ${pools.map((x) => `{ id: ${lbChildId("backendAddressPools", x.lb, x.pool)} }`).join(", ")} ]`);
+  if (agwPools.length) L.push(`          applicationGatewayBackendAddressPools: [ ${agwPools.map((x) => `{ id: ${agwChildId("backendAddressPools", x.gw, x.pool)} }`).join(", ")} ]`);
   L.push("        }", "      }", "    ]", "  }", "}");
   L.push("", `resource ${ident("vm", vm.name)} 'Microsoft.Compute/virtualMachines@2024-07-01' = {`);
   L.push(`  name: ${q(vm.name)}`, "  location: location", "  properties: {", "    hardwareProfile: { vmSize: vmSize }");
@@ -240,7 +244,6 @@ export function toTerraform(t: Topology): string {
   L.push("", "terraform {", "  required_providers {", "    azurerm = {", '      source  = "hashicorp/azurerm"', '      version = "~> 4.0"', "    }", "  }", "}");
   L.push("", "provider \"azurerm\" {", "  features {}", "}");
   L.push("", 'variable "location" {', '  default = "uksouth"', "}", "", 'variable "resource_group_name" {', '  default = "rg-packetwalk-lab"', "}");
-  if (t.appGateways?.length) L.push("", "# Not exported yet: application gateways (" + t.appGateways.map((g) => g.name).join(", ") + ").");
   if (t.vms.length) {
     L.push("", 'variable "admin_username" {', '  default = "labadmin"', "}", "", 'variable "admin_password" {', "  sensitive = true", "}", "", 'variable "vm_size" {', '  default = "Standard_B2s"', "}");
   }
@@ -334,6 +337,7 @@ export function toTerraform(t: Topology): string {
   L.push(...terraformDns(t));
   L.push(...terraformPrivateLink(t, RGL));
   L.push(...terraformLoadBalancers(t, RGL));
+  L.push(...terraformAppGateways(t, RGL));
   L.push(...terraformRoleAssignments(t));
   return L.join("\n") + "\n";
 }
@@ -612,7 +616,6 @@ function terraformLoadBalancers(t: Topology, RGL: string[]): string[] {
   return L;
 }
 
-/** The DNS server role's forwarding, for a comment (it's guest configuration, not an Azure resource). */
 // ---- NAT gateways
 // Learn (azure/templates/microsoft.network/natgateways): sku { name: 'Standard' }, properties
 // idleTimeoutInMinutes and publicIpAddresses [{ id }]; subnets point at it with
@@ -654,6 +657,7 @@ function terraformNatGateways(t: Topology, RGL: string[]): string[] {
   return L;
 }
 
+/** The DNS server role's forwarding, for a comment (it's guest configuration, not an Azure resource). */
 function dnsRoleSummary(vm: Vm): string {
   const r = vm.dnsServer ?? {};
   const parts = [
@@ -661,6 +665,143 @@ function dnsRoleSummary(vm: Vm): string {
     ...(r.forwarders?.length ? [`everything else -> ${r.forwarders.join(", ")}`] : []),
   ];
   return parts.length ? ` (${parts.join("; ")})` : " (none: root hints)";
+}
+
+// ---------------------------------------------------------------- Application gateways
+// Learn (azure/templates/microsoft.network/applicationgateways, API 2024-05-01): one resource with
+// sku { name, tier, capacity }, gatewayIPConfigurations (the dedicated subnet), frontendIPConfigurations
+// (publicIPAddress, or a Static privateIPAddress in the gateway subnet), frontendPorts, backendAddressPools
+// (backendAddresses ipAddress), backendHttpSettingsCollection (port, protocol, cookieBasedAffinity,
+// requestTimeout, probe), httpListeners (frontendIPConfiguration, frontendPort, protocol, hostNames),
+// requestRoutingRules (ruleType 'Basic', priority 1-20000) and probes (protocol, host, path, interval,
+// timeout, unhealthyThreshold, port). Children reference each other with
+// resourceId('Microsoft.Network/applicationGateways/<child>', '<gateway>', '<name>') (the quickstart's
+// form: a resource can't reference its own symbol). NIC targets join a pool from the NIC's IP
+// configuration (applicationGatewayBackendAddressPools). Custom probes copy the default probe's
+// settings (Learn application-gateway-probe-overview: 127.0.0.1, every 30 s, 30 s timeout, 3 failures).
+// azurerm 4: azurerm_application_gateway with nested blocks, and
+// azurerm_network_interface_application_gateway_backend_address_pool_association for NICs.
+
+export const AGW_PUBLIC_FE = "appGwPublicFrontendIp";
+export const AGW_PRIVATE_FE = "appGwPrivateFrontendIp";
+export const AGW_GATEWAY_IPCONFIG = "appGatewayIpConfig";
+export const agwPortName = (port: number) => `port_${port}`;
+export const agwPipName = (gw: string) => `${gw}-pip`;
+const agwChildId = (child: string, gw: string, name: string) => `resourceId('Microsoft.Network/applicationGateways/${child}', ${q(gw)}, ${q(name)})`;
+const agwPorts = (gw: AppGateway) => [...new Set(gw.listeners.map((l) => l.port))].sort((a, b) => a - b);
+const agwFe = (f: "Public" | "Private") => (f === "Public" ? AGW_PUBLIC_FE : AGW_PRIVATE_FE);
+const AGW_HTTPS_NOTE = "Https listeners need a certificate (sslCertificates, e.g. from Key Vault); certificates aren't simulated, so add one before deploying.";
+
+/** The application gateway pools a VM's NIC is in. */
+function agwPoolsOf(t: Topology, vm: Vm): { gw: string; pool: string }[] {
+  return appGateways(t).flatMap((g) => g.backendPools.filter((p) => (p.vmIds ?? []).includes(vm.id)).map((p) => ({ gw: g.name, pool: p.name })));
+}
+
+function bicepAppGateways(t: Topology, NET: string): string[] {
+  const L: string[] = [];
+  for (const gw of appGateways(t)) {
+    const loc = findSubnet(t, gw.subnetId);
+    if (!loc) continue;
+    const pip = ident("pip", agwPipName(gw.name));
+    if (gw.publicIp) {
+      L.push("", `// Azure assigns the public address at deployment; the simulator's ${gw.publicIp} is only for the lab.`);
+      L.push(`resource ${pip} 'Microsoft.Network/publicIPAddresses@${NET}' = {`, `  name: ${q(agwPipName(gw.name))}`, "  location: location", "  sku: { name: 'Standard' }", "  properties: { publicIPAllocationMethod: 'Static' }", "}");
+    }
+    const subnetId = `resourceId('Microsoft.Network/virtualNetworks/subnets', ${ident("vnet", loc.vnet.name)}.name, ${q(loc.subnet.name)})`;
+    L.push("");
+    if (gw.listeners.some((l) => l.protocol === "Https")) L.push(`// ${AGW_HTTPS_NOTE}`);
+    L.push(`resource ${ident("agw", gw.name)} 'Microsoft.Network/applicationGateways@${NET}' = {`, `  name: ${q(gw.name)}`, "  location: location", "  properties: {");
+    L.push(`    sku: { name: 'Standard_v2', tier: 'Standard_v2', capacity: ${agwInstanceCount(gw)} }`);
+    L.push(`    gatewayIPConfigurations: [ { name: ${q(AGW_GATEWAY_IPCONFIG)}, properties: { subnet: { id: ${subnetId} } } } ]`, "    frontendIPConfigurations: [");
+    if (gw.publicIp) L.push("      {", `        name: ${q(AGW_PUBLIC_FE)}`, `        properties: { publicIPAddress: { id: ${pip}.id } }`, "      }");
+    if (gw.privateIp) L.push("      {", `        name: ${q(AGW_PRIVATE_FE)}`, "        properties: {", "          privateIPAllocationMethod: 'Static'", `          privateIPAddress: ${q(gw.privateIp)}`, `          subnet: { id: ${subnetId} }`, "        }", "      }");
+    L.push("    ]", `    frontendPorts: [ ${agwPorts(gw).map((p) => `{ name: ${q(agwPortName(p))}, properties: { port: ${p} } }`).join(", ")} ]`, "    backendAddressPools: [");
+    for (const p of gw.backendPools) L.push(`      { name: ${q(p.name)}, properties: { backendAddresses: [${(p.addresses ?? []).map((a) => ` { ipAddress: ${q(a)} }`).join(",")}${p.addresses?.length ? " " : ""}] } }`);
+    L.push("    ]", "    probes: [");
+    for (const p of gw.probes) {
+      L.push("      {", `        name: ${q(p.name)}`, "        properties: {", `          protocol: ${q(p.protocol)}`, "          host: '127.0.0.1'", `          path: ${q(p.path)}`);
+      if (p.port) L.push(`          port: ${p.port}`);
+      L.push("          interval: 30", "          timeout: 30", "          unhealthyThreshold: 3", "          pickHostNameFromBackendHttpSettings: false", "        }", "      }");
+    }
+    L.push("    ]", "    backendHttpSettingsCollection: [");
+    for (const s of gw.backendSettings) {
+      L.push("      {", `        name: ${q(s.name)}`, "        properties: {", `          port: ${s.port}`, `          protocol: ${q(s.protocol)}`, "          cookieBasedAffinity: 'Disabled'", "          requestTimeout: 20");
+      if (s.probe) L.push(`          probe: { id: ${agwChildId("probes", gw.name, s.probe)} }`);
+      L.push("        }", "      }");
+    }
+    L.push("    ]", "    httpListeners: [");
+    for (const l of gw.listeners) {
+      L.push("      {", `        name: ${q(l.name)}`, "        properties: {");
+      L.push(`          frontendIPConfiguration: { id: ${agwChildId("frontendIPConfigurations", gw.name, agwFe(l.frontend))} }`, `          frontendPort: { id: ${agwChildId("frontendPorts", gw.name, agwPortName(l.port))} }`, `          protocol: ${q(l.protocol)}`);
+      const hosts = (l.hostNames ?? []).filter((h) => h.trim());
+      if (hosts.length) L.push(`          hostNames: [ ${hosts.map(q).join(", ")} ]`);
+      L.push("        }", "      }");
+    }
+    L.push("    ]", "    requestRoutingRules: [");
+    for (const r of gw.rules) {
+      L.push("      {", `        name: ${q(r.name)}`, "        properties: {", "          ruleType: 'Basic'", `          priority: ${r.priority}`);
+      L.push(`          httpListener: { id: ${agwChildId("httpListeners", gw.name, r.listener)} }`, `          backendAddressPool: { id: ${agwChildId("backendAddressPools", gw.name, r.backendPool)} }`, `          backendHttpSettings: { id: ${agwChildId("backendHttpSettingsCollection", gw.name, r.backendSettings)} }`);
+      L.push("        }", "      }");
+    }
+    L.push("    ]", "  }", "}");
+  }
+  return L;
+}
+
+function terraformAppGateways(t: Topology, RGL: string[]): string[] {
+  const L: string[] = [];
+  const list = (xs: string[]) => `[${xs.map(tq).join(", ")}]`;
+  for (const gw of appGateways(t)) {
+    const loc = findSubnet(t, gw.subnetId);
+    if (!loc) continue;
+    const sym = ident("agw", gw.name);
+    const pip = ident("pip", agwPipName(gw.name));
+    const sn = `azurerm_subnet.${ident("snet", `${loc.vnet.name}_${loc.subnet.name}`)}.id`;
+    if (gw.publicIp) {
+      L.push("", `# Azure assigns the public address at deployment; the simulator's ${gw.publicIp} is only for the lab.`);
+      L.push(`resource "azurerm_public_ip" "${pip}" {`, `  name                = ${tq(agwPipName(gw.name))}`, ...RGL, '  allocation_method   = "Static"', '  sku                 = "Standard"', "}");
+    }
+    L.push("");
+    if (gw.listeners.some((l) => l.protocol === "Https")) L.push(`# ${AGW_HTTPS_NOTE}`);
+    L.push(`resource "azurerm_application_gateway" "${sym}" {`, `  name                = ${tq(gw.name)}`, ...RGL);
+    L.push("", "  sku {", '    name     = "Standard_v2"', '    tier     = "Standard_v2"', `    capacity = ${agwInstanceCount(gw)}`, "  }");
+    L.push("", "  gateway_ip_configuration {", `    name      = ${tq(AGW_GATEWAY_IPCONFIG)}`, `    subnet_id = ${sn}`, "  }");
+    if (gw.publicIp) L.push("", "  frontend_ip_configuration {", `    name                 = ${tq(AGW_PUBLIC_FE)}`, `    public_ip_address_id = azurerm_public_ip.${pip}.id`, "  }");
+    if (gw.privateIp) L.push("", "  frontend_ip_configuration {", `    name                          = ${tq(AGW_PRIVATE_FE)}`, `    subnet_id                     = ${sn}`, '    private_ip_address_allocation = "Static"', `    private_ip_address            = ${tq(gw.privateIp)}`, "  }");
+    for (const p of agwPorts(gw)) L.push("", "  frontend_port {", `    name = ${tq(agwPortName(p))}`, `    port = ${p}`, "  }");
+    for (const p of gw.backendPools) {
+      L.push("", "  backend_address_pool {", `    name         = ${tq(p.name)}`);
+      if (p.addresses?.length) L.push(`    ip_addresses = ${list(p.addresses)}`);
+      L.push("  }");
+    }
+    for (const p of gw.probes) {
+      L.push("", "  probe {", `    name                = ${tq(p.name)}`, `    protocol            = ${tq(p.protocol)}`, '    host                = "127.0.0.1"', `    path                = ${tq(p.path)}`);
+      if (p.port) L.push(`    port                = ${p.port}`);
+      L.push("    interval            = 30", "    timeout             = 30", "    unhealthy_threshold = 3", "  }");
+    }
+    for (const s of gw.backendSettings) {
+      L.push("", "  backend_http_settings {", `    name                  = ${tq(s.name)}`, '    cookie_based_affinity = "Disabled"', `    port                  = ${s.port}`, `    protocol              = ${tq(s.protocol)}`, "    request_timeout       = 20");
+      if (s.probe) L.push(`    probe_name            = ${tq(s.probe)}`);
+      L.push("  }");
+    }
+    for (const l of gw.listeners) {
+      L.push("", "  http_listener {", `    name                           = ${tq(l.name)}`, `    frontend_ip_configuration_name = ${tq(agwFe(l.frontend))}`, `    frontend_port_name             = ${tq(agwPortName(l.port))}`, `    protocol                       = ${tq(l.protocol)}`);
+      const hosts = (l.hostNames ?? []).filter((h) => h.trim());
+      if (hosts.length) L.push(`    host_names                     = ${list(hosts)}`);
+      L.push("  }");
+    }
+    for (const r of gw.rules) {
+      L.push("", "  request_routing_rule {", `    name                       = ${tq(r.name)}`, `    priority                   = ${r.priority}`, '    rule_type                  = "Basic"');
+      L.push(`    http_listener_name         = ${tq(r.listener)}`, `    backend_address_pool_name  = ${tq(r.backendPool)}`, `    backend_http_settings_name = ${tq(r.backendSettings)}`, "  }");
+    }
+    L.push("}");
+    for (const p of gw.backendPools) for (const id of p.vmIds ?? []) {
+      const vm = t.vms.find((v) => v.id === id);
+      if (!vm) continue;
+      L.push("", `resource "azurerm_network_interface_application_gateway_backend_address_pool_association" "${ident("agwnic", `${vm.name}_${gw.name}_${p.name}`)}" {`, `  network_interface_id    = azurerm_network_interface.${ident("nic", vm.name)}.id`, '  ip_configuration_name   = "ipconfig1"', `  backend_address_pool_id = "\${azurerm_application_gateway.${sym}.id}/backendAddressPools/${p.name}"`, "}");
+    }
+  }
+  return L;
 }
 
 // ---------------------------------------------------------------- Role assignments
@@ -689,10 +830,8 @@ function exportScope(t: Topology, scope: string): ExportScope | undefined {
   if (s === SUBSCRIPTION_SCOPE.toLowerCase()) return { level: "Subscription" };
   if (s === RG_SCOPE.toLowerCase()) return { level: "Resource group" };
   for (const kind of Object.keys(RESOURCE_TYPES) as ResourceKind[]) {
-    // Application gateways aren't exported yet (Application Gateway slice 2), so assignments on them are listed as not exported.
-    if (kind === "appgateways") continue;
     const list: { id: string; name: string; os?: string }[] = kind === "vnets" ? t.vnets : kind === "vms" ? t.vms : kind === "nsgs" ? t.nsgs : kind === "routetables" ? t.routeTables
-      : kind === "firewalls" ? firewalls(t) : kind === "fwpolicies" ? policies(t) : kind === "dnszones" ? dnsZones(t) : kind === "storage" ? storageAccounts(t) : kind === "loadbalancers" ? loadBalancers(t) : kind === "natgateways" ? natGateways(t) : privateEndpoints(t);
+      : kind === "firewalls" ? firewalls(t) : kind === "fwpolicies" ? policies(t) : kind === "dnszones" ? dnsZones(t) : kind === "storage" ? storageAccounts(t) : kind === "loadbalancers" ? loadBalancers(t) : kind === "natgateways" ? natGateways(t) : kind === "appgateways" ? appGateways(t) : privateEndpoints(t);
     const r = list.find((x) => resourceScopeByName(kind, x.name).toLowerCase() === s);
     if (r) return { level: "Resource", kind, name: r.name, os: r.os };
   }

@@ -13,7 +13,7 @@
 import { assignIps } from "./model";
 import { nextPublicIp, usedPublicIps } from "./loadBalancer";
 import { nextNatPublicIp } from "./natGateway";
-import type { NatGateway, LoadBalancer, Listener, LbProbeProtocol, NextHopType, NsgProtocol, NsgRule, PeeringLink, Route, Topology, Vm } from "./types";
+import type { AgwProtocol, AppGateway, NatGateway, LoadBalancer, Listener, LbProbeProtocol, NextHopType, NsgProtocol, NsgRule, PeeringLink, Route, Topology, Vm } from "./types";
 import { emptyTopology } from "./types";
 import { isCidr, isIp } from "./validate";
 
@@ -39,6 +39,7 @@ export const QUICK_BUILD_SYNTAX: { syntax: string; example: string }[] = [
   { syntax: "rt <name>", example: "rt rt-spoke1" },
   { syntax: "route <rt> <name> <prefix> <appliance <ip>|internet|none|vnetlocal|gateway>", example: "route rt-spoke1 default 0.0.0.0/0 appliance 10.0.1.4" },
   { syntax: "nat <name> [<vnet>/<subnet>[,<subnet>…]] [ips <count>|ip <ip>,…] [idle <minutes>]", example: "nat ng-spoke1 spoke1/snet-web,snet-app" },
+  { syntax: "agw <name> <vnet>/<subnet> [private <ip>] [public <ip>] [instances <n>] backends <vm|ip>,… [backend http|https/<port>] [probe /<path>] listen [private:]http|https/<port>[@<host>,…] …", example: "agw agw-web hub/snet-agw backends web01,web02 listen http/80" },
   { syntax: "lb <name> <vnet>/<subnet>|public [ip <ip>] backends <vm>,… probe <tcp|http|https>/<port>[/path] rule <tcp|udp>/<port>[:<backend port>]|haports …", example: "lb lb-web spoke1/snet-lb backends web01,web02 probe tcp/80 rule tcp/80" },
 ];
 
@@ -157,7 +158,7 @@ export function parseQuickBuild(text: string): QuickBuildResult {
   for (const s of stmts) {
     const w = s.words;
     switch (w[0].toLowerCase()) {
-      case "vnet": case "nsg": case "rt": case "routetable": case "route-table": case "subnet": case "lb": case "nat":
+      case "vnet": case "nsg": case "rt": case "routetable": case "route-table": case "subnet": case "lb": case "nat": case "agw":
         break;
       case "vm": {
         const [, ref, name, ...opts] = w;
@@ -249,7 +250,7 @@ export function parseQuickBuild(text: string): QuickBuildResult {
         break;
       }
       default:
-        err(s, `Unknown statement "${w[0]}". Start with vnet, subnet, vm, peer, nsg, rule, rt, route, lb or nat.`);
+        err(s, `Unknown statement "${w[0]}". Start with vnet, subnet, vm, peer, nsg, rule, rt, route, lb, nat or agw.`);
     }
   }
   // Last: load balancers, whose backends are VMs. One frontend "fe", one pool "pool", one probe "probe".
@@ -348,7 +349,89 @@ export function parseQuickBuild(text: string): QuickBuildResult {
     for (const x of subnets) x.natGatewayId = ng.id;
     (t.natGateways ??= []).push(ng);
   }
+  // Application gateways (Standard_v2): one pool "pool", one backend setting "settings", an optional
+  // custom probe "probe" on the setting's protocol and port, and one rule per listener, prioritised in
+  // the order written (100, 110, …). The public frontend gets a simulated IP unless "public" gives one.
+  for (const s of stmts) {
+    const [kw, name, ref, ...opts] = s.words;
+    if (kw.toLowerCase() !== "agw") continue;
+    if (!okName(s, name, "application gateway")) continue;
+    if ((t.appGateways ?? []).some((g) => g.name.toLowerCase() === name.toLowerCase())) { err(s, `Application gateway "${name}" is defined twice.`); continue; }
+    if (!ref) { err(s, "Write application gateways as: agw <name> <vnet>/<subnet> backends <vm>,… listen http/80."); continue; }
+    const loc = resolveSubnet(s, ref);
+    if (!loc) continue;
+    const gw: AppGateway = { id: `qb-agw-${slug(name)}`, name, sku: "Standard_v2", subnetId: loc.subnet.id, listeners: [], backendPools: [{ name: "pool" }], backendSettings: [{ name: "settings", protocol: "Http", port: 80 }], probes: [], rules: [] };
+    let bad = false;
+    const proto = (x: string): AgwProtocol => (x.toLowerCase() === "https" ? "Https" : "Http");
+    for (let i = 0; i < opts.length && !bad; i += 2) {
+      const k = opts[i].toLowerCase();
+      const v = opts[i + 1];
+      if (k === "private" || k === "public") {
+        if (!v || !isIp(v)) { err(s, `"${k}" needs an address, e.g. ${k} ${k === "private" ? "10.0.3.10" : "203.0.113.60"}.`); bad = true; } else if (k === "private") gw.privateIp = v; else gw.publicIp = v;
+      } else if (k === "instances") {
+        const n = Number(v);
+        if (!v || !Number.isInteger(n) || n < 1) { err(s, `"instances" needs a count, e.g. instances 2.`); bad = true; } else if (n !== 2) gw.instances = n;
+      } else if (k === "backends") {
+        const pool = gw.backendPools[0];
+        for (const n of (v ?? "").split(",").filter(Boolean)) {
+          if (isIp(n)) { pool.addresses = [...(pool.addresses ?? []), n]; continue; }
+          const vm = t.vms.find((x) => x.name.toLowerCase() === n.toLowerCase());
+          if (!vm) { err(s, `No VM called "${n}".`); bad = true; break; }
+          pool.vmIds = [...(pool.vmIds ?? []), vm.id];
+        }
+        if (!v && !bad) { err(s, `"backends" needs VM names or IPs, e.g. backends web01,web02.`); bad = true; }
+      } else if (k === "backend") {
+        const m = /^(https?)\/(\d{1,5})$/i.exec(v ?? "");
+        if (!m || Number(m[2]) < 1 || Number(m[2]) > 65535) { err(s, `"backend" should be http/<port> or https/<port>.`); bad = true; } else gw.backendSettings[0] = { ...gw.backendSettings[0], protocol: proto(m[1]), port: Number(m[2]) };
+      } else if (k === "probe") {
+        if (!v || !v.startsWith("/")) { err(s, `"probe" needs a path, e.g. probe /health.`); bad = true; } else { gw.probes = [{ name: "probe", protocol: "Http", path: v }]; gw.backendSettings[0].probe = "probe"; }
+      } else if (k === "listen") {
+        const m = /^(?:(private|public):)?(https?)\/(\d{1,5})(?:@(.+))?$/i.exec(v ?? "");
+        if (!m) { err(s, `"listen" should be http/<port>, https/<port> or private:http/<port>, with @<host>,… for a multi-site listener.`); bad = true; break; }
+        const frontend = m[1]?.toLowerCase() === "private" ? "Private" : "Public";
+        let lname = `${frontend.toLowerCase()}-${m[2].toLowerCase()}-${m[3]}`;
+        for (let n = 2; gw.listeners.some((l) => l.name === lname); n++) lname = `${frontend.toLowerCase()}-${m[2].toLowerCase()}-${m[3]}-${n}`;
+        gw.listeners.push({ name: lname, frontend, protocol: proto(m[2]), port: Number(m[3]), ...(m[4] ? { hostNames: m[4].split(",").filter(Boolean) } : {}) });
+        gw.rules.push({ name: `rule-${lname}`, priority: 100 + 10 * gw.rules.length, listener: lname, backendPool: "pool", backendSettings: "settings" });
+      } else { err(s, `Unknown application gateway option "${opts[i]}" (use private, public, instances, backends, backend, probe or listen).`); bad = true; }
+    }
+    if (bad) continue;
+    if (!gw.listeners.length) { err(s, `Application gateway "${name}" needs a listener, e.g. listen http/80.`); continue; }
+    for (const p of gw.probes) p.protocol = gw.backendSettings[0].protocol;
+    if (!gw.publicIp) gw.publicIp = nextPublicIp(usedPublicIps(t), 60);
+    (t.appGateways ??= []).push(gw);
+  }
   return { topology: assignIps(t), errors: errors.sort((a, b) => a.line - b.line) };
+}
+
+/** An application gateway as one agw statement, or undefined when it doesn't fit quick-build's shape. */
+function agwStatement(t: Topology, gw: AppGateway): string | undefined {
+  const loc = t.vnets.flatMap((v) => v.subnets.map((s) => ({ v, s }))).find((x) => x.s.id === gw.subnetId);
+  const pool = gw.backendPools[0];
+  const set = gw.backendSettings[0];
+  const probe = gw.probes[0];
+  const vms = (pool?.vmIds ?? []).map((id) => t.vms.find((v) => v.id === id)?.name);
+  const rules = [...gw.rules].sort((a, b) => a.priority - b.priority);
+  const fits = loc && NAME_RE.test(gw.name) && gw.backendPools.length === 1 && gw.backendSettings.length === 1 && gw.probes.length <= 1
+    && (!probe || (set.probe === probe.name && probe.protocol === set.protocol && !probe.port && !/\s/.test(probe.path))) && (probe || !set.probe)
+    && vms.every((n) => n && NAME_RE.test(n)) && rules.length === gw.listeners.length && new Set(rules.map((r) => r.listener)).size === rules.length
+    && rules.every((r) => r.backendPool === pool.name && r.backendSettings === set.name && gw.listeners.some((l) => l.name === r.listener))
+    && gw.listeners.every((l) => (l.hostNames ?? []).every((h) => !/[\s,@]/.test(h)));
+  if (!fits) return undefined;
+  const o: string[] = [];
+  if (gw.privateIp) o.push(`private ${gw.privateIp}`);
+  if (gw.publicIp) o.push(`public ${gw.publicIp}`);
+  if ((gw.instances ?? 2) !== 2) o.push(`instances ${gw.instances}`);
+  const targets = [...vms as string[], ...(pool.addresses ?? [])];
+  if (targets.length) o.push(`backends ${targets.join(",")}`);
+  if (set.protocol !== "Http" || set.port !== 80) o.push(`backend ${set.protocol.toLowerCase()}/${set.port}`);
+  if (probe) o.push(`probe ${probe.path}`);
+  for (const r of rules) {
+    const l = gw.listeners.find((x) => x.name === r.listener)!;
+    const hosts = (l.hostNames ?? []).filter((h) => h.trim());
+    o.push(`listen ${l.frontend === "Private" ? "private:" : ""}${l.protocol.toLowerCase()}/${l.port}${hosts.length ? `@${hosts.join(",")}` : ""}`);
+  }
+  return `agw ${gw.name} ${loc!.v.name}/${loc!.s.name} ${o.join(" ")}`;
 }
 
 /**
@@ -427,6 +510,11 @@ export function toQuickBuild(t: Topology): string {
     if ((ng.idleTimeoutMinutes ?? 4) !== 4) o.push(`idle ${ng.idleTimeoutMinutes}`);
     lines.push(`nat ${ng.name} ${o.join(" ")}`);
   }
+  for (const gw of t.appGateways ?? []) {
+    const line = agwStatement(t, gw);
+    if (line) lines.push(line);
+    else skipped.push(`application gateway "${gw.name}" (more than one pool or backend setting, custom probe ports, or listeners without exactly one rule)`);
+  }
   const done = new Set<PeeringLink>();
   for (const p of t.peerings) {
     if (done.has(p)) continue;
@@ -445,7 +533,6 @@ export function toQuickBuild(t: Topology): string {
     ...count(t.privateDnsZones?.length ?? 0, "private DNS zone(s)"),
     ...count(t.storageAccounts?.length ?? 0, "storage account(s)"),
     ...count(t.privateEndpoints?.length ?? 0, "private endpoint(s)"),
-    ...count(t.appGateways?.length ?? 0, "application gateway(s)"),
     ...count(t.vms.filter((v) => v.dnsServer || v.nicDnsServers?.length).length, "VM DNS setting(s)"),
     ...count(t.vnets.flatMap((v) => v.subnets).filter((s) => s.privateEndpointNetworkPolicies || s.defaultOutboundAccess !== undefined).length, "subnet policy setting(s)"),
   ];
