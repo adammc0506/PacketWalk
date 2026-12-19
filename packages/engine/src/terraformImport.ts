@@ -16,12 +16,13 @@ import { parseHcl, show, HclSyntaxError, type HclBody, type HclValue } from "./h
 import { assignIps } from "./model";
 import { nextPublicIp, usedPublicIps } from "./loadBalancer";
 import { nextNatPublicIp } from "./natGateway";
+import { nextRouteServerPublicIp } from "./routeServer";
 import { ruleSetFromArm, WAF_MANDATORY_RULE } from "./waf";
 import { WAF_ACTIONS, WAF_EXCLUSION_OPERATORS, WAF_EXCLUSION_VARIABLES, WAF_OPERATORS, WAF_TRANSFORMS, WAF_VARIABLES } from "./wafNames";
 import type {
   WafCustomRule, WafExclusion, WafMatchCondition, WafPolicy,
   AgwProtocol, AppGateway, DnsRecordSet, Firewall, LbBackendPool, LbProbeProtocol, LoadBalancer, NatGateway, Vm, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
-  DnsForwardingRuleset, DnsResolver, ResolverOutboundEndpoint,
+  DnsForwardingRuleset, DnsResolver, ResolverOutboundEndpoint, RouteServer,
   NsgProtocol, NsgRule, PeeringLink, PrivateDnsZone, PrivateEndpoint, PrivateEndpointNetworkPolicies, Route, RouteTable, StorageAccount, Subnet, Topology, VNet,
 } from "./types";
 import { emptyTopology } from "./types";
@@ -295,7 +296,8 @@ export function parseTerraform(text: string): ImportResult {
     const p: PeeringLink = { id: `tf-peer-${slug(local.name)}-${slug(remote.name)}`, name, localVnetId: local.id, remoteVnetId: remote.id };
     if (bool(r.body, "allow_virtual_network_access") === false) p.allowVirtualNetworkAccess = false;
     if (bool(r.body, "allow_forwarded_traffic")) p.allowForwardedTraffic = true;
-    if (bool(r.body, "allow_gateway_transit") || bool(r.body, "use_remote_gateways")) notes.push(`${name}: gateway transit isn't simulated yet, so it was left off.`);
+    if (bool(r.body, "allow_gateway_transit")) p.allowGatewayTransit = true;
+    if (bool(r.body, "use_remote_gateways")) p.useRemoteGateways = true;
     t.peerings.push(p);
   });
 
@@ -873,6 +875,27 @@ export function parseTerraform(text: string): ImportResult {
   if (resolvers.length) t.dnsResolvers = resolvers;
   if (rulesets.length) t.dnsForwardingRulesets = rulesets;
 
+  // ---- Route Server (azurerm 4: azurerm_route_server with sku "Standard", public_ip_address_id and
+  // subnet_id; branch_to_branch_traffic_enabled defaults to false; azurerm_route_server_bgp_connection).
+  const rsByKey = new Map<string, RouteServer>();
+  const rsList: RouteServer[] = [];
+  each("azurerm_route_server", (r) => {
+    const name = nameOf(r);
+    const sku = optStr(r.body, "sku", r.line);
+    if (sku && sku !== "Standard") notes.push(`${name}: Route Server only comes as Standard; imported as Standard.`);
+    refTo(attr(r.body, "public_ip_address_id"), ["azurerm_public_ip"], "public_ip_address_id", r.line);
+    const rs: RouteServer = { id: `tf-rs-${slug(name)}`, name, subnetId: subnetRef(r.body, "subnet_id", r.line).id, publicIp: nextRouteServerPublicIp(usedPublicIps({ ...t, routeServers: rsList })), peers: [] };
+    if (bool(r.body, "branch_to_branch_traffic_enabled")) rs.branchToBranch = true;
+    notes.push(`Azure assigns public IPs at deployment, so ${name} got a simulated one: ${rs.publicIp}.`);
+    rsList.push(rs);
+    rsByKey.set(r.key, rs);
+  });
+  each("azurerm_route_server_bgp_connection", (r) => {
+    const rs = idRef(r.body, "route_server_id", ["azurerm_route_server"], rsByKey, r.line);
+    rs.peers.push({ name: nameOf(r), peerIp: str(r.body, "peer_ip", r.line), peerAsn: num(r.body, "peer_asn", r.line) });
+  });
+  if (rsList.length) t.routeServers = rsList;
+
   // ---- What wasn't imported
   const known = new Set([
     "azurerm_resource_group", "azurerm_network_security_group", "azurerm_network_security_rule", "azurerm_route_table", "azurerm_route", "azurerm_virtual_network", "azurerm_subnet",
@@ -886,11 +909,12 @@ export function parseTerraform(text: string): ImportResult {
     "azurerm_application_gateway", "azurerm_network_interface_application_gateway_backend_address_pool_association", "azurerm_web_application_firewall_policy",
     "azurerm_private_dns_resolver", "azurerm_private_dns_resolver_inbound_endpoint", "azurerm_private_dns_resolver_outbound_endpoint",
     "azurerm_private_dns_resolver_dns_forwarding_ruleset", "azurerm_private_dns_resolver_forwarding_rule", "azurerm_private_dns_resolver_virtual_network_link",
+    "azurerm_route_server", "azurerm_route_server_bgp_connection",
   ]);
   const ras = ofType("azurerm_role_assignment").length;
   if (ras) notes.push(`${ras} role assignment(s) skipped: they name principals by object ID, so the lab tenant's own assignments are kept.`);
   for (const r of resources) if (!known.has(r.type)) notes.push(`${r.key} isn't simulated, so it wasn't imported.`);
-  if (t.vms.length) notes.push("VM listening ports, ICMP blocking and DNS server roles are guest settings, not resource arguments: set them on each VM's blade.");
+  if (t.vms.length) notes.push("VM listening ports, ICMP blocking, DNS server roles and BGP routers are guest settings, not resource arguments: set them on each VM's blade.");
 
   return { topology: assignIps(t), errors: errors.sort((a, b) => a.line - b.line), notes };
 }

@@ -11,6 +11,7 @@ import { parseBicepFile, show, BicepSyntaxError, type BicepFile, type BicepResou
 import { assignIps } from "./model";
 import { nextPublicIp, usedPublicIps } from "./loadBalancer";
 import { nextNatPublicIp } from "./natGateway";
+import { nextRouteServerPublicIp } from "./routeServer";
 import { parseQuickBuild } from "./quickbuild";
 import { parseTerraform } from "./terraformImport";
 import { ruleSetFromArm, WAF_MANDATORY_RULE } from "./waf";
@@ -18,7 +19,7 @@ import { WAF_ACTIONS, WAF_EXCLUSION_OPERATORS, WAF_EXCLUSION_VARIABLES, WAF_OPER
 import type {
   WafCustomRule, WafExclusion, WafMatchCondition, WafPolicy,
   AgwProtocol, AppGateway, DnsRecordSet, Firewall, LbProbeProtocol, LoadBalancer, NatGateway, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
-  DnsForwardingRuleset, DnsResolver, ResolverOutboundEndpoint,
+  DnsForwardingRuleset, DnsResolver, ResolverOutboundEndpoint, RouteServer,
   NsgProtocol, NsgRule, PeeringLink, PrivateDnsZone, PrivateEndpoint, PrivateEndpointNetworkPolicies, RouteTable, StorageAccount, Subnet, Topology, Vm, VNet,
 } from "./types";
 import { emptyTopology } from "./types";
@@ -184,6 +185,9 @@ const TYPES = {
   ruleset: "microsoft.network/dnsforwardingrulesets",
   rulesetRule: "microsoft.network/dnsforwardingrulesets/forwardingrules",
   rulesetLink: "microsoft.network/dnsforwardingrulesets/virtualnetworklinks",
+  rs: "microsoft.network/virtualhubs",
+  rsIp: "microsoft.network/virtualhubs/ipconfigurations",
+  rsBgp: "microsoft.network/virtualhubs/bgpconnections",
   roleAssignment: "microsoft.authorization/roleassignments",
 } as const;
 
@@ -358,7 +362,8 @@ function mapBicep(file: BicepFile): ImportResult {
     const p: PeeringLink = { id: `bi-peer-${slug(parent.name)}-${slug(remote.name)}`, name, localVnetId: parent.id, remoteVnetId: remote.id };
     if (bool(get(body, "properties", "allowVirtualNetworkAccess"), "allowVirtualNetworkAccess") === false) p.allowVirtualNetworkAccess = false;
     if (bool(get(body, "properties", "allowForwardedTraffic"), "allowForwardedTraffic")) p.allowForwardedTraffic = true;
-    if (bool(get(body, "properties", "useRemoteGateways"), "useRemoteGateways") || bool(get(body, "properties", "allowGatewayTransit"), "allowGatewayTransit")) notes.push(`${name}: gateway transit isn't simulated yet, so it was left off.`);
+    if (bool(get(body, "properties", "allowGatewayTransit"), "allowGatewayTransit")) p.allowGatewayTransit = true;
+    if (bool(get(body, "properties", "useRemoteGateways"), "useRemoteGateways")) p.useRemoteGateways = true;
     t.peerings.push(p);
   });
 
@@ -1078,6 +1083,45 @@ function mapBicep(file: BicepFile): ImportResult {
   if (resolvers.length) t.dnsResolvers = resolvers;
   if (rulesets.length) t.dnsForwardingRulesets = rulesets;
 
+  // Route Server: a virtualHubs resource with an ipConfigurations child in RouteServerSubnet (Learn
+  // quickstart-create-route-server-template). A hub with properties.virtualWan is a Virtual WAN hub.
+  const rsBySym = new Map<string, RouteServer & { hasIp?: boolean; line: number }>();
+  const rsList: (RouteServer & { hasIp?: boolean; line: number })[] = [];
+  each(TYPES.rs, (r, body) => {
+    const name = nameOf(r, body);
+    const props = get(body, "properties");
+    if (get(props as Obj, "virtualWan")) { notes.push(`${name} is a Virtual WAN hub, which isn't simulated, so it wasn't imported.`); return; }
+    const sku = optStr(get(props as Obj, "sku"), "sku", r.line);
+    if (sku && sku !== "Standard") notes.push(`${name}: Route Server only comes as Standard; imported as Standard.`);
+    const x = { id: `bi-rs-${slug(name)}`, name, subnetId: "", publicIp: "", peers: [], line: r.line } as RouteServer & { hasIp?: boolean; line: number };
+    if (bool(get(props as Obj, "allowBranchToBranchTraffic"), "allowBranchToBranchTraffic")) x.branchToBranch = true;
+    rsList.push(x);
+    rsBySym.set(r.symbol, x);
+  });
+  each(TYPES.rsIp, (r, body) => {
+    const { parent, name } = resolveParent(r, body, TYPES.rs, rsList, rsBySym, "Route Server");
+    if (parent.hasIp) throw new Fail(`${parent.name} already has an IP configuration; a Route Server has one.`, r.line);
+    const loc = subnetRef(get(body, "properties", "subnet", "id"), `${parent.name} ${name} subnet`, r.line);
+    parent.subnetId = loc.subnet.id;
+    const pipRef = get(body, "properties", "publicIPAddress", "id");
+    if (pipRef) refTo(pipRef, TYPES.pip, `${parent.name} ${name} publicIPAddress`, r.line);
+    parent.hasIp = true;
+  });
+  each(TYPES.rsBgp, (r, body) => {
+    const { parent, name } = resolveParent(r, body, TYPES.rs, rsList, rsBySym, "Route Server");
+    const props = get(body, "properties");
+    parent.peers.push({ name, peerIp: str(get(props as Obj, "peerIp"), `BGP connection ${name} peerIp`, r.line), peerAsn: num(get(props as Obj, "peerAsn"), `BGP connection ${name} peerAsn`, r.line) });
+  });
+  const keptRs: RouteServer[] = [];
+  for (const x of rsList) {
+    const { hasIp, line, ...rs } = x;
+    if (!hasIp) { errors.push({ line, message: `${rs.name}: a Route Server needs a virtualHubs/ipConfigurations child in RouteServerSubnet (subnet and publicIPAddress).` }); continue; }
+    rs.publicIp = nextRouteServerPublicIp(usedPublicIps({ ...t, routeServers: keptRs }));
+    notes.push(`Azure assigns public IPs at deployment, so ${rs.name} got a simulated one: ${rs.publicIp}.`);
+    keptRs.push(rs);
+  }
+  if (keptRs.length) t.routeServers = keptRs;
+
   // What wasn't imported
   const known = new Set<string>(Object.values(TYPES));
   const roleAssignments = file.resources.filter((r) => typeOf(r) === TYPES.roleAssignment);
@@ -1088,7 +1132,7 @@ function mapBicep(file: BicepFile): ImportResult {
     else if (!known.has(typeOf(r))) notes.push(`${r.symbol} (${r.type}) isn't simulated, so it wasn't imported.`);
     else if (r.condition && typeOf(r) !== TYPES.roleAssignment) notes.push(`${r.symbol} is deployed only if (${r.condition}); it was imported as if the condition were true.`);
   }
-  if (t.vms.length) notes.push("VM listening ports, ICMP blocking and DNS server roles are guest settings, not template properties: set them on each VM's blade.");
+  if (t.vms.length) notes.push("VM listening ports, ICMP blocking, DNS server roles and BGP routers are guest settings, not template properties: set them on each VM's blade.");
   for (const x of file.other.filter((o) => o.kind === "module")) notes.push(`Module ${x.name} (line ${x.line}) isn't followed: paste its resources in directly.`);
 
   return { topology: assignIps(t), errors: errors.sort((a, b) => a.line - b.line), notes };

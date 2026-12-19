@@ -14,7 +14,8 @@ import { assignIps } from "./model";
 import { nextPublicIp, usedPublicIps } from "./loadBalancer";
 import { nextNatPublicIp } from "./natGateway";
 import { DNS_RESOLVER_DELEGATION } from "./resolver";
-import type { DnsForwardingRule, DnsForwardingRuleset, DnsResolver } from "./types";
+import { nextRouteServerPublicIp, ROUTE_SERVER_ASN } from "./routeServer";
+import type { BgpNetwork, DnsForwardingRule, DnsForwardingRuleset, DnsResolver, RouteServer } from "./types";
 import type { AgwProtocol, AppGateway, NatGateway, LoadBalancer, Listener, LbProbeProtocol, NextHopType, NsgProtocol, NsgRule, PeeringLink, Route, Topology, Vm, WafExclusion, WafPolicy, WafRuleSet } from "./types";
 import { emptyTopology } from "./types";
 import { isCidr, isIp } from "./validate";
@@ -35,7 +36,7 @@ export const QUICK_BUILD_SYNTAX: { syntax: string; example: string }[] = [
   { syntax: "vnet <name> <cidr>[,<cidr>…] [dns <ip>,…]", example: "vnet hub 10.0.0.0/16" },
   { syntax: "subnet <vnet>/<name> <cidr> [nsg <nsg>] [rt <route table>] [delegate dnsresolvers]", example: "subnet spoke1/snet-web 10.1.1.0/24 rt rt-spoke1" },
   { syntax: "vm <vnet>/<subnet> <name> [linux|windows] [ip <ip>] [listen tcp/80,udp/53] [forwarding] [noping] [nsg <nsg>]", example: "vm spoke1/snet-web web01 windows listen tcp/80" },
-  { syntax: "peer <vnet> <vnet> [forwarded] [oneway]", example: "peer hub spoke1 forwarded" },
+  { syntax: "peer <vnet> <vnet> [forwarded] [oneway] [transit|transit-only] [useremote (oneway only)]", example: "peer hub spoke1 forwarded transit" },
   { syntax: "nsg <name>", example: "nsg nsg-web" },
   { syntax: "rule <nsg> <name> <priority> <in|out> <allow|deny> <tcp|udp|icmp|*> <source> <destination> <ports>", example: "rule nsg-web allow-http 100 in allow tcp * * 80" },
   { syntax: "rt <name>", example: "rt rt-spoke1" },
@@ -46,6 +47,8 @@ export const QUICK_BUILD_SYNTAX: { syntax: string; example: string }[] = [
   { syntax: "resolver <name> <vnet> [in [<endpoint>:]<subnet>[@<ip>]] [out [<endpoint>:]<subnet>] … (endpoint subnets are delegated for you)", example: "resolver dnspr-hub hub in snet-dns-in out snet-dns-out" },
   { syntax: "ruleset <name> <resolver>/<outbound endpoint>[,<endpoint>] [link [<link>:]<vnet>,…]", example: "ruleset frs-hub dnspr-hub/snet-dns-out link hub,spoke1" },
   { syntax: "fwd <ruleset> <domain> <ip>[:<port>],… [name <rule>] [disabled]", example: "fwd frs-hub corp.contoso.com 10.100.1.4" },
+  { syntax: "rs <name> <vnet> [ip <public ip>] [branchtobranch] [peer [<name>:]<ip>@<asn>,…] (uses the vnet's RouteServerSubnet)", example: "rs rs-hub hub peer nva01:10.0.2.4@65001" },
+  { syntax: "bgp <vm> asn <asn> [neighbor <ip>[@<remote asn>],…] [network <prefix>[@<next hop>][:<asn>-<asn>…],…]", example: "bgp nva01 asn 65001 neighbor 10.0.1.4,10.0.1.5 network 10.1.0.0/16,10.2.0.0/16" },
   { syntax: "lb <name> <vnet>/<subnet>|public [ip <ip>] backends <vm>,… probe <tcp|http|https>/<port>[/path] rule <tcp|udp>/<port>[:<backend port>]|haports …", example: "lb lb-web spoke1/snet-lb backends web01,web02 probe tcp/80 rule tcp/80" },
 ];
 
@@ -173,7 +176,7 @@ export function parseQuickBuild(text: string): QuickBuildResult {
   for (const s of stmts) {
     const w = s.words;
     switch (w[0].toLowerCase()) {
-      case "vnet": case "nsg": case "rt": case "routetable": case "route-table": case "subnet": case "lb": case "nat": case "agw": case "waf": case "resolver": case "ruleset": case "fwd":
+      case "vnet": case "nsg": case "rt": case "routetable": case "route-table": case "subnet": case "lb": case "nat": case "agw": case "waf": case "resolver": case "ruleset": case "fwd": case "rs": case "bgp":
         break;
       case "vm": {
         const [, ref, name, ...opts] = w;
@@ -216,14 +219,23 @@ export function parseQuickBuild(text: string): QuickBuildResult {
         const vb = t.vnets.find((v) => v.id === vnetByName.get((b ?? "").toLowerCase()));
         if (!va || !vb) { err(s, `Peer two defined vnets: peer <vnet> <vnet>. ${!va ? `"${a ?? ""}"` : `"${b ?? ""}"`} isn't one.`); break; }
         if (va.id === vb.id) { err(s, "A vnet can't be peered with itself."); break; }
-        const unknown = opts.filter((o) => !["forwarded", "oneway"].includes(o.toLowerCase()));
-        if (unknown.length) { err(s, `Unknown peering option "${unknown[0]}" (use forwarded or oneway).`); break; }
-        const fwd = opts.some((o) => o.toLowerCase() === "forwarded");
-        const pairs = opts.some((o) => o.toLowerCase() === "oneway") ? [[va, vb]] : [[va, vb], [vb, va]];
+        const has = (o: string) => opts.some((x) => x.toLowerCase() === o);
+        const unknown = opts.filter((o) => !["forwarded", "oneway", "transit", "transit-only", "useremote"].includes(o.toLowerCase()));
+        if (unknown.length) { err(s, `Unknown peering option "${unknown[0]}" (use forwarded, oneway, transit, transit-only or useremote).`); break; }
+        const oneway = has("oneway");
+        // Gateway transit: the first vnet holds the Route Server. Two-way "transit" also makes the second
+        // vnet use it (useRemoteGateways); "transit-only" just allows it. Oneway: transit or useremote on that link.
+        if (!oneway && has("useremote")) { err(s, `"useremote" is for oneway peerings; for both directions write "peer <hub> <spoke> transit".`); break; }
+        if (has("transit") && has("transit-only")) { err(s, `Use "transit" or "transit-only", not both.`); break; }
+        const fwd = has("forwarded");
+        const pairs = oneway ? [[va, vb]] : [[va, vb], [vb, va]];
         for (const [l, r] of pairs) {
           if (t.peerings.some((p) => p.localVnetId === l.id && p.remoteVnetId === r.id)) { err(s, `${l.name} is already peered to ${r.name}.`); continue; }
           const p: PeeringLink = { id: `qb-peer-${slug(l.name)}-${slug(r.name)}`, name: `${l.name}-to-${r.name}`, localVnetId: l.id, remoteVnetId: r.id };
           if (fwd) p.allowForwardedTraffic = true;
+          if (l === va && (has("transit") || has("transit-only"))) p.allowGatewayTransit = true;
+          if (l === va && oneway && has("useremote")) p.useRemoteGateways = true;
+          if (l === vb && has("transit")) p.useRemoteGateways = true;
           t.peerings.push(p);
         }
         break;
@@ -265,8 +277,80 @@ export function parseQuickBuild(text: string): QuickBuildResult {
         break;
       }
       default:
-        err(s, `Unknown statement "${w[0]}". Start with vnet, subnet, vm, peer, nsg, rule, rt, route, lb, nat, waf or agw.`);
+        err(s, `Unknown statement "${w[0]}". Start with vnet, subnet, vm, peer, nsg, rule, rt, route, lb, nat, waf, agw, resolver, ruleset, fwd, rs or bgp.`);
     }
+  }
+  // Route Servers: in the vnet's RouteServerSubnet; peers default to the name of the VM with that IP.
+  for (const s of stmts) {
+    const [kw, name, vn, ...opts] = s.words;
+    if (kw.toLowerCase() !== "rs") continue;
+    if (!okName(s, name, "Route Server")) continue;
+    if ((t.routeServers ?? []).some((r) => r.name.toLowerCase() === name.toLowerCase())) { err(s, `Route Server "${name}" is defined twice.`); continue; }
+    const vnet = t.vnets.find((v) => v.id === vnetByName.get((vn ?? "").toLowerCase()));
+    if (!vnet) { err(s, `Write Route Servers as: rs <name> <vnet> …; "${vn ?? ""}" isn't a vnet.`); continue; }
+    const sub = vnet.subnets.find((x) => x.name === "RouteServerSubnet");
+    if (!sub) { err(s, `A Route Server needs a subnet named RouteServerSubnet (/26 or larger): subnet ${vnet.name}/RouteServerSubnet <cidr>.`); continue; }
+    const rs: RouteServer = { id: `qb-rs-${slug(name)}`, name, subnetId: sub.id, publicIp: "", peers: [] };
+    let bad = false;
+    for (let i = 0; i < opts.length && !bad; i++) {
+      const k = opts[i].toLowerCase();
+      const v = opts[i + 1];
+      if (k === "ip") {
+        if (!v || !isIp(v)) { err(s, `"ip" needs a public address, e.g. ip 203.0.113.200.`); bad = true; } else rs.publicIp = v;
+        i++;
+      } else if (k === "branchtobranch" || k === "b2b") rs.branchToBranch = true;
+      else if (k === "peer" || k === "peers") {
+        for (const item of (v ?? "").split(",").filter(Boolean)) {
+          const m = /^(?:([A-Za-z0-9][A-Za-z0-9._-]*):)?(\d+\.\d+\.\d+\.\d+)@(\d+)$/.exec(item);
+          if (!m || !isIp(m[2])) { err(s, `"${item}" should be [<name>:]<ip>@<asn>, e.g. nva01:10.0.2.4@65001.`); bad = true; break; }
+          const pname = m[1] ?? t.vms.find((x) => x.privateIp === m[2])?.name ?? `peer-${m[2].replace(/\./g, "-")}`;
+          rs.peers.push({ name: pname, peerIp: m[2], peerAsn: Number(m[3]) });
+        }
+        if (!v && !bad) { err(s, `"peer" needs [<name>:]<ip>@<asn>, e.g. peer 10.0.2.4@65001.`); bad = true; }
+        i++;
+      } else { err(s, `Unknown Route Server option "${opts[i]}" (use ip, branchtobranch or peer).`); bad = true; }
+    }
+    if (bad) continue;
+    if (!rs.publicIp) rs.publicIp = nextRouteServerPublicIp(usedPublicIps(t));
+    (t.routeServers ??= []).push(rs);
+  }
+  // BGP routers on VMs (in-guest config, like FRR's router bgp / neighbor / network).
+  for (const s of stmts) {
+    const [kw, name, ...opts] = s.words;
+    if (kw.toLowerCase() !== "bgp") continue;
+    const vm = t.vms.find((x) => x.name.toLowerCase() === (name ?? "").toLowerCase());
+    if (!vm) { err(s, `No VM called "${name ?? ""}". Write BGP routers as: bgp <vm> asn <asn> neighbor <ip>,… network <prefix>,….`); continue; }
+    if (vm.bgp) { err(s, `${vm.name} already has a BGP router.`); continue; }
+    let asn: number | undefined;
+    const neighbors: { ip: string; remoteAsn: number }[] = [];
+    const networks: BgpNetwork[] = [];
+    let bad = false;
+    for (let i = 0; i < opts.length && !bad; i++) {
+      const k = opts[i].toLowerCase();
+      const v = opts[i + 1] ?? "";
+      i++;
+      if (k === "asn" || k === "as") {
+        if (!/^\d+$/.test(v)) { err(s, `"asn" needs a number, e.g. asn 65001.`); bad = true; } else asn = Number(v);
+      } else if (k === "neighbor" || k === "neighbors") {
+        for (const item of v.split(",").filter(Boolean)) {
+          const m = /^(\d+\.\d+\.\d+\.\d+)(?:@(\d+))?$/.exec(item);
+          if (!m || !isIp(m[1])) { err(s, `"${item}" should be <ip>[@<remote asn>] (the remote ASN defaults to the Route Server's ${ROUTE_SERVER_ASN}).`); bad = true; break; }
+          neighbors.push({ ip: m[1], remoteAsn: m[2] ? Number(m[2]) : ROUTE_SERVER_ASN });
+        }
+      } else if (k === "network" || k === "networks") {
+        for (const item of v.split(",").filter(Boolean)) {
+          const m = /^([^@:]+)(?:@([^:]+))?(?::(\d+(?:-\d+)*))?$/.exec(item);
+          if (!m || !isCidr(m[1]) || (m[2] && !isIp(m[2]))) { err(s, `"${item}" should be <prefix>[@<next hop>][:<asn>-<asn>…], e.g. 10.1.0.0/16.`); bad = true; break; }
+          const n: BgpNetwork = { prefix: m[1] };
+          if (m[2]) n.nextHop = m[2];
+          if (m[3]) n.asPath = m[3].split("-").map(Number);
+          networks.push(n);
+        }
+      } else { err(s, `Unknown BGP option "${opts[i - 1]}" (use asn, neighbor or network).`); bad = true; }
+    }
+    if (bad) continue;
+    if (asn === undefined) { err(s, `A BGP router needs its ASN, e.g. bgp ${vm.name} asn 65001 ….`); continue; }
+    vm.bgp = { asn, neighbors, networks };
   }
   // Last: load balancers, whose backends are VMs. One frontend "fe", one pool "pool", one probe "probe".
   for (const s of stmts) {
@@ -713,6 +797,19 @@ export function toQuickBuild(t: Topology): string {
     if (line) lines.push(line);
     else skipped.push(`application gateway "${gw.name}" (more than one pool or backend setting, custom probe ports, listeners without exactly one rule, or per-site WAF policies)`);
   }
+  for (const rs of t.routeServers ?? []) {
+    const loc = t.vnets.flatMap((v) => v.subnets.map((x) => ({ v, x }))).find((y) => y.x.id === rs.subnetId);
+    if (!loc || loc.x.name !== "RouteServerSubnet" || !NAME_RE.test(rs.name) || rs.peers.some((p) => !NAME_RE.test(p.name))) { skipped.push(`Route Server "${rs.name}" (subnet or names can't be written)`); continue; }
+    lines.push(`rs ${rs.name} ${loc.v.name} ip ${rs.publicIp}${rs.branchToBranch ? " branchtobranch" : ""}${rs.peers.length ? ` peer ${rs.peers.map((p) => `${p.name}:${p.peerIp}@${p.peerAsn}`).join(",")}` : ""}`);
+  }
+  for (const vm of t.vms) {
+    if (!vm.bgp || !NAME_RE.test(vm.name)) continue;
+    const b = vm.bgp;
+    const o = [`asn ${b.asn}`];
+    if (b.neighbors.length) o.push(`neighbor ${b.neighbors.map((n) => (n.remoteAsn === ROUTE_SERVER_ASN ? n.ip : `${n.ip}@${n.remoteAsn}`)).join(",")}`);
+    if (b.networks.length) o.push(`network ${b.networks.map((n) => `${n.prefix}${n.nextHop ? `@${n.nextHop}` : ""}${n.asPath?.length ? `:${n.asPath.join("-")}` : ""}`).join(",")}`);
+    lines.push(`bgp ${vm.name} ${o.join(" ")}`);
+  }
   const done = new Set<PeeringLink>();
   for (const p of t.peerings) {
     if (done.has(p)) continue;
@@ -722,7 +819,18 @@ export function toQuickBuild(t: Topology): string {
     const fwd = p.allowForwardedTraffic && (!back || back.allowForwardedTraffic);
     if (back && !!p.allowForwardedTraffic !== !!back.allowForwardedTraffic) skipped.push(`forwarded traffic on only one side of ${vnetName(p.localVnetId)}/${vnetName(p.remoteVnetId)}`);
     if (p.allowVirtualNetworkAccess === false || back?.allowVirtualNetworkAccess === false) skipped.push(`"allow virtual network access" off on ${vnetName(p.localVnetId)}/${vnetName(p.remoteVnetId)}`);
-    lines.push(`peer ${vnetName(p.localVnetId)} ${vnetName(p.remoteVnetId)}${fwd ? " forwarded" : ""}${back ? "" : " oneway"}`);
+    let [a, b] = [p, back];
+    let gw = "";
+    if (!back) gw = `${p.allowGatewayTransit ? " transit" : ""}${p.useRemoteGateways ? " useremote" : ""}`;
+    else {
+      // Write the side that allows transit (the Route Server's vnet) first.
+      if (back.allowGatewayTransit && !p.allowGatewayTransit) [a, b] = [back, p];
+      const hub = a, spoke = b!;
+      if (hub.useRemoteGateways || spoke.allowGatewayTransit) skipped.push(`gateway transit settings on ${vnetName(p.localVnetId)}/${vnetName(p.remoteVnetId)} (both sides)`);
+      else if (spoke.useRemoteGateways && !hub.allowGatewayTransit) skipped.push(`"use remote gateways" without gateway transit on ${vnetName(p.localVnetId)}/${vnetName(p.remoteVnetId)}`);
+      else gw = hub.allowGatewayTransit ? (spoke.useRemoteGateways ? " transit" : " transit-only") : "";
+    }
+    lines.push(`peer ${vnetName(a.localVnetId)} ${vnetName(a.remoteVnetId)}${fwd ? " forwarded" : ""}${back ? "" : " oneway"}${gw}`);
   }
   const count = (n: number, what: string) => (n ? [`${n} ${what}`] : []);
   const extras = [
@@ -731,9 +839,6 @@ export function toQuickBuild(t: Topology): string {
     ...count(t.privateDnsZones?.length ?? 0, "private DNS zone(s)"),
     ...count(t.storageAccounts?.length ?? 0, "storage account(s)"),
     ...count(t.privateEndpoints?.length ?? 0, "private endpoint(s)"),
-    ...count(t.routeServers?.length ?? 0, "Route Server(s)"),
-    ...count(t.vms.filter((v) => v.bgp).length, "VM BGP router(s)"),
-    ...count(t.peerings.filter((p) => p.allowGatewayTransit || p.useRemoteGateways).length, "peering gateway transit setting(s)"),
     ...count(t.vms.filter((v) => v.dnsServer || v.nicDnsServers?.length).length, "VM DNS setting(s)"),
     ...count(t.vnets.flatMap((v) => v.subnets).filter((s) => s.privateEndpointNetworkPolicies || s.defaultOutboundAccess !== undefined).length, "subnet policy setting(s)"),
   ];

@@ -10,7 +10,8 @@ import { findSubnet } from "./model";
 import { NAT_IDLE_TIMEOUT_DEFAULT, natGateways } from "./natGateway";
 import { privateEndpoints, storageAccounts } from "./privatelink";
 import { dnsResolvers, forwardingRulesets, outboundEndpointById } from "./resolver";
-import type { AppGateway, FirewallRuleCollection, NsgRule, Topology, Vm, WafExclusion } from "./types";
+import { routeServerInVnet, routeServers } from "./routeServer";
+import type { AppGateway, FirewallRuleCollection, NsgRule, PeeringLink, Topology, Vm, WafExclusion } from "./types";
 import { WAF_ARM_RULE_SET, wafRuleGroupOverrides } from "./waf";
 
 /** Symbol for a resource: its name made safe, prefixed by type unless the name already starts with it. */
@@ -109,16 +110,21 @@ export function toBicep(t: Topology): string {
     L.push("    ]", "  }", "}");
   }
 
+  L.push(...bicepRouteServers(t, NET));
+
   for (const p of t.peerings) {
     const a = t.vnets.find((v) => v.id === p.localVnetId);
     const b = t.vnets.find((v) => v.id === p.remoteVnetId);
     if (!a || !b) continue;
     L.push("", `resource ${ident("peer", p.name)} 'Microsoft.Network/virtualNetworks/virtualNetworkPeerings@${NET}' = {`);
-    L.push(`  parent: ${ident("vnet", a.name)}`, `  name: ${q(p.name)}`, "  properties: {");
+    L.push(`  parent: ${ident("vnet", a.name)}`, `  name: ${q(p.name)}`);
+    const waits = peeringWaits(t, p);
+    if (waits.length) L.push(`  dependsOn: [ ${waits.map((w) => (w.kind === "rs" ? rsIpSym(w.name) : ident("peer", w.name))).join(", ")} ]`);
+    L.push("  properties: {");
     L.push(`    remoteVirtualNetwork: { id: ${ident("vnet", b.name)}.id }`);
     L.push(`    allowVirtualNetworkAccess: ${p.allowVirtualNetworkAccess === false ? "false" : "true"}`);
     L.push(`    allowForwardedTraffic: ${p.allowForwardedTraffic ? "true" : "false"}`);
-    L.push("    allowGatewayTransit: false", "    useRemoteGateways: false", "  }", "}");
+    L.push(`    allowGatewayTransit: ${p.allowGatewayTransit ? "true" : "false"}`, `    useRemoteGateways: ${p.useRemoteGateways ? "true" : "false"}`, "  }", "}");
   }
 
   for (const vm of t.vms) L.push(...bicepVm(t, vm, NET));
@@ -129,7 +135,6 @@ export function toBicep(t: Topology): string {
   L.push(...bicepWafPolicies(t, NET));
   L.push(...bicepAppGateways(t, NET));
   L.push(...bicepResolvers(t));
-  L.push(...notExportedRouteServers(t, "//"));
   L.push(...bicepRoleAssignments(t));
   return L.join("\n") + "\n";
 }
@@ -221,6 +226,7 @@ function bicepVm(t: Topology, vm: Vm, NET: string): string[] {
   const agwPools = agwPoolsOf(t, vm);
   const L: string[] = [];
   if (vm.dnsServer) L.push("", `// ${vm.name} runs a DNS server: install the DNS role in the guest and set its forwarders${dnsRoleSummary(vm)}.`);
+  if (vm.bgp) L.push("", `// ${vm.name} runs a BGP router: configure it in the guest (for example FRR): ${bgpSummary(vm)}.`);
   L.push("", `resource ${nic} 'Microsoft.Network/networkInterfaces@${NET}' = {`);
   L.push(`  name: ${q(`${vm.name}-nic`)}`, "  location: location");
   // The pool is named by resourceId (a load balancer can't reference itself), so say what to wait for.
@@ -314,13 +320,20 @@ export function toTerraform(t: Topology): string {
     }
   }
 
+  L.push(...terraformRouteServers(t, RGL));
+
   for (const p of t.peerings) {
     const a = t.vnets.find((v) => v.id === p.localVnetId);
     const b = t.vnets.find((v) => v.id === p.remoteVnetId);
     if (!a || !b) continue;
     L.push("", `resource "azurerm_virtual_network_peering" "${ident("peer", p.name)}" {`, `  name                         = ${tq(p.name)}`, "  resource_group_name          = azurerm_resource_group.lab.name");
     L.push(`  virtual_network_name         = azurerm_virtual_network.${ident("vnet", a.name)}.name`, `  remote_virtual_network_id    = azurerm_virtual_network.${ident("vnet", b.name)}.id`);
-    L.push(`  allow_virtual_network_access = ${p.allowVirtualNetworkAccess === false ? "false" : "true"}`, `  allow_forwarded_traffic      = ${p.allowForwardedTraffic ? "true" : "false"}`, "}");
+    L.push(`  allow_virtual_network_access = ${p.allowVirtualNetworkAccess === false ? "false" : "true"}`, `  allow_forwarded_traffic      = ${p.allowForwardedTraffic ? "true" : "false"}`);
+    if (p.allowGatewayTransit) L.push("  allow_gateway_transit        = true");
+    if (p.useRemoteGateways) L.push("  use_remote_gateways          = true");
+    const waits = peeringWaits(t, p);
+    if (waits.length) L.push("", `  depends_on = [${waits.map((w) => (w.kind === "rs" ? `azurerm_route_server.${ident("rs", w.name)}` : `azurerm_virtual_network_peering.${ident("peer", w.name)}`)).join(", ")}]`);
+    L.push("}");
   }
 
   for (const vm of t.vms) {
@@ -329,6 +342,7 @@ export function toTerraform(t: Topology): string {
     const nic = ident("nic", vm.name);
     const sn = ident("snet", `${loc.vnet.name}_${loc.subnet.name}`);
     if (vm.dnsServer) L.push("", `# ${vm.name} runs a DNS server: install the DNS role in the guest and set its forwarders${dnsRoleSummary(vm)}.`);
+    if (vm.bgp) L.push("", `# ${vm.name} runs a BGP router: configure it in the guest (for example FRR): ${bgpSummary(vm)}.`);
     L.push("", `resource "azurerm_network_interface" "${nic}" {`, `  name                  = ${tq(`${vm.name}-nic`)}`, ...RGL.map((x) => x.replace("=", "  =")));
     L.push(`  ip_forwarding_enabled = ${vm.ipForwarding ? "true" : "false"}`);
     if (vm.nicDnsServers?.length) L.push(`  dns_servers           = [${vm.nicDnsServers.map(tq).join(", ")}]`);
@@ -353,7 +367,6 @@ export function toTerraform(t: Topology): string {
   L.push(...terraformWafPolicies(t, RGL));
   L.push(...terraformAppGateways(t, RGL));
   L.push(...terraformResolvers(t, RGL));
-  L.push(...notExportedRouteServers(t, "#"));
   L.push(...terraformRoleAssignments(t));
   return L.join("\n") + "\n";
 }
@@ -1080,7 +1093,6 @@ export function exportedRoleAssignments(t: Topology): { assignments: ExportedAss
     if (!role) { skipped.push(`${what}: unknown role definition`); continue; }
     if (!p) { skipped.push(`${what}: Identity not found (the user or group was deleted)`); continue; }
     if (!scope) { skipped.push(`${what}: the scope no longer exists`); continue; }
-    if (scope.level === "Resource" && scope.kind === "routeservers") { skipped.push(`${what}: Route Servers aren't exported yet`); continue; }
     const label = p.kind === "User" ? `${p.user.displayName} (${p.user.userPrincipalName})` : p.kind === "Group" ? `${p.group.displayName} (group)` : `${p.sp.displayName} (service principal)`;
     const nameForParam = p.kind === "User" ? p.user.userPrincipalName.split("@")[0] : p.kind === "Group" ? p.group.displayName : p.sp.displayName;
     assignments.push({ roleName: role.name, roleId: role.id, principalLabel: label, principalType: p.kind, param: ident("principalId", nameForParam), scope });
@@ -1149,12 +1161,82 @@ function terraformRoleAssignments(t: Topology): string[] {
   return L;
 }
 
-/** Route Servers (and the gateway-transit peering options that go with them) aren't exported yet. */
-function notExportedRouteServers(t: Topology, c: string): string[] {
-  const rs = t.routeServers ?? [];
-  const transit = t.peerings.filter((p) => p.allowGatewayTransit || p.useRemoteGateways);
-  if (!rs.length && !transit.length) return [];
-  const L = ["", `${c} Not exported yet: Route Server ${rs.map((r) => r.name).join(", ") || "(none)"}.`];
-  if (transit.length) L.push(`${c} Peerings exported without their gateway transit options: ${transit.map((p) => p.name).join(", ")}.`);
+// ---------------------------------------------------------------- Route Server
+// Learn (azure/templates/microsoft.network/virtualhubs, /ipconfigurations, /bgpconnections; Route Server
+// quickstart-create-route-server-template): a Route Server is a virtualHubs resource (properties.sku
+// 'Standard', allowBranchToBranchTraffic) with one ipConfigurations child (subnet = RouteServerSubnet,
+// publicIPAddress = a Standard static public IP) and a bgpConnections child per NVA (peerIp, peerAsn).
+// bgpConnections wait for the ip configuration; they're chained one after another because the hub
+// accepts one update at a time. azurerm 4: azurerm_route_server (sku "Standard", public_ip_address_id,
+// subnet_id, branch_to_branch_traffic_enabled) + azurerm_route_server_bgp_connection (route_server_id,
+// peer_asn, peer_ip). Peerings: allowGatewayTransit / useRemoteGateways (allow_gateway_transit /
+// use_remote_gateways) need the Route Server to exist first, and "use remote gateways" needs the other
+// side's link to allow gateway transit (Learn virtual-network-manage-peering), so they wait for both.
+
+export const RS_IPCONFIG = "ipconfig1";
+export const rsPipName = (rs: string) => `${rs}-pip`;
+const rsIpSym = (rs: string) => ident("rsip", rs);
+
+/** What a peering must wait for: the Route Server(s) its transit options use and the link that allows transit. */
+function peeringWaits(t: Topology, p: PeeringLink): { kind: "rs" | "peer"; name: string }[] {
+  const out: { kind: "rs" | "peer"; name: string }[] = [];
+  if (p.allowGatewayTransit) { const rs = routeServerInVnet(t, p.localVnetId); if (rs) out.push({ kind: "rs", name: rs.name }); }
+  if (p.useRemoteGateways) {
+    const rs = routeServerInVnet(t, p.remoteVnetId);
+    if (rs) out.push({ kind: "rs", name: rs.name });
+    const back = t.peerings.find((x) => x.localVnetId === p.remoteVnetId && x.remoteVnetId === p.localVnetId && x.allowGatewayTransit);
+    if (back) out.push({ kind: "peer", name: back.name });
+  }
+  return out;
+}
+
+/** The in-guest BGP config, for a comment (FRR-style). */
+function bgpSummary(vm: Vm): string {
+  const b = vm.bgp!;
+  return [`router bgp ${b.asn}`, ...b.neighbors.map((n) => `neighbor ${n.ip} remote-as ${n.remoteAsn}`), ...b.networks.map((n) => `network ${n.prefix}${n.nextHop ? ` (next hop ${n.nextHop})` : ""}${n.asPath?.length ? ` (AS path ${n.asPath.join(" ")})` : ""}`)].join("; ");
+}
+
+function bicepRouteServers(t: Topology, NET: string): string[] {
+  const L: string[] = [];
+  for (const rs of routeServers(t)) {
+    const loc = findSubnet(t, rs.subnetId);
+    if (!loc) continue;
+    const sym = ident("rs", rs.name);
+    const pip = ident("pip", rsPipName(rs.name));
+    L.push("", `// Azure assigns the public address at deployment; the simulator's ${rs.publicIp} is only for the lab.`);
+    L.push(`resource ${pip} 'Microsoft.Network/publicIPAddresses@${NET}' = {`, `  name: ${q(rsPipName(rs.name))}`, "  location: location", "  sku: { name: 'Standard' }", "  properties: { publicIPAllocationMethod: 'Static' }", "}");
+    L.push("", `resource ${sym} 'Microsoft.Network/virtualHubs@${NET}' = {`, `  name: ${q(rs.name)}`, "  location: location", "  properties: {", "    sku: 'Standard'", `    allowBranchToBranchTraffic: ${rs.branchToBranch ? "true" : "false"}`, "  }", "}");
+    L.push("", `resource ${rsIpSym(rs.name)} 'Microsoft.Network/virtualHubs/ipConfigurations@${NET}' = {`, `  parent: ${sym}`, `  name: ${q(RS_IPCONFIG)}`, "  properties: {");
+    L.push(`    subnet: { id: resourceId('Microsoft.Network/virtualNetworks/subnets', ${ident("vnet", loc.vnet.name)}.name, ${q(loc.subnet.name)}) }`, `    publicIPAddress: { id: ${pip}.id }`, "  }", "}");
+    let prev = rsIpSym(rs.name);
+    for (const peer of rs.peers) {
+      const ps = ident("rsbgp", `${rs.name}_${peer.name}`);
+      L.push("", `resource ${ps} 'Microsoft.Network/virtualHubs/bgpConnections@${NET}' = {`, `  parent: ${sym}`, `  name: ${q(peer.name)}`, `  dependsOn: [ ${prev} ]`, "  properties: {", `    peerIp: ${q(peer.peerIp)}`, `    peerAsn: ${peer.peerAsn}`, "  }", "}");
+      prev = ps;
+    }
+  }
+  return L;
+}
+
+function terraformRouteServers(t: Topology, RGL: string[]): string[] {
+  const L: string[] = [];
+  for (const rs of routeServers(t)) {
+    const loc = findSubnet(t, rs.subnetId);
+    if (!loc) continue;
+    const sym = ident("rs", rs.name);
+    const pip = ident("pip", rsPipName(rs.name));
+    L.push("", `# Azure assigns the public address at deployment; the simulator's ${rs.publicIp} is only for the lab.`);
+    L.push(`resource "azurerm_public_ip" "${pip}" {`, `  name                = ${tq(rsPipName(rs.name))}`, ...RGL, '  allocation_method   = "Static"', '  sku                 = "Standard"', "}");
+    L.push("", `resource "azurerm_route_server" "${sym}" {`, `  name                             = ${tq(rs.name)}`, ...RGL.map((x) => x.replace(/^  (\S+) +=/, (_m, k: string) => `  ${k.padEnd(32)} =`)), '  sku                              = "Standard"');
+    L.push(`  public_ip_address_id             = azurerm_public_ip.${pip}.id`, `  subnet_id                        = azurerm_subnet.${ident("snet", `${loc.vnet.name}_${loc.subnet.name}`)}.id`, `  branch_to_branch_traffic_enabled = ${rs.branchToBranch ? "true" : "false"}`, "}");
+    let prev: string | undefined;
+    for (const peer of rs.peers) {
+      const ps = ident("rsbgp", `${rs.name}_${peer.name}`);
+      L.push("", `resource "azurerm_route_server_bgp_connection" "${ps}" {`, `  name            = ${tq(peer.name)}`, `  route_server_id = azurerm_route_server.${sym}.id`, `  peer_asn        = ${peer.peerAsn}`, `  peer_ip         = ${tq(peer.peerIp)}`);
+      if (prev) L.push("", `  depends_on = [azurerm_route_server_bgp_connection.${prev}]`);
+      L.push("}");
+      prev = ps;
+    }
+  }
   return L;
 }

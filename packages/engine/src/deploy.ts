@@ -59,7 +59,13 @@
 // dnsForwardingRulesets (Yes), not dnsForwardingRulesets/forwardingRules or /virtualNetworkLinks (No).
 // A subnet holding a resolver endpoint can't be deleted.
 //
-// Not modelled: guest settings (listening ports, ICMP blocking, DNS server roles) aren't ARM
+// Route Server: virtualHubs (sku, allowBranchToBranchTraffic) with an ipConfigurations child (RouteServerSubnet,
+// public IP) and bgpConnections children (peerIp, peerAsn) (Learn quickstart-create-route-server-template).
+// Learn deployment-complete-mode-deletion lists virtualHubs as Yes; its children aren't in the table, so they
+// only go with their parent, like peerings. Peering allowGatewayTransit / useRemoteGateways are peering
+// properties. A RouteServerSubnet holding a Route Server can't be deleted; its public IP keeps its address.
+//
+// Not modelled: guest settings (listening ports, ICMP blocking, DNS server roles, BGP routers) aren't ARM
 // properties, so deployments keep them; Azure assigns public IPs, so firewalls keep theirs.
 
 import { RG_SCOPE } from "./identity";
@@ -68,8 +74,9 @@ import { assignIps } from "./model";
 import { nextPublicIp, usedPublicIps } from "./loadBalancer";
 import type { AppGateway } from "./types";
 import { nextNatPublicIp } from "./natGateway";
+import { nextRouteServerPublicIp } from "./routeServer";
 import { validate } from "./validate";
-import type { DnsForwardingRuleset, DnsResolver, Firewall, FirewallPolicy, LoadBalancer, PeeringLink, PrivateDnsZone, Topology } from "./types";
+import type { DnsForwardingRuleset, DnsResolver, Firewall, FirewallPolicy, LoadBalancer, PeeringLink, PrivateDnsZone, RouteServer, Topology } from "./types";
 
 export type DeploymentMode = "Incremental" | "Complete";
 
@@ -158,6 +165,8 @@ export function armResources(t: Topology): ArmResource[] {
     remoteVirtualNetwork: ref(vnetName(p.remoteVnetId) ?? p.remoteVnetId),
     allowVirtualNetworkAccess: p.allowVirtualNetworkAccess !== false,
     allowForwardedTraffic: !!p.allowForwardedTraffic,
+    allowGatewayTransit: !!p.allowGatewayTransit,
+    useRemoteGateways: !!p.useRemoteGateways,
   } });
   for (const n of t.nsgs) add(`${NET}/networkSecurityGroups`, n.name, { properties: { securityRules: n.rules.map((r) => ({ name: r.name, properties: {
     priority: r.priority, direction: r.direction, access: r.access, protocol: r.protocol,
@@ -254,6 +263,11 @@ export function armResources(t: Topology): ArmResource[] {
     idleTimeoutInMinutes: ng.idleTimeoutMinutes ?? 4,
     publicIpAddresses: ng.publicIps.length ? ng.publicIps.map((_ip, i) => ref(`${ng.name}-pip${i + 1}`)) : undefined,
   } });
+  for (const rs of t.routeServers ?? []) {
+    add(`${NET}/virtualHubs`, rs.name, { properties: { sku: "Standard", allowBranchToBranchTraffic: !!rs.branchToBranch } });
+    add(`${NET}/virtualHubs/${rs.name}/ipConfigurations`, "ipconfig1", { properties: { subnet: ref(subnetRef(rs.subnetId) ?? rs.subnetId), publicIPAddress: ref(`${rs.name}-pip`) } });
+    for (const peer of rs.peers) add(`${NET}/virtualHubs/${rs.name}/bgpConnections`, peer.name, { properties: { peerIp: peer.peerIp, peerAsn: peer.peerAsn } });
+  }
   const outRef = new Map<string, string>();
   for (const r of t.dnsResolvers ?? []) {
     add(`${NET}/dnsResolvers`, r.name, { properties: { virtualNetwork: ref(vnetName(r.vnetId) ?? r.vnetId) } });
@@ -319,6 +333,7 @@ function matchIds(current: Topology, tpl: Topology): Map<string, string> {
     }
   }
   byName(current.dnsForwardingRulesets, tpl.dnsForwardingRulesets);
+  byName(current.routeServers, tpl.routeServers);
   for (const p of tpl.peerings) {
     const local = map.get(p.localVnetId) ?? p.localVnetId;
     const c = current.peerings.find((q) => q.localVnetId === local && same(q.name, p.name));
@@ -345,7 +360,7 @@ function allIds(t: Topology): string[] {
     ...(t.loadBalancers ?? []).map((l) => l.id), ...(t.natGateways ?? []).map((n) => n.id), ...(t.appGateways ?? []).map((g) => g.id),
     ...(t.wafPolicies ?? []).map((p) => p.id),
     ...(t.dnsResolvers ?? []).flatMap((r) => [r.id, ...r.inboundEndpoints.map((e) => e.id), ...r.outboundEndpoints.map((e) => e.id)]),
-    ...(t.dnsForwardingRulesets ?? []).map((r) => r.id),
+    ...(t.dnsForwardingRulesets ?? []).map((r) => r.id), ...(t.routeServers ?? []).map((r) => r.id),
   ];
 }
 
@@ -408,6 +423,12 @@ function merge(current: Topology, template: Topology, remove: (armId: string, in
     g.publicIp = c ?? (usedPips.has(g.publicIp) ? nextPublicIp(usedPips, 60) : g.publicIp);
     usedPips.add(g.publicIp);
   }
+  // Route Servers keep their public IP too.
+  for (const rs of tpl.routeServers ?? []) {
+    const c = (current.routeServers ?? []).find((x) => x.id === rs.id)?.publicIp;
+    rs.publicIp = c ?? (usedPips.has(rs.publicIp) ? nextRouteServerPublicIp(usedPips) : rs.publicIp);
+    usedPips.add(rs.publicIp);
+  }
   for (const p of tpl.firewallPolicies ?? []) for (const g of p.ruleCollectionGroups) for (const c of g.collections) {
     if (c.kind === "Dnat") for (const r of c.rules) r.destinationAddress = pips.get(r.destinationAddress) ?? r.destinationAddress;
   }
@@ -434,6 +455,8 @@ function merge(current: Topology, template: Topology, remove: (armId: string, in
       inboundEndpoints: mergeChildren(c.inboundEndpoints, x.inboundEndpoints, (e) => e.name), outboundEndpoints: mergeChildren(c.outboundEndpoints, x.outboundEndpoints, (e) => e.name) })) } : {}),
     ...(current.dnsForwardingRulesets || tpl.dnsForwardingRulesets?.length ? { dnsForwardingRulesets: mergeById<DnsForwardingRuleset>(current.dnsForwardingRulesets, tpl.dnsForwardingRulesets, (c, x) => ({ ...x,
       rules: mergeChildren(c.rules, x.rules, (r) => r.name), vnetLinks: mergeChildren(c.vnetLinks, x.vnetLinks, (l) => l.name) })) } : {}),
+    // BGP connections are child resources: incremental keeps the ones the template doesn't name.
+    ...(current.routeServers || tpl.routeServers?.length ? { routeServers: mergeById<RouteServer>(current.routeServers, tpl.routeServers, (c, x) => ({ ...x, peers: mergeChildren(c.peers, x.peers, (p) => p.name) })) } : {}),
   };
   const inTemplate = new Set(armIds(tpl));
   const drop = (id: string) => { const k = key(id); return remove(k, inTemplate.has(k)); };
@@ -509,6 +532,8 @@ function removeResources(t: Topology, drop: (armId: string) => boolean): Topolog
     ...(t.dnsForwardingRulesets ? { dnsForwardingRulesets: t.dnsForwardingRulesets.filter((r) => !drop(idOf(`${NET}/dnsForwardingRulesets`, r.name))).map((r) => ({ ...r,
       rules: r.rules.filter((x) => !drop(idOf(`${NET}/dnsForwardingRulesets/${r.name}/forwardingRules`, x.name))),
       vnetLinks: r.vnetLinks.filter((x) => !drop(idOf(`${NET}/dnsForwardingRulesets/${r.name}/virtualNetworkLinks`, x.name))) })) } : {}),
+    ...(t.routeServers ? { routeServers: t.routeServers.filter((r) => !drop(idOf(`${NET}/virtualHubs`, r.name))).map((r) => ({ ...r,
+      peers: r.peers.filter((p) => !drop(idOf(`${NET}/virtualHubs/${r.name}/bgpConnections`, p.name))) })) } : {}),
     ...(t.loadBalancers ? { loadBalancers: t.loadBalancers.filter((l) => !drop(idOf(`${NET}/loadBalancers`, l.name))).map((l) => ({ ...l, backendPools: l.backendPools.map((p) => ({ ...p, vmIds: p.vmIds.filter((id) => vmsLeft.has(id)) })) })) } : {}),
   };
 }
@@ -530,6 +555,7 @@ function deploymentErrors(before: Topology, after: Topology): string[] {
       ...r.inboundEndpoints.filter((e) => e.subnetId === subnetId).map((e) => `${RG_SCOPE}/providers/${NET}/dnsResolvers/${r.name}/inboundEndpoints/${e.name}`),
       ...r.outboundEndpoints.filter((e) => e.subnetId === subnetId).map((e) => `${RG_SCOPE}/providers/${NET}/dnsResolvers/${r.name}/outboundEndpoints/${e.name}`),
     ]),
+    ...(after.routeServers ?? []).filter((r) => r.subnetId === subnetId).map((r) => `${RG_SCOPE}/providers/${NET}/virtualHubs/${r.name}/ipConfigurations/ipconfig1`),
   ];
   for (const v of before.vnets) for (const s of v.subnets) {
     if (after.vnets.some((x) => x.subnets.some((y) => y.id === s.id))) continue;
@@ -661,6 +687,8 @@ export function azurermType(c: { type: string; props?: PropertyChange[] }): stri
   const base = c.type.toLowerCase();
   if (base.endsWith("/virtualnetworkpeerings")) return "azurerm_virtual_network_peering";
   if (base.endsWith("/rulecollectiongroups")) return "azurerm_firewall_policy_rule_collection_group";
+  if (/virtualhubs\/[^/]+\/ipconfigurations$/.test(base)) return "azurerm_route_server (ip configuration)";
+  if (/virtualhubs\/[^/]+\/bgpconnections$/.test(base)) return "azurerm_route_server_bgp_connection";
   if (base.endsWith("/inboundendpoints")) return "azurerm_private_dns_resolver_inbound_endpoint";
   if (base.endsWith("/outboundendpoints")) return "azurerm_private_dns_resolver_outbound_endpoint";
   if (/dnsforwardingrulesets\/[^/]+\/forwardingrules$/.test(base)) return "azurerm_private_dns_resolver_forwarding_rule";
@@ -682,6 +710,7 @@ export function azurermType(c: { type: string; props?: PropertyChange[] }): stri
     "microsoft.network/privateendpoints": "azurerm_private_endpoint",
     "microsoft.network/loadbalancers": "azurerm_lb",
     "microsoft.network/natgateways": "azurerm_nat_gateway",
+    "microsoft.network/virtualhubs": "azurerm_route_server",
     "microsoft.network/dnsresolvers": "azurerm_private_dns_resolver",
     "microsoft.network/dnsforwardingrulesets": "azurerm_private_dns_resolver_dns_forwarding_ruleset",
     "microsoft.network/applicationgateways": "azurerm_application_gateway",
