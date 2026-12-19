@@ -561,6 +561,27 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   `waf-match:<rule>:<target, e.g. ARGS:q>:<outcome>:<src>:<dst>`. Gallery "Application gateway with a tuned WAF"
   (`wafTunedTemplate`). Engine tests waflab.test.ts.
 
+- DNS Private Resolver slice 1: engine + UI (`resolver.ts`, `pages/dnsResolver.tsx`, `#/dnsresolvers`, `#/dnsrulesets`).
+  `Topology.dnsResolvers` (vnetId, inbound endpoints { subnetId, privateIp? (absent = Dynamic = subnet's 5th address) },
+  outbound endpoints) and `Topology.dnsForwardingRulesets` (outboundEndpointIds, rules { name, domainName dot-terminated,
+  targetDnsServers [{ ipAddress, port }], state }, vnetLinks { name, vnetId }); `Subnet.delegations` (only
+  Microsoft.Network/dnsResolvers simulated). Resolution (dns.ts, Learn resolution order): linked zones, then the VNet's
+  linked ruleset (`matchForwardingRule`: longest suffix, disabled ignored, "." skips windows.net/azure.com/azure.net/
+  windowsazure.us), then Azure DNS; `forwardByRuleset` sends from the outbound endpoint (same-or-peered VNet check, port 53
+  only) to a DNS VM, firewall proxy or another inbound endpoint; inbound endpoints (`resolveAtInbound`) answer like Azure DNS
+  from the resolver's VNet (its zones and its ruleset), for clients (walked UDP 53, subnet NSG applies), DNS-server forwarders,
+  firewall custom DNS and rule targets; depth-limited loops = SERVFAIL. Walk: inbound endpoint node listens on TCP/UDP 53 only.
+  Terminal `nslookup <name> <server>` (`resolveForVmVia`). `resolverIssues`: /28-/24, delegation required, exclusive subnet
+  (VMs/PEs/LB/AGW/firewall refused), endpoint subnet in resolver VNet, one resolver per VNet, limits (15/5/5/1000/500/2/2/6),
+  static IP not reserved, rule name/domain/labels, no 168.63.129.16 target, ruleset outbound endpoints exist and share a
+  resolver, one ruleset per VNet, warnings: link to a custom-DNS VNet, loop via inbound endpoint in a linked VNet, duplicate
+  domains. RBAC kinds `dnsresolvers` / `dnsrulesets` (endpoints join subnets, links join VNets). UI: list/create for both,
+  resolver blade (Inbound / Outbound endpoints with add + delegate checkbox, rulesets), ruleset blade (rules add/edit/toggle,
+  VNet links, "Test a name"), VNet Subnets "Delegated to" column, VNet DNS tab lists inbound endpoints and the linked ruleset.
+  Not yet in IaC: Bicep/Terraform print "Not exported yet: ...", quick-build lists them, role assignments on them are
+  "Not exported"; deploy.ts doesn't know them and a pipeline deploy drops subnet delegations (validation then refuses
+  the deploy). Engine tests resolver.test.ts (`resolverNet()` in fixtures).
+
 ## Next, in order
 
 1. (next) v2 items from the requirements doc, in this order, each with one guided lab once it works: NAT
@@ -568,10 +589,14 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    governance/landing zone. One feature at a time: build it in slices, add its lab and gallery template,
    then start the next. Load Balancer is done (parts 1-4).
    NAT Gateway is done (slices 1-3). Application Gateway/WAF is done (slices 1-6).
-   Next: Azure DNS Private Resolver, slice 1 = engine + UI (resolver in a VNet with dedicated inbound/outbound endpoint subnets
-   delegated to Microsoft.Network/dnsResolvers, inbound endpoint IP answering like 168.63.129.16 from the resolver's VNet,
-   outbound endpoint + DNS forwarding rulesets linked to VNets). Check every rule (subnet sizes, delegation, limits, ruleset
-   link behaviour, precedence vs. VNet DNS servers) on Learn first. Then IaC, then a lab + gallery template. Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
+   Next: Azure DNS Private Resolver slice 2 = IaC: Bicep `Microsoft.Network/dnsResolvers` (+ /inboundEndpoints with
+   ipConfigurations privateIpAllocationMethod, /outboundEndpoints), `dnsForwardingRulesets` (+ /forwardingRules, /virtualNetworkLinks),
+   subnet `delegations`; Terraform azurerm_private_dns_resolver(_inbound_endpoint/_outbound_endpoint/_dns_forwarding_ruleset/
+   _forwarding_rule/_virtual_network_link) + subnet `delegation` blocks; both importers; quick-build syntax; deploy.ts
+   resources (subnet delegations as subnet properties); role assignments export. Check API versions and argument names on
+   Learn / the azurerm docs first. Then slice 3: a lab (e.g. spoke VNets resolving a hub private zone through the inbound
+   endpoint, and a ruleset forwarding an "on-premises" domain) + gallery template.
+   Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
    rules, VM-to-public-frontend hairpin.
 
 ## Needs a human
