@@ -179,6 +179,8 @@ export const RESOURCE_TYPES = {
   natgateways: "Microsoft.Network/natGateways",
   appgateways: "Microsoft.Network/applicationGateways",
   wafpolicies: "Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies",
+  dnsresolvers: "Microsoft.Network/dnsResolvers",
+  dnsrulesets: "Microsoft.Network/dnsForwardingRulesets",
 } as const;
 export type ResourceKind = keyof typeof RESOURCE_TYPES;
 
@@ -197,6 +199,8 @@ function collection(t: Topology, kind: ResourceKind): { id: string; name: string
     case "natgateways": return t.natGateways ?? [];
     case "appgateways": return t.appGateways ?? [];
     case "wafpolicies": return t.wafPolicies ?? [];
+    case "dnsresolvers": return t.dnsResolvers ?? [];
+    case "dnsrulesets": return t.dnsForwardingRulesets ?? [];
   }
 }
 
@@ -489,6 +493,20 @@ export function requiredActions(before: Topology, after: Topology): RequiredActi
   // WAF policies: associating one with a gateway or listener needs its join action (Learn application-gateway
   // configuration-infrastructure, permissions table: ApplicationGatewayWebApplicationFirewallPolicies/join/action).
   diff("wafpolicies", before.wafPolicies ?? [], after.wafPolicies ?? []);
+  // DNS Private Resolver: endpoints are child resources that join their subnet; a ruleset's VNet link
+  // joins the VNet (as private DNS zone links do). Endpoint/rule/link writes count as the parent's write.
+  for (const [o, r] of diff("dnsresolvers", before.dnsResolvers ?? [], after.dnsResolvers ?? [])) {
+    for (const ep of [...r.inboundEndpoints, ...r.outboundEndpoints]) {
+      const old = [...o.inboundEndpoints, ...o.outboundEndpoints].find((x) => x.id === ep.id);
+      if (old?.subnetId !== ep.subnetId) joinSubnet(after, ep.subnetId);
+    }
+  }
+  for (const r of after.dnsResolvers ?? []) if (!(before.dnsResolvers ?? []).some((x) => x.id === r.id)) [...r.inboundEndpoints, ...r.outboundEndpoints].forEach((ep) => joinSubnet(after, ep.subnetId));
+  diff("dnsrulesets", before.dnsForwardingRulesets ?? [], after.dnsForwardingRulesets ?? []);
+  for (const rs of after.dnsForwardingRulesets ?? []) {
+    const o = (before.dnsForwardingRulesets ?? []).find((x) => x.id === rs.id);
+    for (const l of rs.vnetLinks) if (!o?.vnetLinks.some((x) => x.vnetId === l.vnetId)) join("vnets", l.vnetId);
+  }
   for (const gw of after.appGateways ?? []) {
     const o = (before.appGateways ?? []).find((x) => x.id === gw.id);
     if (o?.subnetId !== gw.subnetId) joinSubnet(after, gw.subnetId);

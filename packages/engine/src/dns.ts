@@ -13,7 +13,8 @@ import { platformDnsDecision } from "./nsg";
 import { walk, type Trace } from "./walk";
 import { blobHost, privateEndpoints, publicDns, storageAccounts, storagePublicIp } from "./privatelink";
 import { firewallByPrivateIp, firewallDns } from "./firewall";
-import type { DnsRecordSet, Firewall, PrivateDnsZone, Topology, Vm } from "./types";
+import { inboundEndpointAt, inboundEndpointIp, matchForwardingRule, outboundEndpointById, rulesetForVnet } from "./resolver";
+import type { DnsRecordSet, DnsResolver, Firewall, PrivateDnsZone, ResolverInboundEndpoint, Topology, Vm } from "./types";
 
 export const AZURE_DNS = "168.63.129.16";
 export const AZURE_SUFFIX = "internal.cloudapp.net";
@@ -111,11 +112,11 @@ function lookup(records: ShownRecord[], rel: string): ShownRecord[] {
  * When two linked zones both cover a name, the longer (more specific) zone is authoritative,
  * as in any DNS hierarchy.
  */
-export function resolveDns(t: Topology, vnetId: string, query: string, depth = 0): DnsAnswer {
+export function resolveDns(t: Topology, vnetId: string, query: string, depth = 0, path: string[] = []): DnsAnswer {
   const name = norm(query);
   const fail = (reason: string, extra: Partial<DnsAnswer> = {}): DnsAnswer => ({ name, ok: false, addresses: [], cnames: [], source: "none", reason, ...extra });
   if (!name) return fail("No name given.");
-  if (depth > 8) return fail("Too many CNAME steps (a CNAME loop?).");
+  if (depth > 10) return fail("Too many CNAME or forwarding steps: a CNAME or DNS forwarding loop (SERVFAIL).");
 
   const azureProvided = (host: string): DnsAnswer => {
     const vm = t.vms.find((v) => v.name.toLowerCase() === host && findSubnet(t, v.subnetId)?.vnet.id === vnetId);
@@ -140,7 +141,7 @@ export function resolveDns(t: Topology, vnetId: string, query: string, depth = 0
     if (a) return { name, ok: true, addresses: [...a.values], cnames: [], source: "private-zone", zone: covering.zone.name };
     const c = sets.find((r) => r.type === "CNAME");
     if (c?.values[0]) {
-      const next = resolveDns(t, vnetId, c.values[0], depth + 1);
+      const next = resolveDns(t, vnetId, c.values[0], depth + 1, path);
       return { ...next, name, cnames: [[name, norm(c.values[0])], ...next.cnames], zone: next.zone ?? covering.zone.name };
     }
     const what = rel === "@" ? "the zone apex" : rel;
@@ -158,11 +159,16 @@ export function resolveDns(t: Topology, vnetId: string, query: string, depth = 0
 
   if (name.endsWith(`.${AZURE_SUFFIX}`)) return azureProvided(name.slice(0, -(AZURE_SUFFIX.length + 1)));
 
+  // Learn (dns-private-resolver-overview, resolution order): no linked zone matched, so the DNS
+  // forwarding ruleset linked to this VNet is consulted before Azure DNS resolves the name.
+  const forwarded = forwardByRuleset(t, vnetId, name, depth, path);
+  if (forwarded) return forwarded;
+
   const unlinked = dnsZones(t).find((z) => name === norm(z.name) || name.endsWith(`.${norm(z.name)}`));
   // Not covered by a linked zone: Azure-provided DNS asks public DNS.
   const pub = publicDns(t, name);
   if (pub?.type === "CNAME") {
-    const next = resolveDns(t, vnetId, pub.target, depth + 1);
+    const next = resolveDns(t, vnetId, pub.target, depth + 1, path);
     return { ...next, name, cnames: [[name, pub.target], ...next.cnames] };
   }
   if (pub?.type === "A") {
@@ -235,14 +241,76 @@ export const vmUsesCustomDns = (t: Topology, vm: Vm) => vmDnsSource(t, vm) !== "
  * Something answering DNS at this IP (a VM with the DNS server role, or an Azure Firewall, whose
  * DNS proxy may be on or off), and whether the VNet can reach it (same or directly peered).
  */
-export function dnsServerAt(t: Topology, fromVnetId: string, ip: string): { vm?: Vm; fw?: Firewall; reachable: boolean } {
+export function dnsServerAt(t: Topology, fromVnetId: string, ip: string): { vm?: Vm; fw?: Firewall; inbound?: InboundAt; reachable: boolean } {
   const vm = t.vms.find((v) => v.privateIp === ip && v.dnsServer);
   const fw = vm ? undefined : firewallByPrivateIp(t, ip);
-  const subnetId = vm?.subnetId ?? fw?.subnetId;
+  const inbound = vm || fw ? undefined : inboundEndpointAt(t, ip);
+  const subnetId = vm?.subnetId ?? fw?.subnetId ?? inbound?.endpoint.subnetId;
   if (!subnetId) return { reachable: false };
   const vnetId = findSubnet(t, subnetId)?.vnet.id;
   const reachable = vnetId === fromVnetId || peeredVnets(t, fromVnetId).some((v) => v.id === vnetId);
-  return { vm, fw, reachable };
+  return { vm, fw, inbound, reachable };
+}
+
+type InboundAt = { resolver: DnsResolver; endpoint: ResolverInboundEndpoint };
+
+/** "dnspr-hub/in-01 (10.0.2.4)" */
+const inboundLabel = (t: Topology, a: InboundAt) => `inbound endpoint ${a.resolver.name}/${a.endpoint.name} (${inboundEndpointIp(t, a.endpoint)})`;
+
+/**
+ * Learn (private-resolver-endpoints-rulesets): "Private DNS zones that are linked to the virtual
+ * network where the inbound endpoint is provisioned are resolved by the inbound endpoint", and a
+ * ruleset linked to that VNet processes the queries too. So it answers like Azure DNS from there.
+ */
+function resolveAtInbound(t: Topology, a: InboundAt, name: string, path: string[], depth: number): DnsAnswer {
+  const vnetName = t.vnets.find((v) => v.id === a.resolver.vnetId)?.name ?? "?";
+  path.push(`The ${inboundLabel(t, a)} answers like Azure DNS from ${vnetName}: zones and a forwarding ruleset linked to ${vnetName} apply.`);
+  return resolveDns(t, a.resolver.vnetId, name, depth + 1, path);
+}
+
+/**
+ * A query Azure DNS handles for a VNet that a linked forwarding ruleset matches: forwarded from the
+ * outbound endpoint to the rule's DNS servers, first one first (Learn: the next is used only when the
+ * first doesn't respond). Undefined when no ruleset is linked or no enabled rule matches.
+ * Reachability from the outbound endpoint is the VNet-level check (same or directly peered VNet):
+ * the outbound endpoint has no IP of its own to walk packets from.
+ */
+function forwardByRuleset(t: Topology, vnetId: string, name: string, depth: number, path: string[]): DnsAnswer | undefined {
+  const linked = rulesetForVnet(t, vnetId);
+  const rule = linked && matchForwardingRule(linked.ruleset, name);
+  if (!linked || !rule) return undefined;
+  const fail = (reason: string): DnsAnswer => ({ name, ok: false, addresses: [], cnames: [], source: "none", reason });
+  const vnetName = t.vnets.find((v) => v.id === vnetId)?.name ?? "?";
+  const what = `rule ${rule.name} (${rule.domainName.trim()}) in forwarding ruleset ${linked.ruleset.name}, linked to ${vnetName}`;
+  const ob = linked.ruleset.outboundEndpointIds.map((id) => outboundEndpointById(t, id)).find((x) => !!x);
+  if (!ob) return fail(`${name} matches ${what}, but the ruleset has no outbound endpoint to forward through (SERVFAIL).`);
+  path.push(`Azure DNS matched ${what} and forwarded it from outbound endpoint ${ob.resolver.name}/${ob.endpoint.name}.`);
+  if (depth > 8) return fail("The query keeps being forwarded back to the same ruleset: a DNS resolution loop (SERVFAIL). Don't link a ruleset to the VNet of an inbound endpoint it forwards to.");
+  const obVnet = ob.resolver.vnetId;
+  for (const tg of rule.targetDnsServers) {
+    const ip = tg.ipAddress.trim();
+    const port = tg.port ?? 53;
+    if (port !== 53) { path.push(`${ip}:${port} didn't answer: the simulated DNS servers only listen on port 53.`); continue; }
+    const at = dnsServerAt(t, obVnet, ip);
+    if (at.inbound && at.reachable) {
+      path.push(`The outbound endpoint sent it to the ${inboundLabel(t, at.inbound)}.`);
+      return resolveAtInbound(t, at.inbound, name, path, depth + 1);
+    }
+    if (at.vm && at.reachable) {
+      path.push(`The outbound endpoint sent it to ${at.vm.name} (${ip}).`);
+      return serverResolve(t, at.vm, name, path, depth + 1);
+    }
+    if (at.fw && at.reachable && !proxyOffReason(t, at.fw)) {
+      path.push(`The outbound endpoint sent it to ${at.fw.name} (${ip}), the firewall's DNS proxy.`);
+      return resolveForFirewall(t, at.fw, name, path, depth + 1);
+    }
+    const target = at.vm?.name ?? at.fw?.name ?? (at.inbound ? `${at.inbound.resolver.name}/${at.inbound.endpoint.name}` : undefined);
+    const why = !target ? "no simulated DNS server has that address (on-premises servers aren't simulated)."
+      : at.fw && at.reachable ? proxyOffReason(t, at.fw)!
+      : `${target} isn't in the outbound endpoint's virtual network or one directly peered with it.`;
+    path.push(`${ip} didn't answer: ${why}`);
+  }
+  return fail(`None of the destinations of ${what} answered (SERVFAIL).`);
 }
 
 /** Why a firewall at a DNS address won't answer, if its DNS proxy is off. */
@@ -256,9 +324,9 @@ export function proxyOffReason(t: Topology, fw: Firewall): string | undefined {
  * Can `from` reach a DNS server at `ip` on UDP 53? With a source VM it's a real packet walk
  * (NSGs, UDRs, appliances); otherwise the VNet-level check above.
  */
-function reachDns(t: Topology, fromVnetId: string, ip: string, from?: Vm): { vm?: Vm; fw?: Firewall; ok: boolean; why?: string; trace?: Trace } {
+function reachDns(t: Topology, fromVnetId: string, ip: string, from?: Vm): { vm?: Vm; fw?: Firewall; inbound?: InboundAt; ok: boolean; why?: string; trace?: Trace } {
   const at = dnsServerAt(t, fromVnetId, ip);
-  const target = at.vm ?? at.fw;
+  const target = at.vm ?? at.fw ?? (at.inbound ? { name: `${at.inbound.resolver.name}/${at.inbound.endpoint.name}` } : undefined);
   if (!target) return { ok: false, why: "no simulated DNS server has that address." };
   const off = at.fw ? proxyOffReason(t, at.fw) : undefined;
   if (!from) {
@@ -309,9 +377,13 @@ function serverResolve(t: Topology, server: Vm, name: string, path: string[], de
         const blocked = platformDnsBlock(t, server);
         if (blocked) { path.push(`${server.name}'s ${rule} 168.63.129.16 timed out: ${blocked}`); continue; }
         path.push(`${server.name} sent it to 168.63.129.16 (${rule}), which answers for ${vnetName}: zones linked to ${vnetName} apply.`);
-        return resolveDns(t, vnetId, name);
+        return resolveDns(t, vnetId, name, depth + 1, path);
       }
       const next = reachDns(t, vnetId, ip, server);
+      if (next.inbound && next.ok) {
+        path.push(`${server.name} sent it to the ${inboundLabel(t, next.inbound)} (${rule}).`);
+        return resolveAtInbound(t, next.inbound, name, path, depth);
+      }
       if (next.fw && next.ok) {
         path.push(`${server.name} sent it to ${next.fw.name} (${ip}), the firewall's DNS proxy (${rule}).`);
         return resolveForFirewall(t, next.fw, name, path, depth + 1);
@@ -362,7 +434,7 @@ function resolveWith(t: Topology, vnetId: string, servers: string[], custom: boo
     if (ip === AZURE_DNS) {
       const blocked = platformDnsBlock(t, client);
       if (blocked) { path.push(`168.63.129.16 didn't answer: ${blocked}`); continue; }
-      const a = resolveDns(t, vnetId, name);
+      const a = resolveDns(t, vnetId, name, 0, path);
       if (custom && !a.ok && a.name.endsWith(`.${CUSTOM_DNS_SUFFIX}`)) a.reason = `With custom DNS servers set, Azure gives VMs the placeholder suffix ${CUSTOM_DNS_SUFFIX}, so bare hostnames don't resolve. Use a full name.`;
       return { ...a, server: ip, path };
     }
@@ -371,6 +443,12 @@ function resolveWith(t: Topology, vnetId: string, servers: string[], custom: boo
     if (at.fw && at.ok) {
       path.push(`Asked ${at.fw.name} (${ip}), the firewall's DNS proxy.`);
       const a = resolveForFirewall(t, at.fw, name, path, 0);
+      if (!a.ok && name.endsWith(`.${CUSTOM_DNS_SUFFIX}`)) a.reason = `With custom DNS servers set, Azure gives VMs the placeholder suffix ${CUSTOM_DNS_SUFFIX}, so the bare hostname became ${name}. Use a full name.`;
+      return { ...a, server: ip, path, trace };
+    }
+    if (at.inbound && at.ok) {
+      path.push(`Asked the ${inboundLabel(t, at.inbound)}.`);
+      const a = resolveAtInbound(t, at.inbound, name, path, 0);
       if (!a.ok && name.endsWith(`.${CUSTOM_DNS_SUFFIX}`)) a.reason = `With custom DNS servers set, Azure gives VMs the placeholder suffix ${CUSTOM_DNS_SUFFIX}, so the bare hostname became ${name}. Use a full name.`;
       return { ...a, server: ip, path, trace };
     }
@@ -384,6 +462,12 @@ function resolveWith(t: Topology, vnetId: string, servers: string[], custom: boo
     return { ...a, server: ip, path, trace };
   }
   return { name, ok: false, addresses: [], cnames: [], source: "none", server: servers[0], timedOut: true, path, trace, reason: `None of the DNS servers (${servers.join(", ")}) answered.` };
+}
+
+/** Resolve a name as this VM does when asked to use one server (nslookup <name> <server>). */
+export function resolveForVmVia(t: Topology, vm: Vm, query: string, server: string): ClientDnsAnswer | undefined {
+  const vnetId = findSubnet(t, vm.subnetId)?.vnet.id;
+  return vnetId ? resolveWith(t, vnetId, [server], vmUsesCustomDns(t, vm), query, vm) : undefined;
 }
 
 /** Resolve a name as this VM does: through its NIC's DNS servers if set, else its VNet's. */
@@ -417,9 +501,13 @@ export function resolveForFirewall(t: Topology, fw: Firewall, query: string, pat
     if (ip === AZURE_DNS) {
       // AzureFirewallSubnet can't have an NSG, so nothing blocks the firewall's own platform DNS.
       path.push(`${fw.name} forwarded it to Azure DNS (168.63.129.16), which answers for ${vnetName}: zones linked to ${vnetName} apply.`);
-      return resolveDns(t, vnetId, name);
+      return resolveDns(t, vnetId, name, depth + 1, path);
     }
     const at = dnsServerAt(t, vnetId, ip);
+    if (at.inbound && at.reachable) {
+      path.push(`${fw.name} forwarded it to the ${inboundLabel(t, at.inbound)}, a DNS server in the firewall's custom DNS list.`);
+      return resolveAtInbound(t, at.inbound, name, path, depth);
+    }
     if (at.fw?.id === fw.id) { path.push(`${fw.name}'s DNS server ${ip} is the firewall itself, so the query goes nowhere.`); continue; }
     if (at.vm && at.reachable) {
       path.push(`${fw.name} forwarded it to ${at.vm.name} (${ip}), a DNS server in the firewall's custom DNS list.`);

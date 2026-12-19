@@ -1,4 +1,4 @@
-import { AZURE_DNS, findSubnet, firewallDns, firewallPrivateIp, peeredVnets, peeringState, resourceScopeByName, validate, vnetByResourceId, type PrivateEndpointNetworkPolicies, type Topology } from "@packetwalk/engine";
+import { AZURE_DNS, DNS_RESOLVER_DELEGATION, inboundEndpointIp, rulesetForVnet, resolverEndpointInSubnet, findSubnet, firewallDns, firewallPrivateIp, peeredVnets, peeringState, resourceScopeByName, validate, vnetByResourceId, type PrivateEndpointNetworkPolicies, type Topology } from "@packetwalk/engine";
 import { href, useStore } from "../store";
 import { newId } from "../templates";
 import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, Toggle, failTitle } from "../ui";
@@ -134,7 +134,7 @@ function Subnets({ t, vnetId, update, tryUpdate }: { t: Topology; vnetId: string
       {!adding && errors.length > 0 && <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong><ul>{errors.map((x) => <li key={x}>{x}</li>)}</ul></div>}
       <div className="grid-wrap">
         <table className="grid">
-          <thead><tr><th>Name</th><th>IPv4</th><th>Network security group</th><th>Route table</th><th>NAT gateway</th><th>Private endpoint network policies</th><th /></tr></thead>
+          <thead><tr><th>Name</th><th>IPv4</th><th>Network security group</th><th>Route table</th><th>NAT gateway</th><th>Delegated to</th><th>Private endpoint network policies</th><th /></tr></thead>
           <tbody>
             {vnet.subnets.map((s) => (
               <tr key={s.id}>
@@ -162,6 +162,15 @@ function Subnets({ t, vnetId, update, tryUpdate }: { t: Topology; vnetId: string
                   </select>
                 </td>
                 <td>
+                  <select aria-label={`Subnet delegation for ${s.name}`} value={s.delegations?.[0] ?? ""} onChange={(e) => {
+                    const v = e.target.value;
+                    setErrors(tryUpdate((d) => { d.vnets.find((x) => x.id === vnetId)!.subnets.find((x) => x.id === s.id)!.delegations = v ? [v] : undefined; }));
+                  }}>
+                    <option value="">None</option>
+                    <option value={DNS_RESOLVER_DELEGATION}>{DNS_RESOLVER_DELEGATION}</option>
+                  </select>
+                </td>
+                <td>
                   <select aria-label={`Private endpoint network policies for ${s.name}`} value={s.privateEndpointNetworkPolicies ?? "Disabled"}
                     onChange={(e) => update((d) => { const x = d.vnets.find((v) => v.id === vnetId)!.subnets.find((y) => y.id === s.id)!; x.privateEndpointNetworkPolicies = e.target.value === "Disabled" ? undefined : e.target.value as PrivateEndpointNetworkPolicies; })}>
                     <option value="Disabled">Disabled</option>
@@ -173,6 +182,8 @@ function Subnets({ t, vnetId, update, tryUpdate }: { t: Topology; vnetId: string
                 <td><button type="button" className="link" onClick={() => {
                   const inUse = t.vms.filter((m) => m.subnetId === s.id).length + (t.privateEndpoints ?? []).filter((p) => p.subnetId === s.id).length;
                   if (inUse) { alert(`${s.name} has ${inUse} network interface(s) in it. Azure won't delete a subnet that's in use.`); return; }
+                  const ep = resolverEndpointInSubnet(t, s.id);
+                  if (ep) { alert(`${s.name} is used by ${ep.kind} endpoint ${ep.resolver.name}/${ep.name}. Delete the endpoint first.`); return; }
                   if (confirm(`Delete subnet ${s.name}?`)) update((d) => { const v = d.vnets.find((x) => x.id === vnetId)!; v.subnets = v.subnets.filter((x) => x.id !== s.id); });
                 }}>Delete</button></td>
               </tr>
@@ -284,8 +295,14 @@ function DnsServers({ t, vnetId, tryUpdate }: { t: Topology; vnetId: string; try
               return <span key={f.id}>{i > 0 && ", "}<a href={href("firewalls", f.id)}>{f.name}</a> <span className="mono">{firewallPrivateIp(t, f)}</span> ({d.policy ? <a href={href("fwpolicies", d.policy.id, "dns")}>{d.proxy ? "proxy on" : "proxy off"}</a> : "no policy"})</span>;
             })}.</p>
           )}
+          {(t.dnsResolvers ?? []).some((r) => r.inboundEndpoints.length) && (
+            <p className="hint">DNS private resolver inbound endpoints: {(t.dnsResolvers ?? []).flatMap((r) => r.inboundEndpoints.map((ep) => ({ r, ep }))).map(({ r, ep }, i) => (
+              <span key={ep.id}>{i > 0 && ", "}<a href={href("dnsresolvers", r.id, "inbound")}>{r.name}/{ep.name}</a> <span className="mono">{inboundEndpointIp(t, ep)}</span>{!reach.has(r.vnetId) ? " (not reachable from here)" : ""}</span>
+            ))}.</p>
+          )}
         </>
       )}
+      {(() => { const rs = rulesetForVnet(t, vnetId); return rs ? <p className="hint">Linked to DNS forwarding ruleset <a href={href("dnsrulesets", rs.ruleset.id)}>{rs.ruleset.name}</a>: {custom ? "it only applies while this virtual network uses Azure-provided DNS." : "queries Azure DNS can't answer from linked private zones are matched against its rules first."}</p> : null; })()}
       <p className="hint">With custom DNS servers, Azure stops querying the private DNS zones linked to this virtual network for its VMs and gives them the placeholder DNS suffix reddog.microsoft.com. Private zones only resolve if the DNS server forwards to {AZURE_DNS}, and then it's the zones linked to the DNS server's own virtual network that answer. Queries to a custom DNS server are normal UDP 53 traffic, so NSGs and route tables on the way can block them; queries to Azure DNS can only be blocked by an NSG rule using the AzurePlatformDNS tag.</p>
       {overrides.length > 0 && <p className="hint">Not used by {overrides.map((m, i) => <span key={m.id}>{i > 0 && ", "}<a href={href("vms", m.id, "networking")}>{m.name}</a></span>)}: {overrides.length === 1 ? "its network interface sets" : "their network interfaces set"} DNS servers, which override this setting.</p>}
       {warnings.map((w) => <div key={w.message} className="banner bad" role="note">{w.message}</div>)}

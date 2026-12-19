@@ -22,6 +22,11 @@ export interface Subnet {
    * disabled by default, so NSGs and route-table overrides don't apply to private endpoints until enabled.
    */
   privateEndpointNetworkPolicies?: PrivateEndpointNetworkPolicies;
+  /**
+   * Subnet delegations (delegations[].properties.serviceName), e.g. "Microsoft.Network/dnsResolvers".
+   * A delegated subnet is reserved for that service.
+   */
+  delegations?: string[];
 }
 
 export type PrivateEndpointNetworkPolicies = "Disabled" | "Enabled" | "NetworkSecurityGroupEnabled" | "RouteTableEnabled";
@@ -502,6 +507,9 @@ export interface Topology {
   appGateways?: AppGateway[];
   /** Optional so topologies saved before WAF policies existed still load. */
   wafPolicies?: WafPolicy[];
+  /** Optional so topologies saved before DNS Private Resolver existed still load. */
+  dnsResolvers?: DnsResolver[];
+  dnsForwardingRulesets?: DnsForwardingRuleset[];
   /** The lab tenant: users, groups and Azure RBAC role assignments. Absent means the default tenant. */
   directory?: Directory;
   /** The simulated Azure DevOps project (repo + pipelines) that deploys this network. Absent = created on load. */
@@ -510,4 +518,58 @@ export interface Topology {
 
 export function emptyTopology(): Topology {
   return { vnets: [], peerings: [], nsgs: [], routeTables: [], vms: [], firewalls: [], firewallPolicies: [], privateDnsZones: [], storageAccounts: [], privateEndpoints: [], loadBalancers: [], natGateways: [], appGateways: [] };
+}
+
+// ---- Azure DNS Private Resolver (see resolver.ts) ----
+
+/** A DNS private resolver: lives in one VNet, with inbound and outbound endpoints in delegated subnets. */
+export interface DnsResolver {
+  id: string;
+  name: string;
+  vnetId: string;
+  inboundEndpoints: ResolverInboundEndpoint[];
+  outboundEndpoints: ResolverOutboundEndpoint[];
+}
+
+export interface ResolverInboundEndpoint {
+  id: string;
+  name: string;
+  subnetId: string;
+  /** Static private IP. Absent = Dynamic, which Learn says is the subnet's fifth address (.4). */
+  privateIp?: string;
+}
+
+export interface ResolverOutboundEndpoint {
+  id: string;
+  name: string;
+  subnetId: string;
+}
+
+export interface DnsForwardingTarget {
+  ipAddress: string;
+  /** Default 53. */
+  port?: number;
+}
+
+export interface DnsForwardingRule {
+  name: string;
+  /** Dot-terminated, e.g. "contoso.com." ("." = wildcard). */
+  domainName: string;
+  targetDnsServers: DnsForwardingTarget[];
+  /** Default Enabled. */
+  state?: "Enabled" | "Disabled";
+}
+
+export interface DnsForwardingRulesetLink {
+  name: string;
+  vnetId: string;
+}
+
+export interface DnsForwardingRuleset {
+  id: string;
+  name: string;
+  /** Outbound endpoints (of one resolver) the ruleset sends forwarded queries through. */
+  outboundEndpointIds: string[];
+  rules: DnsForwardingRule[];
+  vnetLinks: DnsForwardingRulesetLink[];
 }

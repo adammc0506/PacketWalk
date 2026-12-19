@@ -3,6 +3,7 @@
 
 import { loadBalancerIssues } from "./loadBalancer";
 import { natGatewayIssues } from "./natGateway";
+import { resolverIssues } from "./resolver";
 import { appGatewayIssues } from "./appGateway";
 import { wafIssues } from "./waf";
 import { cidrContains, cidrsOverlap, intToIp, parseCidr } from "./ip";
@@ -393,6 +394,7 @@ export function validate(t: Topology): Issue[] {
   issues.push(...loadBalancerIssues(t, ips, (name) => SPECIAL_SUBNETS[name] !== undefined));
   issues.push(...appGatewayIssues(t, ips, (name) => SPECIAL_SUBNETS[name] !== undefined));
   issues.push(...natGatewayIssues(t));
+  issues.push(...resolverIssues(t));
   issues.push(...wafIssues(t));
   issues.push(...directoryIssues(t));
   if (t.directory) issues.push(...deviceIssues(t.directory), ...caIssues(t.directory), ...directoryRoleIssues(t.directory));

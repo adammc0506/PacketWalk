@@ -17,6 +17,7 @@ import { LoadBalancerPage } from "./pages/loadBalancer";
 import { NatGatewayPage } from "./pages/natGateway";
 import { AppGatewayPage } from "./pages/appGateway";
 import { WafPolicyPage } from "./pages/wafPolicy";
+import { DnsResolverPage, DnsRulesetPage } from "./pages/dnsResolver";
 import { AccountSwitcher, DirectoryPage, ResourceGroupPage, SubscriptionPage } from "./pages/iam";
 import { DevOpsPage } from "./pages/devops";
 import { FIRST_VISIT, LandingPage } from "./pages/landing";
@@ -47,6 +48,8 @@ function Page({ route }: { route: string[] }) {
   if (kind === "natgateways") return <NatGatewayPage id={id} tab={tab} />;
   if (kind === "appgateways") return <AppGatewayPage id={id} tab={tab} />;
   if (kind === "wafpolicies") return <WafPolicyPage id={id} tab={tab} />;
+  if (kind === "dnsresolvers") return <DnsResolverPage id={id} tab={tab} />;
+  if (kind === "dnsrulesets") return <DnsRulesetPage id={id} tab={tab} />;
   return <RouteTablePage id={id} tab={tab} />;
 }
 
@@ -67,6 +70,8 @@ function Search() {
     ...(t.natGateways ?? []).map((v) => ({ to: href("natgateways", v.id), name: v.name, type: "NAT gateway" })),
     ...(t.appGateways ?? []).map((v) => ({ to: href("appgateways", v.id), name: v.name, type: "Application gateway" })),
     ...(t.wafPolicies ?? []).map((v) => ({ to: href("wafpolicies", v.id), name: v.name, type: "WAF policy" })),
+    ...(t.dnsResolvers ?? []).map((v) => ({ to: href("dnsresolvers", v.id), name: v.name, type: "DNS private resolver" })),
+    ...(t.dnsForwardingRulesets ?? []).map((v) => ({ to: href("dnsrulesets", v.id), name: v.name, type: "DNS forwarding ruleset" })),
   ];
   // Search only finds what the signed-in user can read.
   const all = every.filter((r) => { const [, kind, id] = r.to.split("/"); return canSee(kind as TypeKey, id); });
@@ -94,6 +99,8 @@ const NAV: { to: string; label: string; icon: string; key: string }[] = [
   { to: href("firewalls"), label: "Firewalls", icon: "i-fw", key: "firewalls" },
   { to: href("fwpolicies"), label: "Firewall policies", icon: "i-fwp", key: "fwpolicies" },
   { to: href("dnszones"), label: "Private DNS zones", icon: "i-dns", key: "dnszones" },
+  { to: href("dnsresolvers"), label: "DNS private resolvers", icon: "i-dnspr", key: "dnsresolvers" },
+  { to: href("dnsrulesets"), label: "DNS forwarding rulesets", icon: "i-dnsfrs", key: "dnsrulesets" },
   { to: href("storage"), label: "Storage accounts", icon: "i-st", key: "storage" },
   { to: href("privateendpoints"), label: "Private endpoints", icon: "i-pe", key: "privateendpoints" },
   { to: href("loadbalancers"), label: "Load balancers", icon: "i-lb", key: "loadbalancers" },

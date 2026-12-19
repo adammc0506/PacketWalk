@@ -2,6 +2,7 @@
 // stopping at the first that fails and naming it. Nothing is transmitted.
 
 import { agwFrontendAt, agwInstanceIps, agwPoolTargets, effectiveProbe, routeRequest } from "./appGateway";
+import { inboundEndpointAt } from "./resolver";
 import { evaluateFirewall, isPrivateIp, firewallByPrivateIp, firewallByPublicIp, firewallDns, firewallPrivateIp, firewalls } from "./firewall";
 import { cidrContains } from "./ip";
 import { balance, hasAnyNsg, lbFrontendAt, lbPublicFrontendAt } from "./loadBalancer";
@@ -93,6 +94,8 @@ interface Node extends Vm {
   dnsProxy?: boolean;
   /** A private endpoint: the storage account's name. */
   endpoint?: string;
+  /** A DNS private resolver inbound endpoint: answers DNS on TCP and UDP 53 only. */
+  resolverEndpoint?: boolean;
 }
 
 function nodeByIp(t: Topology, ip: string): Node | undefined {
@@ -103,6 +106,10 @@ function nodeByIp(t: Topology, ip: string): Node | undefined {
     const sa = storageAccounts(t).find((x) => x.id === pe.storageAccountId);
     // The blob service answers on HTTPS 443 and HTTP 80 (HTTP requests are then refused when secure transfer is required).
     return { id: pe.id, name: pe.name, subnetId: pe.subnetId, privateIp: pe.privateIp, endpoint: sa?.name ?? "(deleted account)", listeners: [{ protocol: "Tcp", port: 443 }, { protocol: "Tcp", port: 80 }] };
+  }
+  const inbound = inboundEndpointAt(t, ip);
+  if (inbound) {
+    return { id: inbound.endpoint.id, name: `${inbound.resolver.name}/${inbound.endpoint.name}`, subnetId: inbound.endpoint.subnetId, privateIp: ip, resolverEndpoint: true, listeners: [{ protocol: "Udp", port: 53 }, { protocol: "Tcp", port: 53 }] };
   }
   const fw = firewallByPrivateIp(t, ip);
   return fw ? fwNode(t, fw.id) : undefined;
@@ -428,6 +435,12 @@ function deliver(target: Node, flow: Flow, steps: TraceStep[], hops: string[]): 
   if (target.endpoint && flow.protocol === "Icmp") {
     steps.push({ kind: "listener", resource: target.name, detail: "Private endpoints carry only TCP and UDP, so ping never gets an answer. Test with TCP 443 (Test-NetConnection -Port 443, nc -zv or curl).", verdict: "fail" });
     return { ok: false, symptom: "timeout", summary: `${target.name} is a private endpoint: it doesn't answer ping.`, hops, flow };
+  }
+  // Learn (private-resolver-endpoints-rulesets): the inbound endpoint is a DNS listener; PacketWalk
+  // only simulates DNS on it, so anything else (ping included) gets no answer.
+  if (target.resolverEndpoint && (flow.protocol === "Icmp" || flow.port !== 53)) {
+    steps.push({ kind: "listener", resource: target.name, detail: "A DNS private resolver inbound endpoint only answers DNS (TCP and UDP 53). Test it with nslookup <name> <endpoint IP> from a VM.", verdict: "fail" });
+    return { ok: false, symptom: "timeout", summary: `${target.name} is a DNS resolver inbound endpoint: it only answers DNS on port 53.`, hops, flow };
   }
   // Learn (azure-firewall dns-settings): with DNS proxy on, "the firewall listens on port 53". The
   // query is addressed to the firewall, so its network and application rules don't apply to it.

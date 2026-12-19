@@ -208,3 +208,43 @@ export function agwNet(): Topology {
     }],
   };
 }
+
+/**
+ * DNS Private Resolver: vnet-hub with dnspr-hub (inbound in-01 dynamic in snet-dns-in = 10.0.0.4,
+ * outbound out-01 in snet-dns-out), hub01 in snet-hub and zone internal.contoso.com (linked to the hub:
+ * api -> 10.0.1.50). vnet-spoke1 (app01) peered with the hub. vnet-onprem stands in for on-premises:
+ * dc01 (10.100.1.4) is a DNS server forwarding to 168.63.129.16, and corp.contoso.com is linked to
+ * vnet-onprem (srv -> 10.100.1.20). Ruleset frs-hub (out-01) forwards corp.contoso.com. to dc01 and is
+ * linked to vnet-spoke1.
+ */
+export function resolverNet(): Topology {
+  return assignIps({
+    vnets: [
+      { id: "hub", name: "vnet-hub", addressSpaces: ["10.0.0.0/16"], subnets: [
+        { id: "dns-in", name: "snet-dns-in", prefix: "10.0.0.0/28", delegations: ["Microsoft.Network/dnsResolvers"] },
+        { id: "dns-out", name: "snet-dns-out", prefix: "10.0.0.16/28", delegations: ["Microsoft.Network/dnsResolvers"] },
+        { id: "hub-vm", name: "snet-hub", prefix: "10.0.1.0/24" },
+      ] },
+      { id: "spoke1", name: "vnet-spoke1", addressSpaces: ["10.1.0.0/16"], subnets: [{ id: "s1-app", name: "snet-app", prefix: "10.1.1.0/24" }] },
+      { id: "onprem", name: "vnet-onprem", addressSpaces: ["10.100.0.0/16"], subnets: [{ id: "op-dns", name: "snet-dns", prefix: "10.100.1.0/24" }] },
+    ],
+    peerings: [...peer("hub", "spoke1"), ...peer("hub", "onprem")],
+    nsgs: [],
+    routeTables: [],
+    vms: [
+      { id: "hub01", name: "hub01", os: "Linux", subnetId: "hub-vm", privateIp: "10.0.1.4" },
+      { id: "app01", name: "app01", os: "Linux", subnetId: "s1-app", privateIp: "10.1.1.4" },
+      { id: "dc01", name: "dc01", os: "Windows", subnetId: "op-dns", privateIp: "10.100.1.4", dnsServer: { forwarders: ["168.63.129.16"] } },
+    ],
+    privateDnsZones: [
+      { id: "ic", name: "internal.contoso.com", records: [{ name: "api", type: "A", values: ["10.0.1.50"] }], links: [{ name: "link-hub", vnetId: "hub" }] },
+      { id: "corp", name: "corp.contoso.com", records: [{ name: "srv", type: "A", values: ["10.100.1.20"] }], links: [{ name: "link-onprem", vnetId: "onprem" }] },
+    ],
+    dnsResolvers: [{ id: "dnspr", name: "dnspr-hub", vnetId: "hub",
+      inboundEndpoints: [{ id: "in-01", name: "in-01", subnetId: "dns-in" }],
+      outboundEndpoints: [{ id: "out-01", name: "out-01", subnetId: "dns-out" }] }],
+    dnsForwardingRulesets: [{ id: "frs", name: "frs-hub", outboundEndpointIds: ["out-01"],
+      rules: [{ name: "corp", domainName: "corp.contoso.com.", targetDnsServers: [{ ipAddress: "10.100.1.4", port: 53 }] }],
+      vnetLinks: [{ name: "link-spoke1", vnetId: "spoke1" }] }],
+  });
+}

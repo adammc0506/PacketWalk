@@ -320,6 +320,8 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 .i-st { background: #3b7a2a; } .i-st::before { content: "▤"; font-size: 1.05em; }
 .i-pe { background: #5c2e91; } .i-pe::before { content: "⇥"; font-size: 1.05em; }
 .i-lb { background: #0b6a5e; } .i-lb::before { content: "⇶"; font-size: 1.05em; }
+.i-dnspr { background: #0b6a6a; } .i-dnspr::before { content: "⇄"; font-size: 1.05em; }
+.i-dnsfrs { background: #0b6a6a; } .i-dnsfrs::before { content: "↦"; font-size: 1.05em; }
 .i-nat { background: #5c2d91; } .i-nat::before { content: "⇱"; font-size: 1.05em; }
 .i-agw { background: #1f6f8b; } .i-agw::before { content: "⇆"; font-size: 1.05em; }
 .i-waf { background: #a4262c; } .i-waf::before { content: "⛨"; font-size: 1.05em; }

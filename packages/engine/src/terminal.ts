@@ -2,7 +2,7 @@
 // Nothing is sent anywhere; every answer is computed from the topology.
 
 import { firewallPrivateIp, firewalls } from "./firewall";
-import { AZURE_DNS, AZURE_SUFFIX, CUSTOM_DNS_SUFFIX, resolveForVm, vmDnsServers, vmDnsSource, vmUsesCustomDns } from "./dns";
+import { AZURE_DNS, AZURE_SUFFIX, CUSTOM_DNS_SUFFIX, resolveForVm, resolveForVmVia, vmDnsServers, vmDnsSource, vmUsesCustomDns } from "./dns";
 import { findSubnet } from "./model";
 import { endpointByIp, storageByPublicIp, WHATS_MY_IP } from "./privatelink";
 import type { Topology, Vm } from "./types";
@@ -95,7 +95,7 @@ export const COMMANDS: { name: string; usage: string; os?: "Windows" | "Linux" }
   { name: "tnc", usage: "tnc <host> [-Port <n>] (alias of Test-NetConnection)", os: "Windows" },
   { name: "curl", usage: "curl [-v] [-X method] [-H \"Name: value\"] [-A agent] [-b cookie] [-d data] [--resolve name:port:ip] \"http(s)://<host>[:port]/path?query\"" },
   { name: "nc", usage: "nc -zv <host> <port>", os: "Linux" },
-  { name: "nslookup", usage: "nslookup <name>" },
+  { name: "nslookup", usage: "nslookup <name> [server]" },
   { name: "tracert", usage: "tracert <host>", os: "Windows" },
   { name: "traceroute", usage: "traceroute <host>", os: "Linux" },
   { name: "ipconfig", usage: "ipconfig [/all]", os: "Windows" },
@@ -155,8 +155,10 @@ export function runCommand(t: Topology, vmId: string, line: string): CommandResu
     }
     case "nslookup": {
       const name = args[0];
-      if (!name) return { lines: ["Usage: nslookup <name>"] };
-      const custom = vmUsesCustomDns(t, vm);
+      if (!name) return { lines: ["Usage: nslookup <name> [server]"] };
+      // nslookup <name> <server> asks that server directly instead of the configured ones.
+      const asked = args[1] && isIp(args[1]) ? args[1] : undefined;
+      const custom = asked ? asked !== AZURE_DNS : vmUsesCustomDns(t, vm);
       const header = (server: string) => [`Server:  ${win || server !== AZURE_DNS ? "UnKnown" : server}`, `Address:  ${server}${win ? "" : "#53"}`, ""];
       if (isIp(name)) {
         if (custom) return { lines: [...header(vmDnsServers(t, vm)[0]), `** server can't find ${name}: NXDOMAIN`, "", "# PacketWalk: reverse lookups through custom DNS servers aren't simulated."] };
@@ -165,7 +167,7 @@ export function runCommand(t: Topology, vmId: string, line: string): CommandResu
         const n = t.vms.find((v) => v.privateIp === name && findSubnet(t, v.subnetId)?.vnet.id === loc.vnet.id);
         return { lines: n ? [...header(AZURE_DNS), `${name.split(".").reverse().join(".")}.in-addr.arpa  name = ${n.name}.internal.cloudapp.net`] : [...header(AZURE_DNS), `** server can't find ${name}: NXDOMAIN`] };
       }
-      const ans = resolveForVm(t, vm, name)!;
+      const ans = (asked ? resolveForVmVia(t, vm, name, asked) : resolveForVm(t, vm, name))!;
       const lookup = { name: name.toLowerCase().replace(/\.$/, ""), addresses: ans.ok ? ans.addresses : [] };
       const trail = ans.path.map((p) => `# PacketWalk: ${p}`);
       if (ans.timedOut) {
@@ -178,7 +180,7 @@ export function runCommand(t: Topology, vmId: string, line: string): CommandResu
       if (!ans.ok) return { lookup, lines: [...head, miss, "", ...trail, ...(ans.reason ? [`# PacketWalk: ${ans.reason}`] : [])] };
       const chain = ans.cnames.map(([from, to]) => (win ? `Aliases:  ${from}` : `${from}\tcanonical name = ${to}.`));
       const final = ans.cnames.length ? ans.cnames[ans.cnames.length - 1][1] : ans.name;
-      const via = [...trail, ...(ans.source === "private-zone" ? [custom ? `# PacketWalk: answered by private DNS zone ${ans.zone}.` : `# PacketWalk: answered by private DNS zone ${ans.zone}, linked to ${loc.vnet.name}.`] : ans.note ? [`# PacketWalk: ${ans.note}`] : [])];
+      const via = [...trail, ...(ans.source === "private-zone" ? [custom || ans.path.length ? `# PacketWalk: answered by private DNS zone ${ans.zone}.` : `# PacketWalk: answered by private DNS zone ${ans.zone}, linked to ${loc.vnet.name}.`] : ans.note ? [`# PacketWalk: ${ans.note}`] : [])];
       return { lookup, lines: win
         ? [...head, "Non-authoritative answer:", `Name:    ${final}`, ...(ans.addresses.length > 1 ? [`Addresses:  ${ans.addresses.join("\n          ")}`] : [`Address:  ${ans.addresses[0]}`]), ...chain, ...(via.length ? ["", ...via] : [])]
         : [...head, "Non-authoritative answer:", ...chain, ...ans.addresses.flatMap((ip) => [`Name:\t${final}`, `Address: ${ip}`]), ...(via.length ? ["", ...via] : [])] };
