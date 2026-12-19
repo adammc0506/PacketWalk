@@ -382,12 +382,34 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   the hub, packetwalk.internal autoregistration on all VNets). Engine test gallery.test.ts imports the web
   app's real GALLERY and checks every template validates and exports, plus the three templates' paths.
 
+- Load Balancer part 1: Standard internal LB (`loadBalancer.ts`, `pages/loadBalancer.tsx`, `#/loadbalancers`).
+  `Topology.loadBalancers` (optional): frontends (subnet + private IP, empty = Dynamic via `assignIps`),
+  NIC-based backend pools (VM ids), probes (Tcp/Http/Https, port, path), rules (frontend, pool, probe,
+  Tcp/Udp port mapping, or protocol All + ports 0 = HA ports). `probeInstance`/`ruleHealth`/`poolHealth`:
+  probe from 168.63.129.16 must pass the VM's NSGs (AzureLoadBalancer tag) and hit a TCP listener.
+  `balance`: no matching rule = dropped (ICMP only via HA ports; ILB frontends don't answer ping), source
+  in any of the LB's pools = fails (Learn: backend can't reach its own ILB frontend), all probed down = no
+  new flows, else a stable hash picks a healthy instance; dst becomes backend IP:backend port, source kept
+  (no floating IP). Walk hooks it in the VnetLocal/VNetPeering/InterfaceEndpoint case (step kind
+  "loadbalancer"). `loadBalancerIssues` (validate): single VNet for frontends + backends, special subnets,
+  IP conflicts/reserved, probe ports (HTTP excluded ports, path), rule refs, duplicate frontend+protocol+port,
+  HA ports shape. RBAC: `loadbalancers` resource kind; pool adds need backendAddressPools/join/action + NIC
+  write; frontend joins its subnet. UI: list, create (frontend, pool, probe, rule), blade tabs Frontend IP
+  (change IP), Backend pools (health with reasons, add/remove VMs), Health probes, Rules; troubleshoot
+  datalist. Not yet: IaC export/import, quick-build, deploy.ts ARM mapping, map drawing, public frontends,
+  inbound NAT/outbound rules, floating IP. Engine tests loadbalancer.test.ts.
+
 ## Next, in order
 
 1. (next) v2 items from the requirements doc, in this order, each with one guided lab once it works: Load
    Balancer, NAT Gateway, Application Gateway/WAF, Private Resolver, Route Server, VPN/ExpressRoute,
    Front Door, governance/landing zone. One feature at a time: build it in slices, add its lab and
    gallery template, then start the next.
+   Load Balancer progress: part 1 done (internal LB engine + UI). Next slices: (2) Bicep/Terraform export
+   + import, quick-build `lb` statement, `armResources`/deploy mapping, LB frontend drawn on the topology
+   map; (3) public LB (public frontend from the Internet client, secure by default: backend needs an NSG
+   allowing it, Learn load-balancer-overview), outbound rules maybe; (4) guided lab (e.g. "the probe is
+   blocked by a deny-all NSG rule" + backend calling its own ILB) and a gallery template.
 
 ## Needs a human
 
