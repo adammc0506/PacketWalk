@@ -1,7 +1,7 @@
 import { BLOB_PRIVATELINK_ZONE, securityVerdict, checkAccess, firewallDns, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
 import type { LastTest } from "./store";
 import { href } from "./nav";
-import { caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, nsgLab, peeringLab, privateEndpointLab, rbacLab } from "./templates";
+import { caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, nsgLab, peeringLab, pipelineLab, privateEndpointLab, rbacLab } from "./templates";
 
 export interface LabContext {
   t: Topology;
@@ -1092,7 +1092,84 @@ export const NSG_LAB: Lab = {
   ],
 };
 
-export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, NSG_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB];
+
+const ORDERS = "10.60.2.4";
+/** Has the deployed network got an inbound allow for TCP 8080 from web01 to app01? */
+const ordersOpen = (t: Topology) => {
+  const vm = t.vms.find((v) => v.name === "app01");
+  return !!vm && securityVerdict(t, vm, { srcIp: "10.60.1.4", dstIp: ORDERS, protocol: "Tcp", port: 8080 }, "Inbound").allowed;
+};
+/** A commit after the initial one that changed main.bicep. */
+const committedBicep = (t: Topology) => !!t.devops && t.devops.repo.commits.slice(0, -1).some((c) => c.changed.includes("main.bicep"));
+const deployed = (c: LabContext) => c.visited.includes("pipeline-run:succeeded") && c.visited.includes("pipeline-deployed");
+
+export const PIPELINE_LAB: Lab = {
+  id: "devops-deploy-change",
+  title: "Deploy a change through the pipeline",
+  goal: `The orders API on app01 (${ORDERS}, TCP 8080) has to be reachable from web01. The network is managed as code: change main.bicep in the DevOps repo, commit it, and let the pipeline preview and deploy it. Then prove it from web01's terminal.`,
+  hint: "In the repo, nsg-snet-app's securityRules list is what Azure gets. Copy the Allow-SSH-From-Web rule, give the copy its own name, a free priority below 4000 and port 8080.",
+  doneText: "The rule went from a commit, through what-if, to Azure, and web01 reaches the orders API. That's the whole infrastructure-as-code loop: change the code, review the preview, deploy, verify.",
+  template: pipelineLab,
+  steps: [
+    {
+      id: "see-closed",
+      title: "See the port closed",
+      todo: `Open web01's Terminal and run nc -zv ${ORDERS} 8080.`,
+      why: "Start from evidence. nsg-snet-app allows SSH from the web subnet and then denies everything else from VirtualNetwork (priority 4000 beats the default AllowVnetInBound at 65000), so 8080 times out.",
+      link: href("vms", "vm-web01", "terminal"),
+      linkLabel: "Open web01's terminal",
+      done: (c) => c.visited.includes(`denied-by:nsg-snet-app:vm-web01:${ORDERS}`) || c.visited.includes(`fail-at:nsg:vm-web01:${ORDERS}`) || deployed(c),
+    },
+    {
+      id: "open-repo",
+      title: "Find the NSG in the repo",
+      todo: "Open the DevOps project's Files and look at main.bicep. Find the resource nsg_snet_app and its securityRules.",
+      why: "The repo is the source of truth: the pipeline deploys main.bicep, not what you click in the portal. A rule added in the portal is drift, and the next deployment of this NSG puts its rules back to what the template says.",
+      link: href("devops", "repos", "main.bicep"),
+      linkLabel: "Open main.bicep",
+      done: (c) => c.visited.includes("repo-file:main.bicep") || committedBicep(c.t),
+    },
+    {
+      id: "commit",
+      title: "Add the rule and commit it",
+      todo: "Click Edit main.bicep. In nsg_snet_app's securityRules, copy the Allow-SSH-From-Web block and change the copy to name 'Allow-Web-8080', priority 110 and destinationPortRange '8080'. Write a commit message and Commit.",
+      why: "Each rule needs a unique name and a unique priority (100 to 4096) per direction. 110 sits before Deny-VNet-Inbound (4000), so it's read first. A commit message says why the change was made, which the run history shows later.",
+      link: href("devops", "repos", "main.bicep"),
+      linkLabel: "Open main.bicep",
+      done: (c) => committedBicep(c.t),
+    },
+    {
+      id: "run",
+      title: "Run the pipeline and read the what-if",
+      todo: "Open Pipelines and click Run pipeline. In the run log, read the Validate stage: the what-if lists ~ Modify on nsg-snet-app. The Deploy stage then deploys it.",
+      why: "What-if shows what a deployment would create (+), delete (-) or modify (~) before anything changes. In incremental mode, resources the template doesn't mention are left alone; only nsg-snet-app should change here. If it says more, stop and look.",
+      link: href("devops", "pipelines"),
+      linkLabel: "Open Pipelines",
+      done: (c) => committedBicep(c.t) && deployed(c),
+    },
+    {
+      id: "see-portal",
+      title: "See the change in the portal",
+      todo: "Open app01's Effective security rules and answer the question there: which rule decides TCP 8080 from web01 now?",
+      why: "The pipeline changed Azure, so the portal shows the deployed rule. Effective security rules is how you confirm what a NIC really gets, whoever made the change.",
+      link: href("vms", "vm-app01", "security"),
+      linkLabel: "Open app01's effective security rules",
+      done: (c) => deployed(c) && ordersOpen(c.t) && c.visited.includes("answer:see-portal"),
+      securityQuestion: { vmId: "vm-app01", srcIp: "10.60.1.4", dstIp: ORDERS, protocol: "Tcp", port: 8080, direction: "Inbound", label: "TCP 8080 from web01 (10.60.1.4)" },
+    },
+    {
+      id: "prove-it",
+      title: "Prove it from web01",
+      todo: `In web01's Terminal, run nc -zv ${ORDERS} 8080 (or curl http://${ORDERS}:8080).`,
+      why: "A deployment that succeeded only proves Azure accepted the template. A test from the client proves the change does what it was meant to.",
+      link: href("vms", "vm-web01", "terminal"),
+      linkLabel: "Open web01's terminal",
+      done: (c) => deployed(c) && ordersOpen(c.t) && c.visited.includes(`pass:vm-web01:${ORDERS}`),
+    },
+  ],
+};
+
+export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, NSG_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB, PIPELINE_LAB];
 export const labById = (id: string | undefined) => LABS.find((l) => l.id === id) ?? LABS[0];
 
 export function progress(lab: Lab, c: LabContext) {

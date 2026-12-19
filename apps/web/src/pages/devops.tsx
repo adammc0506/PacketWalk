@@ -1,5 +1,5 @@
 import { approvalRefusal, environmentNameIssue, principalName, projectEnvironments, type DevOpsEnvironment, type RunApproval, checkPipeline, connectionNameIssue, createAutomaticIdentity, directoryOf, effectiveAssignments, RESOURCE_GROUP, RG_SCOPE, scopeName, withDevOpsProject, type ServiceConnection, type Topology, expandMacros, type PipelineRun, type RunResult, commitFiles, defaultDevOpsProject, repoPathIssue, stageOrder, templatePath, toBicep, toTerraform, type DevOpsProject, type IacFormat, type PipelineCommand, type PipelineIssue, type PipelineStep } from "@packetwalk/engine";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { href, useStore } from "../store";
 import { Blade, Cmd, Empty, Essentials, Status } from "../ui";
 import { CreatePanel } from "./create";
@@ -92,6 +92,9 @@ function Files({ path }: { path?: string }) {
   const current = p.format === "bicep" ? toBicep(t) : toTerraform(t);
   const tpl = templatePath(p.format);
   const drift = p.repo.files.find((f) => f.path === tpl)?.content !== current;
+  // Labs check that the learner opened a file ("repo-file:<path>").
+  const { markVisited } = useStore();
+  useEffect(() => { if (file) markVisited(`repo-file:${file.path}`); }, [file?.path]); // eslint-disable-line react-hooks/exhaustive-deps
   const pathIssue = editing?.isNew ? repoPathIssue(editing.path) ?? (p.repo.files.some((f) => f.path === editing.path.trim()) ? "A file with that name already exists" : null) : null;
 
   const commit = () => {

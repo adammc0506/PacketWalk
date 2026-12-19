@@ -2,7 +2,7 @@
 // lab guide, and "Reset sandbox" returns to the same starting point.
 
 import { emptyTopology, type Topology } from "@packetwalk/engine";
-import { customDnsLab, dnsLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, nsgLab, peeringLab } from "./templates";
+import { customDnsLab, dnsLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, nsgLab, peeringLab, pipelineLab } from "./templates";
 
 export interface GalleryTemplate {
   id: string;
@@ -71,6 +71,12 @@ export const GALLERY: GalleryTemplate[] = [
     title: "Azure Firewall hub with two DNS views",
     description: "Both spokes routed through Azure Firewall (DNS proxy off, no rules). Spoke 2 holds two SFTP servers, and the hub and spoke 1 are linked to different private zones that disagree about sftp.files.packetwalk.lab.",
     build: fqdnRuleLab,
+  },
+  {
+    id: "pipeline-network",
+    title: "One VNet deployed by a pipeline",
+    description: "web01 and app01 (SSH and TCP 8080) in one VNet, with the DevOps repo's main.bicep matching it. The subnet NSG only lets SSH in from the web tier: change it through the pipeline.",
+    build: pipelineLab,
   },
 ];
 

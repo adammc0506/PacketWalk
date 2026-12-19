@@ -324,3 +324,34 @@ export function nsgLab(): Topology {
     firewallPolicies: [],
   });
 }
+
+/**
+ * DevOps lab "Deploy a change through the pipeline": one VNet whose repo (main.bicep, snapshotted by
+ * the store's normalise) matches the network. web01 in snet-web, app01 in snet-app listening on SSH
+ * and the orders API (TCP 8080). The subnet NSG allows SSH from the web tier and then denies the rest
+ * of VirtualNetwork, so 8080 is closed until a rule for it is committed and deployed.
+ */
+export function pipelineLab(): Topology {
+  return assignIps({
+    vnets: [{
+      id: "vnet-orders", name: "vnet-orders", addressSpaces: ["10.60.0.0/16"], subnets: [
+        { id: "snet-web", name: "snet-web", prefix: "10.60.1.0/24" },
+        { id: "snet-app", name: "snet-app", prefix: "10.60.2.0/24", nsgId: "nsg-snet-app" },
+      ],
+    }],
+    peerings: [],
+    nsgs: [{
+      id: "nsg-snet-app", name: "nsg-snet-app", rules: [
+        { name: "Allow-SSH-From-Web", priority: 100, direction: "Inbound", access: "Allow", protocol: "Tcp", source: "10.60.1.0/24", destination: "*", destinationPorts: "22" },
+        { name: "Deny-VNet-Inbound", priority: 4000, direction: "Inbound", access: "Deny", protocol: "*", source: "VirtualNetwork", destination: "*", destinationPorts: "*" },
+      ],
+    }],
+    routeTables: [],
+    vms: [
+      { id: "vm-web01", name: "web01", os: "Linux", subnetId: "snet-web" },
+      { id: "vm-app01", name: "app01", os: "Linux", subnetId: "snet-app", listeners: [{ protocol: "Tcp", port: 22 }, { protocol: "Tcp", port: 8080, body: "orders-api: ok" }] },
+    ],
+    firewalls: [],
+    firewallPolicies: [],
+  });
+}
