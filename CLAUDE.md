@@ -592,6 +592,16 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   endpoint / ruleset / rule / link ARM resources, delegations as a subnet property, endpoint subnets InUseSubnetCannotBeDeleted,
   complete mode per Learn deployment-complete-mode-deletion (resolvers, endpoints, rulesets Yes; rules, links No), azurerm types.
   Role assignments on resolvers/rulesets export. Sandbox "Check" summary counts them. Engine tests resolveriac.test.ts.
+- DNS Private Resolver slice 3 (Private Resolver is done): lab "The spoke can't resolve hub or on-premises names"
+  (`resolverLab()`: vnet-hub with dnspr-hub, in-01 Dynamic 10.0.0.4 in snet-dns-in and out-01 in snet-dns-out (both
+  delegated), api01 10.0.1.4; internal.contoso.com (api) linked to the hub only; vnet-spoke1 app01 10.1.1.4 on Azure DNS;
+  vnet-onprem stands in for on-premises (peered to the hub; VPN not simulated) with dc01 10.100.1.4 (DNS role forwarding to
+  168.63.129.16, so it serves corp.contoso.com, a zone linked to vnet-onprem) and srv01 10.100.1.20; no rulesets). Steps:
+  nslookup api fails (`dns:vm-app01:<name>:nx`), open dnspr-hub Inbound endpoints (route mark), spoke DNS = inbound IP
+  (checked with `resolveForVnet`), nslookup api = 10.0.1.4, nslookup srv fails, ruleset on out-01 forwarding corp.contoso.com.
+  to 10.100.1.4 linked to the hub (any setup where `resolveForVnet` gives 10.100.1.20 counts; a link to the spoke is ignored
+  because it uses custom DNS), nslookup srv = 10.100.1.20. Gallery "DNS Private Resolver in the hub" (`resolverTemplate`).
+  Engine tests resolverlab.test.ts. Note: spoke1 isn't peered to vnet-onprem, so only hub VMs can connect to srv01.
 
 ## Next, in order
 
@@ -600,10 +610,11 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    governance/landing zone. One feature at a time: build it in slices, add its lab and gallery template,
    then start the next. Load Balancer is done (parts 1-4).
    NAT Gateway is done (slices 1-3). Application Gateway/WAF is done (slices 1-6).
-   Private Resolver slices 1-2 are done (engine + UI, IaC).
-   Next: Azure DNS Private Resolver slice 3 = a guided lab (e.g. spoke VNets resolving a hub private zone through the
-   inbound endpoint, and a ruleset forwarding an "on-premises" domain to a DNS VM) + a gallery template, with engine
-   scenario tests like the other labs. Then Route Server.
+   Private Resolver is done (slices 1-3).
+   Next: Azure Route Server slice 1 (engine + UI): a Route Server in a RouteServerSubnet (/26 or larger), BGP peers (NVA
+   IPs + ASNs), routes an NVA advertises programmed into the VNet and peered spokes (with use-remote-gateways / gateway
+   transit), branch-to-branch, and its limits. Check Learn (route-server-overview, route-server-faq, route-injection-in-spokes)
+   for every rule before modelling it. Then IaC, then a lab + gallery template.
    Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
    rules, VM-to-public-frontend hairpin.
 
