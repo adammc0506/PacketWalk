@@ -514,17 +514,43 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   `http:<status>:<src>:<dst>` for gateway answers (a 502 is still `pass:` because TCP connected). Gallery "Application gateway,
   two web servers" (`agwHealthyTemplate`). Engine tests agwlab.test.ts.
 
+- Application Gateway slice 4: WAF_v2 + WAF policies, engine and UI (`waf.ts`, `pages/wafPolicy.tsx`, `#/wafpolicies`).
+  `Topology.wafPolicies` (optional; `WafPolicy` { state, mode Detection/Prevention, ruleSet "DRS 2.2" | "DRS 2.1" | "CRS 3.2",
+  disabledRules, exclusions (RequestArgNames/HeaderNames/CookieNames), customRules }), `AppGateway.sku` "WAF_v2" + `wafPolicyId`
+  (global), `AgwListener.wafPolicyId` (per-site, overrides global: Learn per-site-policies). `evaluateWaf(policy, HttpRequest,
+  clientIp)`: custom rules by priority 1-100 (AND'ed conditions, OR'ed values, negate, transforms; Allow skips everything, Block
+  blocks or in Detection only logs and stops, Log continues: Learn custom-waf-rules-overview), then a simulated subset of managed
+  rules (913100 CRS 3.2 only, 930100, 930110, 932100, 941100, 942100; ids/severities from the CRS/DRS tables, patterns simplified)
+  with anomaly scoring (Critical 5 ... Notice 2, threshold 5, mandatory 949110 "Inbound Anomaly Score Exceeded"); GeoMatch not
+  simulated (validation error). `HttpRequest` { method, uri, headers, body } rides on `Flow.http` / `WalkRequest.http`;
+  `enterGateway` evaluates the listener's effective policy before routing (no-host 404s use the global policy); blocked =
+  `GatewayHit.status` 403 + `waf` verdict. curl: `parseCurl` (-X -H -A -b -d, path + query, single/double quotes), prints the 403
+  page and the WAF log as comments, Detection matches shown on 200s. `wafIssues`: Standard_v2 with a policy is an error (Learn
+  policy-overview), WAF_v2 listeners without a policy warn, priorities, values, IPMatch with RemoteAddr, regex, 949110 can't be
+  disabled, unassociated policy warning. RBAC kind `wafpolicies` (ARM type ApplicationGatewayWebApplicationFirewallPolicies), associating
+  needs its join/action (Learn configuration-infrastructure permissions). Store marks `waf:<blocked|detected|passed>:<policy>:<src>:<dst>`.
+  UI: policy blade (Overview, Policy settings, Managed rules with disable/enable + exclusions, Custom rules with a multi-condition
+  form, Associations, "Test a request"), create panel, gateway "Web application firewall" tab (tier, global policy, per-site table),
+  gateway create offers WAF V2 + a new Detection policy, troubleshoot "HTTP path" field for gateway frontends. Not yet in IaC:
+  Bicep/Terraform export the WAF_v2 sku plus a "WAF policies aren't exported yet" comment, role assignments on policies are "Not
+  exported", importers/quick-build don't know them, and deploy.ts keeps a gateway's current tier and policy associations when the
+  template has none. Engine tests waf.test.ts.
+
 ## Next, in order
 
 1. (next) v2 items from the requirements doc, in this order, each with one guided lab once it works: NAT
    Gateway, Application Gateway/WAF, Private Resolver, Route Server, VPN/ExpressRoute, Front Door,
    governance/landing zone. One feature at a time: build it in slices, add its lab and gallery template,
    then start the next. Load Balancer is done (parts 1-4).
-   NAT Gateway is done (slices 1-3). Application Gateway slices 1-3 (engine + UI, IaC, lab + gallery) are done. Next:
-   Application Gateway slice 4 = WAF_v2 (sku WAF_v2, a WAF policy resource `Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies`
-   with mode Detection/Prevention, managed rule set (OWASP/DRS) and custom rules; requests the walk can carry, e.g. a curl
-   with a SQL-injection-looking query string, blocked with 403 in Prevention and logged in Detection; UI, validation,
-   Bicep/Terraform + importers), with its own lab, then move on to Private Resolver. Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
+   NAT Gateway is done (slices 1-3). Application Gateway slices 1-4 (engine + UI, IaC, lab + gallery, WAF engine + UI) are done. Next:
+   Application Gateway slice 5 = WAF IaC: Bicep `Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies` (policySettings
+   state/mode, managedRules.managedRuleSets ruleSetType/ruleSetVersion + ruleGroupOverrides for disabled rules + exclusions, customRules
+   with matchConditions/matchVariables) and gateway `firewallPolicy: { id }` / listener `firewallPolicy`; Terraform
+   `azurerm_web_application_firewall_policy` + `firewall_policy_id` on the gateway / http_listener; both importers, quick-build (e.g. a
+   `waf` statement), deploy.ts as an ARM resource (then drop the keep-current-associations shim in `mergeAppGateways`), role
+   assignments on policies export. Check the exact ARM strings (ruleSetType/version, operator names) on Learn first.
+   Then slice 6 = a WAF lab (e.g. a policy in Detection lets SQL injection through, switch to Prevention, then a false positive on a
+   search field fixed with an exclusion, not by disabling 949110) + gallery template. Then move on to Private Resolver. Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
    rules, VM-to-public-frontend hairpin.
 
 ## Needs a human
