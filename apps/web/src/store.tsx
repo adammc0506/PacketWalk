@@ -288,6 +288,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       marks.push(`fail-at:service:${src}:${d}`);
     } else if (result.ok) {
       marks.push(`pass:${src}:${d}`, ...result.hops.map((h) => `pass-via:${h}:${src}:${d}`));
+      // The public IP internet traffic left from (NAT gateway, firewall, ...), for outbound labs.
+      if (result.egressIp) marks.push(`egress:${src}:${result.egressIp}`);
     } else {
       const failed = [...result.steps].reverse().find((x) => x.verdict === "fail");
       if (failed) marks.push(`fail-at:${failed.kind}:${src}:${d}`);

@@ -2,7 +2,7 @@
 // lab guide, and "Reset sandbox" returns to the same starting point.
 
 import { emptyTopology, type Topology } from "@packetwalk/engine";
-import { centralDnsTemplate, customDnsLab, dnatWebTemplate, dnsLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbHealthyTemplate, publicLbTemplate, nsgLab, peeringLab, pipelineLab, securedHubTemplate } from "./templates";
+import { centralDnsTemplate, customDnsLab, dnatWebTemplate, dnsLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbHealthyTemplate, natGatewayTemplate, publicLbTemplate, nsgLab, peeringLab, pipelineLab, securedHubTemplate } from "./templates";
 
 export interface GalleryTemplate {
   id: string;
@@ -41,6 +41,12 @@ export const GALLERY: GalleryTemplate[] = [
     title: "Public load balancer, two web servers",
     description: "lb-public (203.0.113.100) publishes HTTP on web01 and web02. The subnet NSG allows TCP 80 from the Internet tag. Test it from the Internet client in Connection troubleshoot.",
     build: publicLbTemplate,
+  },
+  {
+    id: "nat-gateway",
+    title: "Private subnet behind a NAT gateway",
+    description: "app01 sits in a private subnet whose internet traffic leaves through ng-app (203.0.113.150). Run curl ifconfig.me on app01, then attach rt-app and see the firewall take over.",
+    build: natGatewayTemplate,
   },
   {
     id: "hub-spoke",

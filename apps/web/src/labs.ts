@@ -1,7 +1,7 @@
-import { probeInstance, automaticSpName, deployTemplate, parseNetworkText, repoFile, RG_SCOPE, BLOB_PRIVATELINK_ZONE, securityVerdict, checkAccess, firewallDns, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
+import { probeInstance, automaticSpName, firewallEgress, natGatewayForSubnet, WHATS_MY_IP, deployTemplate, parseNetworkText, repoFile, RG_SCOPE, BLOB_PRIVATELINK_ZONE, securityVerdict, checkAccess, firewallDns, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
 import type { LastTest } from "./store";
 import { href } from "./nav";
-import { caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbProbeLab, nsgLab, peeringLab, completeModeLab, pipelineAccessLab, pipelineLab, privateEndpointLab, rbacLab } from "./templates";
+import { caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbProbeLab, natLab, nsgLab, peeringLab, completeModeLab, pipelineAccessLab, pipelineLab, privateEndpointLab, rbacLab } from "./templates";
 
 export interface LabContext {
   t: Topology;
@@ -1169,6 +1169,90 @@ export const LB_PROBE_LAB: Lab = {
   ],
 };
 
+const MYIP = WHATS_MY_IP.ip;
+/** snet-app's NAT gateway, if it has one with a public IP. */
+const appNat = (t: Topology) => { const ng = natGatewayForSubnet(t, "snet-app"); return ng?.publicIps.length ? ng : undefined; };
+const egressFrom = (c: LabContext, ips: string[]) => ips.some((ip) => c.visited.includes(`egress:vm-app01:${ip}`));
+const tunneled = (t: Topology) => lookupRoute(t, "snet-app", MYIP)?.nextHopType === "VirtualAppliance";
+
+export const NAT_LAB: Lab = {
+  id: "nat-gateway-outbound",
+  title: "The app server can't reach the internet",
+  goal: "app01 (10.50.1.4) sits in a private subnet and can't download updates. Give snet-app outbound internet access with a NAT gateway and check which public IP it leaves from. Then send the subnet through the hub firewall and see which outbound method wins.",
+  hint: "New subnets are private: no default outbound access. A NAT gateway gives a whole subnet outbound-only internet access from its own public IPs. curl ifconfig.me shows the address you leave from.",
+  doneText: "app01 reached the internet from the NAT gateway's IP, then from the firewall's once rt-app sent 0.0.0.0/0 to it: a UDR to a virtual appliance beats the subnet's NAT gateway. With a NAT gateway on AzureFirewallSubnet, the firewall's own outbound traffic leaves from that NAT gateway's IPs, so you keep one set of predictable addresses and the firewall still inspects everything.",
+  template: natLab,
+  steps: [
+    {
+      id: "see-failure",
+      title: "See app01 fail to get out",
+      todo: `Open app01's Terminal and run curl ifconfig.me.`,
+      why: "Start from evidence. app01 has no public IP and its subnet has no outbound method, so the request has nowhere to leave from.",
+      link: href("vms", "vm-app01", "terminal"),
+      linkLabel: "Open app01's terminal",
+      done: (c) => c.visited.includes(`test:vm-app01:${MYIP}`),
+    },
+    {
+      id: "read-outbound",
+      title: "Check app01's outbound method",
+      todo: "Open app01, Networking, and read the Outbound internet row.",
+      why: "Azure picks one way out per flow, in a fixed order: a user route to an appliance or gateway, then a NAT gateway, then an instance public IP, then load balancer outbound rules. A private subnet with none of them gets no internet at all (default outbound access is off for private subnets and is being retired).",
+      link: href("vms", "vm-app01", "networking"),
+      linkLabel: "Open app01's networking",
+      done: (c) => c.visited.includes("vms/vm-app01/networking"),
+    },
+    {
+      id: "add-nat",
+      title: "Create a NAT gateway for snet-app",
+      todo: "Create a NAT gateway (for example ng-app) with one public IP, and associate it with vnet-app / snet-app.",
+      why: "A NAT gateway is per subnet: every VM in snet-app now shares its public IPs for outbound connections, and nothing from the internet can start a connection inward through it.",
+      link: href("natgateways"),
+      linkLabel: "Open NAT gateways",
+      done: (c) => !!appNat(c.t),
+    },
+    {
+      id: "prove-it",
+      title: "Check the address you leave from",
+      todo: "Run curl ifconfig.me on app01 again.",
+      why: "The answer is the NAT gateway's public IP. That's the address to give a partner who allow-lists your traffic, and it stays the same however many VMs the subnet holds.",
+      link: href("vms", "vm-app01", "terminal"),
+      linkLabel: "Open app01's terminal",
+      done: (c) => { const ng = appNat(c.t); return !!ng && egressFrom(c, ng.publicIps); },
+    },
+    {
+      id: "force-tunnel",
+      title: "Send snet-app through the hub firewall",
+      todo: "In vnet-app, Subnets, set snet-app's route table to rt-app (0.0.0.0/0 to the firewall at 10.0.1.4). Keep the NAT gateway on the subnet.",
+      why: "Security teams often want every outbound flow inspected. The portal warns that the route now takes precedence over the NAT gateway.",
+      link: href("vnets", "vnet-app", "subnets"),
+      linkLabel: "Open vnet-app's subnets",
+      done: (c) => tunneled(c.t) && !!appNat(c.t),
+    },
+    {
+      id: "see-precedence",
+      title: "See which IP wins",
+      todo: "Run curl ifconfig.me on app01 again.",
+      why: "Now it leaves from afw-hub's public IP (203.0.113.20): the user route to a virtual appliance beats the NAT gateway, which no longer sees app01's internet traffic at all.",
+      link: href("vms", "vm-app01", "terminal"),
+      linkLabel: "Open app01's terminal",
+      done: (c) => tunneled(c.t) && c.visited.includes("egress:vm-app01:203.0.113.20"),
+    },
+    {
+      id: "nat-on-firewall",
+      title: "Give the firewall a NAT gateway",
+      todo: "Create a second NAT gateway with a public IP (for example ng-hub) on vnet-hub / AzureFirewallSubnet, then run curl ifconfig.me on app01 once more.",
+      why: "A NAT gateway can't span virtual networks, so the hub needs its own. On AzureFirewallSubnet it handles the firewall's outbound traffic: app01 is still inspected by afw-hub, and leaves from ng-hub's IP. It also gives the firewall many more SNAT ports than its own public IPs.",
+      link: href("natgateways"),
+      linkLabel: "Open NAT gateways",
+      done: (c) => {
+        const fw = c.t.firewalls?.find((f) => f.id === "afw-hub");
+        const eg = fw && firewallEgress(c.t, fw);
+        return tunneled(c.t) && !!eg?.nat && egressFrom(c, eg.nat.publicIps);
+      },
+    },
+  ],
+};
+
 const ORDERS = "10.60.2.4";
 /** Has the deployed network got an inbound allow for TCP 8080 from web01 to app01? */
 const ordersOpen = (t: Topology) => {
@@ -1391,7 +1475,7 @@ export const COMPLETE_MODE_LAB: Lab = {
   ],
 };
 
-export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, NSG_LAB, LB_PROBE_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB, PIPELINE_LAB, PIPELINE_ACCESS_LAB, COMPLETE_MODE_LAB];
+export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, NSG_LAB, LB_PROBE_LAB, NAT_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB, PIPELINE_LAB, PIPELINE_ACCESS_LAB, COMPLETE_MODE_LAB];
 export const labById = (id: string | undefined) => LABS.find((l) => l.id === id) ?? LABS[0];
 
 export function progress(lab: Lab, c: LabContext) {

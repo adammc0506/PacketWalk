@@ -592,3 +592,43 @@ export function publicLbTemplate(): Topology {
     }],
   });
 }
+
+/**
+ * Lab "The app server can't reach the internet": vnet-app's snet-app is a private subnet (no default
+ * outbound access), so app01 has no way out (Learn default-outbound-access). The hub has afw-hub
+ * (10.0.1.4, public IP 203.0.113.20) whose policy allows TCP 80/443 out from vnet-app, and route table
+ * rt-app (0.0.0.0/0 to the firewall) exists but isn't attached. Learn nat-gateway-design: a UDR to a
+ * virtual appliance takes precedence over a subnet's NAT gateway, so attaching rt-app moves app01's
+ * egress to the firewall; Learn firewall integrate-with-nat-gateway: a NAT gateway on
+ * AzureFirewallSubnet then gives the firewall's outbound traffic the NAT gateway's IPs.
+ */
+export function natLab(): Topology {
+  const peerings = peer("vnet-hub", "hub", "vnet-app", "app").map((p) => (p.localVnetId === "vnet-hub" ? p : { ...p, allowForwardedTraffic: true }));
+  return assignIps({
+    vnets: [
+      { id: "vnet-hub", name: "vnet-hub", addressSpaces: ["10.0.0.0/16"], subnets: [{ id: "snet-hub-afw", name: "AzureFirewallSubnet", prefix: "10.0.1.0/26" }] },
+      { id: "vnet-app", name: "vnet-app", addressSpaces: ["10.50.0.0/16"], subnets: [{ id: "snet-app", name: "snet-app", prefix: "10.50.1.0/24" }] },
+    ],
+    peerings,
+    nsgs: [],
+    routeTables: [{ id: "rt-app", name: "rt-app", routes: [{ name: "default-to-firewall", prefix: "0.0.0.0/0", nextHopType: "VirtualAppliance", nextHopIp: "10.0.1.4" }] }],
+    vms: [{ id: "vm-app01", name: "app01", os: "Linux", subnetId: "snet-app", privateIp: "10.50.1.4" }],
+    firewalls: [{ id: "afw-hub", name: "afw-hub", subnetId: "snet-hub-afw", publicIp: "203.0.113.20", privateIp: "10.0.1.4", policyId: "afwp-hub" }],
+    firewallPolicies: [{ id: "afwp-hub", name: "afwp-hub", ruleCollectionGroups: [
+      { name: "DefaultDnatRuleCollectionGroup", priority: 100, collections: [] },
+      { name: "DefaultNetworkRuleCollectionGroup", priority: 200, collections: [
+        { kind: "Network", name: "Allow-Web-Out", priority: 200, action: "Allow", rules: [{ name: "app-to-web", protocols: ["Tcp"], sourceAddresses: ["10.50.0.0/16"], destinationAddresses: ["*"], destinationPorts: ["80", "443"] }] },
+      ] },
+      { name: "DefaultApplicationRuleCollectionGroup", priority: 300, collections: [] },
+    ] }],
+    natGateways: [],
+  });
+}
+
+/** Gallery: a private subnet whose internet traffic leaves through a NAT gateway (natLab's first fix). */
+export function natGatewayTemplate(): Topology {
+  const t = natLab();
+  t.natGateways = [{ id: "ng-app", name: "ng-app", publicIps: ["203.0.113.150"] }];
+  t.vnets[1].subnets[0].natGatewayId = "ng-app";
+  return t;
+}
