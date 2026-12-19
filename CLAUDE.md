@@ -628,6 +628,21 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   routes label "Virtual network gateway". Not yet: IaC (Bicep/Terraform print "Not exported yet: Route Server" and the peerings'
   transit flags aren't exported; role assignments on RSs are "Not exported"; importers/quick-build/deploy.ts don't know them;
   a pipeline deploy drops peering transit flags), map device, terminal BGP commands. Engine tests routeserver.test.ts (`rsNet()`).
+- Route Server slice 2: IaC. Bicep (API 2024-05-01): Standard static public IP `<rs>-pip` + `Microsoft.Network/virtualHubs`
+  (properties.sku 'Standard', allowBranchToBranchTraffic) + `/ipConfigurations` 'ipconfig1' (subnet resourceId, publicIPAddress)
+  + `/bgpConnections` (peerIp, peerAsn; dependsOn the ipconfig, then chained one after another); peerings write
+  allowGatewayTransit/useRemoteGateways and `dependsOn` the Route Server's ipconfig (+ the hub link that allows transit, for
+  use-remote links) (`peeringWaits`). Terraform: `azurerm_public_ip`, `azurerm_route_server` (sku, public_ip_address_id, subnet_id,
+  branch_to_branch_traffic_enabled), `azurerm_route_server_bgp_connection` (route_server_id, peer_asn, peer_ip; chained depends_on),
+  peering allow_gateway_transit / use_remote_gateways + depends_on. VM BGP routers are a guest-config comment (`bgpSummary`).
+  Importers read them back (simulated IP via `nextRouteServerPublicIp`; Bicep `parent:` or 'hub/child' names; hubs with
+  properties.virtualWan are notes; a hub without ipConfigurations is an error). Quick-build `rs <name> <vnet> [ip <pip>]
+  [branchtobranch] [peer [<name>:]<ip>@<asn>,…]` (uses the VNet's RouteServerSubnet; peer name defaults to the VM with that IP),
+  `bgp <vm> asn <n> [neighbor <ip>[@<asn>],…] [network <prefix>[@<next hop>][:<asn>-<asn>…],…]` (neighbor ASN defaults to 65515),
+  `peer <hub> <spoke> transit` (hub allows transit, spoke uses remote gateways) / `transit-only` / `oneway transit|useremote`.
+  deploy.ts: virtualHubs + ipConfigurations + bgpConnections ARM resources, peering transit properties (pipelines keep them),
+  public IP kept, RouteServerSubnet with an RS is InUseSubnetCannotBeDeleted, complete mode deletes virtualHubs (Learn table: Yes;
+  children not listed, so they go with the parent), azurerm types. Role assignments on Route Servers export. Engine tests rsiac.test.ts.
 
 ## Next, in order
 
@@ -637,15 +652,10 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    then start the next. Load Balancer is done (parts 1-4).
    NAT Gateway is done (slices 1-3). Application Gateway/WAF is done (slices 1-6).
    Private Resolver is done (slices 1-3).
-   Route Server slice 1 (engine + UI) is done. Next: Route Server slice 2, IaC: Bicep `Microsoft.Network/virtualHubs`
-   (sku Standard, allowBranchToBranchTraffic) + `/ipConfigurations` (subnet, publicIPAddress) + `/bgpConnections` (peerIp, peerAsn)
-   and a Standard public IP, peering `allowGatewayTransit`/`useRemoteGateways` from the model (dependsOn the RS); Terraform
-   `azurerm_route_server` (sku, public_ip_address_id, subnet_id, branch_to_branch_traffic_enabled) +
-   `azurerm_route_server_bgp_connection` and peering `allow_gateway_transit`/`use_remote_gateways`. Check Learn's template
-   reference and the azurerm docs for exact names before writing them. Importers, quick-build (`rs` / `bgp` statements),
-   deploy.ts (ARM resources, peering properties, RouteServerSubnet in use), role assignments. Then slice 3: lab + gallery
-   template (idea: spokes can't talk although the NVA advertises their ranges; fix = transit + use remote gateway, then an ASN
-   mismatch), maybe a terminal `vtysh -c "show ip bgp summary"` on BGP VMs and an RS device on the map.
+   Route Server slices 1 (engine + UI) and 2 (IaC) are done. Next: Route Server slice 3: lab + gallery template (idea: spokes
+   can't talk although the NVA advertises their ranges; fix = gateway transit on the hub links + use remote gateways on the spoke
+   links, then an ASN mismatch on the RS peer), maybe a terminal `vtysh -c "show ip bgp summary"` on BGP VMs and an RS device on the
+   map. Then VPN/ExpressRoute.
    Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
    rules, VM-to-public-frontend hairpin.
 
