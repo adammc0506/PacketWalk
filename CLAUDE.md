@@ -506,6 +506,13 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   "probe", rule per listener at 100, 110, …); toQuickBuild writes gateways of that shape. deploy.ts: gateway ARM resource, NIC
   pool membership (`mergeAppGateways`), public IP kept, gateway subnet is InUseSubnetCannotBeDeleted, azurerm type. Role
   assignments on gateways export. Engine tests agwiac.test.ts.
+- Application Gateway slice 3: lab "The application gateway returns 502" (`agwLab()`: vnet-shop 10.80.0.0/16, agw-shop
+  Standard_v2 public 203.0.113.60 / private 10.80.0.10 in snet-agw (instances 10.80.0.4/.5), web01/web02 TCP 80 in snet-web,
+  client01 in snet-client; nsg-snet-web Allow-Clients-80 100 from 10.80.2.0/24 then Deny-VNet-Inbound 4000). Steps: curl 502
+  from client01, open Backend health (route mark), security question TCP 80 from 10.80.0.4, allow the gateway subnet (checked
+  with `agwBackendHealth`), curl 200, Internet client to 203.0.113.60 gets 200. Store `recordTest` now marks
+  `http:<status>:<src>:<dst>` for gateway answers (a 502 is still `pass:` because TCP connected). Gallery "Application gateway,
+  two web servers" (`agwHealthyTemplate`). Engine tests agwlab.test.ts.
 
 ## Next, in order
 
@@ -513,10 +520,11 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    Gateway, Application Gateway/WAF, Private Resolver, Route Server, VPN/ExpressRoute, Front Door,
    governance/landing zone. One feature at a time: build it in slices, add its lab and gallery template,
    then start the next. Load Balancer is done (parts 1-4).
-   NAT Gateway is done (slices 1-3). Application Gateway slices 1 (engine + UI) and 2 (IaC) are done. Next:
-   Application Gateway slice 3 = lab ("the
-   gateway returns 502": backend NSG allows only the client subnet) + gallery template, then WAF_v2 (WAF policy,
-   managed rule set, detection/prevention) as its own slice before moving on. Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
+   NAT Gateway is done (slices 1-3). Application Gateway slices 1-3 (engine + UI, IaC, lab + gallery) are done. Next:
+   Application Gateway slice 4 = WAF_v2 (sku WAF_v2, a WAF policy resource `Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies`
+   with mode Detection/Prevention, managed rule set (OWASP/DRS) and custom rules; requests the walk can carry, e.g. a curl
+   with a SQL-injection-looking query string, blocked with 403 in Prevention and logged in Detection; UI, validation,
+   Bicep/Terraform + importers), with its own lab, then move on to Private Resolver. Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
    rules, VM-to-public-frontend hairpin.
 
 ## Needs a human
