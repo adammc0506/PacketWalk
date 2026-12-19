@@ -1,7 +1,7 @@
-import { BLOB_PRIVATELINK_ZONE, securityVerdict, checkAccess, firewallDns, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
+import { automaticSpName, RG_SCOPE, BLOB_PRIVATELINK_ZONE, securityVerdict, checkAccess, firewallDns, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
 import type { LastTest } from "./store";
 import { href } from "./nav";
-import { caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, nsgLab, peeringLab, pipelineLab, privateEndpointLab, rbacLab } from "./templates";
+import { caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, nsgLab, peeringLab, pipelineAccessLab, pipelineLab, privateEndpointLab, rbacLab } from "./templates";
 
 export interface LabContext {
   t: Topology;
@@ -1169,7 +1169,71 @@ export const PIPELINE_LAB: Lab = {
   ],
 };
 
-export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, NSG_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB, PIPELINE_LAB];
+const SP_NAME = automaticSpName("PacketWalk", "sc-packetwalk");
+/** Can the pipeline's identity write everything main.bicep holds (network and compute) in the resource group? */
+const pipelineCanDeploy = (t: Topology) => {
+  const sp = t.devops?.serviceConnections.find((x) => x.name === "sc-packetwalk")?.principalId;
+  return !!sp && ["Microsoft.Network/networkSecurityGroups/write", "Microsoft.Network/virtualNetworks/write", "Microsoft.Network/networkInterfaces/write", "Microsoft.Compute/virtualMachines/write"]
+    .every((a) => checkAccess(t, sp, a, `${RG_SCOPE}/providers/${a.split("/").slice(0, 2).join("/")}/x`).allowed);
+};
+
+export const PIPELINE_ACCESS_LAB: Lab = {
+  id: "devops-pipeline-access",
+  title: "The pipeline can't deploy",
+  goal: `Nora committed a rule that opens the orders API (${ORDERS}, TCP 8080) to web01, but the pipeline fails to deploy it. Find out why from the run log, give the pipeline's identity what it needs on the resource group (no more), and get the change deployed.`,
+  hint: "The pipeline signs in through its service connection, as a service principal. A Bicep deployment writes every resource in the template, network and VMs alike.",
+  doneText: "The pipeline's identity can now write what the template holds, and the change is deployed. When a pipeline gets AuthorizationFailed, the client and object id in the message are the service connection's identity, not you.",
+  template: pipelineAccessLab,
+  steps: [
+    {
+      id: "run-fails",
+      title: "Run the pipeline",
+      todo: "Open Pipelines and click Run pipeline. The Validate stage passes; the Deploy stage fails.",
+      why: "What-if only previews. The deployment itself checks, before changing anything, that the caller may write every resource in the template, so nothing is half-deployed.",
+      link: href("devops", "pipelines"),
+      linkLabel: "Open Pipelines",
+      done: (c) => c.visited.includes("pipeline-run:failed") && c.visited.some((v) => v.startsWith("pipeline-denied:Microsoft.Network/")),
+    },
+    {
+      id: "read-error",
+      title: "Read the error and find the identity",
+      todo: "In the failed run's Deploy log, read the AuthorizationFailed error: which client, which action, which resource? Then open Service connections and find sc-packetwalk's identity and its roles.",
+      why: `The client in the error is the service principal behind sc-packetwalk (${SP_NAME}), not the person who started the run. It holds Virtual Machine Contributor, which can write VMs and NICs but not the virtual network or the NSG.`,
+      link: href("devops", "connections"),
+      linkLabel: "Open Service connections",
+      done: (c) => c.visited.includes("devops:connections") || pipelineCanDeploy(c.t),
+    },
+    {
+      id: "grant",
+      title: "Give the identity the missing role",
+      todo: `On the resource group's Access control (IAM), add a role assignment: Network Contributor for ${SP_NAME}. Keep Virtual Machine Contributor, because the template also writes the VMs.`,
+      why: "Least privilege: Network Contributor plus Virtual Machine Contributor covers what this template deploys. Contributor would work too. Owner would also let the pipeline assign roles to anyone, which a deployment pipeline shouldn't be able to do.",
+      link: href("resourcegroup", "iam"),
+      linkLabel: "Open the resource group's IAM",
+      done: (c) => pipelineCanDeploy(c.t),
+    },
+    {
+      id: "rerun",
+      title: "Run it again",
+      todo: "Run the pipeline again (Run again on the failed run, or from Pipelines). This time the Deploy stage succeeds.",
+      why: "Role assignments apply to the next sign-in: each run's AzureCLI@2 step signs in afresh, so a new run picks up the new role.",
+      link: href("devops", "pipelines"),
+      linkLabel: "Open Pipelines",
+      done: (c) => pipelineCanDeploy(c.t) && deployed(c),
+    },
+    {
+      id: "prove-it",
+      title: "Prove it from web01",
+      todo: `In web01's Terminal, run nc -zv ${ORDERS} 8080.`,
+      why: "The deployment succeeding shows Azure accepted it; the test shows the rule does what Nora meant.",
+      link: href("vms", "vm-web01", "terminal"),
+      linkLabel: "Open web01's terminal",
+      done: (c) => deployed(c) && ordersOpen(c.t) && c.visited.includes(`pass:vm-web01:${ORDERS}`),
+    },
+  ],
+};
+
+export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, NSG_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB, PIPELINE_LAB, PIPELINE_ACCESS_LAB];
 export const labById = (id: string | undefined) => LABS.find((l) => l.id === id) ?? LABS[0];
 
 export function progress(lab: Lab, c: LabContext) {

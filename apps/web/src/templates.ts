@@ -1,4 +1,4 @@
-import { assignIps, defaultDirectory, directoryRoleByName, resourceScopeByName, type PeeringLink, type Topology } from "@packetwalk/engine";
+import { assignIps, commitFiles, defaultDirectory, directoryRoleByName, repoFile, resourceScopeByName, roleByName, withDevOpsProject, type PeeringLink, type Topology } from "@packetwalk/engine";
 
 function peer(a: string, an: string, b: string, bn: string): PeeringLink[] {
   return [
@@ -354,4 +354,23 @@ export function pipelineLab(): Topology {
     firewalls: [],
     firewallPolicies: [],
   });
+}
+
+/**
+ * DevOps lab "The pipeline can't deploy": pipelineLab's network with its DevOps project, where the
+ * service connection's identity was given only Virtual Machine Contributor on the resource group
+ * (instead of the automatic setup's Contributor), and Nora has already committed the Allow-Web-8080
+ * rule. A Bicep deployment PUTs every resource in the template, so it needs write on the network
+ * resources as well as the VMs.
+ */
+export function pipelineAccessLab(): Topology {
+  const base = withDevOpsProject(pipelineLab());
+  const sp = base.devops!.serviceConnections[0].principalId!;
+  const d = base.directory!;
+  const directory = { ...d, roleAssignments: d.roleAssignments.map((a) => (a.principalId === sp ? { ...a, roleDefinitionId: roleByName("Virtual Machine Contributor").id } : a)) };
+  const bicep = repoFile(base.devops!, "main.bicep")!.content;
+  const at = bicep.indexOf("      {\n        name: 'Deny-VNet-Inbound'");
+  const rule = ["      {", "        name: 'Allow-Web-8080'", "        properties: {", "          priority: 110", "          direction: 'Inbound'", "          access: 'Allow'", "          protocol: 'Tcp'",
+    "          sourcePortRange: '*'", "          destinationPortRange: '8080'", "          sourceAddressPrefix: '10.60.1.0/24'", "          destinationAddressPrefix: '*'", "        }", "      }", ""].join("\n");
+  return { ...base, directory, devops: commitFiles(base.devops!, { "main.bicep": bicep.slice(0, at) + rule + bicep.slice(at) }, "Open 8080 to the orders API", "Nora Network") };
 }

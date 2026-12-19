@@ -272,6 +272,9 @@ function Connections() {
   const [name, setName] = useState("");
   const [scopeLevel, setScopeLevel] = useState<"resourceGroup" | "subscription">("resourceGroup");
   const [identity, setIdentity] = useState("automatic");
+  // Labs check that the learner looked at the connections and their identities.
+  const { markVisited } = useStore();
+  useEffect(() => { markVisited("devops:connections"); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const used = (c: ServiceConnection) => p.pipelines.some((pipe) => { const r = checkPipeline(p, pipe); return r.pipeline?.stages.some((s) => s.jobs.some((j) => j.steps.some((st) => st.serviceConnection && expandMacros(st.serviceConnection, r.pipeline!.variables) === c.name))); });
   const create = (): string[] => {
     const issue = connectionNameIssue(p, name);
