@@ -135,8 +135,8 @@ describe("DNS private resolver", () => {
     expect(acts).toContain("Microsoft.Network/virtualNetworks/join/action");
   });
 
-  it("is noted as not exported yet", () => {
-    expect(toBicep(resolverNet())).toMatch(/Not exported yet: 1 DNS private resolver, 1 forwarding ruleset/);
-    expect(toQuickBuild(resolverNet())).toMatch(/1 DNS private resolver\(s\)/);
+  it("is exported (see resolveriac.test.ts for the details)", () => {
+    expect(toBicep(resolverNet())).not.toMatch(/Not exported yet/);
+    expect(toQuickBuild(resolverNet())).toMatch(/^resolver dnspr-hub vnet-hub /m);
   });
 });

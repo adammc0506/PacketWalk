@@ -13,6 +13,8 @@
 import { assignIps } from "./model";
 import { nextPublicIp, usedPublicIps } from "./loadBalancer";
 import { nextNatPublicIp } from "./natGateway";
+import { DNS_RESOLVER_DELEGATION } from "./resolver";
+import type { DnsForwardingRule, DnsForwardingRuleset, DnsResolver } from "./types";
 import type { AgwProtocol, AppGateway, NatGateway, LoadBalancer, Listener, LbProbeProtocol, NextHopType, NsgProtocol, NsgRule, PeeringLink, Route, Topology, Vm, WafExclusion, WafPolicy, WafRuleSet } from "./types";
 import { emptyTopology } from "./types";
 import { isCidr, isIp } from "./validate";
@@ -31,7 +33,7 @@ export interface QuickBuildResult {
 /** One line per statement, shown in the UI's help. */
 export const QUICK_BUILD_SYNTAX: { syntax: string; example: string }[] = [
   { syntax: "vnet <name> <cidr>[,<cidr>…] [dns <ip>,…]", example: "vnet hub 10.0.0.0/16" },
-  { syntax: "subnet <vnet>/<name> <cidr> [nsg <nsg>] [rt <route table>]", example: "subnet spoke1/snet-web 10.1.1.0/24 rt rt-spoke1" },
+  { syntax: "subnet <vnet>/<name> <cidr> [nsg <nsg>] [rt <route table>] [delegate dnsresolvers]", example: "subnet spoke1/snet-web 10.1.1.0/24 rt rt-spoke1" },
   { syntax: "vm <vnet>/<subnet> <name> [linux|windows] [ip <ip>] [listen tcp/80,udp/53] [forwarding] [noping] [nsg <nsg>]", example: "vm spoke1/snet-web web01 windows listen tcp/80" },
   { syntax: "peer <vnet> <vnet> [forwarded] [oneway]", example: "peer hub spoke1 forwarded" },
   { syntax: "nsg <name>", example: "nsg nsg-web" },
@@ -41,6 +43,9 @@ export const QUICK_BUILD_SYNTAX: { syntax: string; example: string }[] = [
   { syntax: "nat <name> [<vnet>/<subnet>[,<subnet>…]] [ips <count>|ip <ip>,…] [idle <minutes>]", example: "nat ng-spoke1 spoke1/snet-web,snet-app" },
   { syntax: "waf <name> [prevention|detection] [ruleset drs2.2|drs2.1|crs3.2] [off] [disable <rule id>,…] [exclude arg|header|cookie:<name>,…] [blockip <ip|cidr>,…]", example: "waf waf-shop prevention exclude arg:search" },
   { syntax: "agw <name> <vnet>/<subnet> [private <ip>] [public <ip>] [instances <n>] [waf <policy>] backends <vm|ip>,… [backend http|https/<port>] [probe /<path>] listen [private:]http|https/<port>[@<host>,…] …", example: "agw agw-web hub/snet-agw backends web01,web02 listen http/80" },
+  { syntax: "resolver <name> <vnet> [in [<endpoint>:]<subnet>[@<ip>]] [out [<endpoint>:]<subnet>] … (endpoint subnets are delegated for you)", example: "resolver dnspr-hub hub in snet-dns-in out snet-dns-out" },
+  { syntax: "ruleset <name> <resolver>/<outbound endpoint>[,<endpoint>] [link [<link>:]<vnet>,…]", example: "ruleset frs-hub dnspr-hub/snet-dns-out link hub,spoke1" },
+  { syntax: "fwd <ruleset> <domain> <ip>[:<port>],… [name <rule>] [disabled]", example: "fwd frs-hub corp.contoso.com 10.100.1.4" },
   { syntax: "lb <name> <vnet>/<subnet>|public [ip <ip>] backends <vm>,… probe <tcp|http|https>/<port>[/path] rule <tcp|udp>/<port>[:<backend port>]|haports …", example: "lb lb-web spoke1/snet-lb backends web01,web02 probe tcp/80 rule tcp/80" },
 ];
 
@@ -64,6 +69,12 @@ function statements(text: string): Stmt[] {
 const PROTOCOLS: Record<string, NsgProtocol> = { tcp: "Tcp", udp: "Udp", icmp: "Icmp", "*": "*", any: "*" };
 const DIRECTIONS: Record<string, "Inbound" | "Outbound"> = { in: "Inbound", inbound: "Inbound", out: "Outbound", outbound: "Outbound" };
 const HOPS: Record<string, NextHopType> = { appliance: "VirtualAppliance", virtualappliance: "VirtualAppliance", nva: "VirtualAppliance", internet: "Internet", none: "None", vnetlocal: "VnetLocal", gateway: "VirtualNetworkGateway", virtualnetworkgateway: "VirtualNetworkGateway" };
+
+/** A forwarding rule name from its domain: "corp.contoso.com." -> "corp-contoso-com" (Learn: must begin with a letter). */
+export function defaultRuleName(domainName: string): string {
+  const base = domainName.replace(/\.$/, "").replace(/[^A-Za-z0-9_-]+/g, "-") || "wildcard";
+  return /^[A-Za-z]/.test(base) ? base : `rule-${base}`;
+}
 
 /** Parse quick-build text. Errors carry the line; the topology holds whatever parsed cleanly. */
 export function parseQuickBuild(text: string): QuickBuildResult {
@@ -151,7 +162,10 @@ export function parseQuickBuild(text: string): QuickBuildResult {
       } else if (k === "rt" || k === "routetable" || k === "route-table") {
         if (!v || !rtByName.has(v.toLowerCase())) { err(s, `No route table called "${v ?? ""}".`); continue; }
         subnet.routeTableId = rtByName.get(v.toLowerCase());
-      } else { err(s, `Unknown subnet option "${opts[i]}" (use nsg or rt).`); break; }
+      } else if (k === "delegate") {
+        if (!v || !/^(microsoft\.network\/)?dnsresolvers$/i.test(v)) { err(s, `"delegate" takes dnsresolvers (Microsoft.Network/dnsResolvers is the only delegation simulated).`); continue; }
+        subnet.delegations = [DNS_RESOLVER_DELEGATION];
+      } else { err(s, `Unknown subnet option "${opts[i]}" (use nsg, rt or delegate).`); break; }
     }
     vnet.subnets.push(subnet);
   }
@@ -159,7 +173,7 @@ export function parseQuickBuild(text: string): QuickBuildResult {
   for (const s of stmts) {
     const w = s.words;
     switch (w[0].toLowerCase()) {
-      case "vnet": case "nsg": case "rt": case "routetable": case "route-table": case "subnet": case "lb": case "nat": case "agw": case "waf":
+      case "vnet": case "nsg": case "rt": case "routetable": case "route-table": case "subnet": case "lb": case "nat": case "agw": case "waf": case "resolver": case "ruleset": case "fwd":
         break;
       case "vm": {
         const [, ref, name, ...opts] = w;
@@ -350,6 +364,94 @@ export function parseQuickBuild(text: string): QuickBuildResult {
     for (const x of subnets) x.natGatewayId = ng.id;
     (t.natGateways ??= []).push(ng);
   }
+  // DNS private resolvers. Learn private-resolver-endpoints-rulesets: endpoint subnets must be delegated to
+  // Microsoft.Network/dnsResolvers, so quick-build adds the delegation; endpoints are named after their
+  // subnet unless "<endpoint>:" says otherwise; no "@ip" = Dynamic (the subnet's fifth address).
+  for (const s of stmts) {
+    const [kw, name, vn, ...opts] = s.words;
+    if (kw.toLowerCase() !== "resolver") continue;
+    if (!okName(s, name, "DNS private resolver")) continue;
+    if ((t.dnsResolvers ?? []).some((r) => r.name.toLowerCase() === name.toLowerCase())) { err(s, `DNS private resolver "${name}" is defined twice.`); continue; }
+    const vnet = t.vnets.find((v) => v.id === vnetByName.get((vn ?? "").toLowerCase()));
+    if (!vnet) { err(s, `No vnet called "${vn ?? ""}": write resolver <name> <vnet> …`); continue; }
+    const r: DnsResolver = { id: `qb-dnspr-${slug(name)}`, name, vnetId: vnet.id, inboundEndpoints: [], outboundEndpoints: [] };
+    let bad = false;
+    for (let i = 0; i < opts.length && !bad; i += 2) {
+      const k = opts[i].toLowerCase();
+      const v = opts[i + 1] ?? "";
+      if (k !== "in" && k !== "out") { err(s, `Unknown resolver option "${opts[i]}" (use in or out).`); bad = true; break; }
+      const m = /^(?:([^:@]+):)?([^:@]+)(?:@(.+))?$/.exec(v);
+      if (!m) { err(s, `"${k}" needs a subnet, e.g. ${k} snet-dns-${k}.`); bad = true; break; }
+      const [, epName, sn, ip] = m;
+      const loc = resolveSubnet(s, `${vnet.name}/${sn}`);
+      if (!loc) { bad = true; break; }
+      const en = epName ?? sn;
+      if (!okName(s, en, "endpoint")) { bad = true; break; }
+      if (ip !== undefined && (k === "out" || !isIp(ip))) { err(s, k === "out" ? "Outbound endpoints have no IP address." : `"${ip}" isn't an IP address.`); bad = true; break; }
+      if (!loc.subnet.delegations?.includes(DNS_RESOLVER_DELEGATION)) loc.subnet.delegations = [...(loc.subnet.delegations ?? []), DNS_RESOLVER_DELEGATION];
+      if (k === "in") r.inboundEndpoints.push({ id: `qb-dnsprin-${slug(name)}-${slug(en)}`, name: en, subnetId: loc.subnet.id, ...(ip ? { privateIp: ip } : {}) });
+      else r.outboundEndpoints.push({ id: `qb-dnsprout-${slug(name)}-${slug(en)}`, name: en, subnetId: loc.subnet.id });
+    }
+    if (bad) continue;
+    (t.dnsResolvers ??= []).push(r);
+  }
+  // Forwarding rulesets, then their rules ("fwd"). Domains are dot-terminated like the portal stores them.
+  for (const s of stmts) {
+    const [kw, name, outs, ...opts] = s.words;
+    if (kw.toLowerCase() !== "ruleset") continue;
+    if (!okName(s, name, "forwarding ruleset")) continue;
+    if ((t.dnsForwardingRulesets ?? []).some((r) => r.name.toLowerCase() === name.toLowerCase())) { err(s, `Forwarding ruleset "${name}" is defined twice.`); continue; }
+    const [rn, ...eps] = (outs ?? "").split(/[/,]/).filter(Boolean);
+    const res = (t.dnsResolvers ?? []).find((r) => r.name.toLowerCase() === (rn ?? "").toLowerCase());
+    if (!res || !eps.length) { err(s, `Write the outbound endpoint as <resolver>/<endpoint>, e.g. ruleset ${name} dnspr-hub/snet-dns-out.`); continue; }
+    const rs: DnsForwardingRuleset = { id: `qb-dnsfrs-${slug(name)}`, name, outboundEndpointIds: [], rules: [], vnetLinks: [] };
+    let bad = false;
+    for (const e of eps) {
+      const ep = res.outboundEndpoints.find((x) => x.name.toLowerCase() === e.toLowerCase());
+      if (!ep) { err(s, `Resolver "${res.name}" has no outbound endpoint called "${e}".`); bad = true; break; }
+      rs.outboundEndpointIds.push(ep.id);
+    }
+    for (let i = 0; i < opts.length && !bad; i += 2) {
+      if (opts[i].toLowerCase() !== "link") { err(s, `Unknown ruleset option "${opts[i]}" (use link).`); bad = true; break; }
+      for (const item of (opts[i + 1] ?? "").split(",").filter(Boolean)) {
+        const [a, b] = item.includes(":") ? item.split(":") : [undefined, item];
+        const vnet = t.vnets.find((v) => v.id === vnetByName.get(b.toLowerCase()));
+        if (!vnet) { err(s, `No vnet called "${b}".`); bad = true; break; }
+        const ln = a ?? `link-${vnet.name}`;
+        if (!okName(s, ln, "link")) { bad = true; break; }
+        rs.vnetLinks.push({ name: ln, vnetId: vnet.id });
+      }
+      if (!opts[i + 1]) { err(s, `"link" needs VNets, e.g. link hub,spoke1.`); bad = true; }
+    }
+    if (bad) continue;
+    (t.dnsForwardingRulesets ??= []).push(rs);
+  }
+  for (const s of stmts) {
+    const [kw, rsName, domain, targets, ...opts] = s.words;
+    if (kw.toLowerCase() !== "fwd") continue;
+    const rs = (t.dnsForwardingRulesets ?? []).find((r) => r.name.toLowerCase() === (rsName ?? "").toLowerCase());
+    if (!rs) { err(s, `No forwarding ruleset called "${rsName ?? ""}".`); continue; }
+    if (!domain || !targets) { err(s, "Write fwd <ruleset> <domain> <ip>[:<port>],…"); continue; }
+    const domainName = domain.endsWith(".") ? domain : `${domain}.`;
+    const servers: DnsForwardingRule["targetDnsServers"] = [];
+    let bad = false;
+    for (const x of targets.split(",").filter(Boolean)) {
+      const [ip, port] = x.split(":");
+      const n = port === undefined ? 53 : Number(port);
+      if (!isIp(ip) || !Number.isInteger(n) || n < 1 || n > 65535) { err(s, `"${x}" isn't <ip> or <ip>:<port>.`); bad = true; break; }
+      servers.push({ ipAddress: ip, port: n });
+    }
+    const rule: DnsForwardingRule = { name: defaultRuleName(domainName), domainName, targetDnsServers: servers };
+    for (let i = 0; i < opts.length && !bad; i++) {
+      const k = opts[i].toLowerCase();
+      if (k === "disabled") rule.state = "Disabled";
+      else if (k === "name" && opts[i + 1]) rule.name = opts[++i];
+      else { err(s, `Unknown fwd option "${opts[i]}" (use name or disabled).`); bad = true; }
+    }
+    if (bad) continue;
+    if (rs.rules.some((r) => r.name.toLowerCase() === rule.name.toLowerCase())) { err(s, `Ruleset "${rs.name}" already has a rule called "${rule.name}": add name <rule>.`); continue; }
+    rs.rules.push(rule);
+  }
   // WAF policies (before the gateways that use them). New policies start in Detection mode (Learn
   // ag/policy-overview), with DRS 2.2; "blockip" adds one custom rule, BlockIp (priority 10, RemoteAddr
   // IPMatch, Block). Exclusions use the Equals operator.
@@ -535,7 +637,9 @@ export function toQuickBuild(t: Topology): string {
     lines.push(`vnet ${v.name} ${v.addressSpaces.join(",")}${v.dnsServers?.length ? ` dns ${v.dnsServers.join(",")}` : ""}`);
     for (const s of v.subnets) {
       if (!named(s.name, "Subnet")) continue;
-      lines.push(`subnet ${v.name}/${s.name} ${s.prefix}${s.nsgId ? ` nsg ${nsgName(s.nsgId)}` : ""}${s.routeTableId ? ` rt ${rtName(s.routeTableId)}` : ""}`);
+      const others = (s.delegations ?? []).filter((d) => d !== DNS_RESOLVER_DELEGATION);
+      if (others.length) skipped.push(`subnet ${v.name}/${s.name} delegation(s) ${others.join(", ")}`);
+      lines.push(`subnet ${v.name}/${s.name} ${s.prefix}${s.nsgId ? ` nsg ${nsgName(s.nsgId)}` : ""}${s.routeTableId ? ` rt ${rtName(s.routeTableId)}` : ""}${s.delegations?.includes(DNS_RESOLVER_DELEGATION) ? " delegate dnsresolvers" : ""}`);
       for (const vm of t.vms.filter((x) => x.subnetId === s.id)) {
         if (!named(vm.name, "VM")) continue;
         const o: string[] = [(vm.os ?? "Linux").toLowerCase()];
@@ -575,6 +679,30 @@ export function toQuickBuild(t: Topology): string {
     if ((ng.idleTimeoutMinutes ?? 4) !== 4) o.push(`idle ${ng.idleTimeoutMinutes}`);
     lines.push(`nat ${ng.name} ${o.join(" ")}`);
   }
+  for (const r of t.dnsResolvers ?? []) {
+    const vnet = t.vnets.find((v) => v.id === r.vnetId);
+    const sub = (id: string) => vnet?.subnets.find((x) => x.id === id)?.name;
+    const eps = [...r.inboundEndpoints.map((e) => ({ k: "in", e, sn: sub(e.subnetId), ip: e.privateIp })), ...r.outboundEndpoints.map((e) => ({ k: "out", e, sn: sub(e.subnetId), ip: undefined }))];
+    if (!vnet || !NAME_RE.test(r.name) || eps.some((x) => !x.sn || !NAME_RE.test(x.e.name))) { skipped.push(`DNS private resolver "${r.name}" (names can't be written)`); continue; }
+    lines.push(`resolver ${r.name} ${vnet.name}${eps.map((x) => ` ${x.k} ${x.e.name === x.sn ? "" : `${x.e.name}:`}${x.sn}${x.ip ? `@${x.ip}` : ""}`).join("")}`);
+  }
+  for (const rs of t.dnsForwardingRulesets ?? []) {
+    const outs = rs.outboundEndpointIds.map((id) => {
+      const res = (t.dnsResolvers ?? []).find((r) => r.outboundEndpoints.some((e) => e.id === id));
+      return res ? { res, ep: res.outboundEndpoints.find((e) => e.id === id)! } : undefined;
+    });
+    const res = outs[0]?.res;
+    if (!NAME_RE.test(rs.name) || !outs.length || outs.some((o) => !o || o.res !== res) || rs.rules.some((r) => !/^\S+$/.test(r.name) || !/^\S+$/.test(r.domainName))) { skipped.push(`forwarding ruleset "${rs.name}" (no outbound endpoint, or names can't be written)`); continue; }
+    const links = rs.vnetLinks.map((l) => {
+      const vn = vnetName(l.vnetId);
+      return l.name === `link-${vn}` ? vn : `${l.name}:${vn}`;
+    });
+    lines.push(`ruleset ${rs.name} ${res!.name}/${outs.map((o) => o!.ep.name).join(",")}${links.length ? ` link ${links.join(",")}` : ""}`);
+    for (const r of rs.rules) {
+      const tg = r.targetDnsServers.map((x) => ((x.port ?? 53) === 53 ? x.ipAddress : `${x.ipAddress}:${x.port}`)).join(",");
+      lines.push(`fwd ${rs.name} ${r.domainName} ${tg}${r.name !== defaultRuleName(r.domainName) ? ` name ${r.name}` : ""}${r.state === "Disabled" ? " disabled" : ""}`);
+    }
+  }
   for (const p of t.wafPolicies ?? []) {
     const line = wafStatement(p);
     if (line) lines.push(line);
@@ -603,9 +731,6 @@ export function toQuickBuild(t: Topology): string {
     ...count(t.privateDnsZones?.length ?? 0, "private DNS zone(s)"),
     ...count(t.storageAccounts?.length ?? 0, "storage account(s)"),
     ...count(t.privateEndpoints?.length ?? 0, "private endpoint(s)"),
-    ...count(t.dnsResolvers?.length ?? 0, "DNS private resolver(s)"),
-    ...count(t.dnsForwardingRulesets?.length ?? 0, "DNS forwarding ruleset(s)"),
-    ...count(t.vnets.flatMap((v) => v.subnets).filter((s) => s.delegations?.length).length, "subnet delegation(s)"),
     ...count(t.vms.filter((v) => v.dnsServer || v.nicDnsServers?.length).length, "VM DNS setting(s)"),
     ...count(t.vnets.flatMap((v) => v.subnets).filter((s) => s.privateEndpointNetworkPolicies || s.defaultOutboundAccess !== undefined).length, "subnet policy setting(s)"),
   ];

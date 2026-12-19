@@ -21,6 +21,7 @@ import { WAF_ACTIONS, WAF_EXCLUSION_OPERATORS, WAF_EXCLUSION_VARIABLES, WAF_OPER
 import type {
   WafCustomRule, WafExclusion, WafMatchCondition, WafPolicy,
   AgwProtocol, AppGateway, DnsRecordSet, Firewall, LbBackendPool, LbProbeProtocol, LoadBalancer, NatGateway, Vm, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
+  DnsForwardingRuleset, DnsResolver, ResolverOutboundEndpoint,
   NsgProtocol, NsgRule, PeeringLink, PrivateDnsZone, PrivateEndpoint, PrivateEndpointNetworkPolicies, Route, RouteTable, StorageAccount, Subnet, Topology, VNet,
 } from "./types";
 import { emptyTopology } from "./types";
@@ -244,6 +245,13 @@ export function parseTerraform(text: string): ImportResult {
       if (!v) throw new Fail(`subnet ${name}: private_endpoint_network_policies must be one of ${PE_POLICIES.join(", ")}.`, line);
       if (v !== "Disabled") s.privateEndpointNetworkPolicies = v;
     }
+    // delegation { name, service_delegation { name, actions } } (azurerm_subnet docs).
+    const dels = blocks(b, "delegation").map((d) => {
+      const sd = blocks(d.body, "service_delegation")[0];
+      if (!sd) throw new Fail(`subnet ${name}: a delegation block needs a service_delegation block.`, d.line);
+      return str(sd.body, "name", sd.line, "service_delegation name");
+    });
+    if (dels.length) s.delegations = dels;
     return s;
   };
   each("azurerm_virtual_network", (r) => {
@@ -800,6 +808,71 @@ export function parseTerraform(text: string): ImportResult {
   const prefixes = ofType("azurerm_nat_gateway_public_ip_prefix_association").length;
   if (prefixes) notes.push(`${prefixes} NAT gateway public IP prefix association(s) skipped: prefixes aren't simulated (add public IPs instead).`);
 
+  // ---- DNS Private Resolver (azurerm 4 docs: private_ip_allocation_method defaults to Dynamic,
+  // forwarding rule enabled defaults to true, target_dns_servers port defaults to 53).
+  const resolverByKey = new Map<string, DnsResolver>();
+  const outByKey = new Map<string, ResolverOutboundEndpoint>();
+  const resolvers: DnsResolver[] = [];
+  each("azurerm_private_dns_resolver", (r) => {
+    const name = nameOf(r);
+    const x: DnsResolver = { id: `tf-dnspr-${slug(name)}`, name, vnetId: idRef(r.body, "virtual_network_id", ["azurerm_virtual_network"], vnetByKey, r.line).id, inboundEndpoints: [], outboundEndpoints: [] };
+    resolvers.push(x);
+    resolverByKey.set(r.key, x);
+  });
+  each("azurerm_private_dns_resolver_inbound_endpoint", (r) => {
+    const name = nameOf(r);
+    const res = idRef(r.body, "private_dns_resolver_id", ["azurerm_private_dns_resolver"], resolverByKey, r.line);
+    const cfgs = blocks(r.body, "ip_configurations");
+    if (cfgs.length !== 1) throw new Fail(`inbound endpoint ${name}: exactly one ip_configurations block is supported.`, r.line);
+    const c = cfgs[0].body;
+    const ep: DnsResolver["inboundEndpoints"][number] = { id: `tf-dnsprin-${slug(res.name)}-${slug(name)}`, name, subnetId: subnetRef(c, "subnet_id", cfgs[0].line).id };
+    const method = optStr(c, "private_ip_allocation_method", cfgs[0].line) ?? "Dynamic";
+    if (method !== "Dynamic" && method !== "Static") throw new Fail(`inbound endpoint ${name}: private_ip_allocation_method must be Dynamic or Static.`, cfgs[0].line);
+    if (method === "Static") ep.privateIp = str(c, "private_ip_address", cfgs[0].line);
+    res.inboundEndpoints.push(ep);
+  });
+  each("azurerm_private_dns_resolver_outbound_endpoint", (r) => {
+    const name = nameOf(r);
+    const res = idRef(r.body, "private_dns_resolver_id", ["azurerm_private_dns_resolver"], resolverByKey, r.line);
+    const ep: ResolverOutboundEndpoint = { id: `tf-dnsprout-${slug(res.name)}-${slug(name)}`, name, subnetId: subnetRef(r.body, "subnet_id", r.line).id };
+    res.outboundEndpoints.push(ep);
+    outByKey.set(r.key, ep);
+  });
+  const rulesetByKey = new Map<string, DnsForwardingRuleset>();
+  const rulesets: DnsForwardingRuleset[] = [];
+  each("azurerm_private_dns_resolver_dns_forwarding_ruleset", (r) => {
+    const name = nameOf(r);
+    const rs: DnsForwardingRuleset = { id: `tf-dnsfrs-${slug(name)}`, name, outboundEndpointIds: [], rules: [], vnetLinks: [] };
+    for (const v of list(r.body, "private_dns_resolver_outbound_endpoint_ids", r.line)) {
+      const target = refTo(v, ["azurerm_private_dns_resolver_outbound_endpoint"], "private_dns_resolver_outbound_endpoint_ids", r.line);
+      const ep = outByKey.get(target.key);
+      if (!ep) throw new Fail(`private_dns_resolver_outbound_endpoint_ids: ${target.key} wasn't imported.`, r.line);
+      rs.outboundEndpointIds.push(ep.id);
+    }
+    rulesets.push(rs);
+    rulesetByKey.set(r.key, rs);
+  });
+  each("azurerm_private_dns_resolver_forwarding_rule", (r) => {
+    const name = nameOf(r);
+    const rs = idRef(r.body, "dns_forwarding_ruleset_id", ["azurerm_private_dns_resolver_dns_forwarding_ruleset"], rulesetByKey, r.line);
+    const rule: DnsForwardingRuleset["rules"][number] = {
+      name, domainName: str(r.body, "domain_name", r.line),
+      targetDnsServers: blocks(r.body, "target_dns_servers").map((b) => {
+        const x: { ipAddress: string; port?: number } = { ipAddress: str(b.body, "ip_address", b.line) };
+        if (b.body.attrs.has("port")) { const n = num(b.body, "port", b.line); if (n !== 53) x.port = n; }
+        return x;
+      }),
+    };
+    if (bool(r.body, "enabled") === false) rule.state = "Disabled";
+    rs.rules.push(rule);
+  });
+  each("azurerm_private_dns_resolver_virtual_network_link", (r) => {
+    const rs = idRef(r.body, "dns_forwarding_ruleset_id", ["azurerm_private_dns_resolver_dns_forwarding_ruleset"], rulesetByKey, r.line);
+    rs.vnetLinks.push({ name: nameOf(r), vnetId: idRef(r.body, "virtual_network_id", ["azurerm_virtual_network"], vnetByKey, r.line).id });
+  });
+  if (resolvers.length) t.dnsResolvers = resolvers;
+  if (rulesets.length) t.dnsForwardingRulesets = rulesets;
+
   // ---- What wasn't imported
   const known = new Set([
     "azurerm_resource_group", "azurerm_network_security_group", "azurerm_network_security_rule", "azurerm_route_table", "azurerm_route", "azurerm_virtual_network", "azurerm_subnet",
@@ -811,6 +884,8 @@ export function parseTerraform(text: string): ImportResult {
     "azurerm_lb_nat_rule", "azurerm_lb_outbound_rule", "azurerm_lb_nat_pool", "azurerm_lb_backend_address_pool_address",
     "azurerm_nat_gateway", "azurerm_nat_gateway_public_ip_association", "azurerm_subnet_nat_gateway_association", "azurerm_nat_gateway_public_ip_prefix_association",
     "azurerm_application_gateway", "azurerm_network_interface_application_gateway_backend_address_pool_association", "azurerm_web_application_firewall_policy",
+    "azurerm_private_dns_resolver", "azurerm_private_dns_resolver_inbound_endpoint", "azurerm_private_dns_resolver_outbound_endpoint",
+    "azurerm_private_dns_resolver_dns_forwarding_ruleset", "azurerm_private_dns_resolver_forwarding_rule", "azurerm_private_dns_resolver_virtual_network_link",
   ]);
   const ras = ofType("azurerm_role_assignment").length;
   if (ras) notes.push(`${ras} role assignment(s) skipped: they name principals by object ID, so the lab tenant's own assignments are kept.`);

@@ -18,6 +18,7 @@ import { WAF_ACTIONS, WAF_EXCLUSION_OPERATORS, WAF_EXCLUSION_VARIABLES, WAF_OPER
 import type {
   WafCustomRule, WafExclusion, WafMatchCondition, WafPolicy,
   AgwProtocol, AppGateway, DnsRecordSet, Firewall, LbProbeProtocol, LoadBalancer, NatGateway, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
+  DnsForwardingRuleset, DnsResolver, ResolverOutboundEndpoint,
   NsgProtocol, NsgRule, PeeringLink, PrivateDnsZone, PrivateEndpoint, PrivateEndpointNetworkPolicies, RouteTable, StorageAccount, Subnet, Topology, Vm, VNet,
 } from "./types";
 import { emptyTopology } from "./types";
@@ -177,6 +178,12 @@ const TYPES = {
   ng: "microsoft.network/natgateways",
   agw: "microsoft.network/applicationgateways",
   waf: "microsoft.network/applicationgatewaywebapplicationfirewallpolicies",
+  resolver: "microsoft.network/dnsresolvers",
+  resolverIn: "microsoft.network/dnsresolvers/inboundendpoints",
+  resolverOut: "microsoft.network/dnsresolvers/outboundendpoints",
+  ruleset: "microsoft.network/dnsforwardingrulesets",
+  rulesetRule: "microsoft.network/dnsforwardingrulesets/forwardingrules",
+  rulesetLink: "microsoft.network/dnsforwardingrulesets/virtualnetworklinks",
   roleAssignment: "microsoft.authorization/roleassignments",
 } as const;
 
@@ -316,6 +323,9 @@ function mapBicep(file: BicepFile): ImportResult {
     if (ngRef) natPending.push({ subnet: s, symbol: refTo(ngRef, TYPES.ng, `subnet ${name} natGateway`, line).symbol, line });
     const doa = bool(get(props, "defaultOutboundAccess"), "defaultOutboundAccess");
     if (doa !== undefined) s.defaultOutboundAccess = doa;
+    // Learn dns-private-resolver-get-started-bicep: delegations [{ name, properties.serviceName }].
+    const dels = objs(get(props, "delegations"), `subnet ${name} delegations`).map((d) => str(get(d, "properties", "serviceName"), `subnet ${name} delegation serviceName`, d.line));
+    if (dels.length) s.delegations = dels;
     const pen = optStr(get(props, "privateEndpointNetworkPolicies"), "privateEndpointNetworkPolicies", line);
     if (pen) {
       const v = PE_POLICIES.find((x) => x.toLowerCase() === pen.toLowerCase());
@@ -364,6 +374,17 @@ function mapBicep(file: BicepFile): ImportResult {
       else if (vn.k === "str" && !vn.interpolated) vnet = t.vnets.find((x) => x.name.toLowerCase() === vn.v.toLowerCase());
       if (!vnet) throw new Fail(`${what}: virtual network ${show(vn)} isn't in this file.`, v.line);
       const name = str(sn, `${what} subnet name`, line);
+      const s = vnet.subnets.find((x) => x.name.toLowerCase() === name.toLowerCase());
+      if (!s) throw new Fail(`${what}: ${vnet.name} has no subnet called ${name}.`, v.line);
+      return { vnet, subnet: s };
+    }
+    // '${vnet.id}/subnets/<name>', the form Learn's DNS Private Resolver quickstart uses.
+    const m = v?.k === "str" && v.interpolated ? /^\$\{\s*([A-Za-z_][A-Za-z0-9_]*)\.id\s*\}\/subnets\/(.+)$/.exec(v.v) : null;
+    if (m && v?.k === "str") {
+      const target = bySym.get(m[1]);
+      const vnet = target && typeOf(target) === TYPES.vnet ? vnetBySym.get(target.symbol) : undefined;
+      if (!vnet) throw new Fail(`${what}: ${m[1]} isn't a virtual network declared in this file.`, v.line);
+      const name = str({ k: "str", v: m[2], interpolated: m[2].includes("${"), line: v.line }, `${what} subnet name`, line);
       const s = vnet.subnets.find((x) => x.name.toLowerCase() === name.toLowerCase());
       if (!s) throw new Fail(`${what}: ${vnet.name} has no subnet called ${name}.`, v.line);
       return { vnet, subnet: s };
@@ -986,6 +1007,76 @@ function mapBicep(file: BicepFile): ImportResult {
     if (ng) p.subnet.natGatewayId = ng.id;
     else errors.push({ line: p.line, message: `subnet ${p.subnet.name}: its NAT gateway ${p.symbol} wasn't imported.` });
   }
+
+  // DNS Private Resolver (Learn dns-private-resolver-get-started-bicep). Dynamic inbound IPs stay unset
+  // (the subnet's fifth address, like Azure).
+  const resolverBySym = new Map<string, DnsResolver>();
+  const outBySym = new Map<string, ResolverOutboundEndpoint>();
+  const resolvers: DnsResolver[] = [];
+  each(TYPES.resolver, (r, body) => {
+    const name = nameOf(r, body);
+    const vnet = vnetBySym.get(refTo(get(body, "properties", "virtualNetwork", "id"), TYPES.vnet, `${name} virtualNetwork`, r.line).symbol);
+    if (!vnet) throw new Fail("its virtual network wasn't imported.", r.line);
+    const x: DnsResolver = { id: `bi-dnspr-${slug(name)}`, name, vnetId: vnet.id, inboundEndpoints: [], outboundEndpoints: [] };
+    resolvers.push(x);
+    resolverBySym.set(r.symbol, x);
+  });
+  each(TYPES.resolverIn, (r, body) => {
+    const { parent, name } = resolveParent(r, body, TYPES.resolver, resolvers, resolverBySym, "DNS private resolver");
+    const cfgs = objs(get(body, "properties", "ipConfigurations"), "ipConfigurations");
+    if (cfgs.length !== 1) throw new Fail(`inbound endpoint ${name}: exactly one IP configuration is supported.`, r.line);
+    const loc = subnetRef(get(cfgs[0], "subnet", "id"), `inbound endpoint ${name} subnet`, r.line);
+    const ep: DnsResolver["inboundEndpoints"][number] = { id: `bi-dnsprin-${slug(parent.name)}-${slug(name)}`, name, subnetId: loc.subnet.id };
+    const method = optStr(get(cfgs[0], "privateIpAllocationMethod"), "privateIpAllocationMethod", cfgs[0].line) ?? "Dynamic";
+    if (method !== "Dynamic" && method !== "Static") throw new Fail(`inbound endpoint ${name}: privateIpAllocationMethod must be Dynamic or Static.`, cfgs[0].line);
+    if (method === "Static") ep.privateIp = str(get(cfgs[0], "privateIpAddress"), `inbound endpoint ${name} privateIpAddress`, cfgs[0].line);
+    parent.inboundEndpoints.push(ep);
+  });
+  each(TYPES.resolverOut, (r, body) => {
+    const { parent, name } = resolveParent(r, body, TYPES.resolver, resolvers, resolverBySym, "DNS private resolver");
+    const loc = subnetRef(get(body, "properties", "subnet", "id"), `outbound endpoint ${name} subnet`, r.line);
+    const ep: ResolverOutboundEndpoint = { id: `bi-dnsprout-${slug(parent.name)}-${slug(name)}`, name, subnetId: loc.subnet.id };
+    parent.outboundEndpoints.push(ep);
+    outBySym.set(r.symbol, ep);
+  });
+  const rulesetBySym = new Map<string, DnsForwardingRuleset>();
+  const rulesets: DnsForwardingRuleset[] = [];
+  each(TYPES.ruleset, (r, body) => {
+    const name = nameOf(r, body);
+    const rs: DnsForwardingRuleset = { id: `bi-dnsfrs-${slug(name)}`, name, outboundEndpointIds: [], rules: [], vnetLinks: [] };
+    for (const o of objs(get(body, "properties", "dnsResolverOutboundEndpoints"), "dnsResolverOutboundEndpoints")) {
+      const ep = outBySym.get(refTo(get(o, "id"), TYPES.resolverOut, `${name} dnsResolverOutboundEndpoints`, o.line).symbol);
+      if (!ep) throw new Fail("its outbound endpoint wasn't imported.", o.line);
+      rs.outboundEndpointIds.push(ep.id);
+    }
+    rulesets.push(rs);
+    rulesetBySym.set(r.symbol, rs);
+  });
+  each(TYPES.rulesetRule, (r, body) => {
+    const { parent, name } = resolveParent(r, body, TYPES.ruleset, rulesets, rulesetBySym, "forwarding ruleset");
+    const props = get(body, "properties");
+    const rule: DnsForwardingRuleset["rules"][number] = {
+      name, domainName: str(get(props as Obj, "domainName"), `rule ${name} domainName`, r.line),
+      targetDnsServers: objs(get(props as Obj, "targetDnsServers"), "targetDnsServers").map((o) => {
+        const x: { ipAddress: string; port?: number } = { ipAddress: str(get(o, "ipAddress"), "ipAddress", o.line) };
+        const port = get(o, "port");
+        if (port) { const n = num(port, "port", o.line); if (n !== 53) x.port = n; }
+        return x;
+      }),
+    };
+    const st = optStr(get(props as Obj, "forwardingRuleState"), "forwardingRuleState", r.line);
+    if (st && st !== "Enabled" && st !== "Disabled") throw new Fail(`rule ${name}: forwardingRuleState must be Enabled or Disabled.`, r.line);
+    if (st === "Disabled") rule.state = "Disabled";
+    parent.rules.push(rule);
+  });
+  each(TYPES.rulesetLink, (r, body) => {
+    const { parent, name } = resolveParent(r, body, TYPES.ruleset, rulesets, rulesetBySym, "forwarding ruleset");
+    const vnet = vnetBySym.get(refTo(get(body, "properties", "virtualNetwork", "id"), TYPES.vnet, "virtualNetwork", r.line).symbol);
+    if (!vnet) throw new Fail("its virtual network wasn't imported.", r.line);
+    parent.vnetLinks.push({ name, vnetId: vnet.id });
+  });
+  if (resolvers.length) t.dnsResolvers = resolvers;
+  if (rulesets.length) t.dnsForwardingRulesets = rulesets;
 
   // What wasn't imported
   const known = new Set<string>(Object.values(TYPES));

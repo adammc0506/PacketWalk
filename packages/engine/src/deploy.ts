@@ -51,6 +51,14 @@
 // managedRules, customRules); the gateway and per-site listeners point at one with firewallPolicy { id }, so a
 // redeployed gateway gets exactly the template's tier and associations.
 //
+// DNS Private Resolver: dnsResolvers (virtualNetwork) with inboundEndpoints / outboundEndpoints children, and
+// dnsForwardingRulesets (dnsResolverOutboundEndpoints) with forwardingRules / virtualNetworkLinks children
+// (Learn dns-private-resolver-get-started-bicep). Subnet delegations are a subnet property, so a redeployed
+// VNet's subnets get exactly the template's delegations. Learn deployment-complete-mode-deletion: complete
+// mode deletes dnsResolvers, dnsResolvers/inboundEndpoints, dnsResolvers/outboundEndpoints and
+// dnsForwardingRulesets (Yes), not dnsForwardingRulesets/forwardingRules or /virtualNetworkLinks (No).
+// A subnet holding a resolver endpoint can't be deleted.
+//
 // Not modelled: guest settings (listening ports, ICMP blocking, DNS server roles) aren't ARM
 // properties, so deployments keep them; Azure assigns public IPs, so firewalls keep theirs.
 
@@ -61,7 +69,7 @@ import { nextPublicIp, usedPublicIps } from "./loadBalancer";
 import type { AppGateway } from "./types";
 import { nextNatPublicIp } from "./natGateway";
 import { validate } from "./validate";
-import type { Firewall, FirewallPolicy, LoadBalancer, PeeringLink, PrivateDnsZone, Topology } from "./types";
+import type { DnsForwardingRuleset, DnsResolver, Firewall, FirewallPolicy, LoadBalancer, PeeringLink, PrivateDnsZone, Topology } from "./types";
 
 export type DeploymentMode = "Incremental" | "Complete";
 
@@ -143,6 +151,7 @@ export function armResources(t: Topology): ArmResource[] {
       natGateway: ref(s.natGatewayId ? (t.natGateways ?? []).find((n) => n.id === s.natGatewayId)?.name ?? s.natGatewayId : undefined),
       defaultOutboundAccess: !!s.defaultOutboundAccess,
       privateEndpointNetworkPolicies: s.privateEndpointNetworkPolicies ?? "Disabled",
+      delegations: s.delegations?.length ? s.delegations.map((d) => ({ name: d.replace(/\//g, "."), properties: { serviceName: d } })) : undefined,
     } })),
   } });
   for (const p of t.peerings) add(`${NET}/virtualNetworks/${vnetName(p.localVnetId) ?? p.localVnetId}/virtualNetworkPeerings`, p.name, { properties: {
@@ -245,6 +254,25 @@ export function armResources(t: Topology): ArmResource[] {
     idleTimeoutInMinutes: ng.idleTimeoutMinutes ?? 4,
     publicIpAddresses: ng.publicIps.length ? ng.publicIps.map((_ip, i) => ref(`${ng.name}-pip${i + 1}`)) : undefined,
   } });
+  const outRef = new Map<string, string>();
+  for (const r of t.dnsResolvers ?? []) {
+    add(`${NET}/dnsResolvers`, r.name, { properties: { virtualNetwork: ref(vnetName(r.vnetId) ?? r.vnetId) } });
+    for (const ep of r.inboundEndpoints) add(`${NET}/dnsResolvers/${r.name}/inboundEndpoints`, ep.name, { properties: { ipConfigurations: [{
+      privateIpAllocationMethod: ep.privateIp ? "Static" : "Dynamic", privateIpAddress: ep.privateIp, subnet: ref(subnetRef(ep.subnetId) ?? ep.subnetId),
+    }] } });
+    for (const ep of r.outboundEndpoints) {
+      outRef.set(ep.id, `${r.name}/outboundEndpoints/${ep.name}`);
+      add(`${NET}/dnsResolvers/${r.name}/outboundEndpoints`, ep.name, { properties: { subnet: ref(subnetRef(ep.subnetId) ?? ep.subnetId) } });
+    }
+  }
+  for (const rs of t.dnsForwardingRulesets ?? []) {
+    add(`${NET}/dnsForwardingRulesets`, rs.name, { properties: { dnsResolverOutboundEndpoints: rs.outboundEndpointIds.map((id) => ref(outRef.get(id) ?? id)) } });
+    for (const rule of rs.rules) add(`${NET}/dnsForwardingRulesets/${rs.name}/forwardingRules`, rule.name, { properties: {
+      domainName: rule.domainName, forwardingRuleState: rule.state ?? "Enabled",
+      targetDnsServers: rule.targetDnsServers.map((x) => `${x.ipAddress}:${x.port ?? 53}`),
+    } });
+    for (const l of rs.vnetLinks) add(`${NET}/dnsForwardingRulesets/${rs.name}/virtualNetworkLinks`, l.name, { properties: { virtualNetwork: ref(vnetName(l.vnetId) ?? l.vnetId) } });
+  }
   return out;
 }
 
@@ -282,6 +310,15 @@ function matchIds(current: Topology, tpl: Topology): Map<string, string> {
   byName(current.natGateways, tpl.natGateways);
   byName(current.appGateways, tpl.appGateways);
   byName(current.wafPolicies, tpl.wafPolicies);
+  byName(current.dnsResolvers, tpl.dnsResolvers);
+  for (const tr of tpl.dnsResolvers ?? []) {
+    const cr = (current.dnsResolvers ?? []).find((r) => same(r.name, tr.name));
+    if (cr) {
+      byName(cr.inboundEndpoints, tr.inboundEndpoints);
+      byName(cr.outboundEndpoints, tr.outboundEndpoints);
+    }
+  }
+  byName(current.dnsForwardingRulesets, tpl.dnsForwardingRulesets);
   for (const p of tpl.peerings) {
     const local = map.get(p.localVnetId) ?? p.localVnetId;
     const c = current.peerings.find((q) => q.localVnetId === local && same(q.name, p.name));
@@ -307,6 +344,8 @@ function allIds(t: Topology): string[] {
     ...(t.storageAccounts ?? []).map((s) => s.id), ...(t.privateEndpoints ?? []).map((p) => p.id),
     ...(t.loadBalancers ?? []).map((l) => l.id), ...(t.natGateways ?? []).map((n) => n.id), ...(t.appGateways ?? []).map((g) => g.id),
     ...(t.wafPolicies ?? []).map((p) => p.id),
+    ...(t.dnsResolvers ?? []).flatMap((r) => [r.id, ...r.inboundEndpoints.map((e) => e.id), ...r.outboundEndpoints.map((e) => e.id)]),
+    ...(t.dnsForwardingRulesets ?? []).map((r) => r.id),
   ];
 }
 
@@ -390,6 +429,11 @@ function merge(current: Topology, template: Topology, remove: (armId: string, in
     ...(current.natGateways || tpl.natGateways?.length ? { natGateways: mergeById(current.natGateways, tpl.natGateways) } : {}),
     ...(current.appGateways || tpl.appGateways?.length ? { appGateways: mergeAppGateways(current, tpl) } : {}),
     ...(current.wafPolicies || tpl.wafPolicies?.length ? { wafPolicies: mergeById(current.wafPolicies, tpl.wafPolicies) } : {}),
+    // Endpoints, rules and links are child resources: incremental keeps the ones the template doesn't name.
+    ...(current.dnsResolvers || tpl.dnsResolvers?.length ? { dnsResolvers: mergeById<DnsResolver>(current.dnsResolvers, tpl.dnsResolvers, (c, x) => ({ ...x,
+      inboundEndpoints: mergeChildren(c.inboundEndpoints, x.inboundEndpoints, (e) => e.name), outboundEndpoints: mergeChildren(c.outboundEndpoints, x.outboundEndpoints, (e) => e.name) })) } : {}),
+    ...(current.dnsForwardingRulesets || tpl.dnsForwardingRulesets?.length ? { dnsForwardingRulesets: mergeById<DnsForwardingRuleset>(current.dnsForwardingRulesets, tpl.dnsForwardingRulesets, (c, x) => ({ ...x,
+      rules: mergeChildren(c.rules, x.rules, (r) => r.name), vnetLinks: mergeChildren(c.vnetLinks, x.vnetLinks, (l) => l.name) })) } : {}),
   };
   const inTemplate = new Set(armIds(tpl));
   const drop = (id: string) => { const k = key(id); return remove(k, inTemplate.has(k)); };
@@ -459,6 +503,12 @@ function removeResources(t: Topology, drop: (armId: string) => boolean): Topolog
     ...(t.natGateways ? { natGateways: t.natGateways.filter((n) => !drop(idOf(`${NET}/natGateways`, n.name))) } : {}),
     ...(t.appGateways ? { appGateways: t.appGateways.filter((g) => !drop(idOf(`${NET}/applicationGateways`, g.name))).map((g) => ({ ...g, backendPools: g.backendPools.map((p) => (p.vmIds ? { ...p, vmIds: p.vmIds.filter((id) => vmsLeft.has(id)) } : p)) })) } : {}),
     ...(t.wafPolicies ? { wafPolicies: t.wafPolicies.filter((p) => !drop(idOf(`${NET}/ApplicationGatewayWebApplicationFirewallPolicies`, p.name))) } : {}),
+    ...(t.dnsResolvers ? { dnsResolvers: t.dnsResolvers.filter((r) => !drop(idOf(`${NET}/dnsResolvers`, r.name))).map((r) => ({ ...r,
+      inboundEndpoints: r.inboundEndpoints.filter((e) => !drop(idOf(`${NET}/dnsResolvers/${r.name}/inboundEndpoints`, e.name))),
+      outboundEndpoints: r.outboundEndpoints.filter((e) => !drop(idOf(`${NET}/dnsResolvers/${r.name}/outboundEndpoints`, e.name))) })) } : {}),
+    ...(t.dnsForwardingRulesets ? { dnsForwardingRulesets: t.dnsForwardingRulesets.filter((r) => !drop(idOf(`${NET}/dnsForwardingRulesets`, r.name))).map((r) => ({ ...r,
+      rules: r.rules.filter((x) => !drop(idOf(`${NET}/dnsForwardingRulesets/${r.name}/forwardingRules`, x.name))),
+      vnetLinks: r.vnetLinks.filter((x) => !drop(idOf(`${NET}/dnsForwardingRulesets/${r.name}/virtualNetworkLinks`, x.name))) })) } : {}),
     ...(t.loadBalancers ? { loadBalancers: t.loadBalancers.filter((l) => !drop(idOf(`${NET}/loadBalancers`, l.name))).map((l) => ({ ...l, backendPools: l.backendPools.map((p) => ({ ...p, vmIds: p.vmIds.filter((id) => vmsLeft.has(id)) })) })) } : {}),
   };
 }
@@ -476,6 +526,10 @@ function deploymentErrors(before: Topology, after: Topology): string[] {
     ...(after.privateEndpoints ?? []).filter((p) => p.subnetId === subnetId).map((p) => `${RG_SCOPE}/providers/${NET}/privateEndpoints/${p.name}`),
     ...(after.loadBalancers ?? []).flatMap((l) => l.frontends.filter((f) => f.subnetId === subnetId).map((f) => `${RG_SCOPE}/providers/${NET}/loadBalancers/${l.name}/frontendIPConfigurations/${f.name}`)),
     ...(after.appGateways ?? []).filter((g) => g.subnetId === subnetId).map((g) => `${RG_SCOPE}/providers/${NET}/applicationGateways/${g.name}/gatewayIPConfigurations/appGatewayIpConfig`),
+    ...(after.dnsResolvers ?? []).flatMap((r) => [
+      ...r.inboundEndpoints.filter((e) => e.subnetId === subnetId).map((e) => `${RG_SCOPE}/providers/${NET}/dnsResolvers/${r.name}/inboundEndpoints/${e.name}`),
+      ...r.outboundEndpoints.filter((e) => e.subnetId === subnetId).map((e) => `${RG_SCOPE}/providers/${NET}/dnsResolvers/${r.name}/outboundEndpoints/${e.name}`),
+    ]),
   ];
   for (const v of before.vnets) for (const s of v.subnets) {
     if (after.vnets.some((x) => x.subnets.some((y) => y.id === s.id))) continue;
@@ -539,6 +593,7 @@ export function completeModeDeletes(armId: string): boolean {
   const path = armId.toLowerCase().split("/providers/")[1] ?? "";
   const seg = path.split("/");
   if (seg.length === 3) return true;
+  if (seg.length === 5 && seg[1] === "dnsresolvers") return seg[3] === "inboundendpoints" || seg[3] === "outboundendpoints";
   return seg.length === 5 && seg[1] === "privatednszones" && seg[3] === "virtualnetworklinks";
 }
 
@@ -606,6 +661,10 @@ export function azurermType(c: { type: string; props?: PropertyChange[] }): stri
   const base = c.type.toLowerCase();
   if (base.endsWith("/virtualnetworkpeerings")) return "azurerm_virtual_network_peering";
   if (base.endsWith("/rulecollectiongroups")) return "azurerm_firewall_policy_rule_collection_group";
+  if (base.endsWith("/inboundendpoints")) return "azurerm_private_dns_resolver_inbound_endpoint";
+  if (base.endsWith("/outboundendpoints")) return "azurerm_private_dns_resolver_outbound_endpoint";
+  if (/dnsforwardingrulesets\/[^/]+\/forwardingrules$/.test(base)) return "azurerm_private_dns_resolver_forwarding_rule";
+  if (/dnsforwardingrulesets\/[^/]+\/virtualnetworklinks$/.test(base)) return "azurerm_private_dns_resolver_virtual_network_link";
   if (base.endsWith("/virtualnetworklinks")) return "azurerm_private_dns_zone_virtual_network_link";
   if (base.endsWith("/privatednszonegroups")) return "azurerm_private_endpoint (private_dns_zone_group)";
   if (/privatednszones\/[^/]+\/a$/.test(base)) return "azurerm_private_dns_a_record";
@@ -623,6 +682,8 @@ export function azurermType(c: { type: string; props?: PropertyChange[] }): stri
     "microsoft.network/privateendpoints": "azurerm_private_endpoint",
     "microsoft.network/loadbalancers": "azurerm_lb",
     "microsoft.network/natgateways": "azurerm_nat_gateway",
+    "microsoft.network/dnsresolvers": "azurerm_private_dns_resolver",
+    "microsoft.network/dnsforwardingrulesets": "azurerm_private_dns_resolver_dns_forwarding_ruleset",
     "microsoft.network/applicationgateways": "azurerm_application_gateway",
     "microsoft.network/applicationgatewaywebapplicationfirewallpolicies": "azurerm_web_application_firewall_policy",
   };
