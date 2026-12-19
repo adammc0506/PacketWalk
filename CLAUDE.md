@@ -625,7 +625,7 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   (joins its subnet). SPECIAL_SUBNETS RouteServerSubnet is /26 now (was /27). UI: list/create (creates RouteServerSubnet if
   missing), blade Overview / Peers (session state per instance with reasons, add/delete) / Configuration (branch-to-branch) /
   Learned routes / Advertised routes; VM Networking "BGP router" panel; VNet Peerings tab transit toggles (tryUpdate); effective
-  routes label "Virtual network gateway". Not yet: IaC (Bicep/Terraform print "Not exported yet: Route Server" and the peerings'
+  routes label "Virtual network gateway". At the time, not yet (done in slice 2): IaC (Bicep/Terraform print "Not exported yet: Route Server" and the peerings'
   transit flags aren't exported; role assignments on RSs are "Not exported"; importers/quick-build/deploy.ts don't know them;
   a pipeline deploy drops peering transit flags), map device, terminal BGP commands. Engine tests routeserver.test.ts (`rsNet()`).
 - Route Server slice 2: IaC. Bicep (API 2024-05-01): Standard static public IP `<rs>-pip` + `Microsoft.Network/virtualHubs`
@@ -643,6 +643,14 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   deploy.ts: virtualHubs + ipConfigurations + bgpConnections ARM resources, peering transit properties (pipelines keep them),
   public IP kept, RouteServerSubnet with an RS is InUseSubnetCannotBeDeleted, complete mode deletes virtualHubs (Learn table: Yes;
   children not listed, so they go with the parent), azurerm types. Role assignments on Route Servers export. Engine tests rsiac.test.ts.
+- Route Server slice 3 (Route Server is done): lab "The spokes can't use the BGP appliance's routes" (`routeServerLab()`: vnet-hub
+  with rs-hub (RouteServerSubnet 10.0.1.0/26, peers 10.0.1.4/.5) and nva01 10.0.2.4 (IP forwarding, BGP AS 65001, neighbors
+  .4/.5, networks 10.1.0.0/16 + 10.2.0.0/16); rs-hub's peer nva01 is configured with AS 65010; spokes vm-spoke1 10.1.1.4 /
+  vm-spoke2 10.2.1.4; all peerings allow forwarded traffic, no gateway transit). Steps: ping fails, route question (10.0.0.0/8 None),
+  open rs-hub Peers (route mark), delete + re-add the peer with AS 65001 (sessions Established), open Learned routes, gateway
+  transit on the hub links + use remote gateways on both spokes (checked with `lookupRoute` both ways), ping passes
+  (`pass-via:vm-nva01:...`; trace hops are VM ids). Gallery "Route Server with a BGP appliance" (`routeServerTemplate`).
+  Engine tests routeserverlab.test.ts. Not done (optional later): terminal `vtysh` BGP commands, an RS device on the map.
 
 ## Next, in order
 
@@ -651,11 +659,14 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    governance/landing zone. One feature at a time: build it in slices, add its lab and gallery template,
    then start the next. Load Balancer is done (parts 1-4).
    NAT Gateway is done (slices 1-3). Application Gateway/WAF is done (slices 1-6).
-   Private Resolver is done (slices 1-3).
-   Route Server slices 1 (engine + UI) and 2 (IaC) are done. Next: Route Server slice 3: lab + gallery template (idea: spokes
-   can't talk although the NVA advertises their ranges; fix = gateway transit on the hub links + use remote gateways on the spoke
-   links, then an ASN mismatch on the RS peer), maybe a terminal `vtysh -c "show ip bgp summary"` on BGP VMs and an RS device on the
-   map. Then VPN/ExpressRoute.
+   Private Resolver is done (slices 1-3). Route Server is done (slices 1-3).
+   Next: VPN/ExpressRoute, slice 1: start with a VPN gateway (GatewaySubnet, SKU, active/
+   standby, BGP ASN 65515 default) + local network gateway + site-to-site connection to a simulated on-premises VNet/site,
+   gateway transit for spokes (reuse `allowGatewayTransit`/`useRemoteGateways` and `usesRemoteRouteServer`-style logic),
+   routes from the local network gateway's address space (source VirtualNetworkGateway), Route Server branch-to-branch.
+   Check Learn (vpn-gateway-about-vpngateways, about-gateway-skus, vpn-gateway-bgp-overview) for SKUs and rules first. Plan the
+   slices like Route Server's: engine + UI, IaC, lab + gallery. Optional later for Route Server: `vtysh -c "show ip bgp summary"`
+   in the terminal, an RS device on the map.
    Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
    rules, VM-to-public-frontend hairpin.
 
