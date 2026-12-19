@@ -417,3 +417,19 @@ export function wafRuleGroupOverrides(p: WafPolicy): { group: string; ruleIds: s
   }
   return [...out].map(([group, ruleIds]) => ({ group, ruleIds }));
 }
+
+/**
+ * Lab marks for one request a WAF inspected: `waf-uri:<outcome>:<src>:<dst><path>` and, for each managed rule
+ * that matched, `waf-match:<rule id>:<target>:<outcome>:<src>:<dst>` (target like ARGS:q), where outcome is
+ * blocked, detected or passed. Labs use them to tell an attack on one field from a false positive on another.
+ */
+export function wafTestMarks(verdict: WafVerdict | undefined, path: string | undefined, src: string, dst: string): string[] {
+  if (!verdict) return [];
+  const outcome = verdict.blocked ? "blocked" : verdict.detected ? "detected" : "passed";
+  const marks = [`waf-uri:${outcome}:${src}:${dst}${path ?? "/"}`];
+  for (const e of verdict.log) {
+    const target = e.data && /found within (\S+?): /.exec(e.data)?.[1];
+    if (target) marks.push(`waf-match:${e.ruleId}:${target}:${outcome}:${src}:${dst}`);
+  }
+  return marks;
+}

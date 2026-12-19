@@ -6,7 +6,7 @@ import { evaluateFirewall, isPrivateIp, firewallByPrivateIp, firewallByPublicIp,
 import { cidrContains } from "./ip";
 import { balance, hasAnyNsg, lbFrontendAt, lbPublicFrontendAt } from "./loadBalancer";
 import { findSubnet, link, peeredVnets, vnetOfIp } from "./model";
-import { defaultRequest, effectiveWafPolicy, evaluateWaf, type WafVerdict } from "./waf";
+import { defaultRequest, effectiveWafPolicy, evaluateWaf, splitUri, type WafVerdict } from "./waf";
 import { firewallEgress, natEgressIp, natGatewayForSubnet } from "./natGateway";
 import { evaluateNsg, type Flow } from "./nsg";
 import { endpointByIp, endpointPolicies, storageAccounts, storageByPublicIp } from "./privatelink";
@@ -67,6 +67,8 @@ export interface Trace {
 export interface GatewayHit {
   name: string;
   status: 200 | 403 | 404 | 502;
+  /** The request path (no query string), e.g. /search. */
+  path?: string;
   /** What the gateway's WAF policy made of the request (WAF_v2 with a policy). */
   waf?: WafVerdict;
   detail: string;
@@ -622,6 +624,12 @@ export function agwBackendHealth(t: Topology, gw: AppGateway, poolName: string, 
  * from one of its instances to that member on the backend settings' port.
  */
 function enterGateway(t: Topology, gw: AppGateway, frontend: "Public" | "Private", flow: Flow, steps: TraceStep[]): { summary: string; hit?: GatewayHit } {
+  const r = gatewayAnswer(t, gw, frontend, flow, steps);
+  if (r.hit) r.hit.path = splitUri(flow.http?.uri ?? "/").path || "/";
+  return r;
+}
+
+function gatewayAnswer(t: Topology, gw: AppGateway, frontend: "Public" | "Private", flow: Flow, steps: TraceStep[]): { summary: string; hit?: GatewayHit } {
   const res = `${gw.name} (${frontend.toLowerCase()} ${flow.dstIp})`;
   if (flow.protocol !== "Tcp") {
     steps.push({ kind: "appgateway", resource: res, detail: "Application Gateway only takes TCP connections on its listener ports; ping and UDP aren't simulated here. Test TCP to a listener port (nc -zv, Test-NetConnection -Port, curl).", verdict: "fail" });

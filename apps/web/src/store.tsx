@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { armIds, assignIps, ensureConnectionIdentities, withDevOpsProject, runPipeline, decideApproval, type PipelineRun, parseNetworkText, authorizationErrors, compliancePoliciesOf, defaultDirectory, devicesOf, directoryChangeErrors, directoryOf, directoryRoleAssignmentsOf, evaluateSignIn, portalSignIn, validate, visibleResources, type DirectoryUser, type ResourceKind, type Topology, type Trace } from "@packetwalk/engine";
+import { armIds, assignIps, ensureConnectionIdentities, withDevOpsProject, runPipeline, decideApproval, type PipelineRun, parseNetworkText, authorizationErrors, compliancePoliciesOf, defaultDirectory, devicesOf, directoryChangeErrors, directoryOf, directoryRoleAssignmentsOf, evaluateSignIn, portalSignIn, validate, visibleResources, wafTestMarks, type DirectoryUser, type ResourceKind, type Topology, type Trace } from "@packetwalk/engine";
 import { galleryById } from "./gallery";
 import { labById } from "./labs";
 
@@ -301,6 +301,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     // What an application gateway's WAF made of the request: blocked (403), detected (logged only) or passed.
     const waf = result.gateway?.waf;
     if (waf) marks.push(`waf:${waf.blocked ? "blocked" : waf.detected ? "detected" : "passed"}:${waf.policy}:${src}:${d}`);
+    // Per path and per matched rule and field (waf-uri:..., waf-match:942100:ARGS:q:...), for the WAF lab.
+    marks.push(...wafTestMarks(waf, result.gateway?.path, src, d));
     mark(marks);
     const fws = new Set((topology.firewalls ?? []).map((f) => f.name));
     addFwLog(result.steps.filter((x) => x.kind === "firewall" && fws.has(x.resource) && x.detail.startsWith("AZFW")).map((x) => ({ firewall: x.resource, line: x.detail, allowed: x.verdict === "pass" })));

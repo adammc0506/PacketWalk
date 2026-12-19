@@ -2,7 +2,7 @@
 // lab guide, and "Reset sandbox" returns to the same starting point.
 
 import { emptyTopology, type Topology } from "@packetwalk/engine";
-import { agwHealthyTemplate, centralDnsTemplate, customDnsLab, dnatWebTemplate, dnsLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbHealthyTemplate, natGatewayTemplate, publicLbTemplate, nsgLab, peeringLab, pipelineLab, securedHubTemplate } from "./templates";
+import { agwHealthyTemplate, wafTunedTemplate, centralDnsTemplate, customDnsLab, dnatWebTemplate, dnsLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbHealthyTemplate, natGatewayTemplate, publicLbTemplate, nsgLab, peeringLab, pipelineLab, securedHubTemplate } from "./templates";
 
 export interface GalleryTemplate {
   id: string;
@@ -53,6 +53,12 @@ export const GALLERY: GalleryTemplate[] = [
     title: "Application gateway, two web servers",
     description: "agw-shop (public 203.0.113.60, private 10.80.0.10) proxies HTTP 80 to web01 and web02, whose NSG allows the gateway subnet. curl it from client01, or from the Internet client in Connection troubleshoot.",
     build: agwHealthyTemplate,
+  },
+  {
+    id: "app-gateway-waf",
+    title: "Application gateway with a tuned WAF",
+    description: "agw-shop on WAF_v2 with waf-shop in Prevention (DRS 2.2) and an exclusion for the search box's q argument. Try curl \"http://10.80.0.10/product?id=1' or '1'='1\" from client01, then a search.",
+    build: wafTunedTemplate,
   },
   {
     id: "hub-spoke",

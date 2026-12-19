@@ -688,3 +688,27 @@ export function agwHealthyTemplate(): Topology {
   t.nsgs[0].rules.push({ name: "Allow-AppGw-80", priority: 110, direction: "Inbound", access: "Allow", protocol: "Tcp", source: "10.80.0.0/24", destination: "*", destinationPorts: "80" });
   return t;
 }
+
+/**
+ * Lab: "The WAF lets SQL injection through". The finished application gateway lab, moved to the WAF_v2 tier with
+ * a global WAF policy, waf-shop (DRS 2.2), still in Detection mode, where new policies start (Learn ag/policy-overview;
+ * Learn's guidance is to tune in Detection, then switch to Prevention). Detection only logs: an injection on /product?id= reaches the backends. In Prevention the
+ * bookshop's own search (/search?q=sql union select tutorial) trips rule 942100 too: a false positive, fixed with
+ * an exclusion for the q argument (Learn ag/application-gateway-waf-configuration), not by disabling rules.
+ */
+export function wafLab(): Topology {
+  const t = agwHealthyTemplate();
+  const gw = t.appGateways![0];
+  gw.sku = "WAF_v2";
+  gw.wafPolicyId = "waf-shop";
+  t.wafPolicies = [{ id: "waf-shop", name: "waf-shop", mode: "Detection", ruleSet: "DRS 2.2", customRules: [] }];
+  for (const vm of t.vms) for (const l of vm.listeners ?? []) l.body = l.body?.replace("shop:", "bookshop:");
+  return t;
+}
+
+/** Gallery: the WAF lab finished (Prevention, with an exclusion for the search box's q argument). */
+export function wafTunedTemplate(): Topology {
+  const t = wafLab();
+  t.wafPolicies![0] = { ...t.wafPolicies![0], mode: "Prevention", exclusions: [{ variable: "RequestArgNames", operator: "Equals", selector: "q" }] };
+  return t;
+}

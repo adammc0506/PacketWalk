@@ -1,7 +1,7 @@
-import { agwBackendHealth, probeInstance, automaticSpName, firewallEgress, natGatewayForSubnet, WHATS_MY_IP, deployTemplate, parseNetworkText, repoFile, RG_SCOPE, BLOB_PRIVATELINK_ZONE, securityVerdict, checkAccess, firewallDns, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
+import { agwBackendHealth, probeInstance, defaultRequest, effectiveWafPolicy, evaluateWaf, automaticSpName, firewallEgress, natGatewayForSubnet, WHATS_MY_IP, deployTemplate, parseNetworkText, repoFile, RG_SCOPE, BLOB_PRIVATELINK_ZONE, securityVerdict, checkAccess, firewallDns, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
 import type { LastTest } from "./store";
 import { href } from "./nav";
-import { agwLab, caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbProbeLab, natLab, nsgLab, peeringLab, completeModeLab, pipelineAccessLab, pipelineLab, privateEndpointLab, rbacLab } from "./templates";
+import { agwLab, wafLab, caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbProbeLab, natLab, nsgLab, peeringLab, completeModeLab, pipelineAccessLab, pipelineLab, privateEndpointLab, rbacLab } from "./templates";
 
 export interface LabContext {
   t: Topology;
@@ -1328,6 +1328,99 @@ export const AGW_LAB: Lab = {
   ],
 };
 
+// ---- WAF lab
+const WAF_IP = "10.80.0.10";
+const WAF_ATTACK = `curl "http://${WAF_IP}/product?id=1' or '1'='1"`;
+const WAF_SEARCH = `curl "http://${WAF_IP}/search?q=sql union select tutorial"`;
+/** The WAF policy that inspects requests to agw-shop's private listener, if it's enabled. */
+const shopWaf = (t: Topology) => {
+  const gw = (t.appGateways ?? []).find((g) => g.id === "agw-shop");
+  const l = gw?.listeners.find((x) => x.frontend === "Private" && x.port === 80);
+  const p = gw && gw.sku === "WAF_v2" ? effectiveWafPolicy(t, gw, l)?.policy : undefined;
+  return p && (p.state ?? "Enabled") === "Enabled" ? p : undefined;
+};
+const wafReq = (uri: string) => ({ ...defaultRequest(WAF_IP), uri });
+const blocks = (t: Topology, uri: string) => { const p = shopWaf(t); return !!p && evaluateWaf(p, wafReq(uri), "10.80.2.4").blocked; };
+const wafPrevention = (t: Topology) => shopWaf(t)?.mode === "Prevention";
+const ATTACK_URI = "/product?id=1'%20or%20'1'='1";
+const SEARCH_URI = "/search?q=sql%20union%20select%20tutorial";
+/** Prevention, the injection still blocked, the search let through, and rule 942100 still on. */
+const wafTuned = (t: Topology) => wafPrevention(t) && blocks(t, ATTACK_URI) && !blocks(t, SEARCH_URI) && !(shopWaf(t)!.disabledRules ?? []).includes("942100");
+
+export const WAF_LAB: Lab = {
+  id: "waf-detection",
+  title: "The WAF lets SQL injection through",
+  goal: `agw-shop (private ${WAF_IP}) was moved to the WAF_v2 tier with the policy waf-shop, so the bookshop should be protected from SQL injection. It isn't: an injection on the product page still reaches web01 and web02. Make the WAF block it, without breaking the shop's search box.`,
+  hint: "A WAF policy has a mode. Read the WAF log that curl prints under each answer: it names the rule that matched and the part of the request it matched in.",
+  doneText: "waf-shop now blocks the injection and lets the search through. The tuning order is Learn's: start in Detection, read the logs, fix false positives with exclusions (or custom rules) for the one field that needs it, then switch to Prevention. Disabling a whole rule like 942100 would have let the injection through again, and the mandatory rule 949110 can't be disabled at all.",
+  template: wafLab,
+  steps: [
+    {
+      id: "see-detected",
+      title: "Send an injection",
+      todo: `Open client01's Terminal and run ${WAF_ATTACK}`,
+      why: "The page comes back (200) from a backend, and the WAF log under it says 942100 matched in ARGS:id with action Detected. The WAF saw the attack and let it through anyway.",
+      link: href("vms", "vm-client01", "terminal"),
+      linkLabel: "Open client01's terminal",
+      done: (c) => c.visited.some((m) => /^waf-match:942100:ARGS:id:(detected|blocked):vm-client01:/.test(m)),
+    },
+    {
+      id: "read-mode",
+      title: "Find out why it wasn't blocked",
+      todo: "Open waf-shop, Policy settings, and read its mode.",
+      why: "New WAF policies start in Detection mode: requests are inspected and logged, but nothing is blocked. That's the right way to start (you see what would be blocked before anyone is affected), but the policy has to be moved to Prevention to protect anything.",
+      link: href("wafpolicies", "waf-shop", "settings"),
+      linkLabel: "Open waf-shop's policy settings",
+      done: (c) => c.visited.includes("wafpolicies/waf-shop/settings") || wafPrevention(c.t),
+    },
+    {
+      id: "prevention",
+      title: "Switch to Prevention",
+      todo: "In waf-shop's Policy settings, change the mode to Prevention and save.",
+      why: "In Prevention mode a request whose anomaly score reaches 5 is blocked by the mandatory rule 949110 with 403 Forbidden. One Critical match (942100 scores 5) is enough.",
+      link: href("wafpolicies", "waf-shop", "settings"),
+      linkLabel: "Open waf-shop's policy settings",
+      done: (c) => wafPrevention(c.t),
+    },
+    {
+      id: "blocked",
+      title: "See the injection blocked",
+      todo: `Run ${WAF_ATTACK} on client01 again.`,
+      why: "Now the gateway answers 403 itself and the request never reaches a backend. The log shows 942100 (Blocked) and 949110, Inbound Anomaly Score Exceeded.",
+      link: href("vms", "vm-client01", "terminal"),
+      linkLabel: "Open client01's terminal",
+      done: (c) => wafPrevention(c.t) && c.visited.some((m) => m.startsWith("waf-match:942100:ARGS:id:blocked:vm-client01:")),
+    },
+    {
+      id: "false-positive",
+      title: "Search the shop",
+      todo: `A customer looks for a SQL book. Run ${WAF_SEARCH}`,
+      why: "403 again, but this is a real customer. The log says 942100 matched in ARGS:q, the search box: the words union select look like SQL to the rule. That's a false positive, and Detection mode's logs are where you find them before switching.",
+      link: href("vms", "vm-client01", "terminal"),
+      linkLabel: "Open client01's terminal",
+      done: (c) => c.visited.some((m) => m.startsWith("waf-match:942100:ARGS:q:blocked:vm-client01:")) || wafTuned(c.t),
+    },
+    {
+      id: "exclude",
+      title: "Exclude the search box, not the rule",
+      todo: "Open waf-shop, Managed rules, and add an exclusion: RequestArgNames, Equals, q. Keep 942100 enabled and the policy in Prevention.",
+      why: "An exclusion stops the managed rules from inspecting that one field, so the search works and every other field (like id on the product page) is still checked by 942100. Disabling 942100 would fix the search and let the injection back in, and 949110 can't be disabled.",
+      link: href("wafpolicies", "waf-shop", "managed"),
+      linkLabel: "Open waf-shop's managed rules",
+      done: (c) => wafTuned(c.t),
+    },
+    {
+      id: "prove-it",
+      title: "Search again",
+      todo: `Run ${WAF_SEARCH} on client01, then the injection once more.`,
+      why: "The search gets 200 with nothing in the WAF log, and the injection on id is still blocked. Test both: a WAF change that fixes one request can quietly open another.",
+      link: href("vms", "vm-client01", "terminal"),
+      linkLabel: "Open client01's terminal",
+      done: (c) => wafTuned(c.t) && c.visited.includes(`waf-uri:passed:vm-client01:${WAF_IP}/search`),
+    },
+  ],
+};
+
 const ORDERS = "10.60.2.4";
 /** Has the deployed network got an inbound allow for TCP 8080 from web01 to app01? */
 const ordersOpen = (t: Topology) => {
@@ -1550,7 +1643,7 @@ export const COMPLETE_MODE_LAB: Lab = {
   ],
 };
 
-export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, NSG_LAB, LB_PROBE_LAB, NAT_LAB, AGW_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB, PIPELINE_LAB, PIPELINE_ACCESS_LAB, COMPLETE_MODE_LAB];
+export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, NSG_LAB, LB_PROBE_LAB, NAT_LAB, AGW_LAB, WAF_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB, PIPELINE_LAB, PIPELINE_ACCESS_LAB, COMPLETE_MODE_LAB];
 export const labById = (id: string | undefined) => LABS.find((l) => l.id === id) ?? LABS[0];
 
 export function progress(lab: Lab, c: LabContext) {
