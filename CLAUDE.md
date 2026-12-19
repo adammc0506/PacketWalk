@@ -396,8 +396,21 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   HA ports shape. RBAC: `loadbalancers` resource kind; pool adds need backendAddressPools/join/action + NIC
   write; frontend joins its subnet. UI: list, create (frontend, pool, probe, rule), blade tabs Frontend IP
   (change IP), Backend pools (health with reasons, add/remove VMs), Health probes, Rules; troubleshoot
-  datalist. Not yet: IaC export/import, quick-build, deploy.ts ARM mapping, map drawing, public frontends,
-  inbound NAT/outbound rules, floating IP. Engine tests loadbalancer.test.ts.
+  datalist. Engine tests loadbalancer.test.ts (its network is `lbLab()` in test/fixtures.ts).
+- Load Balancer part 2: IaC and map. Bicep `Microsoft.Network/loadBalancers` (Standard/Regional, children
+  inline, rules point at children with `resourceId('Microsoft.Network/loadBalancers/<child>', '<lb>', '<name>')`),
+  NIC ipconfig `loadBalancerBackendAddressPools` + `dependsOn` the LB; Terraform `azurerm_lb` +
+  `azurerm_lb_backend_address_pool` / `_probe` / `_rule` + `azurerm_network_interface_backend_address_pool_association`.
+  Both importers read them back (also `<lb>.properties.backendAddressPools[i].id`, params in resourceId);
+  public frontends and IP-based pools are errors, NAT/outbound rules and floating IP are notes; azurerm_lb
+  without `sku` notes the provider's Basic default. Role assignments on LBs export. Quick-build
+  `lb <name> <vnet>/<subnet> [ip] backends a,b probe tcp|http|https/<port>[/path] rule tcp|udp/<port>[:<backend>] | haports`
+  (one frontend "fe", pool "pool", probe "probe"); toQuickBuild writes LBs of that shape, lists others.
+  deploy.ts: LB is one ARM resource; NIC props carry pool membership, so a NIC the template deploys gets
+  exactly the template's pools and others keep theirs (`mergeLoadBalancers`); subnet with a frontend is
+  InUseSubnetCannotBeDeleted; deleted VMs leave pools; azurerm type azurerm_lb. Map: "LB" device per
+  frontend (`lbfe:<lb id>:<frontend>`), tested paths go client -> frontend -> chosen backend.
+  Engine tests lbiac.test.ts.
 
 ## Next, in order
 
@@ -405,9 +418,8 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    Balancer, NAT Gateway, Application Gateway/WAF, Private Resolver, Route Server, VPN/ExpressRoute,
    Front Door, governance/landing zone. One feature at a time: build it in slices, add its lab and
    gallery template, then start the next.
-   Load Balancer progress: part 1 done (internal LB engine + UI). Next slices: (2) Bicep/Terraform export
-   + import, quick-build `lb` statement, `armResources`/deploy mapping, LB frontend drawn on the topology
-   map; (3) public LB (public frontend from the Internet client, secure by default: backend needs an NSG
+   Load Balancer progress: parts 1 (internal LB engine + UI) and 2 (IaC, quick-build, deploy, map) done.
+   Next slices: (3) public LB (public frontend from the Internet client, secure by default: backend needs an NSG
    allowing it, Learn load-balancer-overview), outbound rules maybe; (4) guided lab (e.g. "the probe is
    blocked by a deny-all NSG rule" + backend calling its own ILB) and a gallery template.
 
