@@ -356,6 +356,12 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   pipeline (what-if ~ Modify nsg-snet-app; `pipeline-run:succeeded` + `pipeline-deployed`), security
   question on app01, nc passes. Gallery "One VNet deployed by a pipeline". Terminal example chips now
   aim at another VM in the network. Engine tests pipelinelab.test.ts.
+- DevOps lab 2 "The pipeline can't deploy" (`pipelineAccessLab()`: pipelineLab + project whose
+  sc-packetwalk identity holds only Virtual Machine Contributor on the RG, and Nora's commit adding
+  Allow-Web-8080). Steps: run fails (`pipeline-run:failed` + `pipeline-denied:Microsoft.Network/...`),
+  read the log and open Service connections (marks `devops:connections`), grant Network Contributor
+  (checked with `checkAccess` for NSG/VNet/NIC/VM writes, so Contributor counts too), re-run, nc passes.
+  Engine tests pipelineaccesslab.test.ts.
 
 ## Next, in order
 
@@ -368,12 +374,9 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    d. Environments + approvals: done (see Done, DevOps part 2d).
    e. (next) Labs, in this order (Adam asked for an intro lab first):
       1. "Deploy a change through the pipeline": done (see Done).
-      2. "The pipeline can't deploy" (the connection's identity has only Virtual Machine Contributor
-         or similar; note a Bicep deploy needs write on every template resource, so the fix is a role that
-         covers network and compute, e.g. Network Contributor + VM Contributor, or Contributor; marks
-         `pipeline-denied:<action>`, `pipeline-run:<result>`, `pipeline-deployed`).
-      3. "What-if wants to delete your peering" (complete mode / drift).
-      Gallery template too (lab 1's is done).
+      2. "The pipeline can't deploy": done (see Done).
+      3. (next) "What-if wants to delete your peering" (complete mode / drift). After it, DevOps is done.
+      Gallery: "One VNet deployed by a pipeline" is done; lab 2 reuses that network, so no extra one.
    Not in scope: real Azure DevOps sign-in, agents, Boards, Artifacts, Test Plans.
 2. Template gallery, capped: exactly 3 more gallery templates (one slice, or two at most), then
    move straight on to item 3. Don't add more gallery work beyond these 3, and skip the optional
