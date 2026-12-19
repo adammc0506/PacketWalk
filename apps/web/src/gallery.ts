@@ -2,7 +2,7 @@
 // lab guide, and "Reset sandbox" returns to the same starting point.
 
 import { emptyTopology, type Topology } from "@packetwalk/engine";
-import { centralDnsTemplate, customDnsLab, dnatWebTemplate, dnsLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, nsgLab, peeringLab, pipelineLab, securedHubTemplate } from "./templates";
+import { centralDnsTemplate, customDnsLab, dnatWebTemplate, dnsLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbHealthyTemplate, publicLbTemplate, nsgLab, peeringLab, pipelineLab, securedHubTemplate } from "./templates";
 
 export interface GalleryTemplate {
   id: string;
@@ -29,6 +29,18 @@ export const GALLERY: GalleryTemplate[] = [
     title: "Two tiers behind two NSGs",
     description: "web01 and app01 (TCP 8080) in one VNet. app01's subnet NSG and NIC NSG both block the web tier: a deny that outranks an allow, and a custom deny-all.",
     build: nsgLab,
+  },
+  {
+    id: "internal-lb",
+    title: "Internal load balancer, two web servers",
+    description: "lb-shop (10.40.2.10) sends TCP 80 to port 8080 on web01 and web02, probed on 8080. client01 sits in its own subnet. Try it from client01, and from a backend.",
+    build: lbHealthyTemplate,
+  },
+  {
+    id: "public-lb",
+    title: "Public load balancer, two web servers",
+    description: "lb-public (203.0.113.100) publishes HTTP on web01 and web02. The subnet NSG allows TCP 80 from the Internet tag. Test it from the Internet client in Connection troubleshoot.",
+    build: publicLbTemplate,
   },
   {
     id: "hub-spoke",

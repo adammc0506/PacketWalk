@@ -1,7 +1,7 @@
-import { automaticSpName, deployTemplate, parseNetworkText, repoFile, RG_SCOPE, BLOB_PRIVATELINK_ZONE, securityVerdict, checkAccess, firewallDns, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
+import { probeInstance, automaticSpName, deployTemplate, parseNetworkText, repoFile, RG_SCOPE, BLOB_PRIVATELINK_ZONE, securityVerdict, checkAccess, firewallDns, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
 import type { LastTest } from "./store";
 import { href } from "./nav";
-import { caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, nsgLab, peeringLab, completeModeLab, pipelineAccessLab, pipelineLab, privateEndpointLab, rbacLab } from "./templates";
+import { caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbProbeLab, nsgLab, peeringLab, completeModeLab, pipelineAccessLab, pipelineLab, privateEndpointLab, rbacLab } from "./templates";
 
 export interface LabContext {
   t: Topology;
@@ -1093,6 +1093,82 @@ export const NSG_LAB: Lab = {
 };
 
 
+const LB_FE = "10.40.2.10";
+/** Both web servers pass lb-shop's health probe. */
+const probesUp = (t: Topology) => {
+  const lb = (t.loadBalancers ?? []).find((l) => l.id === "lb-shop");
+  const probe = lb?.probes.find((p) => p.name === lb.rules[0]?.probe);
+  const pool = lb?.backendPools.find((p) => p.name === lb.rules[0]?.backendPool);
+  if (!lb || !probe || !pool?.vmIds.length) return false;
+  return pool.vmIds.every((id) => { const vm = t.vms.find((v) => v.id === id); return !!vm && probeInstance(t, probe, vm).up; });
+};
+
+export const LB_PROBE_LAB: Lab = {
+  id: "lb-health-probe",
+  title: "The load balancer has no healthy backends",
+  goal: `client01 (10.40.3.4) can't reach the shop through the internal load balancer lb-shop (${LB_FE}, TCP 80 to 8080 on web01 and web02), although both web servers listen on 8080 and the NSG lets the client subnet in. Find out why the load balancer sends nothing, fix it, and see one more limit of internal load balancers.`,
+  hint: "Load Balancer only sends new flows to instances its health probe marks up. The probe comes from 168.63.129.16 (service tag AzureLoadBalancer), and the backend's NSGs must let it in.",
+  doneText: "Both backends are probed up and client01 reaches the shop through lb-shop. A custom deny-all rule silently cuts off the health probe, so always pair it with an allow for AzureLoadBalancer. And remember: a backend can't reach the frontend of its own internal load balancer.",
+  template: lbProbeLab,
+  steps: [
+    {
+      id: "see-failure",
+      title: "See the connection fail",
+      todo: `Open client01's Terminal and run nc -zv ${LB_FE} 80.`,
+      why: "Start from evidence. The output says where it stopped: at the load balancer, not at an NSG or the web servers.",
+      link: href("vms", "vm-client01", "terminal"),
+      linkLabel: "Open client01's terminal",
+      done: (c) => c.visited.includes(`fail-at:loadbalancer:vm-client01:${LB_FE}`) || c.visited.includes(`pass:vm-client01:${LB_FE}`),
+    },
+    {
+      id: "read-health",
+      title: "Check the backend pool's health",
+      todo: "Open lb-shop, Backend pools, and read the health of web01 and web02.",
+      why: "The portal shows each instance's probe status. Down on every instance means the load balancer has nowhere to send new flows, so clients time out even though the servers are fine.",
+      link: href("loadbalancers", "lb-shop", "backendpools"),
+      linkLabel: "Open lb-shop's backend pools",
+      done: (c) => c.visited.includes("loadbalancers/lb-shop/backendpools"),
+    },
+    {
+      id: "which-rule",
+      title: "Find the rule that blocks the probe",
+      todo: "Open web01's Effective security rules and answer the question there: which rule decides the probe, TCP 8080 from 168.63.129.16?",
+      why: "The default rule AllowAzureLoadBalancerInBound (65001) lets probes in, but Deny-All-Inbound (4000) has a lower number, so it's read first and the default is never reached.",
+      link: href("vms", "vm-web01", "security"),
+      linkLabel: "Open web01's effective security rules",
+      done: (c) => c.visited.includes("answer:which-rule"),
+      securityQuestion: { vmId: "vm-web01", srcIp: "168.63.129.16", dstIp: "10.40.1.4", protocol: "Tcp", port: 8080, direction: "Inbound", label: "TCP 8080 from 168.63.129.16 (the health probe)" },
+    },
+    {
+      id: "allow-probe",
+      title: "Let the health probe in",
+      todo: "Open nsg-snet-web, Inbound security rules, and add an Allow rule with source service tag AzureLoadBalancer, TCP, port 8080, and a priority below 4000 (say 110).",
+      why: "Use the service tag, not 168.63.129.16 typed in: AzureLoadBalancer is how NSGs name the probe source. Within seconds of the probe succeeding, the instances are marked up again.",
+      link: href("nsgs", "nsg-snet-web", "inbound"),
+      linkLabel: "Open nsg-snet-web inbound rules",
+      done: (c) => probesUp(c.t),
+    },
+    {
+      id: "prove-it",
+      title: "Connect through the load balancer",
+      todo: `Run nc -zv ${LB_FE} 80 (or curl http://${LB_FE}) from client01 again.`,
+      why: "The rule sends port 80 to port 8080 on a healthy instance. Load Balancer is pass-through: web01 or web02 sees client01's own IP, which Allow-Clients-8080 lets in.",
+      link: href("vms", "vm-client01", "terminal"),
+      linkLabel: "Open client01's terminal",
+      done: (c) => probesUp(c.t) && c.visited.includes(`pass:vm-client01:${LB_FE}`),
+    },
+    {
+      id: "hairpin",
+      title: "Try it from a backend",
+      todo: `Open web01's Terminal and run nc -zv ${LB_FE} 80.`,
+      why: "A backend VM can't reach the frontend of its own internal load balancer: the flow could be sent back to itself, so Azure doesn't support it. Have the app call itself directly, or put callers in a different backend pool or load balancer.",
+      link: href("vms", "vm-web01", "terminal"),
+      linkLabel: "Open web01's terminal",
+      done: (c) => probesUp(c.t) && c.visited.includes(`fail-at:loadbalancer:vm-web01:${LB_FE}`),
+    },
+  ],
+};
+
 const ORDERS = "10.60.2.4";
 /** Has the deployed network got an inbound allow for TCP 8080 from web01 to app01? */
 const ordersOpen = (t: Topology) => {
@@ -1315,7 +1391,7 @@ export const COMPLETE_MODE_LAB: Lab = {
   ],
 };
 
-export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, NSG_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB, PIPELINE_LAB, PIPELINE_ACCESS_LAB, COMPLETE_MODE_LAB];
+export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, NSG_LAB, LB_PROBE_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB, PIPELINE_LAB, PIPELINE_ACCESS_LAB, COMPLETE_MODE_LAB];
 export const labById = (id: string | undefined) => LABS.find((l) => l.id === id) ?? LABS[0];
 
 export function progress(lab: Lab, c: LabContext) {

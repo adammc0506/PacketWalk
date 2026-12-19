@@ -510,3 +510,85 @@ export function centralDnsTemplate(): Topology {
   ];
   return t;
 }
+
+/**
+ * Load Balancer lab "The load balancer has no healthy backends": lb-shop (internal, 10.40.2.10, TCP 80 ->
+ * 8080) in front of web01/web02 (TCP 8080). nsg-snet-web lets the client subnet in on 8080 and then denies
+ * everything at 4000, which also beats the default AllowAzureLoadBalancerInBound (65001), so the health
+ * probe from 168.63.129.16 fails and no new flows are sent.
+ */
+export function lbProbeLab(): Topology {
+  return assignIps({
+    vnets: [{
+      id: "vnet-shop", name: "vnet-shop", addressSpaces: ["10.40.0.0/16"], subnets: [
+        { id: "snet-web", name: "snet-web", prefix: "10.40.1.0/24", nsgId: "nsg-snet-web" },
+        { id: "snet-lb", name: "snet-lb", prefix: "10.40.2.0/24" },
+        { id: "snet-client", name: "snet-client", prefix: "10.40.3.0/24" },
+      ],
+    }],
+    peerings: [],
+    nsgs: [{
+      id: "nsg-snet-web", name: "nsg-snet-web", rules: [
+        { name: "Allow-Clients-8080", priority: 100, direction: "Inbound", access: "Allow", protocol: "Tcp", source: "10.40.3.0/24", destination: "*", destinationPorts: "8080" },
+        { name: "Deny-All-Inbound", priority: 4000, direction: "Inbound", access: "Deny", protocol: "*", source: "*", destination: "*", destinationPorts: "*" },
+      ],
+    }],
+    routeTables: [],
+    vms: [
+      { id: "vm-web01", name: "web01", os: "Linux", subnetId: "snet-web", privateIp: "10.40.1.4", listeners: [{ protocol: "Tcp", port: 8080, body: "shop-web: served by web01" }] },
+      { id: "vm-web02", name: "web02", os: "Linux", subnetId: "snet-web", privateIp: "10.40.1.5", listeners: [{ protocol: "Tcp", port: 8080, body: "shop-web: served by web02" }] },
+      { id: "vm-client01", name: "client01", os: "Linux", subnetId: "snet-client", privateIp: "10.40.3.4" },
+    ],
+    firewalls: [],
+    firewallPolicies: [],
+    loadBalancers: [{
+      id: "lb-shop", name: "lb-shop",
+      frontends: [{ name: "fe-shop", subnetId: "snet-lb", privateIp: "10.40.2.10" }],
+      backendPools: [{ name: "pool-web", vmIds: ["vm-web01", "vm-web02"] }],
+      probes: [{ name: "probe-8080", protocol: "Tcp", port: 8080 }],
+      rules: [{ name: "rule-http", frontend: "fe-shop", backendPool: "pool-web", probe: "probe-8080", protocol: "Tcp", frontendPort: 80, backendPort: 8080 }],
+    }],
+  });
+}
+
+/** Gallery: the load balancer lab finished (probes allowed by an AzureLoadBalancer rule). */
+export function lbHealthyTemplate(): Topology {
+  const t = lbProbeLab();
+  t.nsgs[0].rules.push({ name: "Allow-LB-Probe", priority: 110, direction: "Inbound", access: "Allow", protocol: "Tcp", source: "AzureLoadBalancer", destination: "*", destinationPorts: "8080" });
+  return t;
+}
+
+/**
+ * Gallery: a public Standard load balancer, lb-public (simulated 203.0.113.100, TCP 80) in front of web01
+ * and web02. The subnet NSG opens TCP 80 to the Internet tag; without an NSG a Standard public load balancer
+ * lets nothing in (Learn load-balancer skus, "secure by default").
+ */
+export function publicLbTemplate(): Topology {
+  return assignIps({
+    vnets: [{
+      id: "vnet-web", name: "vnet-web", addressSpaces: ["10.45.0.0/16"], subnets: [
+        { id: "snet-web", name: "snet-web", prefix: "10.45.1.0/24", nsgId: "nsg-snet-web" },
+      ],
+    }],
+    peerings: [],
+    nsgs: [{
+      id: "nsg-snet-web", name: "nsg-snet-web", rules: [
+        { name: "Allow-HTTP-Internet", priority: 100, direction: "Inbound", access: "Allow", protocol: "Tcp", source: "Internet", destination: "*", destinationPorts: "80" },
+      ],
+    }],
+    routeTables: [],
+    vms: [
+      { id: "vm-web01", name: "web01", os: "Linux", subnetId: "snet-web", privateIp: "10.45.1.4", listeners: [{ protocol: "Tcp", port: 80, body: "served by web01" }] },
+      { id: "vm-web02", name: "web02", os: "Linux", subnetId: "snet-web", privateIp: "10.45.1.5", listeners: [{ protocol: "Tcp", port: 80, body: "served by web02" }] },
+    ],
+    firewalls: [],
+    firewallPolicies: [],
+    loadBalancers: [{
+      id: "lb-public", name: "lb-public",
+      frontends: [{ name: "fe-public", publicIp: "203.0.113.100" }],
+      backendPools: [{ name: "pool-web", vmIds: ["vm-web01", "vm-web02"] }],
+      probes: [{ name: "probe-http", protocol: "Http", port: 80, requestPath: "/" }],
+      rules: [{ name: "rule-http", frontend: "fe-public", backendPool: "pool-web", probe: "probe-http", protocol: "Tcp", frontendPort: 80, backendPort: 80 }],
+    }],
+  });
+}
