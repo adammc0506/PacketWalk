@@ -13,7 +13,7 @@
 import { assignIps } from "./model";
 import { nextPublicIp, usedPublicIps } from "./loadBalancer";
 import { nextNatPublicIp } from "./natGateway";
-import type { AgwProtocol, AppGateway, NatGateway, LoadBalancer, Listener, LbProbeProtocol, NextHopType, NsgProtocol, NsgRule, PeeringLink, Route, Topology, Vm } from "./types";
+import type { AgwProtocol, AppGateway, NatGateway, LoadBalancer, Listener, LbProbeProtocol, NextHopType, NsgProtocol, NsgRule, PeeringLink, Route, Topology, Vm, WafExclusion, WafPolicy, WafRuleSet } from "./types";
 import { emptyTopology } from "./types";
 import { isCidr, isIp } from "./validate";
 
@@ -39,7 +39,8 @@ export const QUICK_BUILD_SYNTAX: { syntax: string; example: string }[] = [
   { syntax: "rt <name>", example: "rt rt-spoke1" },
   { syntax: "route <rt> <name> <prefix> <appliance <ip>|internet|none|vnetlocal|gateway>", example: "route rt-spoke1 default 0.0.0.0/0 appliance 10.0.1.4" },
   { syntax: "nat <name> [<vnet>/<subnet>[,<subnet>…]] [ips <count>|ip <ip>,…] [idle <minutes>]", example: "nat ng-spoke1 spoke1/snet-web,snet-app" },
-  { syntax: "agw <name> <vnet>/<subnet> [private <ip>] [public <ip>] [instances <n>] backends <vm|ip>,… [backend http|https/<port>] [probe /<path>] listen [private:]http|https/<port>[@<host>,…] …", example: "agw agw-web hub/snet-agw backends web01,web02 listen http/80" },
+  { syntax: "waf <name> [prevention|detection] [ruleset drs2.2|drs2.1|crs3.2] [off] [disable <rule id>,…] [exclude arg|header|cookie:<name>,…] [blockip <ip|cidr>,…]", example: "waf waf-shop prevention exclude arg:search" },
+  { syntax: "agw <name> <vnet>/<subnet> [private <ip>] [public <ip>] [instances <n>] [waf <policy>] backends <vm|ip>,… [backend http|https/<port>] [probe /<path>] listen [private:]http|https/<port>[@<host>,…] …", example: "agw agw-web hub/snet-agw backends web01,web02 listen http/80" },
   { syntax: "lb <name> <vnet>/<subnet>|public [ip <ip>] backends <vm>,… probe <tcp|http|https>/<port>[/path] rule <tcp|udp>/<port>[:<backend port>]|haports …", example: "lb lb-web spoke1/snet-lb backends web01,web02 probe tcp/80 rule tcp/80" },
 ];
 
@@ -158,7 +159,7 @@ export function parseQuickBuild(text: string): QuickBuildResult {
   for (const s of stmts) {
     const w = s.words;
     switch (w[0].toLowerCase()) {
-      case "vnet": case "nsg": case "rt": case "routetable": case "route-table": case "subnet": case "lb": case "nat": case "agw":
+      case "vnet": case "nsg": case "rt": case "routetable": case "route-table": case "subnet": case "lb": case "nat": case "agw": case "waf":
         break;
       case "vm": {
         const [, ref, name, ...opts] = w;
@@ -250,7 +251,7 @@ export function parseQuickBuild(text: string): QuickBuildResult {
         break;
       }
       default:
-        err(s, `Unknown statement "${w[0]}". Start with vnet, subnet, vm, peer, nsg, rule, rt, route, lb, nat or agw.`);
+        err(s, `Unknown statement "${w[0]}". Start with vnet, subnet, vm, peer, nsg, rule, rt, route, lb, nat, waf or agw.`);
     }
   }
   // Last: load balancers, whose backends are VMs. One frontend "fe", one pool "pool", one probe "probe".
@@ -349,6 +350,43 @@ export function parseQuickBuild(text: string): QuickBuildResult {
     for (const x of subnets) x.natGatewayId = ng.id;
     (t.natGateways ??= []).push(ng);
   }
+  // WAF policies (before the gateways that use them). New policies start in Detection mode (Learn
+  // ag/policy-overview), with DRS 2.2; "blockip" adds one custom rule, BlockIp (priority 10, RemoteAddr
+  // IPMatch, Block). Exclusions use the Equals operator.
+  const EXCL: Record<string, WafExclusion["variable"]> = { arg: "RequestArgNames", header: "RequestHeaderNames", cookie: "RequestCookieNames" };
+  for (const s of stmts) {
+    const [kw, name, ...opts] = s.words;
+    if (kw.toLowerCase() !== "waf") continue;
+    if (!okName(s, name, "WAF policy")) continue;
+    if ((t.wafPolicies ?? []).some((p) => p.name.toLowerCase() === name.toLowerCase())) { err(s, `WAF policy "${name}" is defined twice.`); continue; }
+    const pol: WafPolicy = { id: `qb-waf-${slug(name)}`, name, mode: "Detection", ruleSet: "DRS 2.2", customRules: [] };
+    let bad = false;
+    for (let i = 0; i < opts.length && !bad; i++) {
+      const k = opts[i].toLowerCase();
+      if (k === "prevention" || k === "detection") { pol.mode = k === "prevention" ? "Prevention" : "Detection"; continue; }
+      if (k === "off") { pol.state = "Disabled"; continue; }
+      const v = opts[++i];
+      if (k === "ruleset") {
+        const rs = QB_RULE_SETS[(v ?? "").toLowerCase()];
+        if (!rs) { err(s, `"ruleset" should be drs2.2, drs2.1 or crs3.2.`); bad = true; } else pol.ruleSet = rs;
+      } else if (k === "disable") {
+        const ids = (v ?? "").split(",").filter(Boolean);
+        if (!ids.length || ids.some((x) => !/^\d{6}$/.test(x))) { err(s, `"disable" needs managed rule ids, e.g. disable 942100,941100.`); bad = true; } else pol.disabledRules = [...(pol.disabledRules ?? []), ...ids];
+      } else if (k === "exclude") {
+        for (const x of (v ?? "").split(",").filter(Boolean)) {
+          const m = /^(arg|header|cookie):(.+)$/i.exec(x);
+          if (!m) { err(s, `"exclude" should be arg:<name>, header:<name> or cookie:<name>, e.g. exclude arg:search.`); bad = true; break; }
+          (pol.exclusions ??= []).push({ variable: EXCL[m[1].toLowerCase()], operator: "Equals", selector: m[2] });
+        }
+        if (!v && !bad) { err(s, `"exclude" needs something to exclude, e.g. exclude arg:search.`); bad = true; }
+      } else if (k === "blockip") {
+        const ips = (v ?? "").split(",").filter(Boolean);
+        if (!ips.length || ips.some((x) => !isIp(x.split("/")[0]))) { err(s, `"blockip" needs addresses or ranges, e.g. blockip 198.51.100.0/24.`); bad = true; } else pol.customRules = [{ name: "BlockIp", priority: 10, action: "Block", conditions: [{ variable: "RemoteAddr", operator: "IPMatch", values: ips }] }];
+      } else { err(s, `Unknown WAF policy option "${opts[i - 1]}" (use prevention, detection, ruleset, off, disable, exclude or blockip).`); bad = true; }
+    }
+    if (!bad) (t.wafPolicies ??= []).push(pol);
+  }
+
   // Application gateways (Standard_v2): one pool "pool", one backend setting "settings", an optional
   // custom probe "probe" on the setting's protocol and port, and one rule per listener, prioritised in
   // the order written (100, 110, …). The public frontend gets a simulated IP unless "public" gives one.
@@ -368,6 +406,9 @@ export function parseQuickBuild(text: string): QuickBuildResult {
       const v = opts[i + 1];
       if (k === "private" || k === "public") {
         if (!v || !isIp(v)) { err(s, `"${k}" needs an address, e.g. ${k} ${k === "private" ? "10.0.3.10" : "203.0.113.60"}.`); bad = true; } else if (k === "private") gw.privateIp = v; else gw.publicIp = v;
+      } else if (k === "waf") {
+        const pol = (t.wafPolicies ?? []).find((p) => p.name.toLowerCase() === (v ?? "").toLowerCase());
+        if (!pol) { err(s, `No WAF policy called "${v ?? ""}" (define it with a waf statement).`); bad = true; } else { gw.sku = "WAF_v2"; gw.wafPolicyId = pol.id; }
       } else if (k === "instances") {
         const n = Number(v);
         if (!v || !Number.isInteger(n) || n < 1) { err(s, `"instances" needs a count, e.g. instances 2.`); bad = true; } else if (n !== 2) gw.instances = n;
@@ -393,7 +434,7 @@ export function parseQuickBuild(text: string): QuickBuildResult {
         for (let n = 2; gw.listeners.some((l) => l.name === lname); n++) lname = `${frontend.toLowerCase()}-${m[2].toLowerCase()}-${m[3]}-${n}`;
         gw.listeners.push({ name: lname, frontend, protocol: proto(m[2]), port: Number(m[3]), ...(m[4] ? { hostNames: m[4].split(",").filter(Boolean) } : {}) });
         gw.rules.push({ name: `rule-${lname}`, priority: 100 + 10 * gw.rules.length, listener: lname, backendPool: "pool", backendSettings: "settings" });
-      } else { err(s, `Unknown application gateway option "${opts[i]}" (use private, public, instances, backends, backend, probe or listen).`); bad = true; }
+      } else { err(s, `Unknown application gateway option "${opts[i]}" (use private, public, instances, waf, backends, backend, probe or listen).`); bad = true; }
     }
     if (bad) continue;
     if (!gw.listeners.length) { err(s, `Application gateway "${name}" needs a listener, e.g. listen http/80.`); continue; }
@@ -403,6 +444,28 @@ export function parseQuickBuild(text: string): QuickBuildResult {
   }
   return { topology: assignIps(t), errors: errors.sort((a, b) => a.line - b.line) };
 }
+
+const QB_RULE_SETS: Record<string, WafRuleSet> = { "drs2.2": "DRS 2.2", "drs2.1": "DRS 2.1", "crs3.2": "CRS 3.2" };
+
+/** A WAF policy as one waf statement, or undefined when it doesn't fit quick-build's shape. */
+function wafStatement(p: WafPolicy): string | undefined {
+  const block = p.customRules[0];
+  const ips = block?.conditions[0]?.values ?? [];
+  const rulesFit = !p.customRules.length || (p.customRules.length === 1 && block.name === "BlockIp" && block.priority === 10 && block.action === "Block" && block.enabled !== false
+    && block.conditions.length === 1 && block.conditions[0].variable === "RemoteAddr" && block.conditions[0].operator === "IPMatch" && !block.conditions[0].negate && !block.conditions[0].transforms?.length && ips.length > 0 && ips.every((x) => /^[\d./]+$/.test(x)));
+  const ex = p.exclusions ?? [];
+  const exFit = ex.every((e) => e.operator === "Equals" && /^[^\s,]+$/.test(e.selector));
+  const ids = p.disabledRules ?? [];
+  if (!NAME_RE.test(p.name) || !rulesFit || !exFit || ids.some((x) => !/^\d{6}$/.test(x))) return undefined;
+  const o: string[] = [p.mode.toLowerCase()];
+  if (p.ruleSet !== "DRS 2.2") o.push(`ruleset ${Object.entries(QB_RULE_SETS).find(([, v]) => v === p.ruleSet)![0]}`);
+  if (p.state === "Disabled") o.push("off");
+  if (ids.length) o.push(`disable ${ids.join(",")}`);
+  if (ex.length) o.push(`exclude ${ex.map((e) => `${Object.entries(EXCL_NAMES).find(([, v]) => v === e.variable)![0]}:${e.selector}`).join(",")}`);
+  if (block) o.push(`blockip ${ips.join(",")}`);
+  return `waf ${p.name} ${o.join(" ")}`;
+}
+const EXCL_NAMES: Record<string, WafExclusion["variable"]> = { arg: "RequestArgNames", header: "RequestHeaderNames", cookie: "RequestCookieNames" };
 
 /** An application gateway as one agw statement, or undefined when it doesn't fit quick-build's shape. */
 function agwStatement(t: Topology, gw: AppGateway): string | undefined {
@@ -416,12 +479,14 @@ function agwStatement(t: Topology, gw: AppGateway): string | undefined {
     && (!probe || (set.probe === probe.name && probe.protocol === set.protocol && !probe.port && !/\s/.test(probe.path))) && (probe || !set.probe)
     && vms.every((n) => n && NAME_RE.test(n)) && rules.length === gw.listeners.length && new Set(rules.map((r) => r.listener)).size === rules.length
     && rules.every((r) => r.backendPool === pool.name && r.backendSettings === set.name && gw.listeners.some((l) => l.name === r.listener))
-    && gw.listeners.every((l) => (l.hostNames ?? []).every((h) => !/[\s,@]/.test(h)));
+    && gw.listeners.every((l) => (l.hostNames ?? []).every((h) => !/[\s,@]/.test(h)) && !l.wafPolicyId)
+    && (gw.sku === "WAF_v2") === !!gw.wafPolicyId && (!gw.wafPolicyId || (t.wafPolicies ?? []).some((p) => p.id === gw.wafPolicyId && NAME_RE.test(p.name)));
   if (!fits) return undefined;
   const o: string[] = [];
   if (gw.privateIp) o.push(`private ${gw.privateIp}`);
   if (gw.publicIp) o.push(`public ${gw.publicIp}`);
   if ((gw.instances ?? 2) !== 2) o.push(`instances ${gw.instances}`);
+  if (gw.wafPolicyId) o.push(`waf ${t.wafPolicies!.find((p) => p.id === gw.wafPolicyId)!.name}`);
   const targets = [...vms as string[], ...(pool.addresses ?? [])];
   if (targets.length) o.push(`backends ${targets.join(",")}`);
   if (set.protocol !== "Http" || set.port !== 80) o.push(`backend ${set.protocol.toLowerCase()}/${set.port}`);
@@ -510,10 +575,15 @@ export function toQuickBuild(t: Topology): string {
     if ((ng.idleTimeoutMinutes ?? 4) !== 4) o.push(`idle ${ng.idleTimeoutMinutes}`);
     lines.push(`nat ${ng.name} ${o.join(" ")}`);
   }
+  for (const p of t.wafPolicies ?? []) {
+    const line = wafStatement(p);
+    if (line) lines.push(line);
+    else skipped.push(`WAF policy "${p.name}" (custom rules other than one BlockIp rule, or exclusions other than Equals)`);
+  }
   for (const gw of t.appGateways ?? []) {
     const line = agwStatement(t, gw);
     if (line) lines.push(line);
-    else skipped.push(`application gateway "${gw.name}" (more than one pool or backend setting, custom probe ports, or listeners without exactly one rule)`);
+    else skipped.push(`application gateway "${gw.name}" (more than one pool or backend setting, custom probe ports, listeners without exactly one rule, or per-site WAF policies)`);
   }
   const done = new Set<PeeringLink>();
   for (const p of t.peerings) {

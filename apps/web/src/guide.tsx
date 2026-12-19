@@ -84,7 +84,7 @@ function QuickBuild() {
         ...count(t.firewalls?.length ?? 0, "firewall(s)"), ...count(t.firewallPolicies?.length ?? 0, "firewall policy(ies)"), ...count(t.privateDnsZones?.length ?? 0, "private DNS zone(s)"),
         ...count(t.storageAccounts?.length ?? 0, "storage account(s)"), ...count(t.privateEndpoints?.length ?? 0, "private endpoint(s)"),
         ...count(t.loadBalancers?.length ?? 0, "load balancer(s)"), ...count(t.natGateways?.length ?? 0, "NAT gateway(s)"),
-        ...count(t.appGateways?.length ?? 0, "application gateway(s)"),
+        ...count(t.appGateways?.length ?? 0, "application gateway(s)"), ...count(t.wafPolicies?.length ?? 0, "WAF policy(ies)"),
       ].join(", "),
     };
     setChecked(result);

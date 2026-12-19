@@ -13,7 +13,10 @@ import { nextPublicIp, usedPublicIps } from "./loadBalancer";
 import { nextNatPublicIp } from "./natGateway";
 import { parseQuickBuild } from "./quickbuild";
 import { parseTerraform } from "./terraformImport";
+import { ruleSetFromArm, WAF_MANDATORY_RULE } from "./waf";
+import { WAF_ACTIONS, WAF_EXCLUSION_OPERATORS, WAF_EXCLUSION_VARIABLES, WAF_OPERATORS, WAF_TRANSFORMS, WAF_VARIABLES } from "./wafNames";
 import type {
+  WafCustomRule, WafExclusion, WafMatchCondition, WafPolicy,
   AgwProtocol, AppGateway, DnsRecordSet, Firewall, LbProbeProtocol, LoadBalancer, NatGateway, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
   NsgProtocol, NsgRule, PeeringLink, PrivateDnsZone, PrivateEndpoint, PrivateEndpointNetworkPolicies, RouteTable, StorageAccount, Subnet, Topology, Vm, VNet,
 } from "./types";
@@ -126,6 +129,13 @@ function objs(v0: BicepValue | undefined, what: string): Obj[] {
   });
 }
 
+/** One of the allowed values (ARM enums are case-insensitive), in its canonical spelling. */
+function oneOf<T extends string>(v: string, allowed: readonly T[], what: string, line: number): T {
+  const m = allowed.find((x) => x.toLowerCase() === v.toLowerCase());
+  if (!m) throw new Fail(`${what}: ${v} isn't simulated (${allowed.join(", ")}).`, line);
+  return m;
+}
+
 const firstItem = (v: BicepValue | undefined) => (v?.k === "arr" ? (v.items.length === 1 ? v.items[0] : undefined) : v);
 
 // ---- The import
@@ -166,6 +176,7 @@ const TYPES = {
   lb: "microsoft.network/loadbalancers",
   ng: "microsoft.network/natgateways",
   agw: "microsoft.network/applicationgateways",
+  waf: "microsoft.network/applicationgatewaywebapplicationfirewallpolicies",
   roleAssignment: "microsoft.authorization/roleassignments",
 } as const;
 
@@ -711,6 +722,90 @@ function mapBicep(file: BicepFile): ImportResult {
     }
   }
 
+  // WAF policies (before the gateways that point at them). Only the parts the simulator inspects are kept;
+  // the rest comes back as notes (Learn azure/templates applicationgatewaywebapplicationfirewallpolicies).
+  const wafBySym = new Map<string, WafPolicy>();
+  each(TYPES.waf, (r, body) => {
+    const name = nameOf(r, body);
+    const props = get(body, "properties");
+    if (props?.k !== "obj") throw new Fail(`WAF policy ${name} has no properties.`, r.line);
+    const ps = get(props, "policySettings");
+    const mode = optStr(get(ps as Obj, "mode"), `${name} policySettings.mode`, r.line);
+    const state = optStr(get(ps as Obj, "state"), `${name} policySettings.state`, r.line);
+    // Learn (ag/policy-overview, create-waf-policy-ag): a new policy starts in Detection mode.
+    const pol: WafPolicy = { id: `bi-waf-${slug(name)}`, name, mode: mode ? oneOf(mode, ["Detection", "Prevention"] as const, `${name} mode`, r.line) : "Detection", ruleSet: "DRS 2.2", customRules: [] };
+    if (state && oneOf(state, ["Enabled", "Disabled"] as const, `${name} state`, r.line) === "Disabled") pol.state = "Disabled";
+    const mr = get(props, "managedRules");
+    let found = false;
+    for (const set of objs(get(mr as Obj, "managedRuleSets"), "managedRuleSets")) {
+      const type = str(get(set, "ruleSetType"), `${name} ruleSetType`, set.line);
+      const version = str(get(set, "ruleSetVersion"), `${name} ruleSetVersion`, set.line);
+      const rs = ruleSetFromArm(type, version);
+      if (!rs || found) { notes.push(`${name}: rule set ${type} ${version} isn't simulated, so it was left off.`); continue; }
+      found = true;
+      pol.ruleSet = rs;
+      const disabled: string[] = [];
+      for (const g of objs(get(set, "ruleGroupOverrides"), "ruleGroupOverrides")) {
+        const rules = objs(get(g, "rules"), "ruleGroupOverrides rules");
+        if (!rules.length) notes.push(`${name}: overriding a whole rule group isn't simulated; list its rules instead.`);
+        for (const x of rules) {
+          const id = str(get(x, "ruleId"), `${name} ruleId`, x.line);
+          // Learn: a rule override's state defaults to Disabled when it isn't given.
+          const st = optStr(get(x, "state"), `${name} rule ${id} state`, x.line) ?? "Disabled";
+          if (st.toLowerCase() === "disabled") disabled.push(id);
+          const action = optStr(get(x, "action"), `${name} rule ${id} action`, x.line);
+          if (action && action !== "AnomalyScoring" && st.toLowerCase() !== "disabled") notes.push(`${name}: rule ${id}'s ${action} action override isn't simulated; it scores like the other rules.`);
+        }
+      }
+      if (disabled.includes(WAF_MANDATORY_RULE)) throw new Fail(`${name}: rule ${WAF_MANDATORY_RULE} is a mandatory rule and can't be disabled.`, set.line);
+      if (disabled.length) pol.disabledRules = disabled;
+    }
+    if (!found) throw new Fail(`WAF policy ${name}: it needs a managed rule set the simulator knows (Microsoft_DefaultRuleSet 2.2 or 2.1, or OWASP 3.2).`, r.line);
+    const exclusions: WafExclusion[] = [];
+    for (const e of objs(get(mr as Obj, "exclusions"), "exclusions")) {
+      const variable = str(get(e, "matchVariable"), `${name} exclusion matchVariable`, e.line);
+      const v = WAF_EXCLUSION_VARIABLES.find((x) => x.toLowerCase() === variable.toLowerCase());
+      if (!v) { notes.push(`${name}: ${variable} exclusions aren't simulated (only ${WAF_EXCLUSION_VARIABLES.join(", ")}), so it was left off.`); continue; }
+      exclusions.push({ variable: v, operator: oneOf(str(get(e, "selectorMatchOperator"), `${name} exclusion selectorMatchOperator`, e.line), WAF_EXCLUSION_OPERATORS, `${name} exclusion selectorMatchOperator`, e.line), selector: optStr(get(e, "selector"), `${name} exclusion selector`, e.line) ?? "" });
+      if (get(e, "exclusionManagedRuleSets")) notes.push(`${name}: exclusions scoped to rule groups or rules aren't simulated; the ${v} exclusion applies to every managed rule.`);
+    }
+    if (exclusions.length) pol.exclusions = exclusions;
+    if (get(mr as Obj, "exceptions")) notes.push(`${name}: WAF exceptions aren't simulated, so they were left off.`);
+    for (const c of objs(get(props, "customRules"), "customRules")) {
+      const rname = str(get(c, "name"), `${name} custom rule name`, c.line);
+      const ruleType = optStr(get(c, "ruleType"), `${rname} ruleType`, c.line) ?? "MatchRule";
+      if (ruleType !== "MatchRule") throw new Fail(`custom rule ${rname}: ${ruleType} rules aren't simulated yet (MatchRule only).`, c.line);
+      const rule: WafCustomRule = { name: rname, priority: num(get(c, "priority"), `${rname} priority`, c.line), action: oneOf(str(get(c, "action"), `${rname} action`, c.line), WAF_ACTIONS, `custom rule ${rname} action`, c.line), conditions: [] };
+      if (optStr(get(c, "state"), `${rname} state`, c.line)?.toLowerCase() === "disabled") rule.enabled = false;
+      for (const m of objs(get(c, "matchConditions"), `${rname} matchConditions`)) {
+        const vars = objs(get(m, "matchVariables"), `${rname} matchVariables`);
+        if (vars.length !== 1) throw new Fail(`custom rule ${rname}: each match condition needs exactly one matchVariables entry in the simulator (add a condition per variable).`, m.line);
+        const cond: WafMatchCondition = {
+          variable: oneOf(str(get(vars[0], "variableName"), `${rname} variableName`, vars[0].line), WAF_VARIABLES, `custom rule ${rname} variableName`, vars[0].line),
+          operator: oneOf(str(get(m, "operator"), `${rname} operator`, m.line), WAF_OPERATORS, `custom rule ${rname} operator`, m.line),
+          values: strs(get(m, "matchValues"), `${rname} matchValues`, m.line),
+        };
+        const sel = optStr(get(vars[0], "selector"), `${rname} selector`, vars[0].line);
+        if (sel) cond.selector = sel;
+        // The ARM property really is spelled negationConditon; take the correct spelling too.
+        if (bool(get(m, "negationConditon") ?? get(m, "negationCondition"), `${rname} negationConditon`)) cond.negate = true;
+        const tr = strs(get(m, "transforms"), `${rname} transforms`, m.line).map((x) => oneOf(x, WAF_TRANSFORMS, `custom rule ${rname} transforms`, m.line));
+        if (tr.length) cond.transforms = tr;
+        rule.conditions.push(cond);
+      }
+      if (get(c, "groupByUserSession") || get(c, "rateLimitThreshold")) notes.push(`${name}/${rname}: rate limiting isn't simulated, so it was left off.`);
+      pol.customRules.push(rule);
+    }
+    (t.wafPolicies ??= []).push(pol);
+    wafBySym.set(r.symbol, pol);
+  });
+  const wafRef = (v: BicepValue | undefined, what: string, line: number) => {
+    const target = refTo(v, TYPES.waf, what, line);
+    const pol = wafBySym.get(target.symbol);
+    if (!pol) throw new Fail(`${what}: WAF policy ${target.symbol} wasn't imported.`, line);
+    return pol.id;
+  };
+
   // Application gateways (Standard_v2). Children reference each other (and NICs reference pools) with
   // resourceId('Microsoft.Network/applicationGateways/<child>', '<gateway>', '<name>'), as Learn's
   // quickstart template does. The public frontend gets a simulated address, like the portal's create blade.
@@ -750,11 +845,13 @@ function mapBicep(file: BicepFile): ImportResult {
     const props = get(body, "properties");
     if (props?.k !== "obj") throw new Fail(`application gateway ${name} has no properties.`, r.line);
     const skuName = optStr(get(props, "sku", "name"), "sku.name", r.line);
-    if (skuName && skuName !== "Standard_v2") notes.push(`${name}: the ${skuName} SKU isn't simulated yet; imported as Standard_v2.`);
+    if (skuName && skuName !== "Standard_v2" && skuName !== "WAF_v2") notes.push(`${name}: the ${skuName} SKU isn't simulated yet; imported as Standard_v2.`);
     const gics = objs(get(props, "gatewayIPConfigurations"), "gatewayIPConfigurations");
     if (gics.length !== 1) throw new Fail(`application gateway ${name}: exactly one gatewayIPConfigurations entry (its subnet) is needed (found ${gics.length}).`, r.line);
     const loc = subnetRef(get(gics[0], "properties", "subnet", "id"), `application gateway ${name} subnet`, gics[0].line);
-    const gw: AppGateway = { id: `bi-agw-${slug(name)}`, name, sku: "Standard_v2", subnetId: loc.subnet.id, listeners: [], backendPools: [], backendSettings: [], probes: [], rules: [] };
+    const gw: AppGateway = { id: `bi-agw-${slug(name)}`, name, sku: skuName === "WAF_v2" ? "WAF_v2" : "Standard_v2", subnetId: loc.subnet.id, listeners: [], backendPools: [], backendSettings: [], probes: [], rules: [] };
+    const fp = get(props, "firewallPolicy", "id");
+    if (fp) gw.wafPolicyId = wafRef(fp, `${name} firewallPolicy`, r.line);
     const cap = get(props, "sku", "capacity");
     const auto = get(props, "autoscaleConfiguration");
     if (cap) gw.instances = num(cap, "sku.capacity", r.line);
@@ -821,6 +918,8 @@ function mapBicep(file: BicepFile): ImportResult {
       const host = optStr(get(lp, "hostName"), `listener ${lname} hostName`, l.line);
       if (hosts.length || host) listener.hostNames = hosts.length ? hosts : [host!];
       if (get(lp, "sslCertificate")) certNote = true;
+      const lfp = get(lp, "firewallPolicy", "id");
+      if (lfp) listener.wafPolicyId = wafRef(lfp, `listener ${lname} firewallPolicy`, l.line);
       gw.listeners.push(listener);
     }
     if (certNote || objs(get(props, "sslCertificates"), "sslCertificates").length) notes.push(`${name}: certificates aren't simulated; Https listeners accept connections without one.`);
@@ -840,7 +939,7 @@ function mapBicep(file: BicepFile): ImportResult {
       });
       if (get(rp, "rewriteRuleSet")) notes.push(`${name}/${rname}: rewrite rules aren't simulated yet, so they were left off.`);
     }
-    const extras = ["urlPathMaps", "redirectConfigurations", "rewriteRuleSets", "webApplicationFirewallConfiguration", "firewallPolicy"].filter((k) => get(props, k));
+    const extras = ["urlPathMaps", "redirectConfigurations", "rewriteRuleSets", "webApplicationFirewallConfiguration"].filter((k) => get(props, k));
     if (extras.length) notes.push(`${name}: ${extras.join(", ")} aren't simulated yet, so they were left off.`);
     t.appGateways!.push(gw);
     agwBySym.set(r.symbol, gw);

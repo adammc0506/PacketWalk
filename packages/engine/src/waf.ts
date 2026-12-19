@@ -325,6 +325,7 @@ export function wafIssues(t: Topology): Issue[] {
       // Learn (troubleshoot-waf-anomaly-scoring-rule-949110-blocks): "You can't disable a mandatory rule."
       if (id.trim() === WAF_MANDATORY_RULE) err(p.name, `Rule ${WAF_MANDATORY_RULE} is a mandatory rule and can't be disabled. Disable the rule that matched, or add an exclusion.`);
       else if (!/^\d{6}$/.test(id.trim())) err(p.name, `${id} isn't a managed rule id (six digits, like 942100).`);
+      else if (!wafRuleGroup(p.ruleSet, id)) warn(p.name, `Rule ${id} isn't in any ${p.ruleSet} rule group, so disabling it changes nothing (and it can't be exported).`);
       else if (MANAGED_RULES.some((r) => r.id === id.trim()) && !MANAGED_RULES.find((r) => r.id === id.trim())!.sets.includes(p.ruleSet)) warn(p.name, `Rule ${id} isn't part of ${p.ruleSet}, so disabling it changes nothing.`);
     }
     for (const e of p.exclusions ?? []) if (e.operator !== "EqualsAny" && !e.selector.trim()) err(p.name, `The ${e.variable} exclusion needs a selector (or use the EqualsAny operator).`);
@@ -356,4 +357,63 @@ export function wafAssociations(t: Topology, policyId: string): { gw: AppGateway
     for (const l of gw.listeners) if (l.wafPolicyId === policyId) out.push({ gw, listener: l });
   }
   return out;
+}
+
+// ---- ARM / azurerm names (Application Gateway slice 5: WAF policies in IaC) ----
+// Learn (azure/templates/microsoft.network/applicationgatewaywebapplicationfirewallpolicies):
+// managedRules.managedRuleSets[] { ruleSetType, ruleSetVersion, ruleGroupOverrides[] { ruleGroupName,
+// rules[] { ruleId, state } } }. Learn (ag/upgrade-ruleset-version): DRS is ruleSetType
+// "Microsoft_DefaultRuleSet" with version "2.2" (or "2.1"); CRS is ruleSetType "OWASP" ("3.2").
+
+export const WAF_ARM_RULE_SET: Record<WafRuleSet, { type: string; version: string }> = {
+  "DRS 2.2": { type: "Microsoft_DefaultRuleSet", version: "2.2" },
+  "DRS 2.1": { type: "Microsoft_DefaultRuleSet", version: "2.1" },
+  "CRS 3.2": { type: "OWASP", version: "3.2" },
+};
+
+/** The simulated rule set for an ARM ruleSetType + ruleSetVersion, or undefined if it isn't simulated. */
+export function ruleSetFromArm(type: string, version: string): WafRuleSet | undefined {
+  return WAF_RULE_SETS.find((s) => WAF_ARM_RULE_SET[s].type.toLowerCase() === type.toLowerCase() && WAF_ARM_RULE_SET[s].version === version.trim());
+}
+
+/**
+ * The rule group a managed rule id belongs to, as ruleGroupOverrides names it. Learn
+ * (ag/application-gateway-crs-rulegroups-rules): DRS 2.x groups are General (200xxx), METHOD-ENFORCEMENT (911),
+ * PROTOCOL-ENFORCEMENT (920), PROTOCOL-ATTACK (921), LFI (930), RFI (931), RCE (932), PHP (933), NodeJS (934),
+ * XSS (941), SQLI (942), SESSION-FIXATION (943), SESSION-JAVA (944) and the MS-ThreatIntel groups (99001 CVEs,
+ * 99005 WebShells, 99030 AppSec, 99031 SQLI, 99032 XSS on DRS 2.2 only). CRS 3.2 groups are
+ * REQUEST-<nnn>-<NAME> (913 SCANNER-DETECTION is CRS only), General and Known-CVEs (800xxx).
+ */
+export function wafRuleGroup(set: WafRuleSet, ruleId: string): string | undefined {
+  const id = ruleId.trim();
+  if (!/^\d{6}$/.test(id)) return undefined;
+  const p3 = id.slice(0, 3);
+  if (p3 === "200") return "General";
+  if (set === "CRS 3.2") {
+    if (p3 === "800") return "Known-CVEs";
+    const crs: Record<string, string> = {
+      "911": "METHOD-ENFORCEMENT", "913": "SCANNER-DETECTION", "920": "PROTOCOL-ENFORCEMENT", "921": "PROTOCOL-ATTACK",
+      "930": "APPLICATION-ATTACK-LFI", "931": "APPLICATION-ATTACK-RFI", "932": "APPLICATION-ATTACK-RCE", "933": "APPLICATION-ATTACK-PHP",
+      "941": "APPLICATION-ATTACK-XSS", "942": "APPLICATION-ATTACK-SQLI", "943": "APPLICATION-ATTACK-SESSION-FIXATION", "944": "APPLICATION-ATTACK-JAVA",
+    };
+    return crs[p3] ? `REQUEST-${p3}-${crs[p3]}` : undefined;
+  }
+  const intel: Record<string, string> = { "99001": "MS-ThreatIntel-CVEs", "99005": "MS-ThreatIntel-WebShells", "99030": "MS-ThreatIntel-AppSec", "99031": "MS-ThreatIntel-SQLI", ...(set === "DRS 2.2" ? { "99032": "MS-ThreatIntel-XSS" } : {}) };
+  if (intel[id.slice(0, 5)]) return intel[id.slice(0, 5)];
+  const drs: Record<string, string> = {
+    "911": "METHOD-ENFORCEMENT", "920": "PROTOCOL-ENFORCEMENT", "921": "PROTOCOL-ATTACK", "930": "LFI", "931": "RFI", "932": "RCE",
+    "933": "PHP", "934": "NodeJS", "941": "XSS", "942": "SQLI", "943": "SESSION-FIXATION", "944": "SESSION-JAVA",
+  };
+  return drs[p3];
+}
+
+/** A policy's disabled rules grouped the way ruleGroupOverrides wants them; ids with no known group are left out. */
+export function wafRuleGroupOverrides(p: WafPolicy): { group: string; ruleIds: string[] }[] {
+  const out = new Map<string, string[]>();
+  for (const id of [...new Set((p.disabledRules ?? []).map((x) => x.trim()))]) {
+    const g = wafRuleGroup(p.ruleSet, id);
+    if (!g || id === WAF_MANDATORY_RULE) continue;
+    out.set(g, [...(out.get(g) ?? []), id]);
+  }
+  return [...out].map(([group, ruleIds]) => ({ group, ruleIds }));
 }

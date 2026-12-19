@@ -147,9 +147,9 @@ describe("Application Gateway WAF", () => {
     expect(c).toMatchObject({ host: "h", port: 8080, request: { method: "PUT", uri: "/a%20b?x=1", headers: { "x-test": "1", "user-agent": "me" } } });
   });
 
-  it("exports the WAF_v2 tier and says the policies aren't exported yet", () => {
+  it("exports the WAF_v2 tier with its policy (more in wafiac.test.ts)", () => {
     const b = toBicep(wafNet());
     expect(b).toMatch(/sku: \{ name: 'WAF_v2', tier: 'WAF_v2'/);
-    expect(b).toMatch(/WAF policies aren't exported yet \(waf-web\)/);
+    expect(b).toMatch(/firewallPolicy: \{ id: waf_web\.id \}/);
   });
 });

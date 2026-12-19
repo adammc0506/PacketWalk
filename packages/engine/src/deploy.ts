@@ -47,10 +47,15 @@
 // the template redeploys has exactly the template's pools; IP targets are the gateway's own property.
 // Its public IP keeps the address Azure gave it, and a subnet holding a gateway can't be deleted.
 //
+// WAF policies: their own top-level resource (ApplicationGatewayWebApplicationFirewallPolicies: policySettings,
+// managedRules, customRules); the gateway and per-site listeners point at one with firewallPolicy { id }, so a
+// redeployed gateway gets exactly the template's tier and associations.
+//
 // Not modelled: guest settings (listening ports, ICMP blocking, DNS server roles) aren't ARM
 // properties, so deployments keep them; Azure assigns public IPs, so firewalls keep theirs.
 
 import { RG_SCOPE } from "./identity";
+import { WAF_ARM_RULE_SET, wafRuleGroupOverrides } from "./waf";
 import { assignIps } from "./model";
 import { nextPublicIp, usedPublicIps } from "./loadBalancer";
 import type { AppGateway } from "./types";
@@ -212,8 +217,19 @@ export function armResources(t: Topology): ArmResource[] {
     probes: lb.probes.map((p) => ({ name: p.name, properties: { protocol: p.protocol, port: p.port, requestPath: p.protocol === "Tcp" ? undefined : p.requestPath ?? "/" } })),
     loadBalancingRules: lb.rules.map((r) => ({ name: r.name, properties: { frontendIPConfiguration: r.frontend, backendAddressPool: r.backendPool, probe: r.probe, protocol: r.protocol, frontendPort: r.frontendPort, backendPort: r.backendPort } })),
   } });
+  const wafName = (id?: string) => (id ? (t.wafPolicies ?? []).find((p) => p.id === id)?.name ?? id : undefined);
+  for (const p of t.wafPolicies ?? []) add(`${NET}/ApplicationGatewayWebApplicationFirewallPolicies`, p.name, { properties: {
+    policySettings: { state: p.state ?? "Enabled", mode: p.mode },
+    managedRules: {
+      managedRuleSets: [{ name: `${WAF_ARM_RULE_SET[p.ruleSet].type}_${WAF_ARM_RULE_SET[p.ruleSet].version}`, ruleGroupOverrides: wafRuleGroupOverrides(p).map((o) => ({ name: o.group, rules: o.ruleIds.map((id) => ({ name: id, state: "Disabled" })) })) }],
+      exclusions: (p.exclusions ?? []).length ? (p.exclusions ?? []).map((e) => `${e.variable} ${e.operator} ${e.selector.trim() || "*"}`) : undefined,
+    },
+    customRules: p.customRules.map((r) => ({ name: r.name, priority: r.priority, action: r.action, state: r.enabled === false ? "Disabled" : "Enabled",
+      matchConditions: r.conditions.map((c) => `${c.negate ? "not " : ""}${c.variable}${c.selector ? `[${c.selector}]` : ""} ${c.operator} ${JSON.stringify(c.values)}${c.transforms?.length ? ` (${c.transforms.join(", ")})` : ""}`) })),
+  } });
   for (const g of agws) add(`${NET}/applicationGateways`, g.name, { properties: {
-    sku: { name: "Standard_v2", tier: "Standard_v2", capacity: g.instances ?? 2 },
+    sku: { name: g.sku ?? "Standard_v2", tier: g.sku ?? "Standard_v2", capacity: g.instances ?? 2 },
+    firewallPolicy: ref(wafName(g.wafPolicyId)),
     gatewayIPConfigurations: [{ name: "appGatewayIpConfig", properties: { subnet: ref(subnetRef(g.subnetId) ?? g.subnetId) } }],
     frontendIPConfigurations: [
       ...(g.publicIp ? [{ name: "appGwPublicFrontendIp", properties: { publicIPAddress: ref(`${g.name}-pip`) } }] : []),
@@ -222,7 +238,7 @@ export function armResources(t: Topology): ArmResource[] {
     backendAddressPools: g.backendPools.map((p) => ({ name: p.name, properties: { backendAddresses: p.addresses?.length ? p.addresses : undefined } })),
     backendHttpSettingsCollection: g.backendSettings.map((x) => ({ name: x.name, properties: { protocol: x.protocol, port: x.port, probe: x.probe } })),
     probes: g.probes.map((x) => ({ name: x.name, properties: { protocol: x.protocol, path: x.path, port: x.port } })),
-    httpListeners: g.listeners.map((l) => ({ name: l.name, properties: { frontendIPConfiguration: l.frontend === "Public" ? "appGwPublicFrontendIp" : "appGwPrivateFrontendIp", frontendPort: l.port, protocol: l.protocol, hostNames: l.hostNames?.length ? l.hostNames : undefined } })),
+    httpListeners: g.listeners.map((l) => ({ name: l.name, properties: { frontendIPConfiguration: l.frontend === "Public" ? "appGwPublicFrontendIp" : "appGwPrivateFrontendIp", frontendPort: l.port, protocol: l.protocol, hostNames: l.hostNames?.length ? l.hostNames : undefined, firewallPolicy: ref(wafName(l.wafPolicyId)) } })),
     requestRoutingRules: g.rules.map((x) => ({ name: x.name, properties: { ruleType: "Basic", priority: x.priority, httpListener: x.listener, backendAddressPool: x.backendPool, backendHttpSettings: x.backendSettings } })),
   } });
   for (const ng of t.natGateways ?? []) add(`${NET}/natGateways`, ng.name, { sku: { name: "Standard" }, properties: {
@@ -265,6 +281,7 @@ function matchIds(current: Topology, tpl: Topology): Map<string, string> {
   byName(current.loadBalancers, tpl.loadBalancers);
   byName(current.natGateways, tpl.natGateways);
   byName(current.appGateways, tpl.appGateways);
+  byName(current.wafPolicies, tpl.wafPolicies);
   for (const p of tpl.peerings) {
     const local = map.get(p.localVnetId) ?? p.localVnetId;
     const c = current.peerings.find((q) => q.localVnetId === local && same(q.name, p.name));
@@ -289,6 +306,7 @@ function allIds(t: Topology): string[] {
     ...(t.firewallPolicies ?? []).map((p) => p.id), ...(t.privateDnsZones ?? []).map((z) => z.id),
     ...(t.storageAccounts ?? []).map((s) => s.id), ...(t.privateEndpoints ?? []).map((p) => p.id),
     ...(t.loadBalancers ?? []).map((l) => l.id), ...(t.natGateways ?? []).map((n) => n.id), ...(t.appGateways ?? []).map((g) => g.id),
+    ...(t.wafPolicies ?? []).map((p) => p.id),
   ];
 }
 
@@ -371,6 +389,7 @@ function merge(current: Topology, template: Topology, remove: (armId: string, in
     loadBalancers: mergeLoadBalancers(current, tpl),
     ...(current.natGateways || tpl.natGateways?.length ? { natGateways: mergeById(current.natGateways, tpl.natGateways) } : {}),
     ...(current.appGateways || tpl.appGateways?.length ? { appGateways: mergeAppGateways(current, tpl) } : {}),
+    ...(current.wafPolicies || tpl.wafPolicies?.length ? { wafPolicies: mergeById(current.wafPolicies, tpl.wafPolicies) } : {}),
   };
   const inTemplate = new Set(armIds(tpl));
   const drop = (id: string) => { const k = key(id); return remove(k, inTemplate.has(k)); };
@@ -402,10 +421,7 @@ function mergeAppGateways(current: Topology, tpl: Topology): AppGateway[] {
   return mergeById<AppGateway>(current.appGateways, tpl.appGateways).map((g) => {
     const cur = (current.appGateways ?? []).find((x) => x.id === g.id);
     const fromTpl = (tpl.appGateways ?? []).find((x) => x.id === g.id);
-    // WAF policies aren't in the templates yet (Application Gateway slice 5), so a deploy keeps the
-    // gateway's current tier and policy associations rather than silently dropping them.
-    const waf = cur && cur.sku === "WAF_v2" && !g.wafPolicyId && !g.sku ? { sku: cur.sku, wafPolicyId: cur.wafPolicyId, listeners: g.listeners.map((l) => ({ ...l, wafPolicyId: l.wafPolicyId ?? cur.listeners.find((c) => same(c.name, l.name))?.wafPolicyId })) } : {};
-    return { ...g, ...waf, backendPools: g.backendPools.map((p) => {
+    return { ...g, backendPools: g.backendPools.map((p) => {
       const kept = (cur?.backendPools.find((c) => same(c.name, p.name))?.vmIds ?? []).filter((id) => !redeployed.has(id));
       const given = fromTpl?.backendPools.find((c) => same(c.name, p.name))?.vmIds ?? [];
       const vmIds = [...new Set([...kept, ...given])];
@@ -442,6 +458,7 @@ function removeResources(t: Topology, drop: (armId: string) => boolean): Topolog
     privateEndpoints: pes,
     ...(t.natGateways ? { natGateways: t.natGateways.filter((n) => !drop(idOf(`${NET}/natGateways`, n.name))) } : {}),
     ...(t.appGateways ? { appGateways: t.appGateways.filter((g) => !drop(idOf(`${NET}/applicationGateways`, g.name))).map((g) => ({ ...g, backendPools: g.backendPools.map((p) => (p.vmIds ? { ...p, vmIds: p.vmIds.filter((id) => vmsLeft.has(id)) } : p)) })) } : {}),
+    ...(t.wafPolicies ? { wafPolicies: t.wafPolicies.filter((p) => !drop(idOf(`${NET}/ApplicationGatewayWebApplicationFirewallPolicies`, p.name))) } : {}),
     ...(t.loadBalancers ? { loadBalancers: t.loadBalancers.filter((l) => !drop(idOf(`${NET}/loadBalancers`, l.name))).map((l) => ({ ...l, backendPools: l.backendPools.map((p) => ({ ...p, vmIds: p.vmIds.filter((id) => vmsLeft.has(id)) })) })) } : {}),
   };
 }
@@ -607,6 +624,7 @@ export function azurermType(c: { type: string; props?: PropertyChange[] }): stri
     "microsoft.network/loadbalancers": "azurerm_lb",
     "microsoft.network/natgateways": "azurerm_nat_gateway",
     "microsoft.network/applicationgateways": "azurerm_application_gateway",
+    "microsoft.network/applicationgatewaywebapplicationfirewallpolicies": "azurerm_web_application_firewall_policy",
   };
   return map[base] ?? c.type;
 }

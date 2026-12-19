@@ -16,7 +16,10 @@ import { parseHcl, show, HclSyntaxError, type HclBody, type HclValue } from "./h
 import { assignIps } from "./model";
 import { nextPublicIp, usedPublicIps } from "./loadBalancer";
 import { nextNatPublicIp } from "./natGateway";
+import { ruleSetFromArm, WAF_MANDATORY_RULE } from "./waf";
+import { WAF_ACTIONS, WAF_EXCLUSION_OPERATORS, WAF_EXCLUSION_VARIABLES, WAF_OPERATORS, WAF_TRANSFORMS, WAF_VARIABLES } from "./wafNames";
 import type {
+  WafCustomRule, WafExclusion, WafMatchCondition, WafPolicy,
   AgwProtocol, AppGateway, DnsRecordSet, Firewall, LbBackendPool, LbProbeProtocol, LoadBalancer, NatGateway, Vm, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
   NsgProtocol, NsgRule, PeeringLink, PrivateDnsZone, PrivateEndpoint, PrivateEndpointNetworkPolicies, Route, RouteTable, StorageAccount, Subnet, Topology, VNet,
 } from "./types";
@@ -560,6 +563,92 @@ export function parseTerraform(text: string): ImportResult {
   const lbExtras = ofType("azurerm_lb_nat_rule", "azurerm_lb_outbound_rule", "azurerm_lb_nat_pool", "azurerm_lb_backend_address_pool_address").length;
   if (lbExtras) notes.push(`${lbExtras} load balancer NAT/outbound rule or IP-based pool address resource(s) skipped: not simulated yet.`);
 
+  // ---- WAF policies (azurerm_web_application_firewall_policy). Defaults from the azurerm docs
+  // (website/docs/r/web_application_firewall_policy.html.markdown): policy_settings enabled = true and
+  // mode = "Prevention"; managed_rule_set type = "OWASP"; a rule_group_override rule's enabled defaults to
+  // false (so listing a rule disables it); custom_rules enabled defaults to true.
+  const wafByKey = new Map<string, WafPolicy>();
+  const oneOf = <T extends string>(v: string, allowed: readonly T[], what: string, line: number): T => {
+    const m = allowed.find((x) => x.toLowerCase() === v.toLowerCase());
+    if (!m) throw new Fail(`${what}: ${v} isn't simulated (${allowed.join(", ")}).`, line);
+    return m;
+  };
+  each("azurerm_web_application_firewall_policy", (r) => {
+    const name = nameOf(r);
+    const ps = blocks(r.body, "policy_settings")[0];
+    const pol: WafPolicy = { id: `tf-waf-${slug(name)}`, name, mode: "Prevention", ruleSet: "DRS 2.2", customRules: [] };
+    if (ps) {
+      const mode = optStr(ps.body, "mode", ps.line);
+      if (mode) pol.mode = oneOf(mode, ["Detection", "Prevention"] as const, `${name} mode`, ps.line);
+      if (bool(ps.body, "enabled") === false) pol.state = "Disabled";
+    }
+    const mr = blocks(r.body, "managed_rules")[0];
+    if (!mr) throw new Fail("a managed_rules block is required.", r.line);
+    let found = false;
+    for (const set of blocks(mr.body, "managed_rule_set")) {
+      const type = optStr(set.body, "type", set.line) ?? "OWASP";
+      const version = str(set.body, "version", set.line);
+      const rs = ruleSetFromArm(type, version);
+      if (!rs || found) { notes.push(`${name}: rule set ${type} ${version} isn't simulated, so it was left off.`); continue; }
+      found = true;
+      pol.ruleSet = rs;
+      const disabled: string[] = [];
+      for (const g of blocks(set.body, "rule_group_override")) {
+        disabled.push(...strs(g.body, "disabled_rules", g.line));
+        for (const x of blocks(g.body, "rule")) {
+          const id = str(x.body, "id", x.line, "rule id");
+          if (bool(x.body, "enabled") !== true) disabled.push(id);
+          const action = optStr(x.body, "action", x.line);
+          if (action && action !== "AnomalyScoring" && bool(x.body, "enabled") === true) notes.push(`${name}: rule ${id}'s ${action} action override isn't simulated; it scores like the other rules.`);
+        }
+      }
+      if (disabled.includes(WAF_MANDATORY_RULE)) throw new Fail(`rule ${WAF_MANDATORY_RULE} is a mandatory rule and can't be disabled.`, set.line);
+      if (disabled.length) pol.disabledRules = disabled;
+    }
+    if (!found) throw new Fail("it needs a managed_rule_set the simulator knows (Microsoft_DefaultRuleSet 2.2 or 2.1, or OWASP 3.2).", mr.line);
+    const exclusions: WafExclusion[] = [];
+    for (const e of blocks(mr.body, "exclusion")) {
+      const variable = str(e.body, "match_variable", e.line);
+      const v = WAF_EXCLUSION_VARIABLES.find((x) => x.toLowerCase() === variable.toLowerCase());
+      if (!v) { notes.push(`${name}: ${variable} exclusions aren't simulated (only ${WAF_EXCLUSION_VARIABLES.join(", ")}), so it was left off.`); continue; }
+      exclusions.push({ variable: v, operator: oneOf(str(e.body, "selector_match_operator", e.line), WAF_EXCLUSION_OPERATORS, `${name} exclusion selector_match_operator`, e.line), selector: optStr(e.body, "selector", e.line) ?? "" });
+      if (blocks(e.body, "excluded_rule_set").length) notes.push(`${name}: exclusions scoped to rule groups or rules aren't simulated; the ${v} exclusion applies to every managed rule.`);
+    }
+    if (exclusions.length) pol.exclusions = exclusions;
+    for (const c of blocks(r.body, "custom_rules")) {
+      const rname = str(c.body, "name", c.line, "custom rule name");
+      const ruleType = str(c.body, "rule_type", c.line);
+      if (ruleType !== "MatchRule") throw new Fail(`custom rule ${rname}: ${ruleType} rules aren't simulated yet (MatchRule only).`, c.line);
+      const rule: WafCustomRule = { name: rname, priority: num(c.body, "priority", c.line), action: oneOf(str(c.body, "action", c.line), WAF_ACTIONS, `custom rule ${rname} action`, c.line), conditions: [] };
+      if (bool(c.body, "enabled") === false) rule.enabled = false;
+      for (const m of blocks(c.body, "match_conditions")) {
+        const vars = blocks(m.body, "match_variables");
+        if (vars.length !== 1) throw new Fail(`custom rule ${rname}: each match_conditions block needs exactly one match_variables block in the simulator (add a condition per variable).`, m.line);
+        const cond: WafMatchCondition = {
+          variable: oneOf(str(vars[0].body, "variable_name", vars[0].line), WAF_VARIABLES, `custom rule ${rname} variable_name`, vars[0].line),
+          operator: oneOf(str(m.body, "operator", m.line), WAF_OPERATORS, `custom rule ${rname} operator`, m.line),
+          values: strs(m.body, "match_values", m.line),
+        };
+        const sel = optStr(vars[0].body, "selector", vars[0].line);
+        if (sel) cond.selector = sel;
+        if (bool(m.body, "negation_condition")) cond.negate = true;
+        const tr = strs(m.body, "transforms", m.line).map((x) => oneOf(x, WAF_TRANSFORMS, `custom rule ${rname} transforms`, m.line));
+        if (tr.length) cond.transforms = tr;
+        rule.conditions.push(cond);
+      }
+      if (c.body.attrs.has("rate_limit_threshold")) notes.push(`${name}/${rname}: rate limiting isn't simulated, so it was left off.`);
+      pol.customRules.push(rule);
+    }
+    (t.wafPolicies ??= []).push(pol);
+    wafByKey.set(r.key, pol);
+  });
+  const wafRef = (b: HclBody, line: number) => {
+    const res = refTo(attr(b, "firewall_policy_id"), ["azurerm_web_application_firewall_policy"], "firewall_policy_id", line);
+    const pol = wafByKey.get(res.key);
+    if (!pol) throw new Fail(`firewall_policy_id: ${res.key} wasn't imported.`, line);
+    return pol.id;
+  };
+
   // ---- Application gateways (azurerm 4: azurerm_application_gateway with nested blocks; children are
   // referenced by name. NICs join pools with
   // azurerm_network_interface_application_gateway_backend_address_pool_association, whose
@@ -582,10 +671,11 @@ export function parseTerraform(text: string): ImportResult {
     const sku = blocks(r.body, "sku")[0];
     if (!sku) throw new Fail("a sku block is required.", r.line);
     const skuName = str(sku.body, "name", sku.line, "sku name");
-    if (skuName !== "Standard_v2") notes.push(`${name}: the ${skuName} SKU isn't simulated yet; imported as Standard_v2.`);
+    if (skuName !== "Standard_v2" && skuName !== "WAF_v2") notes.push(`${name}: the ${skuName} SKU isn't simulated yet; imported as Standard_v2.`);
     const gics = blocks(r.body, "gateway_ip_configuration");
     if (gics.length !== 1) throw new Fail(`exactly one gateway_ip_configuration (its subnet) is needed (found ${gics.length}).`, r.line);
-    const gw: AppGateway = { id: `tf-agw-${slug(name)}`, name, sku: "Standard_v2", subnetId: subnetRef(gics[0].body, "subnet_id", gics[0].line).id, listeners: [], backendPools: [], backendSettings: [], probes: [], rules: [] };
+    const gw: AppGateway = { id: `tf-agw-${slug(name)}`, name, sku: skuName === "WAF_v2" ? "WAF_v2" : "Standard_v2", subnetId: subnetRef(gics[0].body, "subnet_id", gics[0].line).id, listeners: [], backendPools: [], backendSettings: [], probes: [], rules: [] };
+    if (r.body.attrs.has("firewall_policy_id")) gw.wafPolicyId = wafRef(r.body, r.line);
     if (sku.body.attrs.has("capacity")) gw.instances = num(sku.body, "capacity", sku.line);
     const auto = blocks(r.body, "autoscale_configuration")[0];
     if (auto) {
@@ -638,6 +728,7 @@ export function parseTerraform(text: string): ImportResult {
       const host = optStr(l.body, "host_name", l.line);
       if (hosts.length || host) listener.hostNames = hosts.length ? hosts : [host!];
       if (l.body.attrs.has("ssl_certificate_name")) cert = true;
+      if (l.body.attrs.has("firewall_policy_id")) listener.wafPolicyId = wafRef(l.body, l.line);
       gw.listeners.push(listener);
     }
     if (cert) notes.push(`${name}: certificates aren't simulated; Https listeners accept connections without one.`);
@@ -656,7 +747,6 @@ export function parseTerraform(text: string): ImportResult {
       if (x.body.attrs.has("rewrite_rule_set_name")) notes.push(`${name}/${rname}: rewrite rules aren't simulated yet, so they were left off.`);
     }
     const extras = ["url_path_map", "redirect_configuration", "rewrite_rule_set", "waf_configuration"].filter((k) => blocks(r.body, k).length);
-    if (r.body.attrs.has("firewall_policy_id")) extras.push("firewall_policy_id");
     if (extras.length) notes.push(`${name}: ${extras.join(", ")} aren't simulated yet, so they were left off.`);
     t.appGateways!.push(gw);
     agwByKey.set(r.key, gw);
@@ -720,7 +810,7 @@ export function parseTerraform(text: string): ImportResult {
     "azurerm_lb", "azurerm_lb_backend_address_pool", "azurerm_lb_probe", "azurerm_lb_rule", "azurerm_network_interface_backend_address_pool_association",
     "azurerm_lb_nat_rule", "azurerm_lb_outbound_rule", "azurerm_lb_nat_pool", "azurerm_lb_backend_address_pool_address",
     "azurerm_nat_gateway", "azurerm_nat_gateway_public_ip_association", "azurerm_subnet_nat_gateway_association", "azurerm_nat_gateway_public_ip_prefix_association",
-    "azurerm_application_gateway", "azurerm_network_interface_application_gateway_backend_address_pool_association",
+    "azurerm_application_gateway", "azurerm_network_interface_application_gateway_backend_address_pool_association", "azurerm_web_application_firewall_policy",
   ]);
   const ras = ofType("azurerm_role_assignment").length;
   if (ras) notes.push(`${ras} role assignment(s) skipped: they name principals by object ID, so the lab tenant's own assignments are kept.`);

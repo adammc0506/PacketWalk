@@ -9,7 +9,8 @@ import { loadBalancers } from "./loadBalancer";
 import { findSubnet } from "./model";
 import { NAT_IDLE_TIMEOUT_DEFAULT, natGateways } from "./natGateway";
 import { privateEndpoints, storageAccounts } from "./privatelink";
-import type { AppGateway, FirewallRuleCollection, NsgRule, Topology, Vm } from "./types";
+import type { AppGateway, FirewallRuleCollection, NsgRule, Topology, Vm, WafExclusion } from "./types";
+import { WAF_ARM_RULE_SET, wafRuleGroupOverrides } from "./waf";
 
 /** Symbol for a resource: its name made safe, prefixed by type unless the name already starts with it. */
 const ident = (prefix: string, name: string) => {
@@ -119,6 +120,7 @@ export function toBicep(t: Topology): string {
   L.push(...bicepDns(t));
   L.push(...bicepPrivateLink(t, NET));
   L.push(...bicepLoadBalancers(t, NET));
+  L.push(...bicepWafPolicies(t, NET));
   L.push(...bicepAppGateways(t, NET));
   L.push(...bicepRoleAssignments(t));
   return L.join("\n") + "\n";
@@ -337,6 +339,7 @@ export function toTerraform(t: Topology): string {
   L.push(...terraformDns(t));
   L.push(...terraformPrivateLink(t, RGL));
   L.push(...terraformLoadBalancers(t, RGL));
+  L.push(...terraformWafPolicies(t, RGL));
   L.push(...terraformAppGateways(t, RGL));
   L.push(...terraformRoleAssignments(t));
   return L.join("\n") + "\n";
@@ -697,10 +700,89 @@ function agwPoolsOf(t: Topology, vm: Vm): { gw: string; pool: string }[] {
   return appGateways(t).flatMap((g) => g.backendPools.filter((p) => (p.vmIds ?? []).includes(vm.id)).map((p) => ({ gw: g.name, pool: p.name })));
 }
 
-/** WAF policies come in a later slice; say so next to a WAF_v2 gateway. */
-function wafNotExported(t: Topology, gw: AppGateway): string {
-  const names = [...new Set([gw.wafPolicyId, ...gw.listeners.map((l) => l.wafPolicyId)].filter(Boolean).map((id) => (t.wafPolicies ?? []).find((p) => p.id === id)?.name ?? id))];
-  return `WAF policies aren't exported yet${names.length ? ` (${names.join(", ")})` : ""}: create them and associate them with this WAF_v2 gateway before deploying.`;
+// ---- WAF policies (Application Gateway WAF_v2)
+// Learn (azure/templates/microsoft.network/applicationgatewaywebapplicationfirewallpolicies): policySettings
+// { state, mode }, managedRules { managedRuleSets [{ ruleSetType, ruleSetVersion, ruleGroupOverrides [{ ruleGroupName,
+// rules [{ ruleId, state: 'Disabled' }] }] }], exclusions [{ matchVariable, selectorMatchOperator, selector }] },
+// customRules [{ name, priority, ruleType: 'MatchRule', action, state, matchConditions [{ matchVariables
+// [{ variableName, selector }], operator, negationConditon (sic), matchValues, transforms }] }]. The gateway points
+// at its policy with properties.firewallPolicy { id }, a listener with its own properties.firewallPolicy { id }
+// (Learn ag/per-site-policies). azurerm 4: azurerm_web_application_firewall_policy (policy_settings, managed_rules
+// { exclusion, managed_rule_set { type, version, rule_group_override { rule_group_name, rule { id, enabled } } } },
+// custom_rules { match_conditions { match_variables } }) and firewall_policy_id on the gateway / http_listener.
+
+const wafPolicyName = (t: Topology, id: string | undefined) => (id ? (t.wafPolicies ?? []).find((p) => p.id === id)?.name : undefined);
+const exclusionSelector = (e: WafExclusion) => e.selector.trim() || "*";
+
+function bicepWafPolicies(t: Topology, NET: string): string[] {
+  const L: string[] = [];
+  for (const p of t.wafPolicies ?? []) {
+    const rs = WAF_ARM_RULE_SET[p.ruleSet];
+    const overrides = wafRuleGroupOverrides(p);
+    L.push("", `resource ${ident("waf", p.name)} 'Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies@${NET}' = {`, `  name: ${q(p.name)}`, "  location: location", "  properties: {");
+    L.push(`    policySettings: { state: '${p.state ?? "Enabled"}', mode: '${p.mode}', requestBodyCheck: true }`, "    managedRules: {", "      managedRuleSets: [", "        {", `          ruleSetType: ${q(rs.type)}`, `          ruleSetVersion: ${q(rs.version)}`);
+    if (overrides.length) {
+      L.push("          ruleGroupOverrides: [");
+      for (const o of overrides) L.push(`            { ruleGroupName: ${q(o.group)}, rules: [ ${o.ruleIds.map((id) => `{ ruleId: ${q(id)}, state: 'Disabled' }`).join(", ")} ] }`);
+      L.push("          ]");
+    }
+    L.push("        }", "      ]");
+    const ex = p.exclusions ?? [];
+    if (ex.length) {
+      L.push("      exclusions: [");
+      for (const e of ex) L.push(`        { matchVariable: '${e.variable}', selectorMatchOperator: '${e.operator}', selector: ${q(exclusionSelector(e))} }`);
+      L.push("      ]");
+    }
+    L.push("    }");
+    if (p.customRules.length) {
+      L.push("    customRules: [");
+      for (const r of p.customRules) {
+        L.push("      {", `        name: ${q(r.name)}`, `        priority: ${r.priority}`, "        ruleType: 'MatchRule'", `        action: '${r.action}'`, `        state: '${r.enabled === false ? "Disabled" : "Enabled"}'`, "        matchConditions: [");
+        for (const c of r.conditions) {
+          const mv = c.selector?.trim() ? `{ variableName: '${c.variable}', selector: ${q(c.selector.trim())} }` : `{ variableName: '${c.variable}' }`;
+          L.push("          {", `            matchVariables: [ ${mv} ]`, `            operator: '${c.operator}'`, `            negationConditon: ${!!c.negate}`, `            matchValues: [${c.values.map((v) => ` ${q(v)}`).join(",")}${c.values.length ? " " : ""}]`);
+          if (c.transforms?.length) L.push(`            transforms: [ ${c.transforms.map((x) => `'${x}'`).join(", ")} ]`);
+          L.push("          }");
+        }
+        L.push("        ]", "      }");
+      }
+      L.push("    ]");
+    }
+    L.push("  }", "}");
+  }
+  return L;
+}
+
+function terraformWafPolicies(t: Topology, RGL: string[]): string[] {
+  const L: string[] = [];
+  const list = (xs: string[]) => `[${xs.map(tq).join(", ")}]`;
+  for (const p of t.wafPolicies ?? []) {
+    const rs = WAF_ARM_RULE_SET[p.ruleSet];
+    L.push("", `resource "azurerm_web_application_firewall_policy" "${ident("waf", p.name)}" {`, `  name                = ${tq(p.name)}`, ...RGL);
+    L.push("", "  policy_settings {", `    enabled            = ${(p.state ?? "Enabled") === "Enabled"}`, `    mode               = ${tq(p.mode)}`, "    request_body_check = true", "  }");
+    L.push("", "  managed_rules {");
+    for (const e of p.exclusions ?? []) L.push("    exclusion {", `      match_variable          = ${tq(e.variable)}`, `      selector                = ${tq(exclusionSelector(e))}`, `      selector_match_operator = ${tq(e.operator)}`, "    }");
+    L.push("    managed_rule_set {", `      type    = ${tq(rs.type)}`, `      version = ${tq(rs.version)}`);
+    for (const o of wafRuleGroupOverrides(p)) {
+      L.push("      rule_group_override {", `        rule_group_name = ${tq(o.group)}`);
+      for (const id of o.ruleIds) L.push("        rule {", `          id      = ${tq(id)}`, "          enabled = false", "        }");
+      L.push("      }");
+    }
+    L.push("    }", "  }");
+    for (const r of p.customRules) {
+      L.push("", "  custom_rules {", `    name      = ${tq(r.name)}`, `    priority  = ${r.priority}`, '    rule_type = "MatchRule"', `    action    = ${tq(r.action)}`, `    enabled   = ${r.enabled !== false}`);
+      for (const c of r.conditions) {
+        L.push("    match_conditions {", "      match_variables {", `        variable_name = ${tq(c.variable)}`);
+        if (c.selector?.trim()) L.push(`        selector      = ${tq(c.selector.trim())}`);
+        L.push("      }", `      operator           = ${tq(c.operator)}`, `      negation_condition = ${!!c.negate}`, `      match_values       = ${list(c.values)}`);
+        if (c.transforms?.length) L.push(`      transforms         = ${list(c.transforms)}`);
+        L.push("    }");
+      }
+      L.push("  }");
+    }
+    L.push("}");
+  }
+  return L;
 }
 
 function bicepAppGateways(t: Topology, NET: string): string[] {
@@ -716,9 +798,10 @@ function bicepAppGateways(t: Topology, NET: string): string[] {
     const subnetId = `resourceId('Microsoft.Network/virtualNetworks/subnets', ${ident("vnet", loc.vnet.name)}.name, ${q(loc.subnet.name)})`;
     L.push("");
     if (gw.listeners.some((l) => l.protocol === "Https")) L.push(`// ${AGW_HTTPS_NOTE}`);
-    if (gw.sku === "WAF_v2") L.push(`// ${wafNotExported(t, gw)}`);
     L.push(`resource ${ident("agw", gw.name)} 'Microsoft.Network/applicationGateways@${NET}' = {`, `  name: ${q(gw.name)}`, "  location: location", "  properties: {");
     L.push(`    sku: { name: '${gw.sku ?? "Standard_v2"}', tier: '${gw.sku ?? "Standard_v2"}', capacity: ${agwInstanceCount(gw)} }`);
+    const gwPol = wafPolicyName(t, gw.wafPolicyId);
+    if (gwPol) L.push(`    firewallPolicy: { id: ${ident("waf", gwPol)}.id }`);
     L.push(`    gatewayIPConfigurations: [ { name: ${q(AGW_GATEWAY_IPCONFIG)}, properties: { subnet: { id: ${subnetId} } } } ]`, "    frontendIPConfigurations: [");
     if (gw.publicIp) L.push("      {", `        name: ${q(AGW_PUBLIC_FE)}`, `        properties: { publicIPAddress: { id: ${pip}.id } }`, "      }");
     if (gw.privateIp) L.push("      {", `        name: ${q(AGW_PRIVATE_FE)}`, "        properties: {", "          privateIPAllocationMethod: 'Static'", `          privateIPAddress: ${q(gw.privateIp)}`, `          subnet: { id: ${subnetId} }`, "        }", "      }");
@@ -742,6 +825,8 @@ function bicepAppGateways(t: Topology, NET: string): string[] {
       L.push(`          frontendIPConfiguration: { id: ${agwChildId("frontendIPConfigurations", gw.name, agwFe(l.frontend))} }`, `          frontendPort: { id: ${agwChildId("frontendPorts", gw.name, agwPortName(l.port))} }`, `          protocol: ${q(l.protocol)}`);
       const hosts = (l.hostNames ?? []).filter((h) => h.trim());
       if (hosts.length) L.push(`          hostNames: [ ${hosts.map(q).join(", ")} ]`);
+      const lPol = wafPolicyName(t, l.wafPolicyId);
+      if (lPol) L.push(`          firewallPolicy: { id: ${ident("waf", lPol)}.id }`);
       L.push("        }", "      }");
     }
     L.push("    ]", "    requestRoutingRules: [");
@@ -770,8 +855,9 @@ function terraformAppGateways(t: Topology, RGL: string[]): string[] {
     }
     L.push("");
     if (gw.listeners.some((l) => l.protocol === "Https")) L.push(`# ${AGW_HTTPS_NOTE}`);
-    if (gw.sku === "WAF_v2") L.push(`# ${wafNotExported(t, gw)}`);
     L.push(`resource "azurerm_application_gateway" "${sym}" {`, `  name                = ${tq(gw.name)}`, ...RGL);
+    const gwPol = wafPolicyName(t, gw.wafPolicyId);
+    if (gwPol) L.push(`  firewall_policy_id  = azurerm_web_application_firewall_policy.${ident("waf", gwPol)}.id`);
     L.push("", "  sku {", `    name     = "${gw.sku ?? "Standard_v2"}"`, `    tier     = "${gw.sku ?? "Standard_v2"}"`, `    capacity = ${agwInstanceCount(gw)}`, "  }");
     L.push("", "  gateway_ip_configuration {", `    name      = ${tq(AGW_GATEWAY_IPCONFIG)}`, `    subnet_id = ${sn}`, "  }");
     if (gw.publicIp) L.push("", "  frontend_ip_configuration {", `    name                 = ${tq(AGW_PUBLIC_FE)}`, `    public_ip_address_id = azurerm_public_ip.${pip}.id`, "  }");
@@ -796,6 +882,8 @@ function terraformAppGateways(t: Topology, RGL: string[]): string[] {
       L.push("", "  http_listener {", `    name                           = ${tq(l.name)}`, `    frontend_ip_configuration_name = ${tq(agwFe(l.frontend))}`, `    frontend_port_name             = ${tq(agwPortName(l.port))}`, `    protocol                       = ${tq(l.protocol)}`);
       const hosts = (l.hostNames ?? []).filter((h) => h.trim());
       if (hosts.length) L.push(`    host_names                     = ${list(hosts)}`);
+      const lPol = wafPolicyName(t, l.wafPolicyId);
+      if (lPol) L.push(`    firewall_policy_id             = azurerm_web_application_firewall_policy.${ident("waf", lPol)}.id`);
       L.push("  }");
     }
     for (const r of gw.rules) {
@@ -868,7 +956,6 @@ export function exportedRoleAssignments(t: Topology): { assignments: ExportedAss
     if (!role) { skipped.push(`${what}: unknown role definition`); continue; }
     if (!p) { skipped.push(`${what}: Identity not found (the user or group was deleted)`); continue; }
     if (!scope) { skipped.push(`${what}: the scope no longer exists`); continue; }
-    if (scope.level === "Resource" && scope.kind === "wafpolicies") { skipped.push(`${what}: WAF policies aren't exported yet`); continue; }
     const label = p.kind === "User" ? `${p.user.displayName} (${p.user.userPrincipalName})` : p.kind === "Group" ? `${p.group.displayName} (group)` : `${p.sp.displayName} (service principal)`;
     const nameForParam = p.kind === "User" ? p.user.userPrincipalName.split("@")[0] : p.kind === "Group" ? p.group.displayName : p.sp.displayName;
     assignments.push({ roleName: role.name, roleId: role.id, principalLabel: label, principalType: p.kind, param: ident("principalId", nameForParam), scope });
