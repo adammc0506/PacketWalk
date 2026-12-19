@@ -181,6 +181,8 @@ export const RESOURCE_TYPES = {
   wafpolicies: "Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies",
   dnsresolvers: "Microsoft.Network/dnsResolvers",
   dnsrulesets: "Microsoft.Network/dnsForwardingRulesets",
+  // A Route Server is a virtualHubs resource in ARM (Learn route-server quickstart templates).
+  routeservers: "Microsoft.Network/virtualHubs",
 } as const;
 export type ResourceKind = keyof typeof RESOURCE_TYPES;
 
@@ -201,6 +203,7 @@ function collection(t: Topology, kind: ResourceKind): { id: string; name: string
     case "wafpolicies": return t.wafPolicies ?? [];
     case "dnsresolvers": return t.dnsResolvers ?? [];
     case "dnsrulesets": return t.dnsForwardingRulesets ?? [];
+    case "routeservers": return t.routeServers ?? [];
   }
 }
 
@@ -506,6 +509,13 @@ export function requiredActions(before: Topology, after: Topology): RequiredActi
   for (const rs of after.dnsForwardingRulesets ?? []) {
     const o = (before.dnsForwardingRulesets ?? []).find((x) => x.id === rs.id);
     for (const l of rs.vnetLinks) if (!o?.vnetLinks.some((x) => x.vnetId === l.vnetId)) join("vnets", l.vnetId);
+  }
+  // Route Server: its ip configuration joins RouteServerSubnet; BGP connections are child resources
+  // (virtualHubs/bgpConnections) and count as the Route Server's write here.
+  diff("routeservers", before.routeServers ?? [], after.routeServers ?? []);
+  for (const rs of after.routeServers ?? []) {
+    const o = (before.routeServers ?? []).find((x) => x.id === rs.id);
+    if (o?.subnetId !== rs.subnetId) joinSubnet(after, rs.subnetId);
   }
   for (const gw of after.appGateways ?? []) {
     const o = (before.appGateways ?? []).find((x) => x.id === gw.id);

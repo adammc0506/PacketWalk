@@ -86,6 +86,7 @@ function QuickBuild() {
         ...count(t.loadBalancers?.length ?? 0, "load balancer(s)"), ...count(t.natGateways?.length ?? 0, "NAT gateway(s)"),
         ...count(t.appGateways?.length ?? 0, "application gateway(s)"), ...count(t.wafPolicies?.length ?? 0, "WAF policy(ies)"),
         ...count(t.dnsResolvers?.length ?? 0, "DNS private resolver(s)"), ...count(t.dnsForwardingRulesets?.length ?? 0, "forwarding ruleset(s)"),
+        ...count(t.routeServers?.length ?? 0, "Route Server(s)"),
       ].join(", "),
     };
     setChecked(result);

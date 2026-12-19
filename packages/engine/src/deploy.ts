@@ -419,7 +419,7 @@ function merge(current: Topology, template: Topology, remove: (armId: string, in
     nsgs: mergeById(current.nsgs, tpl.nsgs),
     routeTables: mergeById(current.routeTables, tpl.routeTables),
     // Guest settings aren't in templates: the VM keeps them.
-    vms: mergeById(current.vms, tpl.vms, (c, x) => ({ ...x, os: (x.os ?? "Linux") === (c.os ?? "Linux") ? c.os : x.os, listeners: c.listeners, blocksIcmp: c.blocksIcmp, dnsServer: c.dnsServer })),
+    vms: mergeById(current.vms, tpl.vms, (c, x) => ({ ...x, os: (x.os ?? "Linux") === (c.os ?? "Linux") ? c.os : x.os, listeners: c.listeners, blocksIcmp: c.blocksIcmp, dnsServer: c.dnsServer, bgp: c.bgp })),
     firewalls: mergeById<Firewall>(current.firewalls, tpl.firewalls),
     firewallPolicies: mergeById<FirewallPolicy>(current.firewallPolicies, tpl.firewallPolicies, (c, x) => ({ ...x, ruleCollectionGroups: mergeChildren(c.ruleCollectionGroups, x.ruleCollectionGroups, (g) => g.name) })),
     privateDnsZones: mergeById<PrivateDnsZone>(current.privateDnsZones, tpl.privateDnsZones, (c, x) => ({ ...x, records: mergeChildren(c.records, x.records, (r) => `${r.type}/${r.name}`), links: mergeChildren(c.links, x.links, (l) => l.name) })),

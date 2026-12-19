@@ -52,6 +52,18 @@ export interface PeeringLink {
   remoteVnetId: string;
   allowVirtualNetworkAccess?: boolean; // default true
   allowForwardedTraffic?: boolean; // default false
+  /**
+   * "Allow gateway or route server in <local> to forward traffic to the peered virtual network"
+   * (allowGatewayTransit). Learn (virtual-network-manage-peering): "In order for this option to be
+   * enabled, '<local>' must contain a gateway or route server." Default false.
+   */
+  allowGatewayTransit?: boolean;
+  /**
+   * "Enable <local> to use the peered virtual networks' remote gateway or route server"
+   * (useRemoteGateways). Learn: only if the peered VNet has a gateway or route server and allows
+   * gateway transit; "can be enabled in only one of '<local>'s' peerings". Default false.
+   */
+  useRemoteGateways?: boolean;
 }
 
 export interface NsgRule {
@@ -120,6 +132,29 @@ export interface Vm {
   blocksIcmp?: boolean;
   /** The machine runs a DNS server (for example Windows DNS or BIND) that VNets can use as a custom DNS server. */
   dnsServer?: DnsServerRole;
+  /** The machine runs a BGP router (for example FRR on an NVA) that can peer with Azure Route Server. */
+  bgp?: BgpSpeaker;
+}
+
+/**
+ * In-guest BGP router config, as in Learn's FRR example (peer-route-server-with-virtual-appliance):
+ * `router bgp 65001`, `neighbor 10.0.1.4 remote-as 65515`, `network 172.16.1.0/24`.
+ */
+export interface BgpSpeaker {
+  /** The router's own ASN (`router bgp <asn>`). */
+  asn: number;
+  /** `neighbor <ip> remote-as <asn>` lines. */
+  neighbors: { ip: string; remoteAsn: number }[];
+  /** Prefixes the router advertises (`network <prefix>`). */
+  networks: BgpNetwork[];
+}
+
+export interface BgpNetwork {
+  prefix: Cidr;
+  /** BGP next hop. Absent = the router itself. Learn (route-injection-in-spokes): the NVA, a load balancer in front of it, or another NVA in the same VNet. */
+  nextHop?: string;
+  /** ASNs after the router's own in the AS path (prepends, or the ASNs of where the route came from). */
+  asPath?: number[];
 }
 
 /**
@@ -510,6 +545,8 @@ export interface Topology {
   /** Optional so topologies saved before DNS Private Resolver existed still load. */
   dnsResolvers?: DnsResolver[];
   dnsForwardingRulesets?: DnsForwardingRuleset[];
+  /** Optional so topologies saved before Route Server existed still load. */
+  routeServers?: RouteServer[];
   /** The lab tenant: users, groups and Azure RBAC role assignments. Absent means the default tenant. */
   directory?: Directory;
   /** The simulated Azure DevOps project (repo + pipelines) that deploys this network. Absent = created on load. */
@@ -572,4 +609,27 @@ export interface DnsForwardingRuleset {
   outboundEndpointIds: string[];
   rules: DnsForwardingRule[];
   vnetLinks: DnsForwardingRulesetLink[];
+}
+
+// ---- Azure Route Server (see routeServer.ts) ----
+
+/** A Route Server (ARM: Microsoft.Network/virtualHubs with a RouteServerSubnet ip configuration). */
+export interface RouteServer {
+  id: string;
+  name: string;
+  /** The RouteServerSubnet it's deployed into. */
+  subnetId: string;
+  /** Standard public IP for Azure's management of the service (simulated from 203.0.113.200 up). */
+  publicIp: string;
+  /** allowBranchToBranchTraffic. Exchanges NVA routes with VPN/ExpressRoute gateways (not simulated yet). */
+  branchToBranch?: boolean;
+  /** BGP peers (bgpConnections). */
+  peers: RouteServerPeer[];
+}
+
+export interface RouteServerPeer {
+  name: string;
+  /** The NVA's private IP. */
+  peerIp: string;
+  peerAsn: number;
 }

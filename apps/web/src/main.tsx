@@ -15,6 +15,7 @@ import { PrivateEndpointPage, StoragePage } from "./pages/storage";
 import { GuideBar } from "./guide";
 import { LoadBalancerPage } from "./pages/loadBalancer";
 import { NatGatewayPage } from "./pages/natGateway";
+import { RouteServerPage } from "./pages/routeServer";
 import { AppGatewayPage } from "./pages/appGateway";
 import { WafPolicyPage } from "./pages/wafPolicy";
 import { DnsResolverPage, DnsRulesetPage } from "./pages/dnsResolver";
@@ -50,6 +51,7 @@ function Page({ route }: { route: string[] }) {
   if (kind === "wafpolicies") return <WafPolicyPage id={id} tab={tab} />;
   if (kind === "dnsresolvers") return <DnsResolverPage id={id} tab={tab} />;
   if (kind === "dnsrulesets") return <DnsRulesetPage id={id} tab={tab} />;
+  if (kind === "routeservers") return <RouteServerPage id={id} tab={tab} />;
   return <RouteTablePage id={id} tab={tab} />;
 }
 
@@ -72,6 +74,7 @@ function Search() {
     ...(t.wafPolicies ?? []).map((v) => ({ to: href("wafpolicies", v.id), name: v.name, type: "WAF policy" })),
     ...(t.dnsResolvers ?? []).map((v) => ({ to: href("dnsresolvers", v.id), name: v.name, type: "DNS private resolver" })),
     ...(t.dnsForwardingRulesets ?? []).map((v) => ({ to: href("dnsrulesets", v.id), name: v.name, type: "DNS forwarding ruleset" })),
+    ...(t.routeServers ?? []).map((v) => ({ to: href("routeservers", v.id), name: v.name, type: "Route Server" })),
   ];
   // Search only finds what the signed-in user can read.
   const all = every.filter((r) => { const [, kind, id] = r.to.split("/"); return canSee(kind as TypeKey, id); });
@@ -105,6 +108,7 @@ const NAV: { to: string; label: string; icon: string; key: string }[] = [
   { to: href("privateendpoints"), label: "Private endpoints", icon: "i-pe", key: "privateendpoints" },
   { to: href("loadbalancers"), label: "Load balancers", icon: "i-lb", key: "loadbalancers" },
   { to: href("natgateways"), label: "NAT gateways", icon: "i-nat", key: "natgateways" },
+  { to: href("routeservers"), label: "Route Servers", icon: "i-rs", key: "routeservers" },
   { to: href("appgateways"), label: "Application gateways", icon: "i-agw", key: "appgateways" },
   { to: href("wafpolicies"), label: "WAF policies", icon: "i-waf", key: "wafpolicies" },
   { to: href("subscription"), label: "Subscription", icon: "i-sub", key: "subscription" },

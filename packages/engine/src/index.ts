@@ -14,6 +14,7 @@ export * from "./privatelink";
 export * from "./loadBalancer";
 export * from "./natGateway";
 export * from "./resolver";
+export * from "./routeServer";
 export * from "./appGateway";
 export * from "./waf";
 export * from "./identity";

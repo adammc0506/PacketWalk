@@ -16,6 +16,7 @@ export function VnetPage({ id, tab = "overview" }: { id: string; tab?: string })
   const { topology: t, update, tryUpdate } = useStore();
   const vnet = t.vnets.find((v) => v.id === id);
   const [peering, setPeering] = useState(false);
+  const [peerErrs, setPeerErrs] = useState<string[]>([]);
   if (!vnet) return <Empty>Virtual network not found.</Empty>;
   const base = ["vnets", id];
   const crumbs = [{ label: "Virtual networks", to: href("vnets") }, { label: vnet.name }];
@@ -55,9 +56,10 @@ export function VnetPage({ id, tab = "overview" }: { id: string; tab?: string })
           <div className="commandbar"><Cmd onClick={() => setPeering(true)}>+ Add</Cmd></div>
           {peering && <AddPeering t={t} vnetId={id} tryUpdate={tryUpdate} onClose={() => setPeering(false)} />}
           <p className="hint">Each peering has a link on both sides. Traffic only flows when both links exist (Connected).</p>
+          {peerErrs.length > 0 && <div className="banner bad" role="alert"><strong>{failTitle(peerErrs)}</strong><ul>{peerErrs.map((e) => <li key={e}>{e}</li>)}</ul></div>}
           <div className="grid-wrap">
             <table className="grid">
-              <thead><tr><th>Name</th><th>Remote virtual network</th><th>Peering status</th><th>Allow forwarded traffic</th><th /></tr></thead>
+              <thead><tr><th>Name</th><th>Remote virtual network</th><th>Peering status</th><th>Allow forwarded traffic</th><th>Allow gateway or Route Server transit</th><th>Use remote gateway or Route Server</th><th /></tr></thead>
               <tbody>
                 {links.map((p) => (
                   <tr key={p.id}>
@@ -67,6 +69,12 @@ export function VnetPage({ id, tab = "overview" }: { id: string; tab?: string })
                     <td>
                       <Toggle label="" ariaLabel={`Allow forwarded traffic on ${p.name}`} checked={!!p.allowForwardedTraffic} onChange={(v) => update((d) => { d.peerings.find((x) => x.id === p.id)!.allowForwardedTraffic = v; })} />
                     </td>
+                    <td>
+                      <Toggle label="" ariaLabel={`Allow gateway or Route Server in ${vnet.name} to forward traffic on ${p.name}`} checked={!!p.allowGatewayTransit} onChange={(v) => setPeerErrs(tryUpdate((d) => { d.peerings.find((x) => x.id === p.id)!.allowGatewayTransit = v || undefined; }))} />
+                    </td>
+                    <td>
+                      <Toggle label="" ariaLabel={`Use the remote virtual network's gateway or Route Server on ${p.name}`} checked={!!p.useRemoteGateways} onChange={(v) => setPeerErrs(tryUpdate((d) => { d.peerings.find((x) => x.id === p.id)!.useRemoteGateways = v || undefined; }))} />
+                    </td>
                     <td><button type="button" className="link" onClick={() => { if (confirm(`Delete peering ${p.name}? The other side stays and shows as Initiated until you delete or re-create this one.`)) update((d) => { d.peerings = d.peerings.filter((x) => x.id !== p.id); }); }}>Delete</button></td>
                   </tr>
                 ))}
@@ -74,6 +82,7 @@ export function VnetPage({ id, tab = "overview" }: { id: string; tab?: string })
             </table>
           </div>
           {links.length === 0 && <Empty>No peerings.</Empty>}
+          {links.length > 0 && <p className="hint">Gateway transit lets the peered VNet use this VNet's gateway or Route Server (this VNet must have one). "Use remote gateway or Route Server" makes this VNet learn the remote Route Server's BGP routes; the remote side must allow transit first, and only one of a VNet's peerings can use it.</p>}
         </>
       )}
       {tab === "devices" && (
@@ -125,7 +134,7 @@ function Subnets({ t, vnetId, update, tryUpdate }: { t: Topology; vnetId: string
         }}>
           <h3>Add subnet</h3>
           {errors.length > 0 && <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong><ul>{errors.map((x) => <li key={x}>{x}</li>)}</ul></div>}
-          <p className="hint">Special names: AzureFirewallSubnet (/26 or larger), GatewaySubnet, AzureBastionSubnet (/26), RouteServerSubnet (/27).</p>
+          <p className="hint">Special names: AzureFirewallSubnet (/26 or larger), GatewaySubnet, AzureBastionSubnet (/26), RouteServerSubnet (/26).</p>
           <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
           <label>Subnet address range<input className="mono" placeholder="10.0.2.0/24" value={prefix} onChange={(e) => setPrefix(e.target.value)} required  /></label>
           <div className="actions"><button className="cmd primary" type="submit">Save</button><button className="cmd" type="button" onClick={() => setAdding(false)}>Cancel</button></div>

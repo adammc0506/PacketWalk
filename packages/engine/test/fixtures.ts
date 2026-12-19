@@ -248,3 +248,39 @@ export function resolverNet(): Topology {
       vnetLinks: [{ name: "link-spoke1", vnetId: "spoke1" }] }],
   });
 }
+
+/**
+ * Hub with Azure Route Server (RouteServerSubnet 10.0.1.0/26, peer IPs 10.0.1.4/.5) and an NVA
+ * (nva01 10.0.2.4, AS 65001) that advertises both spokes' ranges. Spokes use the remote Route Server
+ * (hub links allow gateway transit), so spoke-to-spoke traffic goes through nva01 with no route tables.
+ */
+export function rsNet(): Topology {
+  return assignIps({
+    vnets: [
+      { id: "hub", name: "vnet-hub", addressSpaces: ["10.0.0.0/16"], subnets: [
+        { id: "hub-rs", name: "RouteServerSubnet", prefix: "10.0.1.0/26" },
+        { id: "hub-nva", name: "snet-nva", prefix: "10.0.2.0/24" },
+      ] },
+      { id: "spoke1", name: "vnet-spoke1", addressSpaces: ["10.1.0.0/16"], subnets: [{ id: "s1-app", name: "snet-app", prefix: "10.1.1.0/24" }] },
+      { id: "spoke2", name: "vnet-spoke2", addressSpaces: ["10.2.0.0/16"], subnets: [{ id: "s2-app", name: "snet-app", prefix: "10.2.1.0/24" }] },
+    ],
+    peerings: [
+      { id: "hub-spoke1", name: "hub-to-spoke1", localVnetId: "hub", remoteVnetId: "spoke1", allowGatewayTransit: true, allowForwardedTraffic: true },
+      { id: "spoke1-hub", name: "spoke1-to-hub", localVnetId: "spoke1", remoteVnetId: "hub", useRemoteGateways: true, allowForwardedTraffic: true },
+      { id: "hub-spoke2", name: "hub-to-spoke2", localVnetId: "hub", remoteVnetId: "spoke2", allowGatewayTransit: true, allowForwardedTraffic: true },
+      { id: "spoke2-hub", name: "spoke2-to-hub", localVnetId: "spoke2", remoteVnetId: "hub", useRemoteGateways: true, allowForwardedTraffic: true },
+    ],
+    nsgs: [],
+    routeTables: [],
+    vms: [
+      { id: "nva", name: "nva01", os: "Linux", subnetId: "hub-nva", privateIp: "10.0.2.4", ipForwarding: true, bgp: {
+        asn: 65001,
+        neighbors: [{ ip: "10.0.1.4", remoteAsn: 65515 }, { ip: "10.0.1.5", remoteAsn: 65515 }],
+        networks: [{ prefix: "10.1.0.0/16" }, { prefix: "10.2.0.0/16" }],
+      } },
+      { id: "vm1", name: "vm-spoke1", os: "Linux", subnetId: "s1-app", privateIp: "10.1.1.4", listeners: [{ protocol: "Tcp", port: 22 }] },
+      { id: "vm2", name: "vm-spoke2", os: "Linux", subnetId: "s2-app", privateIp: "10.2.1.4", listeners: [{ protocol: "Tcp", port: 22 }] },
+    ],
+    routeServers: [{ id: "rs", name: "rs-hub", subnetId: "hub-rs", publicIp: "203.0.113.200", peers: [{ name: "nva01", peerIp: "10.0.2.4", peerAsn: 65001 }] }],
+  });
+}

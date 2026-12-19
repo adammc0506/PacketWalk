@@ -11,7 +11,7 @@ import { defaultRequest, effectiveWafPolicy, evaluateWaf, splitUri, type WafVerd
 import { firewallEgress, natEgressIp, natGatewayForSubnet } from "./natGateway";
 import { evaluateNsg, type Flow } from "./nsg";
 import { endpointByIp, endpointPolicies, storageAccounts, storageByPublicIp } from "./privatelink";
-import { lookupRoute } from "./routes";
+import { isBgpRoute, lookupRoute } from "./routes";
 import type { AppGateway, Direction, Protocol, Topology, Vm } from "./types";
 
 export type Verdict = "pass" | "fail" | "info";
@@ -209,7 +209,7 @@ function walkPublicLb(t: Topology, flow: Flow, lbName: string, decide: () => Ret
   const route = lookupRoute(t, backend.subnetId, flow.srcIp);
   if (!route || route.nextHopType !== "Internet") {
     const where = !route ? "no route" : `route ${route.prefix} → ${route.nextHopType}${route.nextHopIp ? ` ${route.nextHopIp}` : ""} (${route.source === "User" ? route.name : "system route"})`;
-    const app = route?.nextHopType === "VirtualAppliance" ? nodeByIp(t, route.nextHopIp ?? "") : undefined;
+    const app = route?.nextHopType === "VirtualAppliance" || isBgpRoute(route) ? nodeByIp(t, route!.nextHopIp ?? "") : undefined;
     const detail = app
       ? `The reply to ${flow.srcIp} follows ${where} to ${app.name}, not back through ${lbName}. ${app.name} never saw the request, so it drops the reply (asymmetric routing). Send the client's traffic in through the firewall (DNAT) instead, or add a route for the client's range with next hop Internet.`
       : `The reply to ${flow.srcIp} can't go back to the internet: ${where}.`;
@@ -286,9 +286,11 @@ function forward(t: Topology, src: Node, startFlow: Flow, steps: TraceStep[], st
     const route = lookupRoute(t, loc.subnet.id, flow.dstIp);
     if (!route) return fail("timeout", "No route matches the destination.");
     const via = route.nextHopIp ? ` ${route.nextHopIp}` : "";
-    steps.push({ kind: "route", resource: `${loc.vnet.name}/${loc.subnet.name}`, detail: `${route.prefix} → ${route.nextHopType}${via} (${route.source === "User" ? route.name : "system route"})`, verdict: route.nextHopType === "None" ? "fail" : "pass" });
+    const label = route.source === "User" ? route.name : route.source === "VirtualNetworkGateway" ? `BGP route from ${route.name}${route.ecmp && route.ecmp > 1 ? `; ${route.ecmp} equal-cost next hops, Azure spreads flows across them` : ""}` : "system route";
+    steps.push({ kind: "route", resource: `${loc.vnet.name}/${loc.subnet.name}`, detail: `${route.prefix} → ${route.nextHopType}${via} (${label})`, verdict: route.nextHopType === "None" ? "fail" : "pass" });
 
-    switch (route.nextHopType) {
+    // Route Server is control plane only: a BGP route's next hop is the NVA itself, reached like an appliance.
+    switch (isBgpRoute(route) ? "VirtualAppliance" : route.nextHopType) {
       case "None":
         return fail("timeout", `Route ${route.prefix} has next hop None, so the traffic is dropped.`);
       case "VirtualNetworkGateway":
@@ -543,7 +545,7 @@ function returnHops(t: Topology, from: Node, dstIp: string): { hops: string[]; e
       const err = origin ? crossing(at, origin) : undefined;
       return err ? { hops, error: err } : { hops };
     }
-    if (route.nextHopType !== "VirtualAppliance") return { hops, error: `reply route from ${at.name} points to ${route.nextHopType}` };
+    if (route.nextHopType !== "VirtualAppliance" && !isBgpRoute(route)) return { hops, error: `reply route from ${at.name} points to ${route.nextHopType}` };
     const app = nodeByIp(t, route.nextHopIp ?? "");
     if (!app || !app.ipForwarding) return { hops, error: `reply next hop ${route.nextHopIp} can't forward` };
     const err = crossing(at, app);

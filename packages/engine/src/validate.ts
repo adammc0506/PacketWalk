@@ -4,6 +4,7 @@
 import { loadBalancerIssues } from "./loadBalancer";
 import { natGatewayIssues } from "./natGateway";
 import { resolverIssues } from "./resolver";
+import { routeServerIssues } from "./routeServer";
 import { appGatewayIssues } from "./appGateway";
 import { wafIssues } from "./waf";
 import { cidrContains, cidrsOverlap, intToIp, parseCidr } from "./ip";
@@ -28,7 +29,7 @@ export const SPECIAL_SUBNETS: Record<string, number> = {
   AzureFirewallSubnet: 26,
   AzureFirewallManagementSubnet: 26,
   AzureBastionSubnet: 26,
-  RouteServerSubnet: 27,
+  RouteServerSubnet: 26,
   GatewaySubnet: 29,
 };
 
@@ -395,6 +396,7 @@ export function validate(t: Topology): Issue[] {
   issues.push(...appGatewayIssues(t, ips, (name) => SPECIAL_SUBNETS[name] !== undefined));
   issues.push(...natGatewayIssues(t));
   issues.push(...resolverIssues(t));
+  issues.push(...routeServerIssues(t));
   issues.push(...wafIssues(t));
   issues.push(...directoryIssues(t));
   if (t.directory) issues.push(...deviceIssues(t.directory), ...caIssues(t.directory), ...directoryRoleIssues(t.directory));

@@ -5,6 +5,7 @@ import { defaultGroups, newId } from "../templates";
 import type { TypeKey } from "./lists";
 import { CreateLoadBalancer } from "./loadBalancer";
 import { CreateNatGateway } from "./natGateway";
+import { CreateRouteServer } from "./routeServer";
 import { CreateAppGateway } from "./appGateway";
 import { CreateWafPolicy } from "./wafPolicy";
 import { CreateDnsResolver, CreateDnsRuleset } from "./dnsResolver";
@@ -48,6 +49,7 @@ export function CreateForm({ kind, onClose }: { kind: TypeKey; onClose: () => vo
   if (kind === "wafpolicies") return <CreateWafPolicy onClose={onClose} />;
   if (kind === "dnsresolvers") return <CreateDnsResolver onClose={onClose} />;
   if (kind === "dnsrulesets") return <CreateDnsRuleset onClose={onClose} />;
+  if (kind === "routeservers") return <CreateRouteServer onClose={onClose} />;
   return <CreateNamed onClose={onClose} kind="routetables" />;
 }
 

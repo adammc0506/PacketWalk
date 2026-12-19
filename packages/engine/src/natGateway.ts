@@ -19,7 +19,7 @@
 
 import { isPrivateIp } from "./firewall";
 import { findSubnet } from "./model";
-import { lookupRoute } from "./routes";
+import { isBgpRoute, lookupRoute } from "./routes";
 import type { Firewall, NatGateway, Topology } from "./types";
 
 export const NAT_MAX_PUBLIC_IPS = 16;
@@ -123,6 +123,7 @@ export function outboundMethod(t: Topology, subnetId: string): { kind: "applianc
   const r = lookupRoute(t, subnetId, "192.0.2.250");
   if (!r || r.nextHopType === "None") return { kind: "none", text: r ? `None: route ${r.prefix} drops internet traffic` : "None: no route to the internet" };
   if (r.nextHopType === "VirtualAppliance") return { kind: "appliance", text: `Through the appliance at ${r.nextHopIp} (route ${r.prefix}${r.source === "User" ? ` ${r.name}` : ""})` };
+  if (isBgpRoute(r)) return { kind: "appliance", text: `Through the appliance at ${r.nextHopIp} (BGP route ${r.prefix} from Route Server)` };
   if (r.nextHopType === "VirtualNetworkGateway") return { kind: "gateway", text: "Through a virtual network gateway" };
   if (r.nextHopType !== "Internet") return { kind: "none", text: `None: route ${r.prefix} → ${r.nextHopType}` };
   const ng = natGatewayForSubnet(t, subnetId);

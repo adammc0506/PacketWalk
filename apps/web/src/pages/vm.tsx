@@ -1,4 +1,4 @@
-import { AZURE_DNS, effectiveRoutes, findSubnet, peeredVnets, validate, vmDnsServers, vmDnsSource, type DnsServerRole, type Topology, type Vm, outboundMethod } from "@packetwalk/engine";
+import { AZURE_DNS, ROUTE_SERVER_ASN, routeServerIps, routeServers, type BgpSpeaker, effectiveRoutes, findSubnet, peeredVnets, validate, vmDnsServers, vmDnsSource, type DnsServerRole, type Topology, type Vm, outboundMethod } from "@packetwalk/engine";
 import { useState } from "react";
 import { href, useStore } from "../store";
 import { Blade, DeleteCmd, Empty, Essentials, Status, Toggle, failTitle } from "../ui";
@@ -37,6 +37,7 @@ export function VmPage({ id, tab = "overview" }: { id: string; tab?: string }) {
           ["Private IP address", <span className="mono">{vm.privateIp}</span>],
           ["Listening ports", vm.listeners?.length ? vm.listeners.map((l) => `${l.protocol} ${l.port}`).join(", ") : "None"],
           ...(vm.dnsServer ? [["DNS server role", <a href={href("vms", id, "networking")}>On</a>] as [string, JSX.Element]] : []),
+          ...(vm.bgp ? [["BGP router", <a href={href("vms", id, "networking")}>AS {vm.bgp.asn}, {vm.bgp.neighbors.length} neighbor(s), {vm.bgp.networks.length} network(s)</a>] as [string, JSX.Element]] : []),
         ]} />
       )}
       {tab === "networking" && (
@@ -66,20 +67,21 @@ export function VmPage({ id, tab = "overview" }: { id: string; tab?: string }) {
           </div>
           <NicDns key={`nicdns-${id}`} t={t} vm={vm} tryUpdate={tryUpdate} />
           <DnsRole key={id} vm={vm} tryUpdate={tryUpdate} />
+          <BgpRouter key={`bgp-${id}`} t={t} vm={vm} tryUpdate={tryUpdate} />
         </div>
       )}
       {tab === "routes" && (
         <>
           <RouteQuestion vmId={vm.id} subnetId={vm.subnetId} />
-          <p className="hint">Routes in effect for this VM's network interface. Longest prefix wins; a user route replaces a system route with the same prefix.</p>
+          <p className="hint">Routes in effect for this VM's network interface. Longest prefix wins; on the same prefix a user route beats a BGP route (source Virtual network gateway, learned from Route Server), which beats a system route. VNet and peering routes beat BGP routes even when those are more specific.</p>
           <div className="grid-wrap">
             <table className="grid">
               <thead><tr><th>Source</th><th>State</th><th>Address prefixes</th><th>Next hop type</th><th>Next hop IP address</th></tr></thead>
               <tbody>
                 {effectiveRoutes(t, vm.subnetId).map((r, i) => (
                   <tr key={i} className={r.state === "Invalid" ? "dim" : ""}>
-                    <td>{r.source}</td><td>{r.state}</td><td className="mono">{r.prefix}</td>
-                    <td>{r.nextHopType === "VNetPeering" ? "VNet peering" : r.nextHopType === "VnetLocal" ? "Virtual network" : r.nextHopType === "InterfaceEndpoint" ? "Interface endpoint" : r.nextHopType}</td>
+                    <td>{r.source === "VirtualNetworkGateway" ? "Virtual network gateway" : r.source}</td><td>{r.state}</td><td className="mono">{r.prefix}</td>
+                    <td>{r.nextHopType === "VNetPeering" ? "VNet peering" : r.nextHopType === "VnetLocal" ? "Virtual network" : r.nextHopType === "InterfaceEndpoint" ? "Interface endpoint" : r.nextHopType === "VirtualNetworkGateway" ? "Virtual network gateway" : r.nextHopType}</td>
                     <td className="mono">{r.nextHopIp ?? "—"}</td>
                   </tr>
                 ))}
@@ -193,6 +195,71 @@ function DnsRole({ vm, tryUpdate }: { vm: Vm; tryUpdate: TryEdit }) {
             </div>
           ))}
           <button type="button" className="cmd" onClick={() => { setConds((cs) => [...cs, { domain: "", servers: AZURE_DNS }]); dirty(); }}>+ Conditional forwarder</button>
+        </>
+      )}
+      <div className="actions"><button className="cmd primary" type="submit">Save</button></div>
+    </form>
+  );
+}
+
+/**
+ * In-guest BGP router (FRR-style), as in Learn's peer-route-server-with-virtual-appliance tutorial:
+ * `router bgp <asn>`, `neighbor <ip> remote-as <asn>`, `network <prefix>`.
+ */
+function BgpRouter({ t, vm, tryUpdate }: { t: Topology; vm: Vm; tryUpdate: TryEdit }) {
+  const [on, setOn] = useState(!!vm.bgp);
+  const [asn, setAsn] = useState(String(vm.bgp?.asn ?? 65001));
+  const loc = findSubnet(t, vm.subnetId);
+  const rs = routeServers(t).find((r) => { const v = findSubnet(t, r.subnetId)?.vnet; return v && loc && (v.id === loc.vnet.id || peeredVnets(t, v.id).some((x) => x.id === loc.vnet.id)); });
+  const defaultNeighbors = rs ? routeServerIps(t, rs).map((ip) => `${ip} ${ROUTE_SERVER_ASN}`).join("\n") : "";
+  const [neighbors, setNeighbors] = useState(vm.bgp ? vm.bgp.neighbors.map((n) => `${n.ip} ${n.remoteAsn}`).join("\n") : defaultNeighbors);
+  const [networks, setNetworks] = useState((vm.bgp?.networks ?? []).map((n) => [n.prefix, n.nextHop ? `next-hop ${n.nextHop}` : "", n.asPath?.length ? `as-path ${n.asPath.join(" ")}` : ""].filter(Boolean).join(" ")).join("\n"));
+  const [errors, setErrors] = useState<string[]>([]);
+  const [saved, setSaved] = useState(false);
+  const dirty = () => setSaved(false);
+  const save = () => {
+    const errs: string[] = [];
+    const lines = (s: string) => s.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+    const nb = lines(neighbors).map((l) => {
+      const [ip, ...rest] = l.replace(/^neighbor\s+/, "").replace(/remote-as/, "").split(/\s+/).filter(Boolean);
+      const remoteAsn = Number(rest[0]);
+      if (!ip || !Number.isInteger(remoteAsn)) errs.push(`Neighbor "${l}" should look like "10.0.1.4 ${ROUTE_SERVER_ASN}".`);
+      return { ip: ip ?? "", remoteAsn };
+    });
+    const nets = lines(networks).map((l) => {
+      const words = l.replace(/^network\s+/, "").split(/\s+/);
+      const n: BgpSpeaker["networks"][number] = { prefix: words[0] };
+      for (let i = 1; i < words.length; i++) {
+        if (words[i] === "next-hop" && words[i + 1]) n.nextHop = words[++i];
+        else if (words[i] === "as-path") { n.asPath = words.slice(i + 1).map(Number); if (n.asPath.some((a) => !Number.isInteger(a))) errs.push(`AS path in "${l}" must be numbers.`); break; }
+        else errs.push(`Didn't understand "${words[i]}" in "${l}". Use: <prefix> [next-hop <ip>] [as-path <asn> ...]`);
+      }
+      return n;
+    });
+    if (on && !Number.isInteger(Number(asn))) errs.push("The router's ASN must be a number.");
+    if (errs.length) { setErrors(errs); setSaved(false); return; }
+    const bgp: BgpSpeaker | undefined = on ? { asn: Number(asn), neighbors: nb, networks: nets } : undefined;
+    const out = tryUpdate((d) => { const x = d.vms.find((v) => v.id === vm.id)!; if (bgp) x.bgp = bgp; else delete x.bgp; });
+    setErrors(out);
+    setSaved(!out.length);
+  };
+  return (
+    <form className="panel" onSubmit={(e) => { e.preventDefault(); save(); }}>
+      <h3>BGP router (inside the VM)</h3>
+      {errors.length > 0 && <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong><ul>{errors.map((x) => <li key={x}>{x}</li>)}</ul></div>}
+      {saved && <div className="banner ok" role="status">Saved.{rs ? <> Check the sessions on <a href={href("routeservers", rs.id, "peers")}>{rs.name}</a>.</> : null}</div>}
+      <label className="inline-check"><input type="checkbox" checked={on} onChange={(e) => { setOn(e.target.checked); dirty(); }} /> This machine runs a BGP router (for example FRR on an NVA)</label>
+      <p className="hint">To peer with Azure Route Server, add both of its IPs as neighbors with remote AS {ROUTE_SERVER_ASN}, use a different ASN here, and add this VM ({vm.privateIp}) as a peer on the Route Server with the same ASN. Turn on IP forwarding if it advertises routes through itself.</p>
+      {on && (
+        <>
+          <label>Router ASN (router bgp)<input type="number" value={asn} onChange={(e) => { setAsn(e.target.value); dirty(); }} /></label>
+          <label>Neighbors, one per line: IP and remote AS
+            <textarea className="mono" rows={2} value={neighbors} placeholder={defaultNeighbors || `10.0.1.4 ${ROUTE_SERVER_ASN}`} onChange={(e) => { setNeighbors(e.target.value); dirty(); }} />
+          </label>
+          <label>Advertised networks, one per line: prefix [next-hop ip] [as-path asn ...]
+            <textarea className="mono" rows={3} value={networks} placeholder={"10.2.0.0/16\n0.0.0.0/0"} onChange={(e) => { setNetworks(e.target.value); dirty(); }} />
+          </label>
+          <p className="hint">Next hop defaults to this VM. "as-path" adds ASNs after this router's own (prepending, or where the route came from).</p>
         </>
       )}
       <div className="actions"><button className="cmd primary" type="submit">Save</button></div>

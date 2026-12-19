@@ -1,4 +1,4 @@
-import { inboundEndpointIp, natGatewaySubnets, peeringState, validate, wafAssociations } from "@packetwalk/engine";
+import { inboundEndpointIp, natGatewaySubnets, peerStatuses, routeServerIps, peeringState, validate, wafAssociations } from "@packetwalk/engine";
 import { useEffect, useState } from "react";
 import { CreateForm } from "./create";
 import { href, useStore } from "../store";
@@ -23,6 +23,7 @@ export const TYPES = {
   wafpolicies: { title: "WAF policies", type: "Web Application Firewall policy", icon: "i-waf" },
   dnsresolvers: { title: "DNS private resolvers", type: "DNS private resolver", icon: "i-dnspr" },
   dnsrulesets: { title: "DNS forwarding rulesets", type: "DNS forwarding ruleset", icon: "i-dnsfrs" },
+  routeservers: { title: "Route Servers", type: "Route Server", icon: "i-rs" },
 } as const;
 export type TypeKey = keyof typeof TYPES;
 
@@ -43,6 +44,7 @@ export function ListPage({ kind }: { kind: TypeKey | "all" }) {
     ...(t.appGateways ?? []).map((g) => ({ kind: "appgateways" as const, id: g.id, name: g.name, detail: `${g.sku === "WAF_v2" ? "WAF V2" : "Standard V2"} · ${[g.publicIp, g.privateIp].filter(Boolean).join(", ")} · ${g.listeners.length} listener(s) · ${g.rules.length} rule(s)` })),
     ...(t.dnsResolvers ?? []).map((r) => ({ kind: "dnsresolvers" as const, id: r.id, name: r.name, detail: `${t.vnets.find((v) => v.id === r.vnetId)?.name ?? "?"} · inbound ${r.inboundEndpoints.map((e) => inboundEndpointIp(t, e)).join(", ") || "none"} · ${r.outboundEndpoints.length} outbound` })),
     ...(t.dnsForwardingRulesets ?? []).map((r) => ({ kind: "dnsrulesets" as const, id: r.id, name: r.name, detail: `${r.rules.length} rule(s) · ${r.vnetLinks.length} link(s)` })),
+    ...(t.routeServers ?? []).map((r) => ({ kind: "routeservers" as const, id: r.id, name: r.name, detail: `ASN 65515 · peer IPs ${routeServerIps(t, r).join(", ") || "?"} · ${peerStatuses(t, r).filter((p) => p.up).length}/${r.peers.length} BGP peer(s) up` })),
     ...(t.wafPolicies ?? []).map((p) => ({ kind: "wafpolicies" as const, id: p.id, name: p.name, detail: `${p.mode} · ${p.ruleSet} · ${p.customRules.length} custom rule(s) · ${wafAssociations(t, p.id).length} association(s)` })),
   ];
   // ARM lists only the resources the caller can read.
@@ -82,7 +84,7 @@ export function HomePage() {
   const { topology: t, reset, canSee, mode } = useStore();
   const issues = validate(t);
   const n = (k: TypeKey, xs: { id: string }[] | undefined) => (xs ?? []).filter((x) => canSee(k, x.id)).length;
-  const counts: Record<TypeKey, number> = { vnets: n("vnets", t.vnets), vms: n("vms", t.vms), nsgs: n("nsgs", t.nsgs), routetables: n("routetables", t.routeTables), firewalls: n("firewalls", t.firewalls), fwpolicies: n("fwpolicies", t.firewallPolicies), dnszones: n("dnszones", t.privateDnsZones), storage: n("storage", t.storageAccounts), privateendpoints: n("privateendpoints", t.privateEndpoints), loadbalancers: n("loadbalancers", t.loadBalancers), natgateways: n("natgateways", t.natGateways), appgateways: n("appgateways", t.appGateways), wafpolicies: n("wafpolicies", t.wafPolicies), dnsresolvers: n("dnsresolvers", t.dnsResolvers), dnsrulesets: n("dnsrulesets", t.dnsForwardingRulesets) };
+  const counts: Record<TypeKey, number> = { vnets: n("vnets", t.vnets), vms: n("vms", t.vms), nsgs: n("nsgs", t.nsgs), routetables: n("routetables", t.routeTables), firewalls: n("firewalls", t.firewalls), fwpolicies: n("fwpolicies", t.firewallPolicies), dnszones: n("dnszones", t.privateDnsZones), storage: n("storage", t.storageAccounts), privateendpoints: n("privateendpoints", t.privateEndpoints), loadbalancers: n("loadbalancers", t.loadBalancers), natgateways: n("natgateways", t.natGateways), appgateways: n("appgateways", t.appGateways), wafpolicies: n("wafpolicies", t.wafPolicies), dnsresolvers: n("dnsresolvers", t.dnsResolvers), dnsrulesets: n("dnsrulesets", t.dnsForwardingRulesets), routeservers: n("routeservers", t.routeServers) };
   const pairs = t.peerings.filter((p) => p.localVnetId < p.remoteVnetId && canSee("vnets", p.localVnetId) && canSee("vnets", p.remoteVnetId));
   return (
     <Blade crumbs={[]} title="PacketWalk labs" type="Your lab: everything runs in this browser and is saved here" icon="i-all">

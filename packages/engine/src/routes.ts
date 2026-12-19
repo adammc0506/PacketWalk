@@ -4,9 +4,11 @@
 import { cidrContains, parseCidr } from "./ip";
 import { findSubnet, peeredVnets } from "./model";
 import { endpointPolicies, privateEndpoints } from "./privatelink";
+import { bgpRoutesForSubnet } from "./routeServer";
 import type { Cidr, NextHopType, Topology } from "./types";
 
-export type RouteSource = "Default" | "User";
+/** Default = system route, User = UDR, VirtualNetworkGateway = learned over BGP (here: from Route Server). */
+export type RouteSource = "Default" | "User" | "VirtualNetworkGateway";
 export type EffectiveNextHop = NextHopType | "VNetPeering" | "InterfaceEndpoint";
 
 export interface EffectiveRoute {
@@ -19,11 +21,16 @@ export interface EffectiveRoute {
   name: string;
   /** For VNetPeering routes: the VNet the prefix belongs to. */
   vnetId?: string;
+  /** BGP routes: how many equal-cost next hops share this prefix (ECMP). */
+  ecmp?: number;
 }
+
+/** A BGP route from Route Server: the next hop is an NVA (or what it named), so traffic goes there like a virtual appliance hop. */
+export const isBgpRoute = (r: EffectiveRoute | undefined): boolean => r?.source === "VirtualNetworkGateway" && !!r.nextHopIp;
 
 const NONE_SYSTEM_ROUTES = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"];
 
-export function effectiveRoutes(t: Topology, subnetId: string): EffectiveRoute[] {
+export function effectiveRoutes(t: Topology, subnetId: string, opts: { bgp?: boolean } = {}): EffectiveRoute[] {
   const loc = findSubnet(t, subnetId);
   if (!loc) return [];
   const routes: EffectiveRoute[] = [];
@@ -50,11 +57,29 @@ export function effectiveRoutes(t: Topology, subnetId: string): EffectiveRoute[]
     routes.push({ source: "Default", state: "Active", prefix: p, nextHopType: "None", name: "Private range" });
   }
 
+  // BGP routes (Route Server). Learn (virtual-networks-udr-overview): on the same prefix "User-defined route,
+  // BGP route, System route" in that order, but "System routes for traffic related to virtual network,
+  // virtual network peerings, or virtual network service endpoints are preferred routes ... even if BGP
+  // routes are more specific" (lookupRoute handles the more-specific case).
+  if (opts.bgp !== false) {
+    for (const b of bgpRoutesForSubnet(t, subnetId)) {
+      const vnetRoute = routes.some((sys) => sys.prefix === b.prefix && (sys.nextHopType === "VnetLocal" || sys.nextHopType === "VNetPeering"));
+      if (vnetRoute) b.state = "Invalid";
+      else for (const sys of routes) if (sys.source === "Default" && sys.prefix === b.prefix && sys.nextHopType !== "InterfaceEndpoint") sys.state = "Invalid";
+      routes.push(b);
+    }
+    // Learn (virtual-networks-udr-overview): "Default Route (0.0.0.0/0) with Next Hop Type = Virtual Network
+    // Gateway will cause these Default System Routes with Next Hop Type = None to be removed."
+    if (routes.some((b) => b.source === "VirtualNetworkGateway" && b.state === "Active" && b.prefix === "0.0.0.0/0")) {
+      for (const sys of routes) if (sys.source === "Default" && sys.nextHopType === "None") sys.state = "Invalid";
+    }
+  }
+
   const table = loc.subnet.routeTableId ? t.routeTables.find((r) => r.id === loc.subnet.routeTableId) : undefined;
   for (const r of table?.routes ?? []) {
-    // A user route with the same prefix as a system route makes that system route Invalid.
+    // A user route with the same prefix as a system or BGP route makes that route Invalid.
     for (const sys of routes) {
-      if (sys.source === "Default" && sys.prefix === r.prefix && sys.nextHopType !== "InterfaceEndpoint") sys.state = "Invalid";
+      if (sys.source !== "User" && sys.prefix === r.prefix && sys.nextHopType !== "InterfaceEndpoint") sys.state = "Invalid";
     }
     // Learn (disable-private-endpoint-network-policy): with route-table network policies enabled on
     // the endpoint's subnet, a UDR whose prefix is the endpoint VNet's address space or narrower
@@ -81,13 +106,23 @@ export function effectiveRoutes(t: Topology, subnetId: string): EffectiveRoute[]
   return routes;
 }
 
-/** Longest-prefix match over active routes. */
+const RANK: Record<RouteSource, number> = { User: 3, VirtualNetworkGateway: 2, Default: 1 };
+
+/**
+ * Longest-prefix match over active routes; on an equal prefix User beats BGP beats System. A BGP route
+ * never beats a VNet or peering system route that covers the destination, even when it's more specific
+ * (Learn virtual-networks-udr-overview). Equal-cost BGP next hops (ECMP) are spread per flow by Azure;
+ * PacketWalk always takes the lowest next-hop IP so tests repeat.
+ */
 export function lookupRoute(t: Topology, subnetId: string, dstIp: string): EffectiveRoute | undefined {
+  const all = effectiveRoutes(t, subnetId).filter((r) => r.state === "Active" && cidrContains(r.prefix, dstIp));
+  const vnetCovered = all.some((r) => r.nextHopType === "VnetLocal" || r.nextHopType === "VNetPeering");
   let best: EffectiveRoute | undefined;
-  for (const r of effectiveRoutes(t, subnetId)) {
-    if (r.state !== "Active" || !cidrContains(r.prefix, dstIp)) continue;
-    if (!best || parseCidr(r.prefix).prefix > parseCidr(best.prefix).prefix) best = r;
-    else if (parseCidr(r.prefix).prefix === parseCidr(best.prefix).prefix && r.source === "User") best = r;
+  for (const r of all) {
+    if (vnetCovered && r.source === "VirtualNetworkGateway") continue;
+    const len = parseCidr(r.prefix).prefix;
+    const bestLen = best ? parseCidr(best.prefix).prefix : -1;
+    if (len > bestLen || (len === bestLen && RANK[r.source] > RANK[best!.source])) best = r;
   }
   return best;
 }
