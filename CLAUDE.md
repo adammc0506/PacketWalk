@@ -349,6 +349,14 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   `pipeline-run:<result>` (incl. `waiting`). UI: Environments tab (new, delete, approvals editor,
   deployment history), approval panel on a waiting run. Engine tests environments.test.ts.
 
+- DevOps lab 1 "Deploy a change through the pipeline" (`pipelineLab()`: vnet-orders, web01 in snet-web,
+  app01 in snet-app listening on 22 and 8080; nsg-snet-app allows SSH from the web subnet then
+  Deny-VNet-Inbound 4000). Steps: nc 8080 fails, open main.bicep (Files tab marks `repo-file:<path>`),
+  commit a new Allow-Web-8080 rule (any commit after the initial one touching main.bicep), run the
+  pipeline (what-if ~ Modify nsg-snet-app; `pipeline-run:succeeded` + `pipeline-deployed`), security
+  question on app01, nc passes. Gallery "One VNet deployed by a pipeline". Terminal example chips now
+  aim at another VM in the network. Engine tests pipelinelab.test.ts.
+
 ## Next, in order
 
 1. Lightweight Azure DevOps (Adam asked for this; the IaC import it needed is done: `parseNetworkText`). A simulated
@@ -359,17 +367,13 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    c. Service connections: done (see Done, DevOps part 2c).
    d. Environments + approvals: done (see Done, DevOps part 2d).
    e. (next) Labs, in this order (Adam asked for an intro lab first):
-      1. "Deploy a change through the pipeline" (the basic workflow, nothing broken): open the repo,
-         edit main.bicep (e.g. add a subnet or an address space), commit, run the pipeline, read the
-         what-if (~ Modify), let it deploy, then see the change in the portal/map and prove it with a
-         terminal test. Checks: a commit touching main.bicep, `pipeline-run:succeeded`,
-         `pipeline-deployed`, and the change present in the network.
+      1. "Deploy a change through the pipeline": done (see Done).
       2. "The pipeline can't deploy" (the connection's identity has only Virtual Machine Contributor
          or similar; note a Bicep deploy needs write on every template resource, so the fix is a role that
          covers network and compute, e.g. Network Contributor + VM Contributor, or Contributor; marks
          `pipeline-denied:<action>`, `pipeline-run:<result>`, `pipeline-deployed`).
       3. "What-if wants to delete your peering" (complete mode / drift).
-      Gallery template too.
+      Gallery template too (lab 1's is done).
    Not in scope: real Azure DevOps sign-in, agents, Boards, Artifacts, Test Plans.
 2. Template gallery, capped: exactly 3 more gallery templates (one slice, or two at most), then
    move straight on to item 3. Don't add more gallery work beyond these 3, and skip the optional

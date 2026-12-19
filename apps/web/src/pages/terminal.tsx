@@ -36,11 +36,12 @@ export function Terminal({ vmId }: { vmId: string }) {
   const others = t.vms.filter((v) => v.id !== vmId && v.privateIp);
   const peer = others.find((v) => v.listeners?.length) ?? others[0];
   const ip = peer?.privateIp ?? "10.2.1.4";
-  const port = peer?.listeners?.find((l) => l.protocol === "Tcp")?.port ?? 443;
+  const tcp = (peer?.listeners ?? []).filter((l) => l.protocol === "Tcp").map((l) => l.port);
+  const port = tcp.find((p) => p !== 22) ?? tcp[0] ?? 443;
   const name = peer?.name ?? "app02";
   const examples = win
     ? ["ipconfig", `ping ${ip}`, `Test-NetConnection ${ip} -Port ${port}`, `tracert ${ip}`, `nslookup ${name}`]
-    : ["ip addr", `ping ${ip}`, `nc -zv ${ip} ${port}`, port === 443 ? `curl -v https://${ip}/` : `curl -v http://${ip}:${port}/`, `traceroute ${ip}`];
+    : ["ip addr", `ping ${ip}`, `nc -zv ${ip} ${port}`, port === 443 || port === 22 ? `curl -v https://${ip}/` : `curl -v http://${ip}:${port}/`, `traceroute ${ip}`];
   return (
     <div className="stack">
       <p className="hint">A simulated {win ? "PowerShell" : "bash"} session on {vm.name}. Results come from the same engine as Connection troubleshoot, and each test is drawn on the map. Type <code>help</code> for commands. Output stays here while you switch pages or VMs.{entries.length > 0 && <> <button type="button" className="link" onClick={() => setTerminal(vmId, (s) => ({ ...s, entries: [] }))}>Clear screen</button></>}</p>
