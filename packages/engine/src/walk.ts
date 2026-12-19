@@ -1,6 +1,7 @@
 // The packet walk: one flow, followed hop by hop through the checks Azure applies,
 // stopping at the first that fails and naming it. Nothing is transmitted.
 
+import { agwFrontendAt, agwInstanceIps, agwPoolTargets, effectiveProbe, routeRequest } from "./appGateway";
 import { evaluateFirewall, isPrivateIp, firewallByPrivateIp, firewallByPublicIp, firewallDns, firewallPrivateIp, firewalls } from "./firewall";
 import { cidrContains } from "./ip";
 import { balance, hasAnyNsg, lbFrontendAt, lbPublicFrontendAt } from "./loadBalancer";
@@ -9,13 +10,13 @@ import { firewallEgress, natEgressIp, natGatewayForSubnet } from "./natGateway";
 import { evaluateNsg, type Flow } from "./nsg";
 import { endpointByIp, endpointPolicies, storageAccounts, storageByPublicIp } from "./privatelink";
 import { lookupRoute } from "./routes";
-import type { Direction, Protocol, Topology, Vm } from "./types";
+import type { AppGateway, Direction, Protocol, Topology, Vm } from "./types";
 
 export type Verdict = "pass" | "fail" | "info";
 export type Symptom = "reply" | "timeout" | "refused";
 
 export interface TraceStep {
-  kind: "nsg" | "route" | "peering" | "appliance" | "firewall" | "host" | "listener" | "return" | "internet" | "service" | "loadbalancer";
+  kind: "nsg" | "route" | "peering" | "appliance" | "firewall" | "host" | "listener" | "return" | "internet" | "service" | "loadbalancer" | "appgateway";
   resource: string;
   detail: string;
   verdict: Verdict;
@@ -50,6 +51,25 @@ export interface Trace {
   service?: ServiceHit;
   /** For traffic that left Azure: the public IP the internet saw as the source. */
   egressIp?: string;
+  /** When the destination is an application gateway: what an HTTP request gets. */
+  gateway?: GatewayHit;
+}
+
+/**
+ * An application gateway accepted the TCP connection (it ends the client's session at its listener),
+ * and this is what an HTTP request then gets. Learn (http-response-codes): 404 when the host matches
+ * no multi-site listener and there's no basic listener; 502 when the backend pool is empty, no member
+ * is healthy, or an NSG or UDR blocks the gateway's connection to the backend.
+ */
+export interface GatewayHit {
+  name: string;
+  status: 200 | 404 | 502;
+  detail: string;
+  rule?: string;
+  /** The backend that served the request (status 200). */
+  backend?: string;
+  /** The gateway's own connection to the backend, as the backend sees it. */
+  backendFlow?: Flow;
 }
 
 export interface ServiceHit {
@@ -103,6 +123,8 @@ export function walk(t: Topology, req: WalkRequest): Trace {
 
   if (req.sourceVmId === INTERNET_SOURCE) {
     flow = { srcIp: req.sourceIp || DEFAULT_INTERNET_IP, dstIp: req.destinationIp, protocol: req.protocol, port: req.port, fqdn: req.fqdn };
+    const ag = agwFrontendAt(t, flow.dstIp);
+    if (ag?.frontend === "Public") return walkGatewayPublic(t, flow, ag.gw);
     const pfe = lbPublicFrontendAt(t, flow.dstIp);
     if (pfe) return walkPublicLb(t, flow, pfe.lb.name, () => balance(t, pfe.lb, pfe.frontend.name, flow));
     const fw = firewallByPublicIp(t, flow.dstIp);
@@ -128,37 +150,16 @@ export function walk(t: Topology, req: WalkRequest): Trace {
   if (!fwd.ok) return end(false, fwd.symptom, fwd.summary, steps, fwd.hops);
   if (fwd.internet) return { ...end(true, "reply", fwd.summary, steps, fwd.hops), service: fwd.service, egressIp: fwd.egressIp };
 
-  // Return path: NSGs are stateful so replies pass them, but routing must bring the reply
-  // back through the same stateful appliances, or the appliance drops it.
-  // Each NAT splits the reply into legs: to the translated source, then on to the original.
+  const back = checkReturn(t, fwd, nats, steps);
+  if (back) return end(false, "timeout", back, steps, fwd.hops);
   const target = fwd.target!;
   const final = fwd.flow;
-  const legs: { from: Node; to: string }[] = [{ from: target, to: final.srcIp }];
-  for (const n of [...nats].reverse()) legs.push({ from: n.node, to: n.originalSrc });
-  const backHops: string[] = [];
-  for (const leg of legs) {
-    if (leg.from.firewall && !vnetOfIp(t, leg.to)) continue; // back out to the internet client
-    const back = returnHops(t, leg.from, leg.to);
-    if (back.error) {
-      steps.push({ kind: "return", resource: leg.from.name, detail: back.error, verdict: "fail" });
-      return end(false, "timeout", `The reply can't get back: ${back.error}`, steps, fwd.hops);
-    }
-    backHops.push(...back.hops);
+  if (fwd.gateway) {
+    const g = fwd.gateway;
+    const http = g.status === 200 ? `HTTP requests are proxied to ${g.backend} (${g.backendFlow?.dstIp}:${g.backendFlow?.port}).` : `But HTTP requests get ${g.status === 404 ? "404 Not Found" : "502 Bad Gateway"}: ${g.detail}`;
+    return { ...end(true, "reply", `TCP connection to ${target.name} (${final.dstIp}) on port ${req.port} succeeded. ${http}`, steps, fwd.hops), delivered: g.backendFlow, gateway: g };
   }
-  backHops.push(...nats.map((n) => n.node.id));
-  const fwdSet = [...new Set(fwd.hops)].sort().join(",");
-  const backSet = [...new Set(backHops)].sort().join(",");
-  if (fwdSet !== backSet) {
-    const name = (id: string) => t.vms.find((v) => v.id === id)?.name ?? firewalls(t).find((f) => f.id === id)?.name ?? id;
-    const uniq = (h: string[]) => [...new Set(h)].map(name).join(", ") || "no appliance";
-    const pe = target.endpoint
-      ? " Private endpoints reply straight to the source address and ignore route tables, so an appliance in front of one must SNAT (Azure Firewall application rules always do)."
-      : "";
-    const detail = `Request went via ${uniq(fwd.hops)}, reply returns via ${uniq(backHops)}. A stateful appliance drops traffic it only sees one direction of.${pe}`;
-    steps.push({ kind: "return", resource: target.name, detail, verdict: "fail" });
-    return end(false, "timeout", "Asymmetric routing: the reply takes a different path.", steps, fwd.hops);
-  }
-  steps.push({ kind: "return", resource: target.name, detail: "Reply follows the same path back; NSGs allow it as return traffic.", verdict: "pass" });
+
   const shown = req.sourceVmId === INTERNET_SOURCE ? `${req.destinationIp} (${target.name}, ${final.dstIp})` : `${target.name} (${final.dstIp})`;
   const summary = flow.protocol === "Icmp"
     ? `Echo reply from ${shown}.`
@@ -205,6 +206,43 @@ function walkPublicLb(t: Topology, flow: Flow, lbName: string, decide: () => Ret
   return { ...end(true, "reply", `${flow.protocol.toUpperCase()} connection to ${flow.dstIp} (${lbName} → ${backend.name}, ${final.dstIp}:${final.port}) on port ${flow.port} succeeded.`, steps, []), delivered: final };
 }
 
+/**
+ * Return path: NSGs are stateful so replies pass them, but routing must bring the reply back
+ * through the same stateful appliances, or the appliance drops it. Each NAT splits the reply into
+ * legs: to the translated source, then on to the original. Returns the failure summary, if any.
+ */
+function checkReturn(t: Topology, fwd: ForwardResult, nats: Nat[], steps: TraceStep[]): string | undefined {
+  const target = fwd.target!;
+  const final = fwd.flow;
+  const legs: { from: Node; to: string }[] = [{ from: target, to: final.srcIp }];
+  for (const n of [...nats].reverse()) legs.push({ from: n.node, to: n.originalSrc });
+  const backHops: string[] = [];
+  for (const leg of legs) {
+    if (leg.from.firewall && !vnetOfIp(t, leg.to)) continue; // back out to the internet client
+    const back = returnHops(t, leg.from, leg.to);
+    if (back.error) {
+      steps.push({ kind: "return", resource: leg.from.name, detail: back.error, verdict: "fail" });
+      return `The reply can't get back: ${back.error}`;
+    }
+    backHops.push(...back.hops);
+  }
+  backHops.push(...nats.map((n) => n.node.id));
+  const fwdSet = [...new Set(fwd.hops)].sort().join(",");
+  const backSet = [...new Set(backHops)].sort().join(",");
+  if (fwdSet !== backSet) {
+    const name = (id: string) => t.vms.find((v) => v.id === id)?.name ?? firewalls(t).find((f) => f.id === id)?.name ?? id;
+    const uniq = (h: string[]) => [...new Set(h)].map(name).join(", ") || "no appliance";
+    const pe = target.endpoint
+      ? " Private endpoints reply straight to the source address and ignore route tables, so an appliance in front of one must SNAT (Azure Firewall application rules always do)."
+      : "";
+    const detail = `Request went via ${uniq(fwd.hops)}, reply returns via ${uniq(backHops)}. A stateful appliance drops traffic it only sees one direction of.${pe}`;
+    steps.push({ kind: "return", resource: target.name, detail, verdict: "fail" });
+    return "Asymmetric routing: the reply takes a different path.";
+  }
+  steps.push({ kind: "return", resource: target.name, detail: "Reply follows the same path back; NSGs allow it as return traffic.", verdict: "pass" });
+  return undefined;
+}
+
 interface ForwardResult {
   ok: boolean;
   symptom: Symptom;
@@ -216,6 +254,7 @@ interface ForwardResult {
   flow: Flow;
   service?: ServiceHit;
   egressIp?: string;
+  gateway?: GatewayHit;
 }
 
 function forward(t: Topology, src: Node, startFlow: Flow, steps: TraceStep[], startHops: string[], nats: Nat[]): ForwardResult {
@@ -242,6 +281,11 @@ function forward(t: Topology, src: Node, startFlow: Flow, steps: TraceStep[], st
         steps.push({ kind: "route", resource: route.name, detail: "Gateways are not simulated yet.", verdict: "fail" });
         return fail("timeout", "Next hop is a gateway, which isn't simulated yet.");
       case "Internet": {
+        const pag = agwFrontendAt(t, flow.dstIp);
+        if (pag) {
+          steps.push({ kind: "appgateway", resource: `${pag.gw.name} (public ${flow.dstIp})`, detail: "Reaching an application gateway's public frontend from inside Azure isn't simulated yet. Test it from the Internet client source, or use its private frontend IP.", verdict: "fail" });
+          return fail("timeout", `Testing ${pag.gw.name}'s public frontend from a VM isn't simulated yet; use the Internet client.`);
+        }
         const pfe = lbPublicFrontendAt(t, flow.dstIp);
         if (pfe) {
           steps.push({ kind: "loadbalancer", resource: `${pfe.lb.name} (${pfe.frontend.name} ${flow.dstIp})`, detail: "Reaching a public load balancer frontend from inside Azure (out through an outbound public IP and back in) isn't simulated yet. Test it from the Internet client source.", verdict: "fail" });
@@ -291,6 +335,15 @@ function forward(t: Topology, src: Node, startFlow: Flow, steps: TraceStep[], st
       case "VnetLocal":
       case "VNetPeering":
       case "InterfaceEndpoint": {
+        const ag = agwFrontendAt(t, flow.dstIp);
+        if (ag) {
+          const node = agwNode(ag.gw, flow.dstIp);
+          if (!peeringAllows(t, from, node, flow, steps)) return fail("timeout", lastFail(steps));
+          if (!checkNsgs(t, node, flow, "Inbound", steps)) return fail("timeout", lastFail(steps));
+          const g = enterGateway(t, ag.gw, ag.frontend, flow, steps);
+          if (!g.hit) return fail("timeout", g.summary);
+          return { ok: true, symptom: "reply", summary: "", hops, target: node, flow, gateway: g.hit };
+        }
         const fe = lbFrontendAt(t, flow.dstIp);
         if (fe) {
           const d = balance(t, fe.lb, fe.frontend.name, flow);
@@ -489,4 +542,126 @@ function lastFail(steps: TraceStep[]): string {
 
 function end(ok: boolean, symptom: Symptom, summary: string, steps: TraceStep[], hops: string[]): Trace {
   return { ok, symptom, summary, steps, hops };
+}
+
+// ---- Application Gateway (reverse proxy) ----
+
+function agwNode(gw: AppGateway, ip: string): Node {
+  return { id: gw.id, name: gw.name, subnetId: gw.subnetId, privateIp: ip };
+}
+
+function agwHash(s: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193);
+  return h >>> 0;
+}
+
+/**
+ * The gateway's own TCP connection from one of its instances to a backend: its subnet's outbound NSG
+ * and routes, peering, the backend's inbound NSGs and listener, then the reply's path back to the
+ * instance (a UDR that sends it through a firewall the request didn't cross is asymmetric: Learn
+ * troubleshoot-http-502-bad-gateway, "asymmetric return-path routing").
+ */
+function gatewayLeg(t: Topology, gw: AppGateway, srcIp: string, dstIp: string, port: number, steps: TraceStep[]): { ok: boolean; detail: string; flow: Flow } {
+  const node = agwNode(gw, srcIp);
+  const flow: Flow = { srcIp, dstIp, protocol: "Tcp", port };
+  const nats: Nat[] = [];
+  const fwd = forward(t, node, flow, steps, [], nats);
+  if (!fwd.ok) return { ok: false, detail: fwd.summary || lastFail(steps), flow };
+  if (fwd.internet) return { ok: false, detail: "backends on the internet aren't simulated yet.", flow };
+  if (fwd.gateway) return { ok: false, detail: "chaining one application gateway behind another isn't simulated.", flow };
+  const back = checkReturn(t, fwd, nats, steps);
+  if (back) return { ok: false, detail: back, flow };
+  return { ok: true, detail: "", flow: fwd.flow };
+}
+
+export interface AgwTargetHealth {
+  name: string;
+  ip?: string;
+  vmId?: string;
+  healthy: boolean;
+  reason: string;
+}
+
+/**
+ * Backend health for one pool under one backend setting, as the portal's Backend health blade shows
+ * it. Learn (application-gateway-probe-overview): the probe (default: GET / on the settings' protocol
+ * and port) is healthy on a 200-399 answer; the gateway "automatically stops sending traffic to any
+ * server it considers unhealthy". Apps are taken to answer 200 on any listening port.
+ */
+export function agwBackendHealth(t: Topology, gw: AppGateway, poolName: string, settingsName: string): AgwTargetHealth[] {
+  const targets = agwPoolTargets(t, gw, poolName);
+  const settings = gw.backendSettings.find((s) => s.name === settingsName);
+  const src = agwInstanceIps(t, gw)[0];
+  return targets.map((x) => {
+    const base = { name: x.name, ip: x.ip, vmId: x.vmId };
+    if (!settings) return { ...base, healthy: false, reason: `Backend setting ${settingsName} doesn't exist.` };
+    const probe = effectiveProbe(gw, settings);
+    if (probe.missing) return { ...base, healthy: false, reason: `Health probe ${probe.name} doesn't exist.` };
+    if (!x.ip) return { ...base, healthy: false, reason: "The target has no IP address." };
+    if (!src) return { ...base, healthy: false, reason: "The gateway has no instance address (its subnet is full)." };
+    const scratch: TraceStep[] = [];
+    const leg = gatewayLeg(t, gw, src, x.ip, probe.port, scratch);
+    const what = `${probe.protocol.toUpperCase()} GET ${probe.path} on port ${probe.port}`;
+    return leg.ok
+      ? { ...base, healthy: true, reason: `${what} answers 200 (${probe.custom ? `custom probe ${probe.name}` : "default probe"}).` }
+      : { ...base, healthy: false, reason: `${what} from ${src} fails: ${leg.detail}` };
+  });
+}
+
+/**
+ * A TCP connection arriving at a listener. The gateway accepts it (it ends the client's session), then
+ * routes the HTTP request: rule by priority, a healthy member of the rule's pool, and a new connection
+ * from one of its instances to that member on the backend settings' port.
+ */
+function enterGateway(t: Topology, gw: AppGateway, frontend: "Public" | "Private", flow: Flow, steps: TraceStep[]): { summary: string; hit?: GatewayHit } {
+  const res = `${gw.name} (${frontend.toLowerCase()} ${flow.dstIp})`;
+  if (flow.protocol !== "Tcp") {
+    steps.push({ kind: "appgateway", resource: res, detail: "Application Gateway only takes TCP connections on its listener ports; ping and UDP aren't simulated here. Test TCP to a listener port (nc -zv, Test-NetConnection -Port, curl).", verdict: "fail" });
+    return { summary: `${gw.name} only answers TCP on its listener ports.` };
+  }
+  const m = routeRequest(gw, frontend, flow.port, flow.fqdn);
+  if (m.kind === "no-listener") {
+    steps.push({ kind: "appgateway", resource: res, detail: `No listener on the ${frontend.toLowerCase()} frontend IP for port ${flow.port}.`, verdict: "fail" });
+    return { summary: `${gw.name} has no listener on port ${flow.port} of its ${frontend.toLowerCase()} frontend.` };
+  }
+  const names = m.kind === "rule" ? m.listener.name : m.listeners.map((l) => l.name).join(", ");
+  steps.push({ kind: "appgateway", resource: res, detail: `Listener ${names} accepts the TCP connection on port ${flow.port}. The gateway ends the client's session here and proxies HTTP requests.`, verdict: "pass" });
+  const status = (code: 404 | 502, detail: string, rule?: string): { summary: string; hit: GatewayHit } => {
+    steps.push({ kind: "appgateway", resource: gw.name, detail: `HTTP ${code === 404 ? "404 Not Found" : "502 Bad Gateway"}: ${detail}`, verdict: "fail" });
+    return { summary: "", hit: { name: gw.name, status: code, detail, rule } };
+  };
+  if (m.kind === "no-host") {
+    const host = flow.fqdn ? `Host ${flow.fqdn}` : "A request by IP address (no host name)";
+    return status(404, `${host} matches none of the multi-site listeners (${m.listeners.flatMap((l) => l.hostNames ?? []).join(", ")}) and there's no basic listener on this port.`);
+  }
+  const rule = m.rule;
+  const settings = gw.backendSettings.find((s) => s.name === rule.backendSettings);
+  const targets = agwPoolTargets(t, gw, rule.backendPool);
+  if (!settings) return status(502, `Rule ${rule.name}'s backend setting ${rule.backendSettings} doesn't exist.`, rule.name);
+  if (!targets.length) return status(502, `Rule ${rule.name} sends requests to backend pool ${rule.backendPool}, which is empty.`, rule.name);
+  const health = agwBackendHealth(t, gw, rule.backendPool, settings.name);
+  const up = health.filter((h) => h.healthy);
+  if (!up.length) return status(502, `No healthy backend in pool ${rule.backendPool} (${health[0].name}: ${health[0].reason})`, rule.name);
+  const key = `${flow.srcIp}|${flow.dstIp}|${flow.port}|${flow.fqdn ?? ""}`;
+  const pick = up[agwHash(key) % up.length];
+  const instances = agwInstanceIps(t, gw);
+  const inst = instances[agwHash(`i|${key}`) % instances.length];
+  steps.push({ kind: "appgateway", resource: gw.name, detail: `Rule ${rule.name} (priority ${rule.priority}) sends it to pool ${rule.backendPool} (${up.length} of ${health.length} healthy): a new connection from instance ${inst} to ${pick.name} ${pick.ip}:${settings.port} (backend setting ${settings.name}). The backend sees ${inst} as the source; the client's IP is in X-Forwarded-For.`, verdict: "pass" });
+  const leg = gatewayLeg(t, gw, inst, pick.ip!, settings.port, steps);
+  if (!leg.ok) return status(502, `${gw.name} can't connect to ${pick.name} ${pick.ip}:${settings.port}: ${leg.detail}`, rule.name);
+  return { summary: "", hit: { name: gw.name, status: 200, detail: `Proxied to ${pick.name} by rule ${rule.name}.`, rule: rule.name, backend: pick.name, backendFlow: leg.flow } };
+}
+
+/** An internet client to the gateway's public frontend: the gateway subnet's inbound NSG, then the gateway. */
+function walkGatewayPublic(t: Topology, flow: Flow, gw: AppGateway): Trace {
+  const steps: TraceStep[] = [];
+  steps.push({ kind: "internet", resource: `Internet client ${flow.srcIp}`, detail: `Arrives at ${gw.name}'s public frontend ${flow.dstIp}.`, verdict: "pass" });
+  const node = agwNode(gw, agwInstanceIps(t, gw)[0] ?? flow.dstIp);
+  if (!checkNsgs(t, node, flow, "Inbound", steps)) return end(false, "timeout", lastFail(steps), steps, []);
+  const g = enterGateway(t, gw, "Public", flow, steps);
+  if (!g.hit) return end(false, "timeout", g.summary, steps, []);
+  const h = g.hit;
+  const http = h.status === 200 ? `HTTP requests are proxied to ${h.backend} (${h.backendFlow?.dstIp}:${h.backendFlow?.port}).` : `But HTTP requests get ${h.status === 404 ? "404 Not Found" : "502 Bad Gateway"}: ${h.detail}`;
+  return { ...end(true, "reply", `TCP connection to ${gw.name} (${flow.dstIp}) on port ${flow.port} succeeded. ${http}`, steps, []), delivered: h.backendFlow, gateway: h };
 }

@@ -341,6 +341,78 @@ export interface NatGateway {
   idleTimeoutMinutes?: number;
 }
 
+// ---- Azure Application Gateway (Standard_v2) ----
+// Learn: https://learn.microsoft.com/azure/application-gateway/application-gateway-components
+// A layer 7 reverse proxy in its own subnet: listeners (frontend IP + port + optional host names),
+// request routing rules (priority), backend pools, backend settings and health probes.
+
+export type AgwProtocol = "Http" | "Https";
+
+export interface AgwListener {
+  name: string;
+  /** Which frontend IP configuration the listener uses. */
+  frontend: "Public" | "Private";
+  protocol: AgwProtocol;
+  /** 1-64999 on v2 (Learn components, "Ports"). */
+  port: number;
+  /** Multi-site listener host names (up to 5, wildcards * and ?). Empty or absent = basic listener. */
+  hostNames?: string[];
+}
+
+export interface AgwBackendPool {
+  name: string;
+  /** NIC targets (VMs). */
+  vmIds?: string[];
+  /** IP address targets. */
+  addresses?: string[];
+}
+
+export interface AgwBackendSettings {
+  name: string;
+  protocol: AgwProtocol;
+  port: number;
+  /** Custom health probe; absent = the default probe (GET / on the settings' protocol and port). */
+  probe?: string;
+}
+
+export interface AgwProbe {
+  name: string;
+  protocol: AgwProtocol;
+  /** Starts with "/". */
+  path: string;
+  /** v2 only: absent = the backend settings' port. */
+  port?: number;
+}
+
+export interface AgwRule {
+  name: string;
+  /** 1 (highest) to 20000, unique per gateway (Learn multiple-site-overview). */
+  priority: number;
+  listener: string;
+  backendPool: string;
+  backendSettings: string;
+}
+
+export interface AppGateway {
+  id: string;
+  name: string;
+  /** Standard_v2 only so far (WAF_v2 comes later). */
+  sku?: "Standard_v2";
+  /** The dedicated Application Gateway subnet. */
+  subnetId: string;
+  /** Standard static public frontend IP (simulated from 203.0.113.0/24). v2 needs one. */
+  publicIp?: string;
+  /** Optional static private frontend IP in the gateway subnet. */
+  privateIp?: string;
+  /** Fixed instance count (manual scale), default 2. Each instance takes one subnet address. */
+  instances?: number;
+  listeners: AgwListener[];
+  backendPools: AgwBackendPool[];
+  backendSettings: AgwBackendSettings[];
+  probes: AgwProbe[];
+  rules: AgwRule[];
+}
+
 export interface Topology {
   vnets: VNet[];
   peerings: PeeringLink[];
@@ -359,6 +431,8 @@ export interface Topology {
   loadBalancers?: LoadBalancer[];
   /** Optional so topologies saved before NAT gateways existed still load. */
   natGateways?: NatGateway[];
+  /** Optional so topologies saved before application gateways existed still load. */
+  appGateways?: AppGateway[];
   /** The lab tenant: users, groups and Azure RBAC role assignments. Absent means the default tenant. */
   directory?: Directory;
   /** The simulated Azure DevOps project (repo + pipelines) that deploys this network. Absent = created on load. */
@@ -366,5 +440,5 @@ export interface Topology {
 }
 
 export function emptyTopology(): Topology {
-  return { vnets: [], peerings: [], nsgs: [], routeTables: [], vms: [], firewalls: [], firewallPolicies: [], privateDnsZones: [], storageAccounts: [], privateEndpoints: [], loadBalancers: [], natGateways: [] };
+  return { vnets: [], peerings: [], nsgs: [], routeTables: [], vms: [], firewalls: [], firewallPolicies: [], privateDnsZones: [], storageAccounts: [], privateEndpoints: [], loadBalancers: [], natGateways: [], appGateways: [] };
 }

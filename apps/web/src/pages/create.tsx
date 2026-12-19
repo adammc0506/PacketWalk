@@ -5,6 +5,7 @@ import { defaultGroups, newId } from "../templates";
 import type { TypeKey } from "./lists";
 import { CreateLoadBalancer } from "./loadBalancer";
 import { CreateNatGateway } from "./natGateway";
+import { CreateAppGateway } from "./appGateway";
 
 /** Shared create panel: runs a validated update and shows Azure-style errors if it's refused. */
 export function CreatePanel({ title, onClose, apply, children, submit: submitLabel = "Create" }: { title: string; onClose: () => void; apply: () => string[]; children: ReactNode; submit?: string }) {
@@ -41,6 +42,7 @@ export function CreateForm({ kind, onClose }: { kind: TypeKey; onClose: () => vo
   if (kind === "privateendpoints") return <CreatePrivateEndpoint onClose={onClose} />;
   if (kind === "loadbalancers") return <CreateLoadBalancer onClose={onClose} />;
   if (kind === "natgateways") return <CreateNatGateway onClose={onClose} />;
+  if (kind === "appgateways") return <CreateAppGateway onClose={onClose} />;
   return <CreateNamed onClose={onClose} kind="routetables" />;
 }
 

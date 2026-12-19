@@ -22,6 +22,7 @@ export function Troubleshoot({ fixedSource }: { fixedSource?: string }) {
   const pips = [
     ...(t.firewalls ?? []).map((f) => ({ ip: f.publicIp, name: f.name })),
     ...(t.loadBalancers ?? []).filter((l) => canSee("loadbalancers", l.id)).flatMap((l) => l.frontends.filter((f) => f.publicIp).map((f) => ({ ip: f.publicIp!, name: `${l.name} frontend ${f.name}` }))),
+    ...(t.appGateways ?? []).filter((g) => g.publicIp && canSee("appgateways", g.id)).map((g) => ({ ip: g.publicIp!, name: `${g.name} (application gateway)` })),
   ];
   const run = () => {
     const d = dst.trim();
@@ -52,6 +53,7 @@ export function Troubleshoot({ fixedSource }: { fixedSource?: string }) {
               {pips.map((p) => <option key={p.ip} value={p.ip}>{p.name} public IP</option>)}
               {(t.privateEndpoints ?? []).filter((p) => p.privateIp).map((p) => <option key={p.id} value={p.privateIp}>{p.name} (private endpoint)</option>)}
               {(t.loadBalancers ?? []).filter((l) => canSee("loadbalancers", l.id)).flatMap((l) => l.frontends.filter((f) => f.privateIp).map((f) => <option key={`${l.id}-${f.name}`} value={f.privateIp}>{l.name} frontend {f.name} (load balancer)</option>))}
+              {(t.appGateways ?? []).filter((g) => g.privateIp && canSee("appgateways", g.id)).map((g) => <option key={g.id} value={g.privateIp}>{g.name} private frontend (application gateway)</option>)}
             </datalist>
           </label>
           <label>Protocol

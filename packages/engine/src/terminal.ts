@@ -210,6 +210,13 @@ export function runCommand(t: Topology, vmId: string, line: string): CommandResu
             : [`Connected to blob storage account ${sv.account} ${where}.`, "# PacketWalk: the connection is simulated; storage API responses aren't."];
         return { trace: tr, destinationIp: ip, lines: [...head, ...body] };
       }
+      if (tr.gateway && tr.gateway.status !== 200) {
+        // The gateway accepted the connection but couldn't serve the request (Learn application-gateway http-response-codes).
+        const g = tr.gateway;
+        const status = g.status === 404 ? "404 Not Found" : "502 Bad Gateway";
+        const v = verbose ? [...pre, `* Connected to ${host} (${ip}) port ${port}`, `> GET / HTTP/1.1`, `> Host: ${host}`, ">", `< HTTP/1.1 ${status}`, "<"] : [];
+        return { trace: tr, destinationIp: ip, lines: [...v, `<html><head><title>${status}</title></head><body><center><h1>${status}</h1></center></body></html>`, "", `# PacketWalk: ${g.name}: ${g.detail}`] };
+      }
       if (ip === WHATS_MY_IP.ip) {
         // The "what's my IP" site echoes the source address it saw.
         const seen = tr.egressIp ?? "(an Azure-chosen default outbound IP)";

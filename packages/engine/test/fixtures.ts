@@ -177,3 +177,34 @@ export function natNet(): Topology {
     ] }] }],
   });
 }
+
+/**
+ * Application Gateway network: vnet-web with a dedicated snet-agw (agw-web: public 203.0.113.60,
+ * private 10.70.0.10), web01/web02 on TCP 80 in snet-web, client01 in snet-client.
+ */
+export function agwNet(): Topology {
+  return {
+    vnets: [{ id: "vnet-web", name: "vnet-web", addressSpaces: ["10.70.0.0/16"], subnets: [
+      { id: "snet-agw", name: "snet-agw", prefix: "10.70.0.0/24" },
+      { id: "snet-web", name: "snet-web", prefix: "10.70.1.0/24" },
+      { id: "snet-client", name: "snet-client", prefix: "10.70.2.0/24" },
+    ] }],
+    peerings: [], nsgs: [], routeTables: [],
+    vms: [
+      { id: "web01", name: "web01", os: "Linux", subnetId: "snet-web", privateIp: "10.70.1.4", listeners: [{ protocol: "Tcp", port: 80, body: "web01" }] },
+      { id: "web02", name: "web02", os: "Linux", subnetId: "snet-web", privateIp: "10.70.1.5", listeners: [{ protocol: "Tcp", port: 80, body: "web02" }] },
+      { id: "client01", name: "client01", os: "Linux", subnetId: "snet-client", privateIp: "10.70.2.4" },
+    ],
+    appGateways: [{
+      id: "agw", name: "agw-web", subnetId: "snet-agw", publicIp: "203.0.113.60", privateIp: "10.70.0.10",
+      listeners: [{ name: "public-80", frontend: "Public", protocol: "Http", port: 80 }, { name: "private-80", frontend: "Private", protocol: "Http", port: 80 }],
+      backendPools: [{ name: "web", vmIds: ["web01", "web02"] }],
+      backendSettings: [{ name: "http-80", protocol: "Http", port: 80 }],
+      probes: [],
+      rules: [
+        { name: "rule-public", priority: 100, listener: "public-80", backendPool: "web", backendSettings: "http-80" },
+        { name: "rule-private", priority: 110, listener: "private-80", backendPool: "web", backendSettings: "http-80" },
+      ],
+    }],
+  };
+}

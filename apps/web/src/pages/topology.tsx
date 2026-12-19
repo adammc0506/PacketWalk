@@ -1,4 +1,4 @@
-import { firewallPrivateIp, peeringState, type Topology, type VNet } from "@packetwalk/engine";
+import { agwInstanceIps, firewallPrivateIp, peeringState, type Topology, type VNet } from "@packetwalk/engine";
 import { href, useStore, type LastTest } from "../store";
 import { Blade, useReducedMotion } from "../ui";
 
@@ -16,7 +16,7 @@ const ARC = 64; // depth of the arc between same-row VNets that aren't side by s
 interface Box { x: number; y: number; w: number; h: number }
 interface Pt { x: number; y: number }
 
-type Kind = "vm" | "nva" | "fw" | "pe" | "lb";
+type Kind = "vm" | "nva" | "fw" | "pe" | "lb" | "agw";
 /** Things drawn inside subnets: VMs, appliances, firewalls, private endpoints and load balancer frontends. */
 interface Device { id: string; name: string; subnetId: string; ip?: string; kind: Kind; to: string }
 
@@ -26,6 +26,7 @@ const KIND: Record<Kind, { badge: string; label: string }> = {
   fw: { badge: "FW", label: "Azure Firewall" },
   pe: { badge: "PE", label: "Private endpoint" },
   lb: { badge: "LB", label: "Load balancer frontend" },
+  agw: { badge: "AGW", label: "Application gateway" },
 };
 
 function devices(t: Topology): Device[] {
@@ -35,6 +36,8 @@ function devices(t: Topology): Device[] {
     ...(t.privateEndpoints ?? []).map((p) => ({ id: p.id, name: p.name, subnetId: p.subnetId, ip: p.privateIp, kind: "pe" as const, to: href("privateendpoints", p.id) })),
     // Public frontends live outside any subnet, so only internal frontends are drawn.
     ...(t.loadBalancers ?? []).flatMap((l) => l.frontends.flatMap((fe) => (fe.subnetId ? [{ id: `lbfe:${l.id}:${fe.name}`, name: l.frontends.length > 1 ? `${l.name}/${fe.name}` : l.name, subnetId: fe.subnetId, ip: fe.privateIp, kind: "lb" as const, to: href("loadbalancers", l.id) }] : []))),
+    // An application gateway sits in its subnet; shown at its private frontend (or first instance) address.
+    ...(t.appGateways ?? []).map((g) => ({ id: `agw:${g.id}`, name: g.name, subnetId: g.subnetId, ip: g.privateIp ?? agwInstanceIps(t, g)[0], kind: "agw" as const, to: href("appgateways", g.id) })),
   ];
 }
 
@@ -251,9 +254,10 @@ export function TopologyMap({ compact = false }: { compact?: boolean }) {
     firewalls: (full.firewalls ?? []).filter((x) => canSee("firewalls", x.id)),
     privateEndpoints: (full.privateEndpoints ?? []).filter((p) => canSee("privateendpoints", p.id)),
     loadBalancers: (full.loadBalancers ?? []).filter((l) => canSee("loadbalancers", l.id)),
+    appGateways: (full.appGateways ?? []).filter((g) => canSee("appgateways", g.id)),
   };
   const hidden = full.vnets.length - t.vnets.length + full.vms.length - t.vms.length + (full.firewalls ?? []).length - (t.firewalls ?? []).length + (full.privateEndpoints ?? []).length - (t.privateEndpoints ?? []).length
-    + (full.loadBalancers ?? []).length - (t.loadBalancers ?? []).length;
+    + (full.loadBalancers ?? []).length - (t.loadBalancers ?? []).length + (full.appGateways ?? []).length - (t.appGateways ?? []).length;
   const L = layout(t);
   const devs = devices(t);
   const pairs = t.peerings.filter((p) => p.localVnetId < p.remoteVnetId || !t.peerings.some((q) => q.localVnetId === p.remoteVnetId && q.remoteVnetId === p.localVnetId));
@@ -342,7 +346,7 @@ export function TopologyMap({ compact = false }: { compact?: boolean }) {
           const state = onPath.has(m.id) ? (lastTest?.trace.ok ? " on-path ok" : " on-path bad") : "";
           // Shorten a long name so it never runs into the address (13px semibold ≈ 7.4px a
           // character, 11.5px mono ≈ 6.9px); the full name stays in the tooltip.
-          const nameX = m.kind === "nva" ? 44 : 38;
+          const nameX = m.kind === "nva" || m.kind === "agw" ? 44 : 38;
           const room = b.w - nameX - 18 - (m.ip ?? "").length * 6.9;
           let name = m.name;
           while (name.length > 4 && name.length * 7.4 > room) name = `${name.slice(0, -2)}…`;
@@ -350,8 +354,8 @@ export function TopologyMap({ compact = false }: { compact?: boolean }) {
             <a key={m.id} href={m.to} className={`dev dev-${m.kind}${state}`}>
               <title>{`${KIND[m.kind].label}: ${m.name}${m.ip ? ` (${m.ip})` : ""}`}</title>
               <rect x={b.x} y={b.y} width={b.w} height={b.h} rx="8" className="vm-box" />
-              <rect x={b.x + 6} y={b.y + 6} width={m.kind === "nva" ? 30 : 24} height={b.h - 12} rx="5" className="dev-badge" />
-              <text x={b.x + 6 + (m.kind === "nva" ? 15 : 12)} y={b.y + b.h / 2 + 3.5} className="dev-badge-text">{KIND[m.kind].badge}</text>
+              <rect x={b.x + 6} y={b.y + 6} width={m.kind === "nva" || m.kind === "agw" ? 30 : 24} height={b.h - 12} rx="5" className="dev-badge" />
+              <text x={b.x + 6 + (m.kind === "nva" || m.kind === "agw" ? 15 : 12)} y={b.y + b.h / 2 + 3.5} className="dev-badge-text">{KIND[m.kind].badge}</text>
               <text x={b.x + nameX} y={b.y + b.h / 2 + 4.5} className="vm-name">{name}</text>
               <text x={b.x + b.w - 10} y={b.y + b.h / 2 + 4.5} className="vm-ip" textAnchor="end">{m.ip}</text>
             </a>
@@ -375,6 +379,7 @@ export function TopologyMap({ compact = false }: { compact?: boolean }) {
         <li><span className="lg-badge lg-fw">FW</span>Firewall</li>
         <li><span className="lg-badge lg-pe">PE</span>Private endpoint</li>
         <li><span className="lg-badge lg-lb">LB</span>Load balancer</li>
+        <li><span className="lg-badge lg-agw">AGW</span>Application gateway</li>
         <li><span className="lg-line lg-peer" />Peered</li>
         <li><span className="lg-line lg-init" />Initiated</li>
         <li><span className="lg-line lg-ok" />Path works</li>
@@ -399,6 +404,9 @@ function pathIds(t: Topology, test: LastTest): { ids: string[] } {
   // Through a load balancer: the packet goes to the frontend first, then to the backend it picked.
   const fe = test.trace.steps.some((s) => s.kind === "loadbalancer") ? devs.find((v) => v.kind === "lb" && v.ip === test.destinationIp) : undefined;
   if (fe && dstIp !== test.destinationIp) ids.push(fe.id);
+  // Through an application gateway: client to the gateway, then the gateway's own connection to the backend.
+  const gw = test.trace.gateway ? (t.appGateways ?? []).find((g) => g.name === test.trace.gateway!.name) : undefined;
+  if (gw) ids.push(`agw:${gw.id}`);
   const dst = devs.find((v) => v.ip === dstIp);
   const reached = test.trace.ok || test.trace.symptom === "refused";
   if (dst && (reached || !ids.includes(dst.id))) ids.push(dst.id);

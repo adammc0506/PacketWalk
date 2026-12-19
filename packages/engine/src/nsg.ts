@@ -46,6 +46,8 @@ export function addressMatches(t: Topology, field: string, ip: string, contextSu
     return !vnetOfIp(t, ip) && !PRIVATE_RANGES.some((c) => cidrContains(c, ip));
   }
   if (f === "AzureLoadBalancer") return ip === "168.63.129.16";
+  // GatewayManager (Application Gateway / VPN gateway control plane) never sends the flows the lab simulates.
+  if (f === "GatewayManager") return false;
   // Learn (service-tags-overview): AzurePlatformDNS is the default DNS service at 168.63.129.16.
   if (f === "AzurePlatformDNS") return ip === "168.63.129.16";
   return f.split(",").some((part) => {
@@ -147,7 +149,7 @@ export function expandAddress(t: Topology, field: string, subnetId: string): str
     return [...new Set([...spaces, ...(table?.routes.map((r) => r.prefix) ?? [])])];
   }
   if (f === "AzureLoadBalancer" || f === "AzurePlatformDNS") return ["168.63.129.16/32"];
-  if (f === "Internet") return [];
+  if (f === "Internet" || f === "GatewayManager") return [];
   return f.split(",").map((p) => p.trim()).filter(Boolean).map((p) => (p.includes("/") ? p : `${p}/32`));
 }
 

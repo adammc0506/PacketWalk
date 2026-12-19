@@ -3,6 +3,7 @@
 
 import { loadBalancerIssues } from "./loadBalancer";
 import { natGatewayIssues } from "./natGateway";
+import { appGatewayIssues } from "./appGateway";
 import { cidrContains, cidrsOverlap, intToIp, parseCidr } from "./ip";
 import { FIREWALL_MAX_DNS_SERVERS, firewalls, isPrivateIp, policies } from "./firewall";
 import { AZURE_DNS, dnsServerAt, dnsZones, isPrivateLinkZone, proxyOffReason, RESERVED_ZONE_NAMES } from "./dns";
@@ -389,6 +390,7 @@ export function validate(t: Topology): Issue[] {
     if (names.length > 1) err(t.vnets.find((v) => v.id === vnetId)!.name, `A virtual network can have autoregistration on only one private DNS zone; it's on for ${names.join(" and ")}.`);
   }
   issues.push(...loadBalancerIssues(t, ips, (name) => SPECIAL_SUBNETS[name] !== undefined));
+  issues.push(...appGatewayIssues(t, ips, (name) => SPECIAL_SUBNETS[name] !== undefined));
   issues.push(...natGatewayIssues(t));
   issues.push(...directoryIssues(t));
   if (t.directory) issues.push(...deviceIssues(t.directory), ...caIssues(t.directory), ...directoryRoleIssues(t.directory));

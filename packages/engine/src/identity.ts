@@ -177,6 +177,7 @@ export const RESOURCE_TYPES = {
   privateendpoints: "Microsoft.Network/privateEndpoints",
   loadbalancers: "Microsoft.Network/loadBalancers",
   natgateways: "Microsoft.Network/natGateways",
+  appgateways: "Microsoft.Network/applicationGateways",
 } as const;
 export type ResourceKind = keyof typeof RESOURCE_TYPES;
 
@@ -193,6 +194,7 @@ function collection(t: Topology, kind: ResourceKind): { id: string; name: string
     case "privateendpoints": return t.privateEndpoints ?? [];
     case "loadbalancers": return t.loadBalancers ?? [];
     case "natgateways": return t.natGateways ?? [];
+    case "appgateways": return t.appGateways ?? [];
   }
 }
 
@@ -479,6 +481,22 @@ export function requiredActions(before: Topology, after: Topology): RequiredActi
   // and needs backendAddressPools/join/action on the pool (Learn load-balancer permissions table).
   diff("loadbalancers", before.loadBalancers ?? [], after.loadBalancers ?? []);
   diff("natgateways", before.natGateways ?? [], after.natGateways ?? []);
+  // Application gateways: the gateway joins its subnet; a VM added to a backend pool writes the VM's NIC
+  // and needs applicationGateways/backendAddressPools/join/action on the pool.
+  diff("appgateways", before.appGateways ?? [], after.appGateways ?? []);
+  for (const gw of after.appGateways ?? []) {
+    const o = (before.appGateways ?? []).find((x) => x.id === gw.id);
+    if (o?.subnetId !== gw.subnetId) joinSubnet(after, gw.subnetId);
+    for (const p of gw.backendPools) {
+      const old = o?.backendPools.find((x) => x.name === p.name)?.vmIds ?? [];
+      for (const id of (p.vmIds ?? []).filter((v) => !old.includes(v))) {
+        const vm = after.vms.find((v) => v.id === id);
+        if (!vm) continue;
+        need("Microsoft.Network/applicationGateways/backendAddressPools/join/action", `${resourceScopeByName("appgateways", gw.name)}/backendAddressPools/${p.name}`);
+        need("Microsoft.Network/networkInterfaces/write", nicScope(vm.name));
+      }
+    }
+  }
   for (const lb of after.loadBalancers ?? []) {
     const o = (before.loadBalancers ?? []).find((x) => x.id === lb.id);
     for (const f of lb.frontends) if (o?.frontends.find((x) => x.name === f.name)?.subnetId !== f.subnetId) joinSubnet(after, f.subnetId);
