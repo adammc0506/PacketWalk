@@ -4,7 +4,7 @@
 import { firewallPrivateIp, firewalls } from "./firewall";
 import { AZURE_DNS, AZURE_SUFFIX, CUSTOM_DNS_SUFFIX, resolveForVm, vmDnsServers, vmDnsSource, vmUsesCustomDns } from "./dns";
 import { findSubnet } from "./model";
-import { endpointByIp, storageByPublicIp } from "./privatelink";
+import { endpointByIp, storageByPublicIp, WHATS_MY_IP } from "./privatelink";
 import type { Topology, Vm } from "./types";
 import { walk, type Trace } from "./walk";
 import { isIp } from "./validate";
@@ -79,7 +79,8 @@ export function runCommand(t: Topology, vmId: string, line: string): CommandResu
     case "help":
       return { lines: ["Commands on this simulated machine:", ...COMMANDS.filter((c) => !c.os || c.os === (win ? "Windows" : "Linux")).map((c) => `  ${c.usage}`), vmUsesCustomDns(t, vm)
         ? `Names resolve through ${vmDnsSource(t, vm) === "nic" ? "this network interface's" : "this virtual network's"} custom DNS servers (${vmDnsServers(t, vm).join(", ")}).`
-        : "Names resolve through private DNS zones linked to this virtual network, then Azure-provided DNS (VM names in this virtual network only)."] };
+        : "Names resolve through private DNS zones linked to this virtual network, then Azure-provided DNS (VM names in this virtual network only).",
+        `curl ${WHATS_MY_IP.name} shows the public IP your internet traffic leaves from.`] };
     case "clear":
     case "cls":
       return { lines: [], clear: true };
@@ -208,6 +209,12 @@ export function runCommand(t: Topology, vmId: string, line: string): CommandResu
             ? ["The account being accessed does not support http.", "", "# PacketWalk: secure transfer (HTTPS only) is on by default for storage accounts; use https://."]
             : [`Connected to blob storage account ${sv.account} ${where}.`, "# PacketWalk: the connection is simulated; storage API responses aren't."];
         return { trace: tr, destinationIp: ip, lines: [...head, ...body] };
+      }
+      if (ip === WHATS_MY_IP.ip) {
+        // The "what's my IP" site echoes the source address it saw.
+        const seen = tr.egressIp ?? "(an Azure-chosen default outbound IP)";
+        const v = verbose ? [...pre, `* Connected to ${host} (${ip}) port ${port}`, `> GET / HTTP/1.1`, `> Host: ${host}`, ">", "< HTTP/1.1 200 OK", "<"] : [];
+        return { trace: tr, destinationIp: ip, lines: [...v, seen, "", `# PacketWalk: ${tr.summary}`] };
       }
       const servedBy = tr.delivered ? nameOf(t, tr.delivered.dstIp) : undefined;
       const listener = t.vms.find((v) => v.privateIp === tr.delivered?.dstIp)?.listeners?.find((l) => l.port === tr.delivered?.port);

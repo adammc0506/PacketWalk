@@ -176,6 +176,7 @@ export const RESOURCE_TYPES = {
   storage: "Microsoft.Storage/storageAccounts",
   privateendpoints: "Microsoft.Network/privateEndpoints",
   loadbalancers: "Microsoft.Network/loadBalancers",
+  natgateways: "Microsoft.Network/natGateways",
 } as const;
 export type ResourceKind = keyof typeof RESOURCE_TYPES;
 
@@ -191,6 +192,7 @@ function collection(t: Topology, kind: ResourceKind): { id: string; name: string
     case "storage": return t.storageAccounts ?? [];
     case "privateendpoints": return t.privateEndpoints ?? [];
     case "loadbalancers": return t.loadBalancers ?? [];
+    case "natgateways": return t.natGateways ?? [];
   }
 }
 
@@ -399,6 +401,7 @@ export function requiredActions(before: Topology, after: Topology): RequiredActi
       if (old) need("Microsoft.Network/virtualNetworks/subnets/write", `${resourceScopeByName("vnets", v.name)}/subnets/${s.name}`);
       if (s.nsgId && s.nsgId !== o?.nsgId) join("nsgs", s.nsgId);
       if (s.routeTableId && s.routeTableId !== o?.routeTableId) join("routetables", s.routeTableId);
+      if (s.natGatewayId && s.natGatewayId !== o?.natGatewayId) join("natgateways", s.natGatewayId);
     }
     for (const o of old?.subnets ?? []) if (!v.subnets.some((s) => s.id === o.id)) need("Microsoft.Network/virtualNetworks/subnets/delete", `${resourceScopeByName("vnets", v.name)}/subnets/${o.name}`);
   }
@@ -475,6 +478,7 @@ export function requiredActions(before: Topology, after: Topology): RequiredActi
   // Load balancers: the frontend joins its subnet; adding a VM to a backend pool writes the VM's NIC
   // and needs backendAddressPools/join/action on the pool (Learn load-balancer permissions table).
   diff("loadbalancers", before.loadBalancers ?? [], after.loadBalancers ?? []);
+  diff("natgateways", before.natGateways ?? [], after.natGateways ?? []);
   for (const lb of after.loadBalancers ?? []) {
     const o = (before.loadBalancers ?? []).find((x) => x.id === lb.id);
     for (const f of lb.frontends) if (o?.frontends.find((x) => x.name === f.name)?.subnetId !== f.subnetId) joinSubnet(after, f.subnetId);

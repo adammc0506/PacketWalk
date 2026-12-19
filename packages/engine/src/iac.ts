@@ -40,6 +40,7 @@ export function toBicep(t: Topology): string {
   L.push("//   az deployment group create -g <resource-group> -f main.bicep");
   L.push("");
   L.push("param location string = resourceGroup().location");
+  if (t.natGateways?.length) L.push("// Not exported yet: NAT gateways (" + t.natGateways.map((n) => n.name).join(", ") + ") and their subnet associations.");
   if (t.vms.length) {
     L.push("param adminUsername string = 'labadmin'");
     L.push("@secure()");
@@ -234,6 +235,7 @@ export function toTerraform(t: Topology): string {
   L.push("", "terraform {", "  required_providers {", "    azurerm = {", '      source  = "hashicorp/azurerm"', '      version = "~> 4.0"', "    }", "  }", "}");
   L.push("", "provider \"azurerm\" {", "  features {}", "}");
   L.push("", 'variable "location" {', '  default = "uksouth"', "}", "", 'variable "resource_group_name" {', '  default = "rg-packetwalk-lab"', "}");
+  if (t.natGateways?.length) L.push("", "# Not exported yet: NAT gateways (" + t.natGateways.map((n) => n.name).join(", ") + ") and their subnet associations.");
   if (t.vms.length) {
     L.push("", 'variable "admin_username" {', '  default = "labadmin"', "}", "", 'variable "admin_password" {', "  sensitive = true", "}", "", 'variable "vm_size" {', '  default = "Standard_B2s"', "}");
   }
@@ -622,11 +624,11 @@ function dnsRoleSummary(vm: Vm): string {
 // deployment can fail intermittently. API Microsoft.Authorization/roleAssignments@2022-04-01.
 
 const KIND_SYMBOL: Record<ResourceKind, string> = {
-  vnets: "vnet", vms: "vm", nsgs: "nsg", routetables: "rt", firewalls: "afw", fwpolicies: "afwp", dnszones: "pdz", storage: "st", privateendpoints: "pe", loadbalancers: "lb",
+  vnets: "vnet", vms: "vm", nsgs: "nsg", routetables: "rt", firewalls: "afw", fwpolicies: "afwp", dnszones: "pdz", storage: "st", privateendpoints: "pe", loadbalancers: "lb", natgateways: "ng",
 };
 const TF_TYPE: Record<ResourceKind, string> = {
   vnets: "azurerm_virtual_network", vms: "", nsgs: "azurerm_network_security_group", routetables: "azurerm_route_table", firewalls: "azurerm_firewall",
-  fwpolicies: "azurerm_firewall_policy", dnszones: "azurerm_private_dns_zone", storage: "azurerm_storage_account", privateendpoints: "azurerm_private_endpoint", loadbalancers: "azurerm_lb",
+  fwpolicies: "azurerm_firewall_policy", dnszones: "azurerm_private_dns_zone", storage: "azurerm_storage_account", privateendpoints: "azurerm_private_endpoint", loadbalancers: "azurerm_lb", natgateways: "azurerm_nat_gateway",
 };
 
 type ExportScope = { level: "Subscription" } | { level: "Resource group" } | { level: "Resource"; kind: ResourceKind; name: string; os?: string };
@@ -637,6 +639,8 @@ function exportScope(t: Topology, scope: string): ExportScope | undefined {
   if (s === SUBSCRIPTION_SCOPE.toLowerCase()) return { level: "Subscription" };
   if (s === RG_SCOPE.toLowerCase()) return { level: "Resource group" };
   for (const kind of Object.keys(RESOURCE_TYPES) as ResourceKind[]) {
+    // NAT gateways aren't exported yet (NAT Gateway slice 2), so assignments on them are listed as not exported.
+    if (kind === "natgateways") continue;
     const list: { id: string; name: string; os?: string }[] = kind === "vnets" ? t.vnets : kind === "vms" ? t.vms : kind === "nsgs" ? t.nsgs : kind === "routetables" ? t.routeTables
       : kind === "firewalls" ? firewalls(t) : kind === "fwpolicies" ? policies(t) : kind === "dnszones" ? dnsZones(t) : kind === "storage" ? storageAccounts(t) : kind === "loadbalancers" ? loadBalancers(t) : privateEndpoints(t);
     const r = list.find((x) => resourceScopeByName(kind, x.name).toLowerCase() === s);

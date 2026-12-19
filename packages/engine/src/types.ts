@@ -13,6 +13,8 @@ export interface Subnet {
   prefix: Cidr;
   nsgId?: string;
   routeTableId?: string;
+  /** NAT gateway for outbound internet (one per subnet; see natGateway.ts). */
+  natGatewayId?: string;
   /** Azure's "default outbound access". New VNets default to private subnets (false). */
   defaultOutboundAccess?: boolean;
   /**
@@ -326,6 +328,19 @@ export interface LoadBalancer {
   rules: LbRule[];
 }
 
+// ---- Azure NAT Gateway (Standard) ----
+// Learn: https://learn.microsoft.com/azure/nat-gateway/nat-overview
+// Subnets point at it (subnet.natGatewayId), as ARM's subnet properties.natGateway does.
+
+export interface NatGateway {
+  id: string;
+  name: string;
+  /** Standard public IPs (simulated from 203.0.113.0/24), up to 16. */
+  publicIps: string[];
+  /** TCP idle timeout in minutes, 4 (default) to 120. */
+  idleTimeoutMinutes?: number;
+}
+
 export interface Topology {
   vnets: VNet[];
   peerings: PeeringLink[];
@@ -342,6 +357,8 @@ export interface Topology {
   privateEndpoints?: PrivateEndpoint[];
   /** Optional so topologies saved before load balancers existed still load. */
   loadBalancers?: LoadBalancer[];
+  /** Optional so topologies saved before NAT gateways existed still load. */
+  natGateways?: NatGateway[];
   /** The lab tenant: users, groups and Azure RBAC role assignments. Absent means the default tenant. */
   directory?: Directory;
   /** The simulated Azure DevOps project (repo + pipelines) that deploys this network. Absent = created on load. */
@@ -349,5 +366,5 @@ export interface Topology {
 }
 
 export function emptyTopology(): Topology {
-  return { vnets: [], peerings: [], nsgs: [], routeTables: [], vms: [], firewalls: [], firewallPolicies: [], privateDnsZones: [], storageAccounts: [], privateEndpoints: [], loadBalancers: [] };
+  return { vnets: [], peerings: [], nsgs: [], routeTables: [], vms: [], firewalls: [], firewallPolicies: [], privateDnsZones: [], storageAccounts: [], privateEndpoints: [], loadBalancers: [], natGateways: [] };
 }

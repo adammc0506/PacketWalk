@@ -170,7 +170,7 @@ export function resolveDns(t: Topology, vnetId: string, query: string, depth = 0
       ? `Answered by public DNS with the public endpoint: private DNS zone ${unlinked.name} exists but isn't linked to this virtual network.`
       : name.includes(".privatelink.")
         ? "Answered by public DNS with the public endpoint: no privatelink private DNS zone is linked to this virtual network."
-        : `Answered by public DNS: ${pub.account.name} has no private endpoint, so this is its public endpoint.`;
+        : pub.account ? `Answered by public DNS: ${pub.account.name} has no private endpoint, so this is its public endpoint.` : "Answered by public DNS.";
     return { name, ok: true, addresses: [pub.ip], cnames: [], source: "public", note };
   }
   if (unlinked) return fail(`Private DNS zone ${unlinked.name} has this name but isn't linked to this virtual network. Add a virtual network link to the zone.`);

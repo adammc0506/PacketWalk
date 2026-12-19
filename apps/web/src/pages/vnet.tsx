@@ -114,7 +114,7 @@ function Subnets({ t, vnetId, update, tryUpdate }: { t: Topology; vnetId: string
   return (
     <>
       <div className="commandbar">
-        <Cmd onClick={() => setAdding(true)}>+ Subnet</Cmd>
+        <Cmd onClick={() => { setAdding(true); setErrors([]); }}>+ Subnet</Cmd>
       </div>
       {adding && (
         <form className="panel" onSubmit={(e) => {
@@ -131,9 +131,10 @@ function Subnets({ t, vnetId, update, tryUpdate }: { t: Topology; vnetId: string
           <div className="actions"><button className="cmd primary" type="submit">Save</button><button className="cmd" type="button" onClick={() => setAdding(false)}>Cancel</button></div>
         </form>
       )}
+      {!adding && errors.length > 0 && <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong><ul>{errors.map((x) => <li key={x}>{x}</li>)}</ul></div>}
       <div className="grid-wrap">
         <table className="grid">
-          <thead><tr><th>Name</th><th>IPv4</th><th>Network security group</th><th>Route table</th><th>Private endpoint network policies</th><th /></tr></thead>
+          <thead><tr><th>Name</th><th>IPv4</th><th>Network security group</th><th>Route table</th><th>NAT gateway</th><th>Private endpoint network policies</th><th /></tr></thead>
           <tbody>
             {vnet.subnets.map((s) => (
               <tr key={s.id}>
@@ -149,6 +150,15 @@ function Subnets({ t, vnetId, update, tryUpdate }: { t: Topology; vnetId: string
                   <select aria-label={`Route table for ${s.name}`} value={s.routeTableId ?? ""} onChange={(e) => setSubnet(s.id, "routeTableId", e.target.value)}>
                     <option value="">None</option>
                     {t.routeTables.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+                  </select>
+                </td>
+                <td>
+                  <select aria-label={`NAT gateway for ${s.name}`} value={s.natGatewayId ?? ""} onChange={(e) => {
+                    const v = e.target.value;
+                    setErrors(tryUpdate((d) => { d.vnets.find((x) => x.id === vnetId)!.subnets.find((x) => x.id === s.id)!.natGatewayId = v || undefined; }));
+                  }}>
+                    <option value="">None</option>
+                    {(t.natGateways ?? []).map((n) => <option key={n.id} value={n.id}>{n.name}</option>)}
                   </select>
                 </td>
                 <td>

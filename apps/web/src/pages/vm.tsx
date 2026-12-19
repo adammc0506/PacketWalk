@@ -1,4 +1,4 @@
-import { AZURE_DNS, effectiveRoutes, findSubnet, peeredVnets, validate, vmDnsServers, vmDnsSource, type DnsServerRole, type Topology, type Vm } from "@packetwalk/engine";
+import { AZURE_DNS, effectiveRoutes, findSubnet, peeredVnets, validate, vmDnsServers, vmDnsSource, type DnsServerRole, type Topology, type Vm, outboundMethod } from "@packetwalk/engine";
 import { useState } from "react";
 import { href, useStore } from "../store";
 import { Blade, DeleteCmd, Empty, Essentials, Status, Toggle, failTitle } from "../ui";
@@ -45,6 +45,7 @@ export function VmPage({ id, tab = "overview" }: { id: string; tab?: string }) {
             ["Network interface", `${vm.name}-nic`],
             ["Private IP", <span className="mono">{vm.privateIp}</span>],
             ["Subnet NSG", subnetNsg ? <a href={href("nsgs", subnetNsg.id)}>{subnetNsg.name}</a> : "None"],
+            ["Outbound internet", (() => { const o = outboundMethod(t, vm.subnetId); return o.nat ? <a href={href("natgateways", o.nat.id)}>{o.text}</a> : o.text; })()],
             ["DNS servers", <span><span className="mono">{vmDnsServers(t, vm).join(", ")}</span> ({{ nic: "set on this NIC", vnet: `inherited from ${loc?.vnet.name ?? "the virtual network"}`, azure: "Azure-provided, inherited" }[vmDnsSource(t, vm)]})</span>],
           ]} />
           <div className="panel">

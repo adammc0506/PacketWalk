@@ -5,6 +5,7 @@ import { evaluateFirewall, isPrivateIp, firewallByPrivateIp, firewallByPublicIp,
 import { cidrContains } from "./ip";
 import { balance, hasAnyNsg, lbFrontendAt, lbPublicFrontendAt } from "./loadBalancer";
 import { findSubnet, link, peeredVnets, vnetOfIp } from "./model";
+import { firewallEgress, natEgressIp, natGatewayForSubnet } from "./natGateway";
 import { evaluateNsg, type Flow } from "./nsg";
 import { endpointByIp, endpointPolicies, storageAccounts, storageByPublicIp } from "./privatelink";
 import { lookupRoute } from "./routes";
@@ -47,6 +48,8 @@ export interface Trace {
   delivered?: Flow;
   /** When the destination is a storage account: which endpoint answered, and any refusal at the service. */
   service?: ServiceHit;
+  /** For traffic that left Azure: the public IP the internet saw as the source. */
+  egressIp?: string;
 }
 
 export interface ServiceHit {
@@ -123,7 +126,7 @@ export function walk(t: Topology, req: WalkRequest): Trace {
     fwd = forward(t, src, flow, steps, [], nats);
   }
   if (!fwd.ok) return end(false, fwd.symptom, fwd.summary, steps, fwd.hops);
-  if (fwd.internet) return { ...end(true, "reply", fwd.summary, steps, fwd.hops), service: fwd.service };
+  if (fwd.internet) return { ...end(true, "reply", fwd.summary, steps, fwd.hops), service: fwd.service, egressIp: fwd.egressIp };
 
   // Return path: NSGs are stateful so replies pass them, but routing must bring the reply
   // back through the same stateful appliances, or the appliance drops it.
@@ -212,6 +215,7 @@ interface ForwardResult {
   /** The flow after any NAT on the way. */
   flow: Flow;
   service?: ServiceHit;
+  egressIp?: string;
 }
 
 function forward(t: Topology, src: Node, startFlow: Flow, steps: TraceStep[], startHops: string[], nats: Nat[]): ForwardResult {
@@ -255,17 +259,34 @@ function forward(t: Topology, src: Node, startFlow: Flow, steps: TraceStep[], st
           steps.push({ kind: "service", resource: sa.name, detail: denied ?? `Reached ${sa.name}'s public endpoint (public network access is enabled).`, verdict: denied ? "fail" : "pass" });
           return { account: sa.name, via: "public", denied };
         };
+        const what = sa ? `${sa.name}'s public endpoint` : flow.dstIp;
         if (from.firewall) {
           const fw = firewalls(t).find((f) => f.id === from.id)!;
-          steps.push({ kind: "internet", resource: fw.name, detail: `Leaves Azure from the firewall's public IP ${fw.publicIp}.`, verdict: "pass" });
-          return { ok: true, symptom: "reply", summary: `Reached ${sa ? `${sa.name}'s public endpoint` : flow.dstIp} on the internet through ${fw.name} (simulated).`, hops, internet: true, flow, service: service() };
+          // Learn (firewall integrate-with-nat-gateway): with a NAT gateway on AzureFirewallSubnet the
+          // firewall's outbound traffic leaves from the NAT gateway's public IPs, with no double NAT.
+          const eg = firewallEgress(t, fw);
+          steps.push({ kind: "internet", resource: eg.nat ? `${fw.name} → ${eg.nat.name}` : fw.name, detail: eg.nat ? `AzureFirewallSubnet uses NAT gateway ${eg.nat.name}, so the firewall's internet traffic leaves from the NAT gateway's public IP ${eg.ip}, not the firewall's own ${fw.publicIp}.` : `Leaves Azure from the firewall's public IP ${fw.publicIp}.`, verdict: "pass" });
+          return { ok: true, symptom: "reply", summary: `Reached ${what} on the internet through ${fw.name}${eg.nat ? ` and ${eg.nat.name}` : ""}, from ${eg.ip} (simulated).`, hops, internet: true, flow: { ...flow, srcIp: eg.ip }, service: service(), egressIp: eg.ip };
+        }
+        // Learn (nat-overview): a NAT gateway takes precedence over instance public IPs, load balancer
+        // outbound rules and default outbound access; only a UDR to an appliance or gateway beats it, and
+        // that case never gets here (the route's next hop isn't Internet).
+        const ng = natGatewayForSubnet(t, loc.subnet.id);
+        if (ng) {
+          const ip = natEgressIp(ng, flow.srcIp);
+          if (!ip) {
+            steps.push({ kind: "internet", resource: ng.name, detail: `${loc.subnet.name} uses NAT gateway ${ng.name}, but it has no public IP address, so it can't translate the traffic.`, verdict: "fail" });
+            return fail("timeout", `NAT gateway ${ng.name} has no public IP address.`);
+          }
+          steps.push({ kind: "internet", resource: ng.name, detail: `${loc.subnet.name} uses NAT gateway ${ng.name}: source ${flow.srcIp} is SNATed to ${ip}${ng.publicIps.length > 1 ? ` (one of its ${ng.publicIps.length} public IPs)` : ""}. Replies come back through it.`, verdict: "pass" });
+          return { ok: true, symptom: "reply", summary: `Reached ${what} on the internet through NAT gateway ${ng.name}, from ${ip} (simulated).`, hops, internet: true, flow: { ...flow, srcIp: ip }, service: service(), egressIp: ip };
         }
         if (!loc.subnet.defaultOutboundAccess) {
-          steps.push({ kind: "internet", resource: loc.subnet.name, detail: "Private subnet with no outbound method (no NAT Gateway, public IP or firewall SNAT).", verdict: "fail" });
-          return fail("timeout", "No outbound internet: the subnet is private and has no outbound method.");
+          steps.push({ kind: "internet", resource: loc.subnet.name, detail: "Private subnet with no outbound method (no NAT gateway, public IP or firewall SNAT).", verdict: "fail" });
+          return fail("timeout", "No outbound internet: the subnet is private and has no outbound method. Associate a NAT gateway with the subnet.");
         }
-        steps.push({ kind: "internet", resource: loc.subnet.name, detail: "Leaves Azure through default outbound access.", verdict: "pass" });
-        return { ok: true, symptom: "reply", summary: `Reached ${sa ? `${sa.name}'s public endpoint` : flow.dstIp} on the internet (simulated).`, hops, internet: true, flow, service: service() };
+        steps.push({ kind: "internet", resource: loc.subnet.name, detail: "Leaves Azure through default outbound access (an Azure-chosen public IP that can change; not recommended).", verdict: "pass" });
+        return { ok: true, symptom: "reply", summary: `Reached ${what} on the internet through default outbound access (simulated).`, hops, internet: true, flow, service: service() };
       }
       case "VnetLocal":
       case "VNetPeering":
@@ -320,7 +341,8 @@ function forward(t: Topology, src: Node, startFlow: Flow, steps: TraceStep[], st
           hops.push(appliance.id);
           if (d.snat) {
             const isInternet = !vnetOfIp(t, flow.dstIp) && !isPrivateIp(flow.dstIp);
-            const newSrc = isInternet ? fw.publicIp : appliance.privateIp!;
+            // Internet-bound SNAT happens at egress (the firewall's public IP, or its NAT gateway's).
+            const newSrc = isInternet ? firewallEgress(t, fw).ip : appliance.privateIp!;
             nats.push({ node: appliance, originalSrc: flow.srcIp });
             steps.push({ kind: "firewall", resource: fw.name, detail: `SNAT: source ${flow.srcIp} becomes ${newSrc}${d.kind === "Application" ? " (application rules always SNAT)" : ""}.`, verdict: "info" });
             flow = { ...flow, srcIp: newSrc };

@@ -51,7 +51,13 @@ export function endpointPolicies(subnet: Subnet | undefined): { nsg: boolean; ro
   return { value, nsg: value === "Enabled" || value === "NetworkSecurityGroupEnabled", routeTable: value === "Enabled" || value === "RouteTableEnabled" };
 }
 
-export type PublicAnswer = { type: "A"; ip: string; account: StorageAccount } | { type: "CNAME"; target: string; account: StorageAccount };
+/**
+ * A simulated "what's my IP" site on the internet: curl it to see which public IP your traffic left
+ * from (NAT gateway, firewall or default outbound access). Its address is in TEST-NET-1.
+ */
+export const WHATS_MY_IP = { name: "ifconfig.me", ip: "192.0.2.250" } as const;
+
+export type PublicAnswer = { type: "A"; ip: string; account?: StorageAccount } | { type: "CNAME"; target: string; account: StorageAccount };
 
 /**
  * What public DNS (as seen through Azure-provided DNS) answers for a name, if anything.
@@ -59,6 +65,7 @@ export type PublicAnswer = { type: "A"; ip: string; account: StorageAccount } | 
  */
 export function publicDns(t: Topology, name: string): PublicAnswer | undefined {
   const n = name.trim().toLowerCase().replace(/\.$/, "");
+  if (n === WHATS_MY_IP.name) return { type: "A", ip: WHATS_MY_IP.ip };
   for (const sa of storageAccounts(t)) {
     if (n === blobHost(sa)) {
       return endpointsFor(t, sa).length
