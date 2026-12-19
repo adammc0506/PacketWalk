@@ -322,6 +322,9 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 .i-lb { background: #0b6a5e; } .i-lb::before { content: "⇶"; font-size: 1.05em; }
 .i-nat { background: #5c2d91; } .i-nat::before { content: "⇱"; font-size: 1.05em; }
 .i-agw { background: #1f6f8b; } .i-agw::before { content: "⇆"; font-size: 1.05em; }
+.i-waf { background: #a4262c; } .i-waf::before { content: "⛨"; font-size: 1.05em; }
+fieldset.waf-cond { border: 1px solid var(--line); border-radius: 4px; padding: 8px 12px; margin: 8px 0; }
+fieldset.waf-cond legend { font-weight: 600; padding: 0 4px; }
 fieldset.lb-pool { grid-column: 1 / -1; } fieldset.lb-pool legend { font-weight: 600; width: 100%; margin-bottom: 4px; }
 /* Long DNS names (privatelink zones, blob endpoints) must wrap on phones. */
 .panel code, .essentials dd, .hint code { overflow-wrap: anywhere; }

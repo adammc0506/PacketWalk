@@ -697,6 +697,12 @@ function agwPoolsOf(t: Topology, vm: Vm): { gw: string; pool: string }[] {
   return appGateways(t).flatMap((g) => g.backendPools.filter((p) => (p.vmIds ?? []).includes(vm.id)).map((p) => ({ gw: g.name, pool: p.name })));
 }
 
+/** WAF policies come in a later slice; say so next to a WAF_v2 gateway. */
+function wafNotExported(t: Topology, gw: AppGateway): string {
+  const names = [...new Set([gw.wafPolicyId, ...gw.listeners.map((l) => l.wafPolicyId)].filter(Boolean).map((id) => (t.wafPolicies ?? []).find((p) => p.id === id)?.name ?? id))];
+  return `WAF policies aren't exported yet${names.length ? ` (${names.join(", ")})` : ""}: create them and associate them with this WAF_v2 gateway before deploying.`;
+}
+
 function bicepAppGateways(t: Topology, NET: string): string[] {
   const L: string[] = [];
   for (const gw of appGateways(t)) {
@@ -710,8 +716,9 @@ function bicepAppGateways(t: Topology, NET: string): string[] {
     const subnetId = `resourceId('Microsoft.Network/virtualNetworks/subnets', ${ident("vnet", loc.vnet.name)}.name, ${q(loc.subnet.name)})`;
     L.push("");
     if (gw.listeners.some((l) => l.protocol === "Https")) L.push(`// ${AGW_HTTPS_NOTE}`);
+    if (gw.sku === "WAF_v2") L.push(`// ${wafNotExported(t, gw)}`);
     L.push(`resource ${ident("agw", gw.name)} 'Microsoft.Network/applicationGateways@${NET}' = {`, `  name: ${q(gw.name)}`, "  location: location", "  properties: {");
-    L.push(`    sku: { name: 'Standard_v2', tier: 'Standard_v2', capacity: ${agwInstanceCount(gw)} }`);
+    L.push(`    sku: { name: '${gw.sku ?? "Standard_v2"}', tier: '${gw.sku ?? "Standard_v2"}', capacity: ${agwInstanceCount(gw)} }`);
     L.push(`    gatewayIPConfigurations: [ { name: ${q(AGW_GATEWAY_IPCONFIG)}, properties: { subnet: { id: ${subnetId} } } } ]`, "    frontendIPConfigurations: [");
     if (gw.publicIp) L.push("      {", `        name: ${q(AGW_PUBLIC_FE)}`, `        properties: { publicIPAddress: { id: ${pip}.id } }`, "      }");
     if (gw.privateIp) L.push("      {", `        name: ${q(AGW_PRIVATE_FE)}`, "        properties: {", "          privateIPAllocationMethod: 'Static'", `          privateIPAddress: ${q(gw.privateIp)}`, `          subnet: { id: ${subnetId} }`, "        }", "      }");
@@ -763,8 +770,9 @@ function terraformAppGateways(t: Topology, RGL: string[]): string[] {
     }
     L.push("");
     if (gw.listeners.some((l) => l.protocol === "Https")) L.push(`# ${AGW_HTTPS_NOTE}`);
+    if (gw.sku === "WAF_v2") L.push(`# ${wafNotExported(t, gw)}`);
     L.push(`resource "azurerm_application_gateway" "${sym}" {`, `  name                = ${tq(gw.name)}`, ...RGL);
-    L.push("", "  sku {", '    name     = "Standard_v2"', '    tier     = "Standard_v2"', `    capacity = ${agwInstanceCount(gw)}`, "  }");
+    L.push("", "  sku {", `    name     = "${gw.sku ?? "Standard_v2"}"`, `    tier     = "${gw.sku ?? "Standard_v2"}"`, `    capacity = ${agwInstanceCount(gw)}`, "  }");
     L.push("", "  gateway_ip_configuration {", `    name      = ${tq(AGW_GATEWAY_IPCONFIG)}`, `    subnet_id = ${sn}`, "  }");
     if (gw.publicIp) L.push("", "  frontend_ip_configuration {", `    name                 = ${tq(AGW_PUBLIC_FE)}`, `    public_ip_address_id = azurerm_public_ip.${pip}.id`, "  }");
     if (gw.privateIp) L.push("", "  frontend_ip_configuration {", `    name                          = ${tq(AGW_PRIVATE_FE)}`, `    subnet_id                     = ${sn}`, '    private_ip_address_allocation = "Static"', `    private_ip_address            = ${tq(gw.privateIp)}`, "  }");
@@ -815,11 +823,11 @@ function terraformAppGateways(t: Topology, RGL: string[]): string[] {
 // deployment can fail intermittently. API Microsoft.Authorization/roleAssignments@2022-04-01.
 
 const KIND_SYMBOL: Record<ResourceKind, string> = {
-  vnets: "vnet", vms: "vm", nsgs: "nsg", routetables: "rt", firewalls: "afw", fwpolicies: "afwp", dnszones: "pdz", storage: "st", privateendpoints: "pe", loadbalancers: "lb", natgateways: "ng", appgateways: "agw",
+  vnets: "vnet", vms: "vm", nsgs: "nsg", routetables: "rt", firewalls: "afw", fwpolicies: "afwp", dnszones: "pdz", storage: "st", privateendpoints: "pe", loadbalancers: "lb", natgateways: "ng", appgateways: "agw", wafpolicies: "waf",
 };
 const TF_TYPE: Record<ResourceKind, string> = {
   vnets: "azurerm_virtual_network", vms: "", nsgs: "azurerm_network_security_group", routetables: "azurerm_route_table", firewalls: "azurerm_firewall",
-  fwpolicies: "azurerm_firewall_policy", dnszones: "azurerm_private_dns_zone", storage: "azurerm_storage_account", privateendpoints: "azurerm_private_endpoint", loadbalancers: "azurerm_lb", natgateways: "azurerm_nat_gateway", appgateways: "azurerm_application_gateway",
+  fwpolicies: "azurerm_firewall_policy", dnszones: "azurerm_private_dns_zone", storage: "azurerm_storage_account", privateendpoints: "azurerm_private_endpoint", loadbalancers: "azurerm_lb", natgateways: "azurerm_nat_gateway", appgateways: "azurerm_application_gateway", wafpolicies: "azurerm_web_application_firewall_policy",
 };
 
 type ExportScope = { level: "Subscription" } | { level: "Resource group" } | { level: "Resource"; kind: ResourceKind; name: string; os?: string };
@@ -831,7 +839,7 @@ function exportScope(t: Topology, scope: string): ExportScope | undefined {
   if (s === RG_SCOPE.toLowerCase()) return { level: "Resource group" };
   for (const kind of Object.keys(RESOURCE_TYPES) as ResourceKind[]) {
     const list: { id: string; name: string; os?: string }[] = kind === "vnets" ? t.vnets : kind === "vms" ? t.vms : kind === "nsgs" ? t.nsgs : kind === "routetables" ? t.routeTables
-      : kind === "firewalls" ? firewalls(t) : kind === "fwpolicies" ? policies(t) : kind === "dnszones" ? dnsZones(t) : kind === "storage" ? storageAccounts(t) : kind === "loadbalancers" ? loadBalancers(t) : kind === "natgateways" ? natGateways(t) : kind === "appgateways" ? appGateways(t) : privateEndpoints(t);
+      : kind === "firewalls" ? firewalls(t) : kind === "fwpolicies" ? policies(t) : kind === "dnszones" ? dnsZones(t) : kind === "storage" ? storageAccounts(t) : kind === "loadbalancers" ? loadBalancers(t) : kind === "natgateways" ? natGateways(t) : kind === "appgateways" ? appGateways(t) : kind === "wafpolicies" ? (t.wafPolicies ?? []) : privateEndpoints(t);
     const r = list.find((x) => resourceScopeByName(kind, x.name).toLowerCase() === s);
     if (r) return { level: "Resource", kind, name: r.name, os: r.os };
   }
@@ -860,6 +868,7 @@ export function exportedRoleAssignments(t: Topology): { assignments: ExportedAss
     if (!role) { skipped.push(`${what}: unknown role definition`); continue; }
     if (!p) { skipped.push(`${what}: Identity not found (the user or group was deleted)`); continue; }
     if (!scope) { skipped.push(`${what}: the scope no longer exists`); continue; }
+    if (scope.level === "Resource" && scope.kind === "wafpolicies") { skipped.push(`${what}: WAF policies aren't exported yet`); continue; }
     const label = p.kind === "User" ? `${p.user.displayName} (${p.user.userPrincipalName})` : p.kind === "Group" ? `${p.group.displayName} (group)` : `${p.sp.displayName} (service principal)`;
     const nameForParam = p.kind === "User" ? p.user.userPrincipalName.split("@")[0] : p.kind === "Group" ? p.group.displayName : p.sp.displayName;
     assignments.push({ roleName: role.name, roleId: role.id, principalLabel: label, principalType: p.kind, param: ident("principalId", nameForParam), scope });

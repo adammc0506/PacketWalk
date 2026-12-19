@@ -1,4 +1,4 @@
-import { DEFAULT_INTERNET_IP, INTERNET_SOURCE, walk, type Protocol, type Trace } from "@packetwalk/engine";
+import { agwFrontendAt, defaultRequest, DEFAULT_INTERNET_IP, INTERNET_SOURCE, walk, type Protocol, type Trace } from "@packetwalk/engine";
 import { useState } from "react";
 import { useStore } from "../store";
 import { Blade } from "../ui";
@@ -17,6 +17,7 @@ export function Troubleshoot({ fixedSource }: { fixedSource?: string }) {
   const [protocol, setProtocol] = useState<Protocol>("Tcp");
   const [port, setPort] = useState(443);
   const [fqdn, setFqdn] = useState("");
+  const [path, setPath] = useState("/");
   const [trace, setTrace] = useState<Trace | null>(null);
   const fromInternet = src === INTERNET_SOURCE;
   const pips = [
@@ -26,7 +27,9 @@ export function Troubleshoot({ fixedSource }: { fixedSource?: string }) {
   ];
   const run = () => {
     const d = dst.trim();
-    const result = walk(t, { sourceVmId: src, destinationIp: d, protocol, port: protocol === "Icmp" ? undefined : port, fqdn: fqdn.trim() || undefined });
+    // An application gateway frontend gets an HTTP GET for the path, so a WAF policy can inspect it.
+    const http = protocol === "Tcp" && agwFrontendAt(t, d) ? defaultRequest(fqdn.trim() || d, (path.trim() || "/").replace(/ /g, "%20")) : undefined;
+    const result = walk(t, { sourceVmId: src, destinationIp: d, protocol, port: protocol === "Icmp" ? undefined : port, fqdn: fqdn.trim() || undefined, http });
     setTrace(result);
     const name = fromInternet ? "Internet" : t.vms.find((v) => v.id === src)?.name ?? src;
     recordTest(src, d, `${name} → ${d} ${protocol === "Icmp" ? "ICMP" : `${protocol.toUpperCase()} ${port}`}`, result);
@@ -62,6 +65,9 @@ export function Troubleshoot({ fixedSource }: { fixedSource?: string }) {
           {protocol !== "Icmp" && <label>Destination port<input type="number" min={1} max={65535} value={port} onChange={(e) => setPort(Number(e.target.value))} /></label>}
           {protocol === "Tcp" && (port === 80 || port === 443) && (
             <label>Host name (optional)<input className="mono" value={fqdn} onChange={(e) => setFqdn(e.target.value)} placeholder="www.example.com" /></label>
+          )}
+          {protocol === "Tcp" && agwFrontendAt(t, dst.trim()) && (
+            <label>HTTP path and query (application gateway)<input className="mono" value={path} onChange={(e) => setPath(e.target.value)} placeholder="/products?id=42" /></label>
           )}
         </div>
         <div className="actions"><button className="cmd primary" type="submit">Run diagnostic test</button></div>

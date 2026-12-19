@@ -6,7 +6,9 @@ import { AZURE_DNS, AZURE_SUFFIX, CUSTOM_DNS_SUFFIX, resolveForVm, vmDnsServers,
 import { findSubnet } from "./model";
 import { endpointByIp, storageByPublicIp, WHATS_MY_IP } from "./privatelink";
 import type { Topology, Vm } from "./types";
-import { walk, type Trace } from "./walk";
+import { statusText, walk, type Trace } from "./walk";
+import type { HttpRequest } from "./types";
+import type { WafVerdict } from "./waf";
 import { isIp } from "./validate";
 
 export interface CommandResult {
@@ -32,9 +34,54 @@ function nameOf(t: Topology, ip: string): string | undefined {
   return t.vms.find((v) => v.privateIp === ip)?.name ?? firewalls(t).find((f) => f.publicIp === ip)?.name ?? endpointByIp(t, ip)?.name ?? storageByPublicIp(t, ip)?.name;
 }
 
+type CurlArgs = { verbose: boolean; resolveArg?: string; scheme: string; host: string; port: number; request: Omit<HttpRequest, "headers"> & { headers: Record<string, string> } };
+
+/** curl's options that matter here: -v, --resolve, -X, -H, -A, -b, -d (POST, form-encoded) and the URL. */
+export function parseCurl(args: string[]): CurlArgs | { error: string } {
+  let verbose = false;
+  let resolveArg: string | undefined;
+  let method: string | undefined;
+  let body: string | undefined;
+  let url: string | undefined;
+  const headers: Record<string, string> = { "user-agent": "curl/8.5.0", accept: "*/*" };
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    const next = () => args[++i] ?? "";
+    if (a === "-v" || a === "--verbose") verbose = true;
+    else if (a === "--resolve") resolveArg = next();
+    else if (a === "-X" || a === "--request") method = next().toUpperCase();
+    else if (a === "-A" || a === "--user-agent") headers["user-agent"] = next();
+    else if (a === "-b" || a === "--cookie") headers["cookie"] = next();
+    else if (a === "-H" || a === "--header") {
+      const h = next();
+      const j = h.indexOf(":");
+      if (j > 0) headers[h.slice(0, j).trim().toLowerCase()] = h.slice(j + 1).trim();
+    } else if (a === "-d" || a === "--data" || a === "--data-raw") { body = body === undefined ? next() : `${body}&${next()}`; }
+    else if (a === "-s" || a === "-k" || a === "-i" || a === "-L" || a === "--silent" || a === "--insecure") continue;
+    else if (!a.startsWith("-") && url === undefined) url = a;
+  }
+  if (!url) return { error: "curl: try 'curl http://<host>/'" };
+  const m = /^(?:(https?):\/\/)?([^/:?#]+)(?::(\d+))?([^#]*)/i.exec(url);
+  if (!m) return { error: "curl: (3) URL rejected: Malformed input" };
+  const scheme = (m[1] ?? "http").toLowerCase();
+  const port = Number(m[3] ?? (scheme === "https" ? 443 : 80));
+  let uri = m[4] || "/";
+  if (uri.startsWith("?")) uri = `/${uri}`;
+  // curl sends spaces and quotes as typed unless they're encoded; encode the ones a real URL can't hold.
+  uri = uri.replace(/ /g, "%20").replace(/"/g, "%22");
+  if (body !== undefined && !headers["content-type"]) headers["content-type"] = "application/x-www-form-urlencoded";
+  return { verbose, resolveArg, scheme, host: m[2], port, request: { method: method ?? (body !== undefined ? "POST" : "GET"), uri, headers, ...(body !== undefined ? { body } : {}) } };
+}
+
+/** The WAF log entries for a request, as comment lines. */
+function wafLines(w: WafVerdict | undefined): string[] {
+  if (!w?.log.length) return [];
+  return [`# WAF log (${w.policy}, ${w.mode}, policyScope ${w.scope}):`, ...w.log.map((e) => `#   ${e.ruleId} ${e.action}: ${e.message}${e.data ? ` (${e.data})` : ""}`)];
+}
+
 /** Split a command line, keeping "quoted strings" together. */
 function tokens(line: string): string[] {
-  return (line.match(/"[^"]*"|\S+/g) ?? []).map((s) => s.replace(/^"|"$/g, ""));
+  return (line.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((s) => (/^"[^"]*"$|^'[^']*'$/.test(s) ? s.slice(1, -1) : s));
 }
 
 function flag(args: string[], ...names: string[]): string | undefined {
@@ -46,7 +93,7 @@ export const COMMANDS: { name: string; usage: string; os?: "Windows" | "Linux" }
   { name: "ping", usage: "ping <host>" },
   { name: "Test-NetConnection", usage: "Test-NetConnection <host> [-Port <n>]", os: "Windows" },
   { name: "tnc", usage: "tnc <host> [-Port <n>] (alias of Test-NetConnection)", os: "Windows" },
-  { name: "curl", usage: "curl [-v] [--resolve name:port:ip] http(s)://<host>[:port]/" },
+  { name: "curl", usage: "curl [-v] [-X method] [-H \"Name: value\"] [-A agent] [-b cookie] [-d data] [--resolve name:port:ip] \"http(s)://<host>[:port]/path?query\"" },
   { name: "nc", usage: "nc -zv <host> <port>", os: "Linux" },
   { name: "nslookup", usage: "nslookup <name>" },
   { name: "tracert", usage: "tracert <host>", os: "Windows" },
@@ -170,15 +217,9 @@ export function runCommand(t: Topology, vmId: string, line: string): CommandResu
       return { trace: tr, destinationIp: r.ip, lines: [line1, ...why(tr)] };
     }
     case "curl": {
-      const verbose = args.includes("-v");
-      const resolveArg = flag(args, "--resolve");
-      const url = args.find((a) => /^https?:\/\//i.test(a)) ?? args.find((a) => !a.startsWith("-") && a !== resolveArg);
-      if (!url) return { lines: ["curl: try 'curl http://<host>/'"] };
-      const m = /^(?:(https?):\/\/)?([^/:]+)(?::(\d+))?/i.exec(url);
-      if (!m) return { lines: [`curl: (3) URL rejected: Malformed input`] };
-      const scheme = (m[1] ?? "http").toLowerCase();
-      const host = m[2];
-      const port = Number(m[3] ?? (scheme === "https" ? 443 : 80));
+      const c = parseCurl(args);
+      if ("error" in c) return { lines: [c.error] };
+      const { verbose, resolveArg, scheme, host, port } = c;
       // --resolve name:port:ip pins a name to an address, as real curl does.
       let ip: string | undefined;
       if (resolveArg) {
@@ -191,8 +232,10 @@ export function runCommand(t: Topology, vmId: string, line: string): CommandResu
         return { lines: [`curl: (6) Could not resolve host: ${host}`, "", `# PacketWalk: ${why ?? "Name not found."} (Or pin it with --resolve name:port:ip.)`] };
       }
       const fqdn = isIp(host) ? undefined : host;
-      const tr = walk(t, { sourceVmId: vm.id, destinationIp: ip, protocol: "Tcp", port, fqdn });
+      const http = { ...c.request, headers: { host: port === (scheme === "https" ? 443 : 80) ? host : `${host}:${port}`, ...c.request.headers } };
+      const tr = walk(t, { sourceVmId: vm.id, destinationIp: ip, protocol: "Tcp", port, fqdn, http });
       const pre = verbose ? [`*   Trying ${ip}:${port}...`] : [];
+      const sent = [`> ${http.method} ${http.uri} HTTP/1.1`, ...Object.entries(http.headers).map(([k, v]) => `> ${k.replace(/(^|-)\w/g, (x) => x.toUpperCase())}: ${v}`), ">"];
       if (!tr.ok) {
         const err = tr.symptom === "refused" ? `curl: (7) Failed to connect to ${host} port ${port}: Connection refused` : `curl: (28) Failed to connect to ${host} port ${port} after 21000 ms: Timeout was reached`;
         return { trace: tr, destinationIp: ip, lines: [...pre, err, ...why(tr)] };
@@ -202,7 +245,7 @@ export function runCommand(t: Topology, vmId: string, line: string): CommandResu
         const sv = tr.service;
         const where = sv.via === "private-endpoint" ? `through private endpoint ${nameOf(t, tr.delivered?.dstIp ?? "") ?? ip}` : "through its public endpoint";
         const status = sv.denied ? "403 This request is not authorized to perform this operation." : scheme === "http" ? "400 The account being accessed does not support http." : "200 OK";
-        const head = verbose ? [...pre, `* Connected to ${host} (${ip}) port ${port}`, `> GET / HTTP/1.1`, `> Host: ${host}`, ">", `< HTTP/1.1 ${status}`, "<"] : [];
+        const head = verbose ? [...pre, `* Connected to ${host} (${ip}) port ${port}`, ...sent, `< HTTP/1.1 ${status}`, "<"] : [];
         const body = sv.denied
           ? ['<?xml version="1.0" encoding="utf-8"?><Error><Code>AuthorizationFailure</Code><Message>This request is not authorized to perform this operation.</Message></Error>', "", `# PacketWalk: ${sv.denied}`]
           : scheme === "http"
@@ -213,21 +256,21 @@ export function runCommand(t: Topology, vmId: string, line: string): CommandResu
       if (tr.gateway && tr.gateway.status !== 200) {
         // The gateway accepted the connection but couldn't serve the request (Learn application-gateway http-response-codes).
         const g = tr.gateway;
-        const status = g.status === 404 ? "404 Not Found" : "502 Bad Gateway";
-        const v = verbose ? [...pre, `* Connected to ${host} (${ip}) port ${port}`, `> GET / HTTP/1.1`, `> Host: ${host}`, ">", `< HTTP/1.1 ${status}`, "<"] : [];
-        return { trace: tr, destinationIp: ip, lines: [...v, `<html><head><title>${status}</title></head><body><center><h1>${status}</h1></center></body></html>`, "", `# PacketWalk: ${g.name}: ${g.detail}`] };
+        const status = statusText(g.status);
+        const v = verbose ? [...pre, `* Connected to ${host} (${ip}) port ${port}`, ...sent, `< HTTP/1.1 ${status}`, "<"] : [];
+        return { trace: tr, destinationIp: ip, lines: [...v, `<html><head><title>${status}</title></head><body><center><h1>${status}</h1></center></body></html>`, "", `# PacketWalk: ${g.name}: ${g.detail}`, ...wafLines(g.waf)] };
       }
       if (ip === WHATS_MY_IP.ip) {
         // The "what's my IP" site echoes the source address it saw.
         const seen = tr.egressIp ?? "(an Azure-chosen default outbound IP)";
-        const v = verbose ? [...pre, `* Connected to ${host} (${ip}) port ${port}`, `> GET / HTTP/1.1`, `> Host: ${host}`, ">", "< HTTP/1.1 200 OK", "<"] : [];
+        const v = verbose ? [...pre, `* Connected to ${host} (${ip}) port ${port}`, ...sent, "< HTTP/1.1 200 OK", "<"] : [];
         return { trace: tr, destinationIp: ip, lines: [...v, seen, "", `# PacketWalk: ${tr.summary}`] };
       }
       const servedBy = tr.delivered ? nameOf(t, tr.delivered.dstIp) : undefined;
       const listener = t.vms.find((v) => v.privateIp === tr.delivered?.dstIp)?.listeners?.find((l) => l.port === tr.delivered?.port);
       const body = listener?.body ?? `Hello from ${servedBy ?? ip} (simulated web server)`;
-      const v = verbose ? [...pre, `* Connected to ${host} (${ip}) port ${port}`, `> GET / HTTP/1.1`, `> Host: ${host}`, ">", "< HTTP/1.1 200 OK", "<"] : [];
-      return { trace: tr, destinationIp: ip, lines: [...v, body] };
+      const v = verbose ? [...pre, `* Connected to ${host} (${ip}) port ${port}`, ...sent, "< HTTP/1.1 200 OK", "<"] : [];
+      return { trace: tr, destinationIp: ip, lines: [...v, body, ...(tr.gateway?.waf?.log.length ? ["", `# PacketWalk: ${tr.gateway.waf.summary}`, ...wafLines(tr.gateway.waf)] : [])] };
     }
     case "tracert":
     case "traceroute": {

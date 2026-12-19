@@ -1,5 +1,5 @@
 import {
-  AGW_DEFAULT_INSTANCES, AGW_MAX_HOSTNAMES, AGW_MAX_INSTANCES, agwBackendHealth, agwInstanceCount, agwInstanceIps, appGateways, effectiveProbe, findSubnet, isBasicListener, nextPublicIp, SPECIAL_SUBNETS, usedPublicIps,
+  WAF_DEFAULT_RULE_SET, AGW_DEFAULT_INSTANCES, AGW_MAX_HOSTNAMES, AGW_MAX_INSTANCES, agwBackendHealth, agwInstanceCount, agwInstanceIps, appGateways, effectiveProbe, findSubnet, isBasicListener, nextPublicIp, SPECIAL_SUBNETS, usedPublicIps,
   type AgwBackendSettings, type AgwListener, type AgwProbe, type AgwProtocol, type AgwRule, type AppGateway, type Topology,
 } from "@packetwalk/engine";
 import { useState } from "react";
@@ -17,6 +17,7 @@ const MENU = [
   { key: "listeners", label: "Listeners", group: "Settings" },
   { key: "rules", label: "Rules", group: "Settings" },
   { key: "probes", label: "Health probes", group: "Settings" },
+  { key: "waf", label: "Web application firewall", group: "Settings" },
   { key: "backendhealth", label: "Backend health", group: "Monitoring" },
 ];
 
@@ -42,6 +43,7 @@ export function AppGatewayPage({ id, tab = "overview" }: { id: string; tab?: str
   const banner = errors.length > 0 && <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong><ul>{errors.map((e) => <li key={e}>{e}</li>)}</ul></div>;
   const addBar = (what: NonNullable<typeof adding>) => <div className="commandbar"><Cmd onClick={() => { setAdding(what); setErrors([]); }}>+ Add</Cmd></div>;
   const saved = (errs: string[]) => { if (!errs.length) setAdding(null); };
+  const wafPol = gw.wafPolicyId ? (t.wafPolicies ?? []).find((p) => p.id === gw.wafPolicyId) : undefined;
   const firstListener = gw.listeners.find((l) => l.frontend === "Private") ?? gw.listeners[0];
 
   return (
@@ -50,7 +52,8 @@ export function AppGatewayPage({ id, tab = "overview" }: { id: string; tab?: str
       {tab === "overview" && (
         <>
           <Essentials rows={[
-            ["Tier", "Standard V2"],
+            ["Tier", gw.sku === "WAF_v2" ? "WAF V2" : "Standard V2"],
+            ...(gw.sku === "WAF_v2" ? [["WAF policy", wafPol ? <a href={href("wafpolicies", wafPol.id)}>{wafPol.name} ({wafPol.mode})</a> : "None"] as [string, React.ReactNode]] : []),
             ["Virtual network / subnet", loc ? <><a href={href("vnets", loc.vnet.id)}>{loc.vnet.name}</a> / {loc.subnet.name} ({loc.subnet.prefix})</> : "—"],
             ["Frontend public IP address", <span className="mono">{gw.publicIp ?? "—"}</span>],
             ["Frontend private IP address", <span className="mono">{gw.privateIp ?? "—"}</span>],
@@ -62,7 +65,7 @@ export function AppGatewayPage({ id, tab = "overview" }: { id: string; tab?: str
             ["Provisioning state", <Status value="Succeeded" />],
           ]} />
           <p className="hint">Application Gateway is a layer 7 reverse proxy. It ends the client's TCP connection at a listener, picks a rule (lowest priority number first), and opens a new connection from one of its instances ({instances.join(", ") || "subnet addresses"}) to a healthy backend. So the backend's NSG must allow the gateway's subnet, not the client; the client's address travels in the X-Forwarded-For header.</p>
-          <p className="hint">Try it: from the <strong>Internet client</strong> in Connection troubleshoot to <span className="mono">{gw.publicIp}</span>{gw.privateIp && firstListener ? <>, or in a VM's terminal <span className="mono">curl http://{(firstListener.hostNames ?? [])[0] && !isBasicListener(firstListener) ? `${firstListener.hostNames![0]}:${firstListener.port}/ --resolve ${firstListener.hostNames![0]}:${firstListener.port}:${gw.privateIp}` : `${gw.privateIp}:${firstListener.port}/`}</span></> : null}. A TCP test succeeds as soon as a listener accepts the connection; curl shows whether the request gets 200, 404 or 502.</p>
+          <p className="hint">Try it: from the <strong>Internet client</strong> in Connection troubleshoot to <span className="mono">{gw.publicIp}</span>{gw.privateIp && firstListener ? <>, or in a VM's terminal <span className="mono">curl http://{(firstListener.hostNames ?? [])[0] && !isBasicListener(firstListener) ? `${firstListener.hostNames![0]}:${firstListener.port}/ --resolve ${firstListener.hostNames![0]}:${firstListener.port}:${gw.privateIp}` : `${gw.privateIp}:${firstListener.port}/`}</span></> : null}. A TCP test succeeds as soon as a listener accepts the connection; curl shows whether the request gets 200, 403 (blocked by the WAF), 404 or 502.</p>
         </>
       )}
       {tab === "configuration" && (
@@ -182,7 +185,51 @@ export function AppGatewayPage({ id, tab = "overview" }: { id: string; tab?: str
         </>
       )}
       {tab === "backendhealth" && <BackendHealth gw={gw} />}
+      {tab === "waf" && (
+        <>
+          {banner}
+          <WafSettings gw={gw} edit={edit} />
+        </>
+      )}
     </Blade>
+  );
+}
+
+function WafSettings({ gw, edit }: { gw: AppGateway; edit: (fn: (x: AppGateway) => void) => string[] }) {
+  const { topology: t } = useStore();
+  const pols = t.wafPolicies ?? [];
+  const waf = gw.sku === "WAF_v2";
+  const name = (id?: string) => pols.find((p) => p.id === id)?.name;
+  return (
+    <>
+      <div className="panel">
+        <h3>Tier</h3>
+        <div className="form-grid">
+          <label>Tier<select value={gw.sku ?? "Standard_v2"} onChange={(e) => edit((x) => {
+            const sku = e.target.value as AppGateway["sku"];
+            x.sku = sku;
+            // Leaving WAF V2 drops the policy associations (only WAF_v2 supports them).
+            if (sku !== "WAF_v2") { x.wafPolicyId = undefined; x.listeners.forEach((l) => { l.wafPolicyId = undefined; }); }
+          })}><option value="Standard_v2">Standard V2</option><option value="WAF_v2">WAF V2</option></select></label>
+          {waf && <label>WAF policy (global)<select value={gw.wafPolicyId ?? ""} onChange={(e) => edit((x) => { x.wafPolicyId = e.target.value || undefined; })}><option value="">None</option>{pols.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.mode})</option>)}</select></label>}
+        </div>
+        <p className="hint">WAF policies can only be associated with the WAF V2 tier. {waf && !pols.length ? <>There are no WAF policies yet: <a href={href("wafpolicies")}>create one</a>.</> : null}</p>
+      </div>
+      {waf && (
+        <>
+          <h3 className="section-title">Per-site policies</h3>
+          <div className="grid-wrap"><table className="grid">
+            <thead><tr><th>Listener</th><th>Effective policy</th><th>Listener's own policy</th></tr></thead>
+            <tbody>{gw.listeners.map((l) => {
+              const eff = name(l.wafPolicyId) ?? name(gw.wafPolicyId);
+              return <tr key={l.name}><td>{l.name} <span className="hint">({listenerText(l)})</span></td><td>{eff ? `${eff} (${l.wafPolicyId ? "per-site" : "global"})` : <strong>None: not inspected</strong>}</td>
+                <td><select aria-label={`WAF policy for ${l.name}`} value={l.wafPolicyId ?? ""} onChange={(e) => edit((x) => { x.listeners.find((y) => y.name === l.name)!.wafPolicyId = e.target.value || undefined; })}><option value="">Use the gateway's</option>{pols.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.mode})</option>)}</select></td></tr>;
+            })}</tbody>
+          </table></div>
+          <p className="hint">The most specific policy wins: a listener's own (per-site) policy replaces the gateway's (global) one for that listener only. The WAF inspects each request after the listener accepts it and before a rule routes it; a blocked request gets 403 Forbidden and never reaches a backend.</p>
+        </>
+      )}
+    </>
   );
 }
 
@@ -374,12 +421,20 @@ export function CreateAppGateway({ onClose }: { onClose: () => void }) {
   const [listener, setListener] = useState<AgwListener>({ name: "listener-80", frontend: "Public", protocol: "Http", port: 80 });
   const [settings, setSettings] = useState<AgwBackendSettings>({ name: "settings-80", protocol: "Http", port: 80 });
   const [vmIds, setVmIds] = useState<string[]>([]);
+  const [sku, setSku] = useState<NonNullable<AppGateway["sku"]>>("Standard_v2");
+  const [wafPolicyId, setWafPolicyId] = useState("new");
   if (!subnets.length) return <div className="panel"><p>An application gateway needs a dedicated subnet with nothing else in it. Add an empty subnet to a virtual network first (a /24 is recommended).</p><button className="cmd" type="button" onClick={onClose}>Close</button></div>;
   const vms = t.vms.filter((v) => v.subnetId !== subnetId);
   return (
-    <CreatePanel title="Create application gateway (Standard V2)" onClose={onClose} apply={() => tryUpdate((d) => {
+    <CreatePanel title="Create application gateway" onClose={onClose} apply={() => tryUpdate((d) => {
+      let pol: string | undefined;
+      if (sku === "WAF_v2") {
+        pol = wafPolicyId;
+        // The portal creates a new policy in Detection mode with the recommended rule set.
+        if (pol === "new") { pol = newId("waf"); (d.wafPolicies ??= []).push({ id: pol, name: `${name.trim()}-waf`, mode: "Detection", ruleSet: WAF_DEFAULT_RULE_SET, customRules: [] }); }
+      }
       (d.appGateways ??= []).push({
-        id: newId("agw"), name: name.trim(), sku: "Standard_v2", subnetId, publicIp: nextPublicIp(usedPublicIps(d), 60), privateIp: privateIp.trim() || undefined,
+        id: newId("agw"), name: name.trim(), sku, ...(pol ? { wafPolicyId: pol } : {}), subnetId, publicIp: nextPublicIp(usedPublicIps(d), 60), privateIp: privateIp.trim() || undefined,
         listeners: [{ ...listener, hostNames: listener.hostNames?.filter(Boolean) }],
         backendPools: [{ name: "pool-1", vmIds }],
         backendSettings: [settings],
@@ -388,6 +443,8 @@ export function CreateAppGateway({ onClose }: { onClose: () => void }) {
       });
     })}>
       <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
+      <label>Tier<select value={sku} onChange={(e) => setSku(e.target.value as NonNullable<AppGateway["sku"]>)}><option value="Standard_v2">Standard V2</option><option value="WAF_v2">WAF V2</option></select></label>
+      {sku === "WAF_v2" && <label>WAF policy<select value={wafPolicyId} onChange={(e) => setWafPolicyId(e.target.value)}><option value="new">Create new ({name.trim()}-waf, Detection)</option>{(t.wafPolicies ?? []).map((p) => <option key={p.id} value={p.id}>{p.name} ({p.mode})</option>)}</select></label>}
       <label>Subnet (dedicated, empty)<select value={subnetId} onChange={(e) => setSubnetId(e.target.value)}>{subnets.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}</select></label>
       <p className="hint">Frontend: a new Standard static public IP (simulated from 203.0.113.0/24). Instances: {AGW_DEFAULT_INSTANCES}.</p>
       <label>Private frontend IP (optional, static)<input className="mono" value={privateIp} onChange={(e) => setPrivateIp(e.target.value)} placeholder="e.g. 10.0.3.10" /></label>
@@ -396,7 +453,7 @@ export function CreateAppGateway({ onClose }: { onClose: () => void }) {
       <fieldset className="plain lb-pool"><legend>Backend pool pool-1</legend>
         {vms.length ? vms.map((v) => <label key={v.id} className="inline-check"><input type="checkbox" checked={vmIds.includes(v.id)} onChange={(e) => setVmIds(e.target.checked ? [...vmIds, v.id] : vmIds.filter((x) => x !== v.id))} /> {v.name} ({v.privateIp})</label>) : <span className="hint">No VMs yet; an empty pool answers 502.</span>}
       </fieldset>
-      <p className="hint">Rule rule-1 (priority 100) sends the listener's requests to pool-1 with these backend settings. WAF, path-based rules, redirects, rewrites and certificates aren't simulated yet.</p>
+      <p className="hint">Rule rule-1 (priority 100) sends the listener's requests to pool-1 with these backend settings. Path-based rules, redirects, rewrites and certificates aren't simulated yet.</p>
     </CreatePanel>
   );
 }

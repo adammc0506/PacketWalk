@@ -178,6 +178,7 @@ export const RESOURCE_TYPES = {
   loadbalancers: "Microsoft.Network/loadBalancers",
   natgateways: "Microsoft.Network/natGateways",
   appgateways: "Microsoft.Network/applicationGateways",
+  wafpolicies: "Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies",
 } as const;
 export type ResourceKind = keyof typeof RESOURCE_TYPES;
 
@@ -195,6 +196,7 @@ function collection(t: Topology, kind: ResourceKind): { id: string; name: string
     case "loadbalancers": return t.loadBalancers ?? [];
     case "natgateways": return t.natGateways ?? [];
     case "appgateways": return t.appGateways ?? [];
+    case "wafpolicies": return t.wafPolicies ?? [];
   }
 }
 
@@ -484,9 +486,14 @@ export function requiredActions(before: Topology, after: Topology): RequiredActi
   // Application gateways: the gateway joins its subnet; a VM added to a backend pool writes the VM's NIC
   // and needs applicationGateways/backendAddressPools/join/action on the pool.
   diff("appgateways", before.appGateways ?? [], after.appGateways ?? []);
+  // WAF policies: associating one with a gateway or listener needs its join action (Learn application-gateway
+  // configuration-infrastructure, permissions table: ApplicationGatewayWebApplicationFirewallPolicies/join/action).
+  diff("wafpolicies", before.wafPolicies ?? [], after.wafPolicies ?? []);
   for (const gw of after.appGateways ?? []) {
     const o = (before.appGateways ?? []).find((x) => x.id === gw.id);
     if (o?.subnetId !== gw.subnetId) joinSubnet(after, gw.subnetId);
+    if (gw.wafPolicyId && gw.wafPolicyId !== o?.wafPolicyId) join("wafpolicies", gw.wafPolicyId);
+    for (const l of gw.listeners) if (l.wafPolicyId && l.wafPolicyId !== o?.listeners.find((x) => x.name === l.name)?.wafPolicyId) join("wafpolicies", l.wafPolicyId);
     for (const p of gw.backendPools) {
       const old = o?.backendPools.find((x) => x.name === p.name)?.vmIds ?? [];
       for (const id of (p.vmIds ?? []).filter((v) => !old.includes(v))) {

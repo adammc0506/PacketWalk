@@ -16,6 +16,7 @@ import { GuideBar } from "./guide";
 import { LoadBalancerPage } from "./pages/loadBalancer";
 import { NatGatewayPage } from "./pages/natGateway";
 import { AppGatewayPage } from "./pages/appGateway";
+import { WafPolicyPage } from "./pages/wafPolicy";
 import { AccountSwitcher, DirectoryPage, ResourceGroupPage, SubscriptionPage } from "./pages/iam";
 import { DevOpsPage } from "./pages/devops";
 import { FIRST_VISIT, LandingPage } from "./pages/landing";
@@ -45,6 +46,7 @@ function Page({ route }: { route: string[] }) {
   if (kind === "loadbalancers") return <LoadBalancerPage id={id} tab={tab} />;
   if (kind === "natgateways") return <NatGatewayPage id={id} tab={tab} />;
   if (kind === "appgateways") return <AppGatewayPage id={id} tab={tab} />;
+  if (kind === "wafpolicies") return <WafPolicyPage id={id} tab={tab} />;
   return <RouteTablePage id={id} tab={tab} />;
 }
 
@@ -64,6 +66,7 @@ function Search() {
     ...(t.loadBalancers ?? []).map((v) => ({ to: href("loadbalancers", v.id), name: v.name, type: "Load balancer" })),
     ...(t.natGateways ?? []).map((v) => ({ to: href("natgateways", v.id), name: v.name, type: "NAT gateway" })),
     ...(t.appGateways ?? []).map((v) => ({ to: href("appgateways", v.id), name: v.name, type: "Application gateway" })),
+    ...(t.wafPolicies ?? []).map((v) => ({ to: href("wafpolicies", v.id), name: v.name, type: "WAF policy" })),
   ];
   // Search only finds what the signed-in user can read.
   const all = every.filter((r) => { const [, kind, id] = r.to.split("/"); return canSee(kind as TypeKey, id); });
@@ -96,6 +99,7 @@ const NAV: { to: string; label: string; icon: string; key: string }[] = [
   { to: href("loadbalancers"), label: "Load balancers", icon: "i-lb", key: "loadbalancers" },
   { to: href("natgateways"), label: "NAT gateways", icon: "i-nat", key: "natgateways" },
   { to: href("appgateways"), label: "Application gateways", icon: "i-agw", key: "appgateways" },
+  { to: href("wafpolicies"), label: "WAF policies", icon: "i-waf", key: "wafpolicies" },
   { to: href("subscription"), label: "Subscription", icon: "i-sub", key: "subscription" },
   { to: href("resourcegroup"), label: "Resource group", icon: "i-rg", key: "resourcegroup" },
   { to: href("directory"), label: "Directory (users, devices)", icon: "i-dir", key: "directory" },

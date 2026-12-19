@@ -22,6 +22,8 @@ export interface Flow {
   port?: number;
   /** Host name the client asked for (HTTP Host / TLS SNI). Application rules match on it. */
   fqdn?: string;
+  /** The HTTP request carried by this connection, if any (inspected by an application gateway's WAF). */
+  http?: import("./types").HttpRequest;
 }
 
 /**

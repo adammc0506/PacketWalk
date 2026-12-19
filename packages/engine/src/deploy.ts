@@ -402,7 +402,10 @@ function mergeAppGateways(current: Topology, tpl: Topology): AppGateway[] {
   return mergeById<AppGateway>(current.appGateways, tpl.appGateways).map((g) => {
     const cur = (current.appGateways ?? []).find((x) => x.id === g.id);
     const fromTpl = (tpl.appGateways ?? []).find((x) => x.id === g.id);
-    return { ...g, backendPools: g.backendPools.map((p) => {
+    // WAF policies aren't in the templates yet (Application Gateway slice 5), so a deploy keeps the
+    // gateway's current tier and policy associations rather than silently dropping them.
+    const waf = cur && cur.sku === "WAF_v2" && !g.wafPolicyId && !g.sku ? { sku: cur.sku, wafPolicyId: cur.wafPolicyId, listeners: g.listeners.map((l) => ({ ...l, wafPolicyId: l.wafPolicyId ?? cur.listeners.find((c) => same(c.name, l.name))?.wafPolicyId })) } : {};
+    return { ...g, ...waf, backendPools: g.backendPools.map((p) => {
       const kept = (cur?.backendPools.find((c) => same(c.name, p.name))?.vmIds ?? []).filter((id) => !redeployed.has(id));
       const given = fromTpl?.backendPools.find((c) => same(c.name, p.name))?.vmIds ?? [];
       const vmIds = [...new Set([...kept, ...given])];

@@ -357,6 +357,8 @@ export interface AgwListener {
   port: number;
   /** Multi-site listener host names (up to 5, wildcards * and ?). Empty or absent = basic listener. */
   hostNames?: string[];
+  /** Per-site WAF policy (WAF_v2 only): overrides the gateway's policy for this listener. */
+  wafPolicyId?: string;
 }
 
 export interface AgwBackendPool {
@@ -396,8 +398,10 @@ export interface AgwRule {
 export interface AppGateway {
   id: string;
   name: string;
-  /** Standard_v2 only so far (WAF_v2 comes later). */
-  sku?: "Standard_v2";
+  /** Absent = Standard_v2. WAF_v2 can have WAF policies associated (Learn waf policy-overview). */
+  sku?: "Standard_v2" | "WAF_v2";
+  /** The gateway's (global) WAF policy, WAF_v2 only. */
+  wafPolicyId?: string;
   /** The dedicated Application Gateway subnet. */
   subnetId: string;
   /** Standard static public frontend IP (simulated from 203.0.113.0/24). v2 needs one. */
@@ -411,6 +415,69 @@ export interface AppGateway {
   backendSettings: AgwBackendSettings[];
   probes: AgwProbe[];
   rules: AgwRule[];
+}
+
+// ---- Web Application Firewall policies (Application Gateway WAF_v2) ----
+// Learn: https://learn.microsoft.com/azure/web-application-firewall/ag/policy-overview
+//        https://learn.microsoft.com/azure/web-application-firewall/ag/custom-waf-rules-overview
+//        https://learn.microsoft.com/azure/web-application-firewall/ag/application-gateway-crs-rulegroups-rules
+
+export type WafMatchVariable = "RemoteAddr" | "RequestMethod" | "QueryString" | "PostArgs" | "RequestUri" | "RequestHeaders" | "RequestBody" | "RequestCookies";
+export type WafOperator = "IPMatch" | "Equal" | "Any" | "Contains" | "LessThan" | "GreaterThan" | "LessThanOrEqual" | "GreaterThanOrEqual" | "BeginsWith" | "EndsWith" | "Regex" | "GeoMatch";
+export type WafTransform = "Lowercase" | "Uppercase" | "Trim" | "UrlDecode" | "UrlEncode" | "RemoveNulls" | "HtmlEntityDecode";
+
+export interface WafMatchCondition {
+  variable: WafMatchVariable;
+  /** Header, cookie or post argument name (RequestHeaders, RequestCookies, PostArgs). */
+  selector?: string;
+  operator: WafOperator;
+  negate?: boolean;
+  /** OR'ed. Not used by the Any operator. */
+  values: string[];
+  transforms?: WafTransform[];
+}
+
+export interface WafCustomRule {
+  name: string;
+  /** 1-100, unique; lower runs first. */
+  priority: number;
+  action: "Allow" | "Block" | "Log";
+  /** Absent = enabled. */
+  enabled?: boolean;
+  /** AND'ed. */
+  conditions: WafMatchCondition[];
+}
+
+/** Managed rule exclusion: the named request attribute isn't inspected by managed rules. */
+export interface WafExclusion {
+  variable: "RequestArgNames" | "RequestHeaderNames" | "RequestCookieNames";
+  operator: "Equals" | "StartsWith" | "EndsWith" | "Contains" | "EqualsAny";
+  selector: string;
+}
+
+export type WafRuleSet = "DRS 2.2" | "DRS 2.1" | "CRS 3.2";
+
+export interface WafPolicy {
+  id: string;
+  name: string;
+  /** Absent = Enabled. */
+  state?: "Enabled" | "Disabled";
+  /** Learn: new policies start in Detection mode. */
+  mode: "Detection" | "Prevention";
+  ruleSet: WafRuleSet;
+  /** Managed rule ids turned off (rule overrides). */
+  disabledRules?: string[];
+  exclusions?: WafExclusion[];
+  customRules: WafCustomRule[];
+}
+
+/** An HTTP request as the client sends it (for the WAF). Header names lower case. */
+export interface HttpRequest {
+  method: string;
+  /** Path and query string, as sent (still URL-encoded). */
+  uri: string;
+  headers: Record<string, string>;
+  body?: string;
 }
 
 export interface Topology {
@@ -433,6 +500,8 @@ export interface Topology {
   natGateways?: NatGateway[];
   /** Optional so topologies saved before application gateways existed still load. */
   appGateways?: AppGateway[];
+  /** Optional so topologies saved before WAF policies existed still load. */
+  wafPolicies?: WafPolicy[];
   /** The lab tenant: users, groups and Azure RBAC role assignments. Absent means the default tenant. */
   directory?: Directory;
   /** The simulated Azure DevOps project (repo + pipelines) that deploys this network. Absent = created on load. */

@@ -298,6 +298,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
     // An application gateway's HTTP answer (200, 404, 502): TCP connects either way.
     if (result.gateway) marks.push(`http:${result.gateway.status}:${src}:${d}`);
+    // What an application gateway's WAF made of the request: blocked (403), detected (logged only) or passed.
+    const waf = result.gateway?.waf;
+    if (waf) marks.push(`waf:${waf.blocked ? "blocked" : waf.detected ? "detected" : "passed"}:${waf.policy}:${src}:${d}`);
     mark(marks);
     const fws = new Set((topology.firewalls ?? []).map((f) => f.name));
     addFwLog(result.steps.filter((x) => x.kind === "firewall" && fws.has(x.resource) && x.detail.startsWith("AZFW")).map((x) => ({ firewall: x.resource, line: x.detail, allowed: x.verdict === "pass" })));

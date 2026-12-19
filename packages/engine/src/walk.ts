@@ -6,6 +6,7 @@ import { evaluateFirewall, isPrivateIp, firewallByPrivateIp, firewallByPublicIp,
 import { cidrContains } from "./ip";
 import { balance, hasAnyNsg, lbFrontendAt, lbPublicFrontendAt } from "./loadBalancer";
 import { findSubnet, link, peeredVnets, vnetOfIp } from "./model";
+import { defaultRequest, effectiveWafPolicy, evaluateWaf, type WafVerdict } from "./waf";
 import { firewallEgress, natEgressIp, natGatewayForSubnet } from "./natGateway";
 import { evaluateNsg, type Flow } from "./nsg";
 import { endpointByIp, endpointPolicies, storageAccounts, storageByPublicIp } from "./privatelink";
@@ -35,6 +36,8 @@ export interface WalkRequest {
   port?: number;
   /** Host name for HTTP(S), used by firewall application rules. */
   fqdn?: string;
+  /** The HTTP request sent once connected (curl), for an application gateway's WAF. */
+  http?: import("./types").HttpRequest;
 }
 
 export interface Trace {
@@ -63,7 +66,9 @@ export interface Trace {
  */
 export interface GatewayHit {
   name: string;
-  status: 200 | 404 | 502;
+  status: 200 | 403 | 404 | 502;
+  /** What the gateway's WAF policy made of the request (WAF_v2 with a policy). */
+  waf?: WafVerdict;
   detail: string;
   rule?: string;
   /** The backend that served the request (status 200). */
@@ -122,7 +127,7 @@ export function walk(t: Topology, req: WalkRequest): Trace {
   let fwd: ForwardResult;
 
   if (req.sourceVmId === INTERNET_SOURCE) {
-    flow = { srcIp: req.sourceIp || DEFAULT_INTERNET_IP, dstIp: req.destinationIp, protocol: req.protocol, port: req.port, fqdn: req.fqdn };
+    flow = { srcIp: req.sourceIp || DEFAULT_INTERNET_IP, dstIp: req.destinationIp, protocol: req.protocol, port: req.port, fqdn: req.fqdn, ...(req.http ? { http: req.http } : {}) };
     const ag = agwFrontendAt(t, flow.dstIp);
     if (ag?.frontend === "Public") return walkGatewayPublic(t, flow, ag.gw);
     const pfe = lbPublicFrontendAt(t, flow.dstIp);
@@ -144,7 +149,7 @@ export function walk(t: Topology, req: WalkRequest): Trace {
   } else {
     const src = t.vms.find((v) => v.id === req.sourceVmId);
     if (!src?.privateIp) return end(false, "timeout", "Source machine has no IP address.", steps, []);
-    flow = { srcIp: src.privateIp, dstIp: req.destinationIp, protocol: req.protocol, port: req.port, fqdn: req.fqdn };
+    flow = { srcIp: src.privateIp, dstIp: req.destinationIp, protocol: req.protocol, port: req.port, fqdn: req.fqdn, ...(req.http ? { http: req.http } : {}) };
     fwd = forward(t, src, flow, steps, [], nats);
   }
   if (!fwd.ok) return end(false, fwd.symptom, fwd.summary, steps, fwd.hops);
@@ -156,7 +161,7 @@ export function walk(t: Topology, req: WalkRequest): Trace {
   const final = fwd.flow;
   if (fwd.gateway) {
     const g = fwd.gateway;
-    const http = g.status === 200 ? `HTTP requests are proxied to ${g.backend} (${g.backendFlow?.dstIp}:${g.backendFlow?.port}).` : `But HTTP requests get ${g.status === 404 ? "404 Not Found" : "502 Bad Gateway"}: ${g.detail}`;
+    const http = g.status === 200 ? `HTTP requests are proxied to ${g.backend} (${g.backendFlow?.dstIp}:${g.backendFlow?.port}).` : `But HTTP requests get ${statusText(g.status)}: ${g.detail}`;
     return { ...end(true, "reply", `TCP connection to ${target.name} (${final.dstIp}) on port ${req.port} succeeded. ${http}`, steps, fwd.hops), delivered: g.backendFlow, gateway: g };
   }
 
@@ -546,6 +551,8 @@ function end(ok: boolean, symptom: Symptom, summary: string, steps: TraceStep[],
 
 // ---- Application Gateway (reverse proxy) ----
 
+export const statusText = (code: number) => code === 200 ? "200 OK" : code === 403 ? "403 Forbidden" : code === 404 ? "404 Not Found" : "502 Bad Gateway";
+
 function agwNode(gw: AppGateway, ip: string): Node {
   return { id: gw.id, name: gw.name, subnetId: gw.subnetId, privateIp: ip };
 }
@@ -627,9 +634,20 @@ function enterGateway(t: Topology, gw: AppGateway, frontend: "Public" | "Private
   }
   const names = m.kind === "rule" ? m.listener.name : m.listeners.map((l) => l.name).join(", ");
   steps.push({ kind: "appgateway", resource: res, detail: `Listener ${names} accepts the TCP connection on port ${flow.port}. The gateway ends the client's session here and proxies HTTP requests.`, verdict: "pass" });
+  // WAF_v2: the listener's (per-site) or the gateway's (global) WAF policy inspects the request before
+  // it's routed (Learn ag-overview: a blocked request gets 403 and is never forwarded to the back end).
+  const wp = effectiveWafPolicy(t, gw, m.kind === "rule" ? m.listener : undefined);
+  let waf: WafVerdict | undefined;
+  if (wp) {
+    const req = flow.http ?? defaultRequest(flow.fqdn ?? flow.dstIp);
+    waf = evaluateWaf(wp.policy, req, flow.srcIp, wp.scope);
+    const matched = waf.log.map((e) => `${e.ruleId} ${e.action}`).join(", ");
+    steps.push({ kind: "appgateway", resource: `WAF policy ${wp.policy.name} (${wp.scope === "PerSite" ? "per-site" : "global"}, ${wp.policy.mode})`, detail: `${req.method} ${req.uri}: ${waf.summary}${matched ? ` Log: ${matched}.` : ""}`, verdict: waf.blocked ? "fail" : waf.detected ? "info" : "pass" });
+    if (waf.blocked) return { summary: "", hit: { name: gw.name, status: 403, detail: waf.summary, rule: m.kind === "rule" ? m.rule.name : undefined, waf } };
+  }
   const status = (code: 404 | 502, detail: string, rule?: string): { summary: string; hit: GatewayHit } => {
-    steps.push({ kind: "appgateway", resource: gw.name, detail: `HTTP ${code === 404 ? "404 Not Found" : "502 Bad Gateway"}: ${detail}`, verdict: "fail" });
-    return { summary: "", hit: { name: gw.name, status: code, detail, rule } };
+    steps.push({ kind: "appgateway", resource: gw.name, detail: `HTTP ${statusText(code)}: ${detail}`, verdict: "fail" });
+    return { summary: "", hit: { name: gw.name, status: code, detail, rule, waf } };
   };
   if (m.kind === "no-host") {
     const host = flow.fqdn ? `Host ${flow.fqdn}` : "A request by IP address (no host name)";
@@ -650,7 +668,7 @@ function enterGateway(t: Topology, gw: AppGateway, frontend: "Public" | "Private
   steps.push({ kind: "appgateway", resource: gw.name, detail: `Rule ${rule.name} (priority ${rule.priority}) sends it to pool ${rule.backendPool} (${up.length} of ${health.length} healthy): a new connection from instance ${inst} to ${pick.name} ${pick.ip}:${settings.port} (backend setting ${settings.name}). The backend sees ${inst} as the source; the client's IP is in X-Forwarded-For.`, verdict: "pass" });
   const leg = gatewayLeg(t, gw, inst, pick.ip!, settings.port, steps);
   if (!leg.ok) return status(502, `${gw.name} can't connect to ${pick.name} ${pick.ip}:${settings.port}: ${leg.detail}`, rule.name);
-  return { summary: "", hit: { name: gw.name, status: 200, detail: `Proxied to ${pick.name} by rule ${rule.name}.`, rule: rule.name, backend: pick.name, backendFlow: leg.flow } };
+  return { summary: "", hit: { name: gw.name, status: 200, detail: `Proxied to ${pick.name} by rule ${rule.name}.`, rule: rule.name, backend: pick.name, backendFlow: leg.flow, waf } };
 }
 
 /** An internet client to the gateway's public frontend: the gateway subnet's inbound NSG, then the gateway. */
@@ -662,6 +680,6 @@ function walkGatewayPublic(t: Topology, flow: Flow, gw: AppGateway): Trace {
   const g = enterGateway(t, gw, "Public", flow, steps);
   if (!g.hit) return end(false, "timeout", g.summary, steps, []);
   const h = g.hit;
-  const http = h.status === 200 ? `HTTP requests are proxied to ${h.backend} (${h.backendFlow?.dstIp}:${h.backendFlow?.port}).` : `But HTTP requests get ${h.status === 404 ? "404 Not Found" : "502 Bad Gateway"}: ${h.detail}`;
+  const http = h.status === 200 ? `HTTP requests are proxied to ${h.backend} (${h.backendFlow?.dstIp}:${h.backendFlow?.port}).` : `But HTTP requests get ${statusText(h.status)}: ${h.detail}`;
   return { ...end(true, "reply", `TCP connection to ${gw.name} (${flow.dstIp}) on port ${flow.port} succeeded. ${http}`, steps, []), delivered: h.backendFlow, gateway: h };
 }
