@@ -362,27 +362,24 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   read the log and open Service connections (marks `devops:connections`), grant Network Contributor
   (checked with `checkAccess` for NSG/VNet/NIC/VM writes, so Contributor counts too), re-run, nc passes.
   Engine tests pipelineaccesslab.test.ts.
+- DevOps lab 3 "What-if wants to delete your peering" (`completeModeLab()`: pipelineLab + project, a
+  commit switching azure-pipelines.yml to `--mode Complete`, Nora's Allow-Web-8080 commit, an approval
+  check on packetwalk-prod (Lab Admin, self-approval on), then portal drift: vnet-shared 10.61.0.0/16 with
+  tools01 10.61.1.4 peered both ways with vnet-orders). Steps: run (waits), read what-if (- Delete
+  vnet-shared, tools01, NIC, peerings) and reject, fix (incremental on both az lines, or the drift in
+  main.bicep: checked by deploying main.bicep with the create line's mode), run + approve, nc 8080 and ping
+  tools01 from web01. Engine: complete mode now follows Learn deployment-complete-mode-deletion
+  (`completeModeDeletes`): top-level types and privateDnsZones/virtualNetworkLinks are deleted; DNS records,
+  peerings, rule collection groups, zone groups only go with their parent; a peering whose remote VNet is
+  deleted is dropped (portal-delete tidy-up). Engine tests completemodelab.test.ts. DevOps is done.
 
 ## Next, in order
 
-1. Lightweight Azure DevOps (Adam asked for this; the IaC import it needed is done: `parseNetworkText`). A simulated
-   project inside PacketWalk, not a link to real Azure DevOps: data plus pure functions, no servers.
-   Build in slices, one or two per run:
-   a. Repo + pipeline model: done (see Done, DevOps part 2a).
-   b. Runs: done (see Done, DevOps part 2b).
-   c. Service connections: done (see Done, DevOps part 2c).
-   d. Environments + approvals: done (see Done, DevOps part 2d).
-   e. (next) Labs, in this order (Adam asked for an intro lab first):
-      1. "Deploy a change through the pipeline": done (see Done).
-      2. "The pipeline can't deploy": done (see Done).
-      3. (next) "What-if wants to delete your peering" (complete mode / drift). After it, DevOps is done.
-      Gallery: "One VNet deployed by a pipeline" is done; lab 2 reuses that network, so no extra one.
-   Not in scope: real Azure DevOps sign-in, agents, Boards, Artifacts, Test Plans.
-2. Template gallery, capped: exactly 3 more gallery templates (one slice, or two at most), then
-   move straight on to item 3. Don't add more gallery work beyond these 3, and skip the optional
+1. (next) Template gallery, capped: exactly 3 more gallery templates (one slice, or two at most), then
+   move straight on to item 2. Don't add more gallery work beyond these 3, and skip the optional
    follow-ups (guest-settings import, application security groups) unless the Next list is otherwise empty.
    Progress: 0 of 3 done.
-3. v2 items from the requirements doc, in this order, each with one guided lab once it works: Load
+2. v2 items from the requirements doc, in this order, each with one guided lab once it works: Load
    Balancer, NAT Gateway, Application Gateway/WAF, Private Resolver, Route Server, VPN/ExpressRoute,
    Front Door, governance/landing zone. One feature at a time: build it in slices, add its lab and
    gallery template, then start the next.

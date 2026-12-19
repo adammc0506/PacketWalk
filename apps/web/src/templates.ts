@@ -368,9 +368,39 @@ export function pipelineAccessLab(): Topology {
   const sp = base.devops!.serviceConnections[0].principalId!;
   const d = base.directory!;
   const directory = { ...d, roleAssignments: d.roleAssignments.map((a) => (a.principalId === sp ? { ...a, roleDefinitionId: roleByName("Virtual Machine Contributor").id } : a)) };
-  const bicep = repoFile(base.devops!, "main.bicep")!.content;
+  return withNoraRule({ ...base, directory });
+}
+
+/** Nora's commit adding Allow-Web-8080 (TCP 8080 from snet-web) to nsg-snet-app in main.bicep. */
+function withNoraRule(t: Topology): Topology {
+  const bicep = repoFile(t.devops!, "main.bicep")!.content;
   const at = bicep.indexOf("      {\n        name: 'Deny-VNet-Inbound'");
   const rule = ["      {", "        name: 'Allow-Web-8080'", "        properties: {", "          priority: 110", "          direction: 'Inbound'", "          access: 'Allow'", "          protocol: 'Tcp'",
     "          sourcePortRange: '*'", "          destinationPortRange: '8080'", "          sourceAddressPrefix: '10.60.1.0/24'", "          destinationAddressPrefix: '*'", "        }", "      }", ""].join("\n");
-  return { ...base, directory, devops: commitFiles(base.devops!, { "main.bicep": bicep.slice(0, at) + rule + bicep.slice(at) }, "Open 8080 to the orders API", "Nora Network") };
+  return { ...t, devops: commitFiles(t.devops!, { "main.bicep": bicep.slice(0, at) + rule + bicep.slice(at) }, "Open 8080 to the orders API", "Nora Network") };
+}
+
+/**
+ * DevOps lab "What-if wants to delete your peering": pipelineLab's network and project, then drift
+ * the repo doesn't know about: the platform team built vnet-shared (10.61.0.0/16, tools01 at
+ * 10.61.1.4) in the same resource group from the portal and peered it with vnet-orders both ways.
+ * Someone switched the pipeline to complete mode ("so removed resources get cleaned up"), Nora
+ * committed the 8080 rule, and packetwalk-prod now has an approval check (Lab Admin approves).
+ * Complete mode would delete vnet-shared, tools01 and the peerings (Learn deployment-modes).
+ */
+export function completeModeLab(): Topology {
+  let t = withDevOpsProject(pipelineLab());
+  t = { ...t, devops: commitFiles(t.devops!, { "azure-pipelines.yml": repoFile(t.devops!, "azure-pipelines.yml")!.content.replace(/--mode Incremental/g, "--mode Complete") }, "Deploy in complete mode so removed resources get cleaned up", "Lab Admin") };
+  t = withNoraRule(t);
+  t = { ...t, devops: { ...t.devops!, environments: [{ id: "env-prod", name: "packetwalk-prod", description: "Production network", approval: { approvers: ["user-admin"], allowSelfApproval: true, instructions: "Read the what-if in the Validate stage first. Approve only if every change is one you meant." } }] } };
+  const peerings: PeeringLink[] = [
+    { id: "peer-orders-shared", name: "peer-orders-to-shared", localVnetId: "vnet-orders", remoteVnetId: "vnet-shared", allowVirtualNetworkAccess: true },
+    { id: "peer-shared-orders", name: "peer-shared-to-orders", localVnetId: "vnet-shared", remoteVnetId: "vnet-orders", allowVirtualNetworkAccess: true },
+  ];
+  return assignIps({
+    ...t,
+    vnets: [...t.vnets, { id: "vnet-shared", name: "vnet-shared", addressSpaces: ["10.61.0.0/16"], subnets: [{ id: "snet-tools", name: "snet-tools", prefix: "10.61.1.0/24" }] }],
+    peerings: [...t.peerings, ...peerings],
+    vms: [...t.vms, { id: "vm-tools01", name: "tools01", os: "Linux", subnetId: "snet-tools", listeners: [{ protocol: "Tcp", port: 22 }] }],
+  });
 }

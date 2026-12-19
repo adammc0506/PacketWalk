@@ -9,7 +9,15 @@
 //   an existing resource in incremental mode, all properties are reapplied. The properties aren't
 //   incrementally added." So a VNet redeployed without one of its inline subnets loses that subnet.
 //   "In complete mode, Resource Manager deletes resources that exist in the resource group but
-//   aren't specified in the template." Incremental is the default.
+//   aren't specified in the template." Incremental is the default. And: "Parent resources are
+//   automatically deleted when not in a template that's deployed in complete mode. Some child
+//   resources aren't automatically deleted when not in the template. However, these child resources
+//   are deleted if the parent resource is deleted" (the DNS zone / CNAME example). Per type, from
+//   templates/deployment-complete-mode-deletion: privateDnsZones/virtualNetworkLinks is Yes, the
+//   record types (A, CNAME...) are No. virtualNetworkPeerings, ruleCollectionGroups and
+//   privateDnsZoneGroups aren't in that table; they're treated as children that complete mode
+//   leaves alone (they still go with their parent). A peering whose remote VNet is deleted is
+//   dropped here too (Azure leaves it Disconnected; the portal's VNet delete does the same tidy-up).
 // - azure-resource-manager/bicep/deploy-what-if: change types Create, Delete, Ignore ("The
 //   resource exists, but isn't defined in the Bicep file. The resource won't be deployed or
 //   modified"), NoChange and Modify, printed with the symbols + - * = ~.
@@ -307,7 +315,7 @@ function removeResources(t: Topology, drop: (armId: string) => boolean): Topolog
   return {
     ...t,
     vnets,
-    peerings: t.peerings.filter((p) => vnets.some((v) => v.id === p.localVnetId) && !drop(idOf(`${NET}/virtualNetworks/${vnetName(p.localVnetId)}/virtualNetworkPeerings`, p.name))),
+    peerings: t.peerings.filter((p) => vnets.some((v) => v.id === p.localVnetId) && (vnets.some((v) => v.id === p.remoteVnetId) || !t.vnets.some((v) => v.id === p.remoteVnetId)) && !drop(idOf(`${NET}/virtualNetworks/${vnetName(p.localVnetId)}/virtualNetworkPeerings`, p.name))),
     nsgs: t.nsgs.filter((n) => !drop(idOf(`${NET}/networkSecurityGroups`, n.name))),
     routeTables: t.routeTables.filter((r) => !drop(idOf(`${NET}/routeTables`, r.name))),
     vms: t.vms.filter((v) => !drop(idOf("Microsoft.Compute/virtualMachines", v.name))),
@@ -370,13 +378,25 @@ export interface DeploymentResult {
  */
 export function deployTemplate(current: Topology, template: Topology, opts: { mode?: DeploymentMode; deleteIds?: Iterable<string> } = {}): DeploymentResult {
   const del = new Set([...(opts.deleteIds ?? [])].map(key));
-  const remove = (id: string, inTemplate: boolean) => !inTemplate && (opts.mode === "Complete" || del.has(id));
+  const remove = (id: string, inTemplate: boolean) => !inTemplate && ((opts.mode === "Complete" && completeModeDeletes(id)) || del.has(id));
   const after = merge(current, template, remove);
   const errors = deploymentErrors(current, after);
   const tplIds = new Set(armIds(template));
   const changes = diffResources(current, after, tplIds);
   const acts = changes.some((c) => c.change === "Create" || c.change === "Modify" || c.change === "Delete");
   return { after: errors.length || !acts ? current : after, changes, errors };
+}
+
+/**
+ * Does complete mode delete this resource when the template lacks it? Top-level types (all of
+ * PacketWalk's are Yes in Learn's table) and private DNS zone links; other child types only go with
+ * their parent.
+ */
+export function completeModeDeletes(armId: string): boolean {
+  const path = armId.toLowerCase().split("/providers/")[1] ?? "";
+  const seg = path.split("/");
+  if (seg.length === 3) return true;
+  return seg.length === 5 && seg[1] === "privatednszones" && seg[3] === "virtualnetworklinks";
 }
 
 /** Compare two networks resource by resource. Resources in both that the template doesn't name are Ignore. */

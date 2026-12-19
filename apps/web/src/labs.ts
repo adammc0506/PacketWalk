@@ -1,7 +1,7 @@
-import { automaticSpName, RG_SCOPE, BLOB_PRIVATELINK_ZONE, securityVerdict, checkAccess, firewallDns, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
+import { automaticSpName, deployTemplate, parseNetworkText, repoFile, RG_SCOPE, BLOB_PRIVATELINK_ZONE, securityVerdict, checkAccess, firewallDns, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
 import type { LastTest } from "./store";
 import { href } from "./nav";
-import { caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, nsgLab, peeringLab, pipelineAccessLab, pipelineLab, privateEndpointLab, rbacLab } from "./templates";
+import { caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, nsgLab, peeringLab, completeModeLab, pipelineAccessLab, pipelineLab, privateEndpointLab, rbacLab } from "./templates";
 
 export interface LabContext {
   t: Topology;
@@ -1233,7 +1233,89 @@ export const PIPELINE_ACCESS_LAB: Lab = {
   ],
 };
 
-export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, NSG_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB, PIPELINE_LAB, PIPELINE_ACCESS_LAB];
+const TOOLS = "10.61.1.4";
+/** vnet-shared, tools01 and both peerings are still there. */
+const sharedIntact = (t: Topology) => t.vnets.some((v) => v.id === "vnet-shared") && t.vms.some((v) => v.id === "vm-tools01") && peeringState(t, "vnet-orders", "vnet-shared") === "Connected";
+const safeCache = new Map<string, boolean>();
+/**
+ * Would the pipeline's deployment, as committed now, leave the shared VNet alone? Reads the mode from
+ * the `az deployment group create` line and deploys main.bicep against the current network (pure,
+ * nothing is kept). Either fix counts: incremental mode, or complete mode with the drift in code.
+ */
+const deploySafe = (t: Topology) => {
+  if (!t.devops) return false;
+  const yaml = repoFile(t.devops, "azure-pipelines.yml")?.content ?? "";
+  const bicep = repoFile(t.devops, "main.bicep")?.content ?? "";
+  const create = yaml.split("\n").find((l) => /az deployment group create/.test(l)) ?? "";
+  const complete = /--mode\s+complete/i.test(create);
+  const k = `${complete}|${bicep}|${JSON.stringify([t.vnets, t.peerings, t.vms])}`;
+  const hit = safeCache.get(k);
+  if (hit !== undefined) return hit;
+  const tpl = parseNetworkText(bicep);
+  const r = tpl.errors.length ? undefined : deployTemplate(t, tpl.topology, { mode: complete ? "Complete" : "Incremental" });
+  const ok = !!r && !r.errors.length && sharedIntact(r.after);
+  if (safeCache.size > 50) safeCache.clear();
+  safeCache.set(k, ok);
+  return ok;
+};
+
+export const COMPLETE_MODE_LAB: Lab = {
+  id: "devops-complete-mode",
+  title: "What-if wants to delete your peering",
+  goal: `Nora's commit opens the orders API (${ORDERS}, TCP 8080) to web01. The pipeline now waits for your approval before it deploys to packetwalk-prod. Read its what-if before you approve: the platform team's vnet-shared (tools01, ${TOOLS}) and its peering with vnet-orders aren't in the repo. Deploy Nora's change without losing them.`,
+  hint: "Look at the --mode on the az deployment group lines in azure-pipelines.yml, and at which resources the what-if marks with a minus.",
+  doneText: "Nora's rule is deployed and the shared VNet, tools01 and the peering survived. Complete mode deletes whatever the template doesn't define, so drift becomes deletion. Read every what-if before approving, and prefer incremental mode (or deployment stacks) for deletes.",
+  template: completeModeLab,
+  steps: [
+    {
+      id: "run",
+      title: "Run the pipeline",
+      todo: "Open Pipelines and click Run pipeline. The Validate stage runs what-if; the Deploy stage then waits for approval on packetwalk-prod.",
+      why: "The environment's approval check pauses the run before any deployment job touches Azure. That pause is only worth something if the approver reads what the run is about to do.",
+      link: href("devops", "pipelines"),
+      linkLabel: "Open Pipelines",
+      done: (c) => c.visited.includes("pipeline-run:waiting") || c.visited.some((v) => v.startsWith("pipeline-rejected:")),
+    },
+    {
+      id: "reject",
+      title: "Read the what-if and reject the run",
+      todo: "Open the waiting run and expand Preview changes (what-if) in the Validate stage. Besides ~ Modify on nsg-snet-app, it shows - Delete on vnet-shared, tools01, its NIC and the peering. Reject the run with a comment saying why.",
+      why: "The pipeline deploys with --mode Complete: Resource Manager deletes resources in the resource group that the template doesn't define. vnet-shared was built in the portal, so it isn't in main.bicep. Its peering to vnet-orders goes with it, and web01 loses the route to tools01.",
+      link: href("devops", "runs"),
+      linkLabel: "Open Runs",
+      done: (c) => c.visited.some((v) => v.startsWith("pipeline-rejected:")),
+    },
+    {
+      id: "fix",
+      title: "Make the deployment leave vnet-shared alone",
+      todo: "Edit azure-pipelines.yml and change --mode Complete to --mode Incremental on both az deployment group lines (what-if and create), then commit. (Or keep complete mode and add vnet-shared, its subnet, tools01 and both peerings to main.bicep.)",
+      why: "Incremental mode, the default, leaves resources that aren't in the template alone. Learn recommends against complete mode and points to deployment stacks for deletes. Change the what-if line too, so the preview matches what the deployment does.",
+      link: href("devops", "repos", "azure-pipelines.yml"),
+      linkLabel: "Open azure-pipelines.yml",
+      done: (c) => deploySafe(c.t) || (c.visited.includes("pipeline-deployed") && sharedIntact(c.t) && ordersOpen(c.t)),
+    },
+    {
+      id: "approve",
+      title: "Run again, read the what-if, approve",
+      todo: "Run the pipeline again. This time the what-if shows ~ Modify on nsg-snet-app and * Ignore for vnet-shared. Approve the run.",
+      why: "* Ignore means the resource exists but isn't in the template, and the deployment won't touch it. Only the change Nora meant is deployed.",
+      link: href("devops", "pipelines"),
+      linkLabel: "Open Pipelines",
+      done: (c) => c.visited.includes("pipeline-deployed") && sharedIntact(c.t) && ordersOpen(c.t),
+    },
+    {
+      id: "prove-it",
+      title: "Prove both from web01",
+      todo: `In web01's Terminal, run nc -zv ${ORDERS} 8080 and ping ${TOOLS}.`,
+      why: "One test proves the change works, the other that nothing else broke. Checking what you didn't mean to change is as important as checking what you did.",
+      link: href("vms", "vm-web01", "terminal"),
+      linkLabel: "Open web01's terminal",
+      done: (c) => c.visited.includes("pipeline-deployed") && sharedIntact(c.t) && ordersOpen(c.t) && c.visited.includes(`pass:vm-web01:${ORDERS}`) && c.visited.includes(`pass:vm-web01:${TOOLS}`),
+    },
+  ],
+};
+
+export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, NSG_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB, PIPELINE_LAB, PIPELINE_ACCESS_LAB, COMPLETE_MODE_LAB];
 export const labById = (id: string | undefined) => LABS.find((l) => l.id === id) ?? LABS[0];
 
 export function progress(lab: Lab, c: LabContext) {
