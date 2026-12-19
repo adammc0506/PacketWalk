@@ -603,6 +603,32 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   because it uses custom DNS), nslookup srv = 10.100.1.20. Gallery "DNS Private Resolver in the hub" (`resolverTemplate`).
   Engine tests resolverlab.test.ts. Note: spoke1 isn't peered to vnet-onprem, so only hub VMs can connect to srv01.
 
+- Route Server slice 1: engine + UI (`routeServer.ts`, `pages/routeServer.tsx`, `#/routeservers`). `Topology.routeServers`
+  (optional; `RouteServer` { subnetId (RouteServerSubnet, /26+), publicIp (simulated from 203.0.113.200), branchToBranch (stored
+  only: gateways not simulated), peers [{ name, peerIp, peerAsn }] }), `Vm.bgp` (in-guest FRR-style `BgpSpeaker` { asn,
+  neighbors [{ ip, remoteAsn }], networks [{ prefix, nextHop?, asPath? }] }; kept by pipeline deploys) and `PeeringLink`
+  `allowGatewayTransit` / `useRemoteGateways`. Peer IPs = subnet .4/.5 (`routeServerIps`). `peerStatuses`: per-instance session
+  (VM exists in RS VNet or peered, has BGP, neighbor for that IP with remote AS 65515, ASN matches the peer config, NSGs allow TCP
+  179 one way, the NVA subnet's non-BGP route to the RS IP is VnetLocal/VNetPeering (Learn troubleshoot), <=4000 routes); learned
+  routes with AS path [asn, ...asPath], 65515 or 0 in the path = rejected. `programmedRoutes`: best AS path per prefix, ECMP.
+  `bgpRoutesForSubnet`: RS VNet subnets (not RouteServerSubnet) + VNets whose peering uses the remote RS (hub link allows transit),
+  none when the route table disables BGP propagation. routes.ts: source `VirtualNetworkGateway` (next hop type VirtualNetworkGateway,
+  IP = NVA, `ecmp` count), `effectiveRoutes(t, subnet, { bgp: false })` for the session check, same prefix UDR > BGP > system,
+  a BGP route equal to a VNet/peering prefix is Invalid and `lookupRoute` ignores BGP when a VNet/peering route covers the
+  destination (Learn udr-overview note), BGP 0.0.0.0/0 invalidates the None ranges; ECMP picks the lowest next hop. `isBgpRoute`:
+  walk/checkReturn/outboundMethod treat it like a VirtualAppliance hop (RS is control plane only). `routeServerAdvertised` (own +
+  remote-gateway VNets' spaces). `routeServerIssues`: subnet name/size, no NSG/UDR on RouteServerSubnet, one per VNet, public IP,
+  <=16 peers, 16-bit non-reserved ASNs (`asnProblem`, Azure 8074/8075/12076/65515/65517-65520, IANA 23456/64496-64511/65535),
+  BGP config shapes, warnings: peer VM missing/unreachable, NVA advertising itself without IP forwarding, NVA's own subnet
+  getting its 0.0.0.0/0 (loop); peering: transit needs an RS in the local VNet, use-remote needs an RS + transit on the remote link,
+  one use-remote peering per VNet, warning when the VNet has its own RS. RBAC kind `routeservers` = Microsoft.Network/virtualHubs
+  (joins its subnet). SPECIAL_SUBNETS RouteServerSubnet is /26 now (was /27). UI: list/create (creates RouteServerSubnet if
+  missing), blade Overview / Peers (session state per instance with reasons, add/delete) / Configuration (branch-to-branch) /
+  Learned routes / Advertised routes; VM Networking "BGP router" panel; VNet Peerings tab transit toggles (tryUpdate); effective
+  routes label "Virtual network gateway". Not yet: IaC (Bicep/Terraform print "Not exported yet: Route Server" and the peerings'
+  transit flags aren't exported; role assignments on RSs are "Not exported"; importers/quick-build/deploy.ts don't know them;
+  a pipeline deploy drops peering transit flags), map device, terminal BGP commands. Engine tests routeserver.test.ts (`rsNet()`).
+
 ## Next, in order
 
 1. (next) v2 items from the requirements doc, in this order, each with one guided lab once it works: NAT
@@ -611,10 +637,15 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    then start the next. Load Balancer is done (parts 1-4).
    NAT Gateway is done (slices 1-3). Application Gateway/WAF is done (slices 1-6).
    Private Resolver is done (slices 1-3).
-   Next: Azure Route Server slice 1 (engine + UI): a Route Server in a RouteServerSubnet (/26 or larger), BGP peers (NVA
-   IPs + ASNs), routes an NVA advertises programmed into the VNet and peered spokes (with use-remote-gateways / gateway
-   transit), branch-to-branch, and its limits. Check Learn (route-server-overview, route-server-faq, route-injection-in-spokes)
-   for every rule before modelling it. Then IaC, then a lab + gallery template.
+   Route Server slice 1 (engine + UI) is done. Next: Route Server slice 2, IaC: Bicep `Microsoft.Network/virtualHubs`
+   (sku Standard, allowBranchToBranchTraffic) + `/ipConfigurations` (subnet, publicIPAddress) + `/bgpConnections` (peerIp, peerAsn)
+   and a Standard public IP, peering `allowGatewayTransit`/`useRemoteGateways` from the model (dependsOn the RS); Terraform
+   `azurerm_route_server` (sku, public_ip_address_id, subnet_id, branch_to_branch_traffic_enabled) +
+   `azurerm_route_server_bgp_connection` and peering `allow_gateway_transit`/`use_remote_gateways`. Check Learn's template
+   reference and the azurerm docs for exact names before writing them. Importers, quick-build (`rs` / `bgp` statements),
+   deploy.ts (ARM resources, peering properties, RouteServerSubnet in use), role assignments. Then slice 3: lab + gallery
+   template (idea: spokes can't talk although the NVA advertises their ranges; fix = transit + use remote gateway, then an ASN
+   mismatch), maybe a terminal `vtysh -c "show ip bgp summary"` on BGP VMs and an RS device on the map.
    Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
    rules, VM-to-public-frontend hairpin.
 
