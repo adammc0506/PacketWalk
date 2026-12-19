@@ -1,7 +1,7 @@
-import { agwBackendHealth, probeInstance, defaultRequest, effectiveWafPolicy, evaluateWaf, automaticSpName, firewallEgress, natGatewayForSubnet, WHATS_MY_IP, deployTemplate, parseNetworkText, repoFile, RG_SCOPE, BLOB_PRIVATELINK_ZONE, securityVerdict, checkAccess, firewallDns, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, inboundEndpointIp, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
+import { peerStatuses, agwBackendHealth, probeInstance, defaultRequest, effectiveWafPolicy, evaluateWaf, automaticSpName, firewallEgress, natGatewayForSubnet, WHATS_MY_IP, deployTemplate, parseNetworkText, repoFile, RG_SCOPE, BLOB_PRIVATELINK_ZONE, securityVerdict, checkAccess, firewallDns, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, inboundEndpointIp, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
 import type { LastTest } from "./store";
 import { href } from "./nav";
-import { agwLab, wafLab, resolverLab, caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbProbeLab, natLab, nsgLab, peeringLab, completeModeLab, pipelineAccessLab, pipelineLab, privateEndpointLab, rbacLab } from "./templates";
+import { agwLab, wafLab, resolverLab, routeServerLab, caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbProbeLab, natLab, nsgLab, peeringLab, completeModeLab, pipelineAccessLab, pipelineLab, privateEndpointLab, rbacLab } from "./templates";
 
 export interface LabContext {
   t: Topology;
@@ -1731,7 +1731,90 @@ export const RESOLVER_LAB: Lab = {
   ],
 };
 
-export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, NSG_LAB, LB_PROBE_LAB, NAT_LAB, AGW_LAB, WAF_LAB, RESOLVER_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB, PIPELINE_LAB, PIPELINE_ACCESS_LAB, COMPLETE_MODE_LAB];
+// ---- Route Server: an NVA advertises the spokes' ranges over BGP, but the spokes never get the routes.
+const rsSessionsUp = (t: Topology) => {
+  const rs = t.routeServers?.find((r) => r.id === "rs-hub");
+  const st = rs ? peerStatuses(t, rs) : [];
+  return st.some((p) => p.vm?.id === "vm-nva01" && p.sessions.every((s) => s.state === "Established"));
+};
+const rsSpokeVia = (t: Topology, subnetId: string, ip: string) => lookupRoute(t, subnetId, ip)?.nextHopIp === "10.0.2.4";
+
+export const ROUTE_SERVER_LAB: Lab = {
+  id: "route-server",
+  title: "The spokes can't use the BGP appliance's routes",
+  goal: "nva01 in the hub runs a BGP router (AS 65001) that advertises both spokes' ranges, 10.1.0.0/16 and 10.2.0.0/16, to Azure Route Server rs-hub. Yet vm-spoke1 can't ping vm-spoke2. Get spoke-to-spoke traffic flowing through nva01 without writing a single route table.",
+  hint: "Two things are wrong. Check the BGP sessions on rs-hub's Peers tab, then think about which VNets Route Server programs its routes into: its own, and peered VNets that use it as their remote gateway.",
+  doneText: "Route Server learned the spokes' ranges from nva01 over BGP and programmed them into the hub and into both spokes, because the spoke peerings use the hub's Route Server (gateway transit on the hub side, \"use remote gateways\" on the spoke side). Route Server never touches the packets: they go straight to nva01, which forwards them over the peering. Learn calls this route injection in spokes; it replaces a route table per spoke.",
+  template: routeServerLab,
+  steps: [
+    {
+      id: "see-failure",
+      title: "See the failure",
+      todo: "Open vm-spoke1's Terminal and run ping 10.2.1.4 (vm-spoke2).",
+      why: "Start from evidence. The ping fails before it leaves vnet-spoke1.",
+      link: href("vms", "vm-spoke1", "terminal"),
+      linkLabel: "Open vm-spoke1's terminal",
+      done: (c) => c.visited.some((v) => v.startsWith("fail-at:") && v.endsWith(":vm-spoke1:10.2.1.4")),
+    },
+    {
+      id: "read-routes",
+      title: "Read vm-spoke1's effective routes",
+      todo: "Open vm-spoke1's Effective routes and answer the question there: which route does 10.2.1.4 match?",
+      why: "vnet-spoke1 is peered with the hub only, and peering isn't transitive, so 10.2.1.4 falls into Azure's 10.0.0.0/8 system route with next hop None. No route learned over BGP shows up (that would have source \"Virtual network gateway\").",
+      link: href("vms", "vm-spoke1", "routes"),
+      linkLabel: "Open vm-spoke1's effective routes",
+      done: (c) => c.visited.includes("answer:read-routes"),
+      routeQuestion: { vmId: "vm-spoke1", ip: "10.2.1.4", target: "vm-spoke2" },
+    },
+    {
+      id: "read-peers",
+      title: "Check the BGP sessions",
+      todo: "Open rs-hub, Peers, and read why the sessions with nva01 aren't connected.",
+      why: "Route Server only learns routes over an established BGP session, one with each of its two instances (10.0.1.4 and 10.0.1.5). Both sides must agree on the ASNs: the peer's ASN on Route Server must be the NVA's own, and the NVA must use remote AS 65515 for Route Server.",
+      link: href("routeservers", "rs-hub", "peers"),
+      linkLabel: "Open rs-hub's peers",
+      done: (c) => c.visited.includes("routeservers/rs-hub/peers"),
+    },
+    {
+      id: "fix-asn",
+      title: "Fix the peer's ASN",
+      todo: "nva01's router is AS 65001, but the peer on rs-hub says 65010. Delete peer nva01 and add it again with IP 10.0.2.4 and ASN 65001.",
+      why: "A BGP peer on Route Server can't be edited in place: you delete it and add it again. With the right remote AS, both sessions come up and Route Server learns 10.1.0.0/16 and 10.2.0.0/16 with next hop 10.0.2.4.",
+      link: href("routeservers", "rs-hub", "peers"),
+      linkLabel: "Open rs-hub's peers",
+      done: (c) => rsSessionsUp(c.t),
+    },
+    {
+      id: "read-learned",
+      title: "See what Route Server learned",
+      todo: "Open rs-hub, Learned routes. Then think: vm-spoke1 still has no route to 10.2.0.0/16. Why?",
+      why: "Route Server programs learned routes into the VMs of its own VNet, and of peered VNets that use it as their remote gateway. The spokes' peerings don't, so the routes stop at the hub.",
+      link: href("routeservers", "rs-hub", "learned"),
+      linkLabel: "Open rs-hub's learned routes",
+      done: (c) => rsSessionsUp(c.t) && c.visited.includes("routeservers/rs-hub/learned"),
+    },
+    {
+      id: "transit",
+      title: "Let the spokes use the hub's Route Server",
+      todo: "On vnet-hub's Peerings tab, turn on gateway transit for hub-to-spoke1 and hub-to-spoke2. Then on vnet-spoke1 and vnet-spoke2, turn on \"use the remote virtual network's gateway or Route Server\" for their peering to the hub.",
+      why: "The hub side has to allow gateway transit before a spoke can use remote gateways (Azure refuses it otherwise). Each spoke then gets nva01's routes, so traffic to the other spoke goes to 10.0.2.4. Both spokes need it: the reply has to come back through nva01 too.",
+      link: href("vnets", "vnet-hub", "peerings"),
+      linkLabel: "Open vnet-hub's peerings",
+      done: (c) => rsSpokeVia(c.t, "snet-spoke1-app", "10.2.1.4") && rsSpokeVia(c.t, "snet-spoke2-app", "10.1.1.4"),
+    },
+    {
+      id: "prove-it",
+      title: "Ping through the appliance",
+      todo: "Run ping 10.2.1.4 on vm-spoke1 again.",
+      why: "The ping now goes vm-spoke1, nva01, vm-spoke2, and back the same way. The spokes' effective routes show 10.2.0.0/16 and 10.1.0.0/16 with source Virtual network gateway and next hop 10.0.2.4.",
+      link: href("vms", "vm-spoke1", "terminal"),
+      linkLabel: "Open vm-spoke1's terminal",
+      done: (c) => c.visited.includes("pass-via:vm-nva01:vm-spoke1:10.2.1.4"),
+    },
+  ],
+};
+
+export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, NSG_LAB, LB_PROBE_LAB, NAT_LAB, AGW_LAB, WAF_LAB, RESOLVER_LAB, ROUTE_SERVER_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB, PIPELINE_LAB, PIPELINE_ACCESS_LAB, COMPLETE_MODE_LAB];
 export const labById = (id: string | undefined) => LABS.find((l) => l.id === id) ?? LABS[0];
 
 export function progress(lab: Lab, c: LabContext) {

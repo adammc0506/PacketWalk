@@ -2,7 +2,7 @@
 // lab guide, and "Reset sandbox" returns to the same starting point.
 
 import { emptyTopology, type Topology } from "@packetwalk/engine";
-import { agwHealthyTemplate, wafTunedTemplate, centralDnsTemplate, customDnsLab, dnatWebTemplate, dnsLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbHealthyTemplate, natGatewayTemplate, publicLbTemplate, resolverTemplate, nsgLab, peeringLab, pipelineLab, securedHubTemplate } from "./templates";
+import { agwHealthyTemplate, wafTunedTemplate, centralDnsTemplate, customDnsLab, dnatWebTemplate, dnsLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbHealthyTemplate, natGatewayTemplate, publicLbTemplate, resolverTemplate, routeServerTemplate, nsgLab, peeringLab, pipelineLab, securedHubTemplate } from "./templates";
 
 export interface GalleryTemplate {
   id: string;
@@ -65,6 +65,12 @@ export const GALLERY: GalleryTemplate[] = [
     title: "DNS Private Resolver in the hub",
     description: "dnspr-hub's inbound endpoint (10.0.0.4) is vnet-spoke1's DNS server; frs-hub, linked to the hub, forwards corp.contoso.com through out-01 to dc01. Run nslookup api.internal.contoso.com and nslookup srv.corp.contoso.com on app01.",
     build: resolverTemplate,
+  },
+  {
+    id: "route-server",
+    title: "Route Server with a BGP appliance",
+    description: "rs-hub in the hub peers over BGP with nva01 (AS 65001), which advertises both spokes' ranges. The spokes use the hub's Route Server through their peerings, so spoke-to-spoke traffic goes through nva01 with no route tables.",
+    build: routeServerTemplate,
   },
   {
     id: "hub-spoke",

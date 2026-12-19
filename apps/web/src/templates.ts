@@ -767,3 +767,46 @@ export function resolverTemplate(): Topology {
     vnetLinks: [{ name: "link-hub", vnetId: "vnet-hub" }] }];
   return t;
 }
+
+/**
+ * Route Server lab: rs-hub in vnet-hub and nva01 (AS 65001) advertising both spokes' ranges. The peer is
+ * configured with the wrong ASN (65010), and the spoke peerings don't use the hub's Route Server yet (no
+ * gateway transit, no "use remote gateways"), so spoke-to-spoke traffic has no route.
+ */
+export function routeServerLab(): Topology {
+  const peerings = [...peer("vnet-hub", "hub", "vnet-spoke1", "spoke1"), ...peer("vnet-hub", "hub", "vnet-spoke2", "spoke2")].map((p) => ({ ...p, allowForwardedTraffic: true }));
+  return assignIps({
+    vnets: [
+      { id: "vnet-hub", name: "vnet-hub", addressSpaces: ["10.0.0.0/16"], subnets: [
+        { id: "snet-rs", name: "RouteServerSubnet", prefix: "10.0.1.0/26" },
+        { id: "snet-nva", name: "snet-nva", prefix: "10.0.2.0/24" },
+      ] },
+      { id: "vnet-spoke1", name: "vnet-spoke1", addressSpaces: ["10.1.0.0/16"], subnets: [{ id: "snet-spoke1-app", name: "snet-app", prefix: "10.1.1.0/24" }] },
+      { id: "vnet-spoke2", name: "vnet-spoke2", addressSpaces: ["10.2.0.0/16"], subnets: [{ id: "snet-spoke2-app", name: "snet-app", prefix: "10.2.1.0/24" }] },
+    ],
+    peerings,
+    nsgs: [],
+    routeTables: [],
+    vms: [
+      { id: "vm-nva01", name: "nva01", os: "Linux", subnetId: "snet-nva", privateIp: "10.0.2.4", ipForwarding: true, bgp: {
+        asn: 65001,
+        neighbors: [{ ip: "10.0.1.4", remoteAsn: 65515 }, { ip: "10.0.1.5", remoteAsn: 65515 }],
+        networks: [{ prefix: "10.1.0.0/16" }, { prefix: "10.2.0.0/16" }],
+      } },
+      { id: "vm-spoke1", name: "vm-spoke1", os: "Linux", subnetId: "snet-spoke1-app", privateIp: "10.1.1.4", listeners: [{ protocol: "Tcp", port: 22 }] },
+      { id: "vm-spoke2", name: "vm-spoke2", os: "Linux", subnetId: "snet-spoke2-app", privateIp: "10.2.1.4", listeners: [{ protocol: "Tcp", port: 22 }] },
+    ],
+    routeServers: [{ id: "rs-hub", name: "rs-hub", subnetId: "snet-rs", publicIp: "203.0.113.200", peers: [{ name: "nva01", peerIp: "10.0.2.4", peerAsn: 65010 }] }],
+  });
+}
+
+/** Gallery: routeServerLab finished: the peer uses AS 65001, hub links allow gateway transit, spoke links use the remote Route Server. */
+export function routeServerTemplate(): Topology {
+  const t = routeServerLab();
+  t.routeServers![0].peers[0].peerAsn = 65001;
+  for (const p of t.peerings) {
+    if (p.localVnetId === "vnet-hub") p.allowGatewayTransit = true;
+    else p.useRemoteGateways = true;
+  }
+  return t;
+}
