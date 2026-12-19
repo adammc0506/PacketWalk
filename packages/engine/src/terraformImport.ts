@@ -14,6 +14,7 @@
 
 import { parseHcl, show, HclSyntaxError, type HclBody, type HclValue } from "./hcl";
 import { assignIps } from "./model";
+import { nextPublicIp, usedPublicIps } from "./loadBalancer";
 import type {
   DnsRecordSet, Firewall, LbBackendPool, LbProbeProtocol, LoadBalancer, Vm, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
   NsgProtocol, NsgRule, PeeringLink, PrivateDnsZone, PrivateEndpoint, PrivateEndpointNetworkPolicies, Route, RouteTable, StorageAccount, Subnet, Topology, VNet,
@@ -494,12 +495,21 @@ export function parseTerraform(text: string): ImportResult {
     const lb: LoadBalancer = { id: `tf-lb-${slug(name)}`, name, frontends: [], backendPools: [], probes: [], rules: [] };
     for (const f of blocks(r.body, "frontend_ip_configuration")) {
       const fname = str(f.body, "name", f.line, "frontend name");
-      if (f.body.attrs.has("public_ip_address_id")) throw new Fail(`frontend ${fname}: public frontends aren't simulated yet (internal load balancers only).`, f.line);
+      const pipV = attr(f.body, "public_ip_address_id");
+      if (pipV) {
+        refTo(pipV, ["azurerm_public_ip"], "public_ip_address_id", f.line);
+        const used = usedPublicIps(t);
+        lb.frontends.forEach((x) => x.publicIp && used.add(x.publicIp));
+        lb.frontends.push({ name: fname, publicIp: nextPublicIp(used) });
+        continue;
+      }
       const fe: LoadBalancer["frontends"][number] = { name: fname, subnetId: subnetRef(f.body, "subnet_id", f.line).id };
       if ((optStr(f.body, "private_ip_address_allocation", f.line) ?? "Dynamic").toLowerCase() === "static") fe.privateIp = str(f.body, "private_ip_address", f.line);
       lb.frontends.push(fe);
     }
     t.loadBalancers!.push(lb);
+    const pubs = lb.frontends.filter((x) => x.publicIp);
+    if (pubs.length) notes.push(`Azure assigns public IPs at deployment, so ${name}'s public frontend(s) got simulated ones: ${pubs.map((x) => `${x.name} ${x.publicIp}`).join(", ")}.`);
     lbByKey.set(r.key, lb);
   });
   const poolByKey = new Map<string, LbBackendPool>();

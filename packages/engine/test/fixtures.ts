@@ -119,3 +119,36 @@ export function lbLab(lbPatch: Partial<LoadBalancer> = {}): Topology {
   });
 }
 
+
+/**
+ * A public Standard load balancer: lb-pub (203.0.113.100) in front of web1/web2 (TCP 80) in
+ * vnet-web/snet-web. nsg-web allows HTTP from the Internet. A hub with a firewall is peered for the
+ * forced-tunnel case.
+ */
+export function publicLbLab(lbPatch: Partial<LoadBalancer> = {}): Topology {
+  const lb: LoadBalancer = {
+    id: "plb", name: "lb-pub",
+    frontends: [{ name: "fe-pub", publicIp: "203.0.113.100" }],
+    backendPools: [{ name: "pool-web", vmIds: ["web1", "web2"] }],
+    probes: [{ name: "probe-80", protocol: "Tcp", port: 80 }],
+    rules: [{ name: "rule-http", frontend: "fe-pub", backendPool: "pool-web", probe: "probe-80", protocol: "Tcp", frontendPort: 80, backendPort: 80 }],
+    ...lbPatch,
+  };
+  return assignIps({
+    vnets: [
+      { id: "web", name: "vnet-web", addressSpaces: ["10.90.0.0/16"], subnets: [{ id: "snet-web", name: "snet-web", prefix: "10.90.1.0/24", nsgId: "nsg-web" }] },
+      { id: "hub", name: "vnet-hub", addressSpaces: ["10.0.0.0/16"], subnets: [{ id: "afw", name: "AzureFirewallSubnet", prefix: "10.0.1.0/26" }] },
+    ],
+    peerings: peer("web", "hub"),
+    nsgs: [{ id: "nsg-web", name: "nsg-web", rules: [
+      { name: "Allow-HTTP-Internet", priority: 100, direction: "Inbound", access: "Allow", protocol: "Tcp", source: "Internet", destination: "*", destinationPorts: "80" },
+    ] }],
+    routeTables: [],
+    vms: [
+      { id: "web1", name: "web1", os: "Linux", subnetId: "snet-web", privateIp: "10.90.1.4", listeners: [{ protocol: "Tcp", port: 80 }] },
+      { id: "web2", name: "web2", os: "Linux", subnetId: "snet-web", privateIp: "10.90.1.5", listeners: [{ protocol: "Tcp", port: 80 }] },
+    ],
+    firewalls: [{ id: "fw", name: "afw-hub", subnetId: "afw", publicIp: "203.0.113.10" }],
+    loadBalancers: [lb],
+  });
+}

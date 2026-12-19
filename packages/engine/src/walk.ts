@@ -3,7 +3,7 @@
 
 import { evaluateFirewall, isPrivateIp, firewallByPrivateIp, firewallByPublicIp, firewallDns, firewallPrivateIp, firewalls } from "./firewall";
 import { cidrContains } from "./ip";
-import { balance, lbFrontendAt } from "./loadBalancer";
+import { balance, hasAnyNsg, lbFrontendAt, lbPublicFrontendAt } from "./loadBalancer";
 import { findSubnet, link, peeredVnets, vnetOfIp } from "./model";
 import { evaluateNsg, type Flow } from "./nsg";
 import { endpointByIp, endpointPolicies, storageAccounts, storageByPublicIp } from "./privatelink";
@@ -100,6 +100,8 @@ export function walk(t: Topology, req: WalkRequest): Trace {
 
   if (req.sourceVmId === INTERNET_SOURCE) {
     flow = { srcIp: req.sourceIp || DEFAULT_INTERNET_IP, dstIp: req.destinationIp, protocol: req.protocol, port: req.port, fqdn: req.fqdn };
+    const pfe = lbPublicFrontendAt(t, flow.dstIp);
+    if (pfe) return walkPublicLb(t, flow, pfe.lb.name, () => balance(t, pfe.lb, pfe.frontend.name, flow));
     const fw = firewallByPublicIp(t, flow.dstIp);
     if (!fw) {
       steps.push({ kind: "internet", resource: flow.dstIp, detail: "No public IP in the lab has this address.", verdict: "fail" });
@@ -162,6 +164,44 @@ export function walk(t: Topology, req: WalkRequest): Trace {
   return { ...end(true, "reply", summary, steps, fwd.hops), delivered: final, service };
 }
 
+/**
+ * An internet client to a public load balancer frontend. The load balancer is pass-through: the
+ * backend sees the client's IP (so its NSGs must allow it, and a Standard load balancer is closed
+ * unless an NSG on the backend's subnet or NIC opens it), and the reply must leave the backend's
+ * subnet straight to the internet. A 0.0.0.0/0 UDR to a firewall sends the reply there instead:
+ * "asymmetric routing ... the firewall drops the return packet" (Learn azure/firewall/integrate-lb).
+ */
+function walkPublicLb(t: Topology, flow: Flow, lbName: string, decide: () => ReturnType<typeof balance>): Trace {
+  const steps: TraceStep[] = [];
+  steps.push({ kind: "internet", resource: `Internet client ${flow.srcIp}`, detail: `Arrives at ${lbName}'s public frontend ${flow.dstIp}.`, verdict: "pass" });
+  const d = decide();
+  steps.push({ kind: "loadbalancer", resource: `${lbName} (${flow.dstIp})`, detail: d.detail, verdict: d.ok ? "pass" : "fail" });
+  if (d.answeredByLb) return end(true, "reply", `Echo reply from ${flow.dstIp} (${lbName} answers ping itself).`, steps, []);
+  if (d.unreachable) return end(false, "timeout", `Reply from ${flow.dstIp}: Destination host unreachable. ${d.detail}`, steps, []);
+  if (!d.ok || !d.backend || !d.flow) return end(false, "timeout", `${lbName}: ${d.detail}`, steps, []);
+  const backend = d.backend;
+  const final = d.flow;
+  if (!hasAnyNsg(t, backend)) {
+    steps.push({ kind: "nsg", resource: backend.name, detail: "No NSG on the subnet or network interface. A Standard load balancer is closed to inbound traffic unless an NSG allows it, so the flow is dropped. Add an NSG with an inbound allow rule.", verdict: "fail" });
+    return end(false, "timeout", `${backend.name} has no NSG, and a Standard public load balancer only lets in traffic an NSG allows.`, steps, []);
+  }
+  if (!checkNsgs(t, backend, final, "Inbound", steps)) return end(false, "timeout", lastFail(steps), steps, []);
+  const got = deliver(backend, final, steps, []);
+  if (!got.ok) return end(false, got.symptom, got.summary, steps, []);
+  const route = lookupRoute(t, backend.subnetId, flow.srcIp);
+  if (!route || route.nextHopType !== "Internet") {
+    const where = !route ? "no route" : `route ${route.prefix} → ${route.nextHopType}${route.nextHopIp ? ` ${route.nextHopIp}` : ""} (${route.source === "User" ? route.name : "system route"})`;
+    const app = route?.nextHopType === "VirtualAppliance" ? nodeByIp(t, route.nextHopIp ?? "") : undefined;
+    const detail = app
+      ? `The reply to ${flow.srcIp} follows ${where} to ${app.name}, not back through ${lbName}. ${app.name} never saw the request, so it drops the reply (asymmetric routing). Send the client's traffic in through the firewall (DNAT) instead, or add a route for the client's range with next hop Internet.`
+      : `The reply to ${flow.srcIp} can't go back to the internet: ${where}.`;
+    steps.push({ kind: "return", resource: backend.name, detail, verdict: "fail" });
+    return end(false, "timeout", app ? "Asymmetric routing: the reply goes to an appliance instead of back through the load balancer." : `The reply can't get back: ${where}.`, steps, []);
+  }
+  steps.push({ kind: "return", resource: backend.name, detail: `Reply goes back through ${lbName} to the client (route ${route.prefix} → Internet).`, verdict: "pass" });
+  return { ...end(true, "reply", `${flow.protocol.toUpperCase()} connection to ${flow.dstIp} (${lbName} → ${backend.name}, ${final.dstIp}:${final.port}) on port ${flow.port} succeeded.`, steps, []), delivered: final };
+}
+
 interface ForwardResult {
   ok: boolean;
   symptom: Symptom;
@@ -198,6 +238,11 @@ function forward(t: Topology, src: Node, startFlow: Flow, steps: TraceStep[], st
         steps.push({ kind: "route", resource: route.name, detail: "Gateways are not simulated yet.", verdict: "fail" });
         return fail("timeout", "Next hop is a gateway, which isn't simulated yet.");
       case "Internet": {
+        const pfe = lbPublicFrontendAt(t, flow.dstIp);
+        if (pfe) {
+          steps.push({ kind: "loadbalancer", resource: `${pfe.lb.name} (${pfe.frontend.name} ${flow.dstIp})`, detail: "Reaching a public load balancer frontend from inside Azure (out through an outbound public IP and back in) isn't simulated yet. Test it from the Internet client source.", verdict: "fail" });
+          return fail("timeout", `Testing ${pfe.lb.name}'s public frontend from a VM isn't simulated yet; use the Internet client.`);
+        }
         const sa = storageByPublicIp(t, flow.dstIp);
         if (sa && flow.protocol === "Icmp") {
           steps.push({ kind: "service", resource: sa.name, detail: "Azure Storage's public endpoint doesn't answer ping; test with TCP 443 instead.", verdict: "fail" });

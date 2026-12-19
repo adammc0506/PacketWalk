@@ -272,16 +272,22 @@ export interface PrivateEndpoint {
 
 import type { Directory } from "./identity";
 
-// ---- Azure Load Balancer (Standard, internal) ----
+// ---- Azure Load Balancer (Standard, internal or public) ----
 // Learn: https://learn.microsoft.com/azure/load-balancer/components
 // A frontend IP configuration, backend pools, health probes and load-balancing rules that tie them together.
 
 export interface LbFrontend {
   name: string;
-  /** A private frontend makes an internal load balancer. */
-  subnetId: string;
+  /** A private frontend makes an internal load balancer. Absent on a public frontend. */
+  subnetId?: string;
   /** Static private IP; left empty, the engine assigns the next free address (Dynamic). */
   privateIp?: string;
+  /**
+   * A public frontend (Standard public IP, simulated from 203.0.113.0/24) makes a public load
+   * balancer. Learn (skus): a load balancer's type is Internal or Public, and a public Standard load
+   * balancer needs a Standard public IP.
+   */
+  publicIp?: string;
 }
 
 export interface LbBackendPool {

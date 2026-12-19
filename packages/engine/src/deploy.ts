@@ -41,6 +41,7 @@
 
 import { RG_SCOPE } from "./identity";
 import { assignIps } from "./model";
+import { nextPublicIp, usedPublicIps } from "./loadBalancer";
 import { validate } from "./validate";
 import type { Firewall, FirewallPolicy, LoadBalancer, PeeringLink, PrivateDnsZone, Topology } from "./types";
 
@@ -188,7 +189,9 @@ export function armResources(t: Topology): ArmResource[] {
     } });
   }
   for (const lb of lbs) add(`${NET}/loadBalancers`, lb.name, { sku: { name: "Standard" }, properties: {
-    frontendIPConfigurations: lb.frontends.map((f) => ({ name: f.name, properties: { subnet: ref(subnetRef(f.subnetId) ?? f.subnetId), privateIPAddress: f.privateIp } })),
+    frontendIPConfigurations: lb.frontends.map((f) => ({ name: f.name, properties: f.publicIp
+      ? { publicIPAddress: ref(`${lb.name}-${f.name}-pip`) }
+      : { subnet: f.subnetId ? ref(subnetRef(f.subnetId) ?? f.subnetId) : undefined, privateIPAddress: f.privateIp } })),
     backendAddressPools: lb.backendPools.map((p) => p.name),
     probes: lb.probes.map((p) => ({ name: p.name, properties: { protocol: p.protocol, port: p.port, requestPath: p.protocol === "Tcp" ? undefined : p.requestPath ?? "/" } })),
     loadBalancingRules: lb.rules.map((r) => ({ name: r.name, properties: { frontendIPConfiguration: r.frontend, backendAddressPool: r.backendPool, probe: r.probe, protocol: r.protocol, frontendPort: r.frontendPort, backendPort: r.backendPort } })),
@@ -280,7 +283,7 @@ function merge(current: Topology, template: Topology, remove: (armId: string, in
   const tpl = remap(structuredClone(template), matchIds(current, template));
   // Firewalls keep the public IP Azure gave them; DNAT rules that named the template's simulated one follow.
   const pips = new Map<string, string>();
-  const usedPips = new Set((current.firewalls ?? []).map((f) => f.publicIp));
+  const usedPips = usedPublicIps(current);
   for (const f of tpl.firewalls ?? []) {
     const c = (current.firewalls ?? []).find((x) => x.id === f.id);
     let pip = c?.publicIp ?? f.publicIp;
@@ -289,6 +292,13 @@ function merge(current: Topology, template: Topology, remove: (armId: string, in
     if (pip !== f.publicIp) pips.set(f.publicIp, pip);
     f.publicIp = pip;
     if (c?.privateIp && !f.privateIp) f.privateIp = c.privateIp;
+  }
+  // Public load balancer frontends keep theirs too (the template's are simulated placeholders).
+  for (const lb of tpl.loadBalancers ?? []) for (const f of lb.frontends) {
+    if (!f.publicIp) continue;
+    const c = (current.loadBalancers ?? []).find((x) => x.id === lb.id)?.frontends.find((x) => x.name === f.name)?.publicIp;
+    f.publicIp = c ?? (usedPips.has(f.publicIp) ? nextPublicIp(usedPips) : f.publicIp);
+    usedPips.add(f.publicIp);
   }
   for (const p of tpl.firewallPolicies ?? []) for (const g of p.ruleCollectionGroups) for (const c of g.collections) {
     if (c.kind === "Dnat") for (const r of c.rules) r.destinationAddress = pips.get(r.destinationAddress) ?? r.destinationAddress;

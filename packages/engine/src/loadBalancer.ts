@@ -1,4 +1,4 @@
-// Azure Load Balancer (Standard SKU, internal frontends).
+// Azure Load Balancer (Standard SKU, internal or public frontends).
 // Learn: https://learn.microsoft.com/azure/load-balancer/components
 //        https://learn.microsoft.com/azure/load-balancer/load-balancer-custom-probe-overview
 //        https://learn.microsoft.com/azure/load-balancer/load-balancer-faqs
@@ -7,22 +7,63 @@
 // and the client's IP as the source, so backend NSGs and replies work as for direct traffic.
 
 import { cidrContains, parseCidr } from "./ip";
+import { isPrivateIp } from "./firewall";
 import { findSubnet } from "./model";
 import { securityVerdict, type Flow } from "./nsg";
-import type { LbProbe, LbRule, LoadBalancer, Topology, Vm } from "./types";
+import type { LbFrontend, LbProbe, LbRule, LoadBalancer, Topology, Vm } from "./types";
 
 /** Source of every IPv4 health probe (Learn load-balancer-custom-probe-overview). */
 export const PROBE_SOURCE = "168.63.129.16";
+
+const isIp = (s: string) => /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.test(s.trim()) && s.trim().split(".").every((o) => Number(o) <= 255);
 
 export const loadBalancers = (t: Topology): LoadBalancer[] => t.loadBalancers ?? [];
 
 /** The load balancer frontend that owns this private IP, if any. */
 export function lbFrontendAt(t: Topology, ip: string) {
   for (const lb of loadBalancers(t)) {
-    const frontend = lb.frontends.find((f) => f.privateIp === ip);
+    const frontend = lb.frontends.find((f) => !f.publicIp && f.privateIp === ip);
     if (frontend) return { lb, frontend };
   }
   return undefined;
+}
+
+/** The public load balancer frontend that owns this public IP, if any. */
+export function lbPublicFrontendAt(t: Topology, ip: string) {
+  for (const lb of loadBalancers(t)) {
+    const frontend = lb.frontends.find((f) => f.publicIp === ip);
+    if (frontend) return { lb, frontend };
+  }
+  return undefined;
+}
+
+/** Learn (skus): a load balancer is Internal or Public; its frontends decide which. */
+export const isPublicLb = (lb: LoadBalancer) => lb.frontends.some((f) => !!f.publicIp);
+
+/** The frontend's address as clients use it: its public IP, or its private IP. */
+export const frontendIp = (f: LbFrontend) => f.publicIp ?? f.privateIp;
+
+/** Public IPs already used by firewalls and public load balancer frontends. */
+export function usedPublicIps(t: Topology): Set<string> {
+  return new Set([...(t.firewalls ?? []).map((f) => f.publicIp), ...loadBalancers(t).flatMap((l) => l.frontends.map((f) => f.publicIp).filter((x): x is string => !!x))]);
+}
+
+/** The next free simulated public IP in 203.0.113.0/24 (TEST-NET-3), from .100 up for load balancers. */
+export function nextPublicIp(used: Set<string>, from = 100): string {
+  let n = from;
+  while (used.has(`203.0.113.${n}`) && n < 254) n++;
+  return `203.0.113.${n}`;
+}
+
+/**
+ * The VMs in a load balancer's backend pools that have no NSG on their subnet or NIC. Learn
+ * (troubleshoot no-inbound-connectivity-standard-external-load-balancers): "Standard load balancers
+ * and standard public IP addresses are closed to inbound connections unless network security groups
+ * open them ... If you don't have an NSG on a subnet or network interface card (NIC) of your virtual
+ * machine resource, traffic isn't allowed to reach the resource."
+ */
+export function hasAnyNsg(t: Topology, vm: Vm): boolean {
+  return !!vm.nicNsgId || !!findSubnet(t, vm.subnetId)?.subnet.nsgId;
 }
 
 export const isHaPorts = (r: LbRule) => r.protocol === "All" && r.frontendPort === 0 && r.backendPort === 0;
@@ -93,6 +134,10 @@ function hash(s: string): number {
 
 export interface LbDecision {
   ok: boolean;
+  /** Ping to a public frontend: the load balancer itself answers (Learn load-balancer-test-frontend-reachability). */
+  answeredByLb?: boolean;
+  /** Set when a ping is refused with "Destination host unreachable" rather than timing out. */
+  unreachable?: boolean;
   /** One sentence for the trace. */
   detail: string;
   rule?: LbRule;
@@ -110,6 +155,8 @@ export interface LbDecision {
  */
 export function balance(t: Topology, lb: LoadBalancer, frontend: string, flow: Flow): LbDecision {
   const what = flow.protocol === "Icmp" ? "ICMP" : `${flow.protocol.toUpperCase()} ${flow.port}`;
+  const pub = isPublicLb(lb);
+  if (pub && flow.protocol === "Icmp") return pingPublic(t, lb, frontend);
   const rule = matchRule(lb, frontend, flow);
   if (!rule) {
     const detail = flow.protocol === "Icmp"
@@ -119,7 +166,7 @@ export function balance(t: Topology, lb: LoadBalancer, frontend: string, flow: F
   }
   const health = ruleHealth(t, lb, rule);
   const pool = lb.backendPools.find((p) => p.name === rule.backendPool);
-  const member = lb.backendPools.find((p) => p.vmIds.some((id) => t.vms.find((v) => v.id === id)?.privateIp === flow.srcIp));
+  const member = pub ? undefined : lb.backendPools.find((p) => p.vmIds.some((id) => t.vms.find((v) => v.id === id)?.privateIp === flow.srcIp));
   if (member) {
     return { ok: false, rule, detail: `The source is in ${lb.name}'s backend pool ${member.name}: a backend VM can't reach the frontend of its own internal load balancer.` };
   }
@@ -138,12 +185,36 @@ export function balance(t: Topology, lb: LoadBalancer, frontend: string, flow: F
   };
 }
 
+/**
+ * Ping to a public frontend. Learn (load-balancer-test-frontend-reachability): "ICMP ping requests
+ * are not sent to the backend instances; they are handled by the Load Balancer", can't be disabled
+ * (so NSGs don't matter), and the reply depends on probe state: at least one instance probed up =
+ * echo replies, all probed down = Destination host unreachable, no backends or no rules = timeout.
+ */
+function pingPublic(t: Topology, lb: LoadBalancer, frontend: string): LbDecision {
+  const rules = lb.rules.filter((r) => r.frontend === frontend);
+  const health = rules.flatMap((r) => ruleHealth(t, lb, r));
+  if (!rules.length || !health.length) return { ok: false, detail: `Frontend ${frontend} has no load-balancing rule with backend instances, so the ping goes unanswered.` };
+  if (health.some((h) => h.up)) return { ok: true, answeredByLb: true, detail: `${lb.name} answers the ping itself (pings aren't sent to the backends) because at least one backend instance is probed up.` };
+  return { ok: false, unreachable: true, detail: `Every backend instance is probed down (${health[0].vm.name}: ${health[0].reason}), so ${lb.name} answers "Destination host unreachable".` };
+}
+
 /** Validation for load balancers. `ips` holds addresses already taken (VMs, endpoints) and is extended. */
 export function loadBalancerIssues(t: Topology, ips: Map<string, string>, special: (subnetName: string) => boolean) {
   const out: { severity: "error" | "warning"; resource: string; message: string }[] = [];
   const err = (resource: string, message: string) => out.push({ severity: "error", resource, message });
   const warn = (resource: string, message: string) => out.push({ severity: "warning", resource, message });
   const names = loadBalancers(t).map((l) => l.name);
+  const publicSeen = new Map<string, string>();
+  // Learn (load-balancer-common-deployment-errors): a NIC can be in the backend of at most one
+  // internal and one public load balancer (AnotherInternalLoadBalancerExists,
+  // VMScaleSetCannotUseMultipleLoadBalancersOfSameType).
+  for (const vm of t.vms) {
+    for (const kind of ["internal", "public"] as const) {
+      const lbs = loadBalancers(t).filter((l) => (kind === "public") === isPublicLb(l) && l.backendPools.some((p) => p.vmIds.includes(vm.id)));
+      if (lbs.length > 1) err(lbs[1].name, `${vm.name} is already in the backend of ${kind} load balancer ${lbs[0].name}; a network interface can be in only one ${kind} and one ${kind === "public" ? "internal" : "public"} load balancer.`);
+    }
+  }
   names.filter((n, i) => names.indexOf(n) !== i).forEach((n) => err(n, `Another load balancer is already called ${n}.`));
   for (const lb of loadBalancers(t)) {
     const r = (child: string) => `${lb.name}/${child}`;
@@ -156,7 +227,20 @@ export function loadBalancerIssues(t: Topology, ips: Map<string, string>, specia
 
     // Learn (components, limitations): "All load balancer frontends and their backend instances must be in a single virtual network."
     let vnetId: string | undefined;
+    const pub = isPublicLb(lb);
+    if (pub && lb.frontends.some((f) => !f.publicIp)) err(lb.name, "A load balancer is either public or internal: its frontends must all use public IP addresses or all use private ones.");
     for (const f of lb.frontends) {
+      if (f.publicIp) {
+        if (!isIp(f.publicIp)) err(r(f.name), `${f.publicIp} isn't a valid public IP address.`);
+        else if (isPrivateIp(f.publicIp)) err(r(f.name), `${f.publicIp} is a private address; a public frontend needs a public IP.`);
+        const fw = (t.firewalls ?? []).find((x) => x.publicIp === f.publicIp);
+        const other = publicSeen.get(f.publicIp);
+        if (fw) err(r(f.name), `Public IP ${f.publicIp} is already used by ${fw.name}.`);
+        else if (other) err(r(f.name), `Public IP ${f.publicIp} is already used by ${other}.`);
+        publicSeen.set(f.publicIp, r(f.name));
+        continue;
+      }
+      if (!f.subnetId) { err(r(f.name), "An internal frontend needs a subnet."); continue; }
       const loc = findSubnet(t, f.subnetId);
       if (!loc) { err(r(f.name), "The frontend's subnet doesn't exist."); continue; }
       if (special(loc.subnet.name)) err(r(f.name), `A load balancer frontend can't be placed in ${loc.subnet.name}; it's reserved for its service.`);
@@ -176,7 +260,10 @@ export function loadBalancerIssues(t: Topology, ips: Map<string, string>, specia
         const vm = t.vms.find((v) => v.id === id);
         if (!vm) { warn(r(p.name), "The backend pool lists a virtual machine that no longer exists; it's ignored."); continue; }
         const loc = findSubnet(t, vm.subnetId);
-        if (vnetId && loc && loc.vnet.id !== vnetId) err(r(p.name), `${vm.name} is in ${loc.vnet.name}, but a load balancer's backend instances must be in its frontend's virtual network.`);
+        // A public load balancer has no frontend subnet: its first backend fixes the virtual network.
+        if (pub && loc) vnetId ??= loc.vnet.id;
+        if (vnetId && loc && loc.vnet.id !== vnetId) err(r(p.name), pub ? `${vm.name} is in ${loc.vnet.name}, but all of a load balancer's backend instances must be in one virtual network.` : `${vm.name} is in ${loc.vnet.name}, but a load balancer's backend instances must be in its frontend's virtual network.`);
+        if (pub && !hasAnyNsg(t, vm) && lb.rules.some((x) => x.backendPool === p.name)) warn(r(p.name), `${vm.name} has no NSG on its subnet or network interface. A Standard public load balancer is closed to inbound traffic unless an NSG allows it, so nothing reaches ${vm.name} through ${lb.name}.`);
       }
       if (new Set(p.vmIds).size !== p.vmIds.length) err(r(p.name), "A backend pool can list each virtual machine once.");
     }
@@ -194,6 +281,8 @@ export function loadBalancerIssues(t: Topology, ips: Map<string, string>, specia
       if (!pool) err(r(x.name), `Backend pool ${x.backendPool} doesn't exist.`);
       else if (!pool.vmIds.length) warn(r(x.name), `Backend pool ${pool.name} is empty, so the rule has nowhere to send traffic.`);
       if (!lb.probes.some((p) => p.name === x.probe)) err(r(x.name), `Health probe ${x.probe} doesn't exist.`);
+      // Learn (skus): HA ports are "Available for Internal Load Balancer" only.
+      if (x.protocol === "All" && pub) err(r(x.name), "HA ports rules (protocol All) are only available on internal load balancers.");
       if (x.protocol === "All") {
         // Learn (components): HA ports = protocol All and port 0, internal Standard only.
         if (x.frontendPort !== 0 || x.backendPort !== 0) err(r(x.name), "An HA ports rule (protocol All) uses port 0 for the frontend and backend.");

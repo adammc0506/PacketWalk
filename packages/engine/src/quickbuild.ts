@@ -11,6 +11,7 @@
 // through `validate`, so Azure's own rules (overlaps, reserved names, sizes) apply as usual.
 
 import { assignIps } from "./model";
+import { nextPublicIp, usedPublicIps } from "./loadBalancer";
 import type { LoadBalancer, Listener, LbProbeProtocol, NextHopType, NsgProtocol, NsgRule, PeeringLink, Route, Topology, Vm } from "./types";
 import { emptyTopology } from "./types";
 import { isCidr, isIp } from "./validate";
@@ -36,7 +37,7 @@ export const QUICK_BUILD_SYNTAX: { syntax: string; example: string }[] = [
   { syntax: "rule <nsg> <name> <priority> <in|out> <allow|deny> <tcp|udp|icmp|*> <source> <destination> <ports>", example: "rule nsg-web allow-http 100 in allow tcp * * 80" },
   { syntax: "rt <name>", example: "rt rt-spoke1" },
   { syntax: "route <rt> <name> <prefix> <appliance <ip>|internet|none|vnetlocal|gateway>", example: "route rt-spoke1 default 0.0.0.0/0 appliance 10.0.1.4" },
-  { syntax: "lb <name> <vnet>/<subnet> [ip <ip>] backends <vm>,… probe <tcp|http|https>/<port>[/path] rule <tcp|udp>/<port>[:<backend port>]|haports …", example: "lb lb-web spoke1/snet-lb backends web01,web02 probe tcp/80 rule tcp/80" },
+  { syntax: "lb <name> <vnet>/<subnet>|public [ip <ip>] backends <vm>,… probe <tcp|http|https>/<port>[/path] rule <tcp|udp>/<port>[:<backend port>]|haports …", example: "lb lb-web spoke1/snet-lb backends web01,web02 probe tcp/80 rule tcp/80" },
 ];
 
 interface Stmt { line: number; text: string; words: string[] }
@@ -256,15 +257,17 @@ export function parseQuickBuild(text: string): QuickBuildResult {
     if (!okName(s, name, "load balancer")) continue;
     if ((t.loadBalancers ?? []).some((l) => l.name.toLowerCase() === name.toLowerCase())) { err(s, `Load balancer "${name}" is defined twice.`); continue; }
     if (!ref) { err(s, "Write load balancers as: lb <name> <vnet>/<subnet> backends <vm>,… probe tcp/<port> rule tcp/<port>."); continue; }
-    const loc = resolveSubnet(s, ref);
-    if (!loc) continue;
-    const lb: LoadBalancer = { id: `qb-lb-${slug(name)}`, name, frontends: [{ name: "fe", subnetId: loc.subnet.id }], backendPools: [{ name: "pool", vmIds: [] }], probes: [], rules: [] };
+    // "public" instead of <vnet>/<subnet> makes a public load balancer (simulated public IP unless "ip" gives one).
+    const isPublic = ref.toLowerCase() === "public";
+    const loc = isPublic ? undefined : resolveSubnet(s, ref);
+    if (!isPublic && !loc) continue;
+    const lb: LoadBalancer = { id: `qb-lb-${slug(name)}`, name, frontends: [isPublic ? { name: "fe" } : { name: "fe", subnetId: loc!.subnet.id }], backendPools: [{ name: "pool", vmIds: [] }], probes: [], rules: [] };
     let bad = false;
     for (let i = 0; i < opts.length && !bad; i++) {
       const k = opts[i].toLowerCase();
       const v = opts[i + 1];
       if (k === "ip") {
-        if (!v || !isIp(v)) { err(s, `"ip" needs an address, e.g. ip 10.0.2.10.`); bad = true; } else lb.frontends[0].privateIp = v;
+        if (!v || !isIp(v)) { err(s, `"ip" needs an address, e.g. ip ${isPublic ? "203.0.113.100" : "10.0.2.10"}.`); bad = true; } else if (isPublic) lb.frontends[0].publicIp = v; else lb.frontends[0].privateIp = v;
         i++;
       } else if (k === "backends") {
         for (const n of (v ?? "").split(",").filter(Boolean)) {
@@ -295,6 +298,7 @@ export function parseQuickBuild(text: string): QuickBuildResult {
     if (bad) continue;
     if (!lb.probes.length) { err(s, `Load balancer "${name}" needs a health probe, e.g. probe tcp/80.`); continue; }
     if (!lb.rules.length) { err(s, `Load balancer "${name}" needs a rule, e.g. rule tcp/80 or haports.`); continue; }
+    if (isPublic && !lb.frontends[0].publicIp) lb.frontends[0].publicIp = nextPublicIp(usedPublicIps(t));
     (t.loadBalancers ??= []).push(lb);
   }
   return { topology: assignIps(t), errors: errors.sort((a, b) => a.line - b.line) };
@@ -355,15 +359,16 @@ export function toQuickBuild(t: Topology): string {
     const pool = lb.backendPools[0];
     const probe = lb.probes[0];
     const vms = (pool?.vmIds ?? []).map((id) => t.vms.find((v) => v.id === id)?.name);
-    const fits = loc && lb.frontends.length === 1 && lb.backendPools.length === 1 && lb.probes.length === 1 && lb.rules.length > 0 && NAME_RE.test(lb.name) && vms.every((n) => n && NAME_RE.test(n))
+    const fits = (loc || fe?.publicIp) && lb.frontends.length === 1 && lb.backendPools.length === 1 && lb.probes.length === 1 && lb.rules.length > 0 && NAME_RE.test(lb.name) && vms.every((n) => n && NAME_RE.test(n))
       && lb.rules.every((r) => r.protocol !== "All" || (r.frontendPort === 0 && r.backendPort === 0)) && (probe.protocol === "Tcp" || !/\s/.test(probe.requestPath ?? "/"));
     if (!fits) { skipped.push(`load balancer "${lb.name}" (more than one frontend, pool or probe)`); continue; }
     const o: string[] = [];
-    if (fe.privateIp) o.push(`ip ${fe.privateIp}`);
+    if (fe.publicIp) o.push(`ip ${fe.publicIp}`);
+    else if (fe.privateIp) o.push(`ip ${fe.privateIp}`);
     if (vms.length) o.push(`backends ${vms.join(",")}`);
     o.push(`probe ${probe.protocol.toLowerCase()}/${probe.port}${probe.protocol !== "Tcp" && (probe.requestPath ?? "/") !== "/" ? probe.requestPath : ""}`);
     for (const r of lb.rules) o.push(r.protocol === "All" ? "haports" : `rule ${r.protocol.toLowerCase()}/${r.frontendPort}${r.backendPort !== r.frontendPort ? `:${r.backendPort}` : ""}`);
-    lines.push(`lb ${lb.name} ${loc!.v.name}/${loc!.s.name} ${o.join(" ")}`);
+    lines.push(`lb ${lb.name} ${fe.publicIp ? "public" : `${loc!.v.name}/${loc!.s.name}`} ${o.join(" ")}`);
   }
   const done = new Set<PeeringLink>();
   for (const p of t.peerings) {

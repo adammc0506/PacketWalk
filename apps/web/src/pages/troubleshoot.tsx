@@ -19,7 +19,10 @@ export function Troubleshoot({ fixedSource }: { fixedSource?: string }) {
   const [fqdn, setFqdn] = useState("");
   const [trace, setTrace] = useState<Trace | null>(null);
   const fromInternet = src === INTERNET_SOURCE;
-  const pips = (t.firewalls ?? []).map((f) => ({ ip: f.publicIp, name: f.name }));
+  const pips = [
+    ...(t.firewalls ?? []).map((f) => ({ ip: f.publicIp, name: f.name })),
+    ...(t.loadBalancers ?? []).filter((l) => canSee("loadbalancers", l.id)).flatMap((l) => l.frontends.filter((f) => f.publicIp).map((f) => ({ ip: f.publicIp!, name: `${l.name} frontend ${f.name}` }))),
+  ];
   const run = () => {
     const d = dst.trim();
     const result = walk(t, { sourceVmId: src, destinationIp: d, protocol, port: protocol === "Icmp" ? undefined : port, fqdn: fqdn.trim() || undefined });

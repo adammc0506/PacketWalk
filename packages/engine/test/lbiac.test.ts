@@ -11,7 +11,7 @@ function lbs(t: Topology) {
   const vm = (id: string) => t.vms.find((v) => v.id === id)?.name ?? id;
   return (t.loadBalancers ?? []).map((lb) => ({
     name: lb.name,
-    frontends: lb.frontends.map((f) => ({ name: f.name, subnet: subnet(f.subnetId), ip: f.privateIp })),
+    frontends: lb.frontends.map((f) => ({ name: f.name, subnet: f.subnetId ? subnet(f.subnetId) : undefined, ip: f.privateIp, public: !!f.publicIp })),
     pools: lb.backendPools.map((p) => ({ name: p.name, vms: p.vmIds.map(vm).sort() })),
     probes: lb.probes.map((p) => ({ ...p, requestPath: p.protocol === "Tcp" ? undefined : p.requestPath ?? "/" })),
     rules: lb.rules,
@@ -125,7 +125,7 @@ resource vm 'Microsoft.Compute/virtualMachines@2024-07-01' = {
     expect(r.notes.join("\n")).toMatch(/floating IP isn't simulated/);
   });
 
-  it("refuses public frontends and unknown children with line numbers", () => {
+  it("refuses a public frontend whose public IP isn't in the file, and unknown children, with line numbers", () => {
     const src = `
 resource lb 'Microsoft.Network/loadBalancers@2024-05-01' = {
   name: 'lb-pub'
@@ -134,7 +134,7 @@ resource lb 'Microsoft.Network/loadBalancers@2024-05-01' = {
   }
 }`;
     const r = parseBicep(src);
-    expect(r.errors[0].message).toMatch(/public frontends aren't simulated yet/);
+    expect(r.errors[0].message).toMatch(/frontend fe publicIPAddress/);
     expect(r.errors[0].line).toBe(5);
     const tf = parseTerraform(toTerraform(lbLab()).replace('frontend_ip_configuration_name = "fe-web"', 'frontend_ip_configuration_name = "fe-nope"'));
     expect(tf.errors[0].message).toMatch(/has no frontend called fe-nope/);

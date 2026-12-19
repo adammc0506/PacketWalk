@@ -9,6 +9,7 @@
 
 import { parseBicepFile, show, BicepSyntaxError, type BicepFile, type BicepResource, type BicepValue } from "./bicep";
 import { assignIps } from "./model";
+import { nextPublicIp, usedPublicIps } from "./loadBalancer";
 import { parseQuickBuild } from "./quickbuild";
 import { parseTerraform } from "./terraformImport";
 import type {
@@ -629,7 +630,15 @@ function mapBicep(file: BicepFile): ImportResult {
       const fname = str(get(f, "name"), "frontend name", f.line);
       const fp = get(f, "properties");
       if (fp?.k !== "obj") throw new Fail(`frontend ${fname} has no properties.`, f.line);
-      if (get(fp, "publicIPAddress")) throw new Fail(`frontend ${fname}: public frontends aren't simulated yet (internal load balancers only).`, f.line);
+      const pipRef = get(fp, "publicIPAddress", "id");
+      if (pipRef) {
+        refTo(pipRef, TYPES.pip, `frontend ${fname} publicIPAddress`, f.line);
+        const used = usedPublicIps(t);
+        lb.frontends.forEach((x) => x.publicIp && used.add(x.publicIp));
+        lb.frontends.push({ name: fname, publicIp: nextPublicIp(used) });
+        continue;
+      }
+      if (get(fp, "publicIPAddress")) throw new Fail(`frontend ${fname}: publicIPAddress should be { id: <public IP resource>.id }.`, f.line);
       const loc = subnetRef(get(fp, "subnet", "id"), `frontend ${fname} subnet`, f.line);
       const fe: LoadBalancer["frontends"][number] = { name: fname, subnetId: loc.subnet.id };
       if (optStr(get(fp, "privateIPAllocationMethod"), "privateIPAllocationMethod", f.line)?.toLowerCase() === "static") fe.privateIp = str(get(fp, "privateIPAddress"), `frontend ${fname} privateIPAddress`, f.line);
@@ -669,6 +678,8 @@ function mapBicep(file: BicepFile): ImportResult {
     }
     if (get(props as Obj, "inboundNatRules") || get(props as Obj, "outboundRules") || get(props as Obj, "inboundNatPools")) notes.push(`${name}: inbound NAT and outbound rules aren't simulated yet, so they were left off.`);
     t.loadBalancers!.push(lb);
+    const pubs = lb.frontends.filter((x) => x.publicIp);
+    if (pubs.length) notes.push(`Azure assigns public IPs at deployment, so ${name}'s public frontend(s) got simulated ones: ${pubs.map((x) => `${x.name} ${x.publicIp}`).join(", ")}.`);
     lbBySym.set(r.symbol, lb);
   });
   // NIC pool memberships, now the load balancers exist.

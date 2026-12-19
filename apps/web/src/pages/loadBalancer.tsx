@@ -1,4 +1,4 @@
-import { findSubnet, isHaPorts, poolHealth, SPECIAL_SUBNETS, type LbProbe, type LbProbeProtocol, type LbRule, type LoadBalancer, type Topology } from "@packetwalk/engine";
+import { findSubnet, frontendIp, isHaPorts, isPublicLb, nextPublicIp, poolHealth, SPECIAL_SUBNETS, usedPublicIps, type LbProbe, type LbProbeProtocol, type LbRule, type LoadBalancer, type Topology } from "@packetwalk/engine";
 import { useState, type ReactNode } from "react";
 import { href, useStore } from "../store";
 import { newId } from "../templates";
@@ -15,10 +15,24 @@ const MENU = [
 
 const ruleText = (r: LbRule) => (isHaPorts(r) ? "HA ports (all TCP/UDP)" : `${r.protocol.toUpperCase()} ${r.frontendPort} → ${r.backendPort}`);
 
-/** VMs that can join a pool: those in the frontend's virtual network (Learn components). */
-function candidateVms(t: Topology, lb: { frontends: { subnetId: string }[] }) {
-  const vnet = lb.frontends[0] && findSubnet(t, lb.frontends[0].subnetId)?.vnet;
-  return vnet ? t.vms.filter((v) => findSubnet(t, v.subnetId)?.vnet.id === vnet.id) : [];
+/**
+ * VMs that can join a pool: those in the load balancer's virtual network (Learn components). An
+ * internal load balancer's is its frontend's; a public one's is that of the VMs already in its pools.
+ */
+function candidateVms(t: Topology, lb: Pick<LoadBalancer, "frontends" | "backendPools">) {
+  const sub = lb.frontends.find((f) => f.subnetId)?.subnetId;
+  const firstVm = lb.backendPools.flatMap((p) => p.vmIds).map((id) => t.vms.find((v) => v.id === id)).find((v) => v);
+  const vnet = sub ? findSubnet(t, sub)?.vnet : firstVm ? findSubnet(t, firstVm.subnetId)?.vnet : undefined;
+  if (!vnet) return isPublicLb(lb as LoadBalancer) ? t.vms : [];
+  return t.vms.filter((v) => findSubnet(t, v.subnetId)?.vnet.id === vnet.id);
+}
+
+/** The load balancer's virtual network: its frontend subnet's, or (public) its backends'. */
+function lbVnet(t: Topology, lb: LoadBalancer) {
+  const sub = lb.frontends.find((f) => f.subnetId)?.subnetId;
+  if (sub) return findSubnet(t, sub)?.vnet;
+  const vm = lb.backendPools.flatMap((p) => p.vmIds).map((id) => t.vms.find((v) => v.id === id)).find((v) => v);
+  return vm ? findSubnet(t, vm.subnetId)?.vnet : undefined;
 }
 
 export function LoadBalancerPage({ id, tab = "overview" }: { id: string; tab?: string }) {
@@ -33,7 +47,8 @@ export function LoadBalancerPage({ id, tab = "overview" }: { id: string; tab?: s
     return errs;
   };
   const fe = lb.frontends[0];
-  const loc = fe && findSubnet(t, fe.subnetId);
+  const pub = isPublicLb(lb);
+  const vnet = lbVnet(t, lb);
   const banner = errors.length > 0 && <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong><ul>{errors.map((e) => <li key={e}>{e}</li>)}</ul></div>;
 
   return (
@@ -43,28 +58,30 @@ export function LoadBalancerPage({ id, tab = "overview" }: { id: string; tab?: s
         <>
           <Essentials rows={[
             ["SKU", "Standard"],
-            ["Type", "Internal"],
-            ["Virtual network", loc ? <a href={href("vnets", loc.vnet.id)}>{loc.vnet.name}</a> : "—"],
-            ["Private IP address", <span className="mono">{lb.frontends.map((f) => f.privateIp).join(", ") || "—"}</span>],
+            ["Type", pub ? "Public" : "Internal"],
+            ["Virtual network", vnet ? <a href={href("vnets", vnet.id)}>{vnet.name}</a> : "—"],
+            [pub ? "Public IP address" : "Private IP address", <span className="mono">{lb.frontends.map(frontendIp).filter(Boolean).join(", ") || "—"}</span>],
             ["Backend pools", lb.backendPools.map((p) => `${p.name} (${p.vmIds.length})`).join(", ") || "None"],
             ["Load balancing rules", lb.rules.length],
             ["Health probes", lb.probes.length],
             ["Provisioning state", <Status value="Succeeded" />],
           ]} />
-          <p className="hint">Test it with Connection troubleshoot or a VM's terminal against the frontend IP, for example <span className="mono">nc -zv {fe?.privateIp ?? "10.0.0.4"} {lb.rules.find((r) => !isHaPorts(r))?.frontendPort ?? 80}</span>. Load Balancer passes traffic through: the backend sees the client's IP, and its NSGs must allow the client and the AzureLoadBalancer probe source (168.63.129.16).</p>
+          {pub ? <p className="hint">Test it with Connection troubleshoot from the <strong>Internet client</strong> to <span className="mono">{fe?.publicIp}</span> on port {lb.rules[0]?.frontendPort ?? 80}. A Standard public load balancer is closed by default: the backends need an NSG on their subnet or network interface that allows the client (for example source <span className="mono">Internet</span>), and the reply must go straight back out, not through a firewall. Ping to the frontend is answered by the load balancer itself while at least one backend is probed up.</p>
+          : <p className="hint">Test it with Connection troubleshoot or a VM's terminal against the frontend IP, for example <span className="mono">nc -zv {fe?.privateIp ?? "10.0.0.4"} {lb.rules.find((r) => !isHaPorts(r))?.frontendPort ?? 80}</span>. Load Balancer passes traffic through: the backend sees the client's IP, and its NSGs must allow the client and the AzureLoadBalancer probe source (168.63.129.16).</p>}
         </>
       )}
       {tab === "frontend" && (
         <>
           {banner}
           <div className="grid-wrap"><table className="grid">
-            <thead><tr><th>Name</th><th>IP address</th><th>Subnet</th><th>Rules</th></tr></thead>
+            <thead><tr><th>Name</th><th>IP address</th><th>{pub ? "Public IP address" : "Subnet"}</th><th>Rules</th></tr></thead>
             <tbody>{lb.frontends.map((f) => {
-              const l = findSubnet(t, f.subnetId);
-              return <tr key={f.name}><td>{f.name}</td><td className="mono">{f.privateIp ?? "—"}</td><td>{l ? `${l.vnet.name}/${l.subnet.name}` : "(deleted)"}</td><td>{lb.rules.filter((r) => r.frontend === f.name).map((r) => r.name).join(", ") || "None"}</td></tr>;
+              const l = f.subnetId ? findSubnet(t, f.subnetId) : undefined;
+              return <tr key={f.name}><td>{f.name}</td><td className="mono">{frontendIp(f) ?? "—"}</td><td>{f.publicIp ? `${lb.name}-${f.name}-pip (Standard, static)` : l ? `${l.vnet.name}/${l.subnet.name}` : "(deleted)"}</td><td>{lb.rules.filter((r) => r.frontend === f.name).map((r) => r.name).join(", ") || "None"}</td></tr>;
             })}</tbody>
           </table></div>
-          {fe && <FrontendIpForm key={fe.privateIp} ip={fe.privateIp ?? ""} onSave={(ip) => edit((x) => { x.frontends[0].privateIp = ip || undefined; })} />}
+          {pub && <p className="hint">Azure assigns the public IP address when the public IP resource is created; the lab simulates one from 203.0.113.0/24.</p>}
+          {fe && !pub && <FrontendIpForm key={fe.privateIp} ip={fe.privateIp ?? ""} onSave={(ip) => edit((x) => { x.frontends[0].privateIp = ip || undefined; })} />}
         </>
       )}
       {tab === "backendpools" && (
@@ -183,13 +200,13 @@ function ProbeForm({ onSave, onCancel }: { onSave: (p: LbProbe) => void; onCance
   );
 }
 
-function RuleFields({ r, set, children }: { r: LbRule; set: (r: LbRule) => void; children?: ReactNode }) {
+function RuleFields({ r, set, children, noHa }: { r: LbRule; set: (r: LbRule) => void; children?: ReactNode; noHa?: boolean }) {
   const ha = r.protocol === "All";
   return (
     <>
       <label>Rule name<input value={r.name} onChange={(e) => set({ ...r, name: e.target.value })} required /></label>
       {children}
-      <label className="inline-check"><input type="checkbox" checked={ha} onChange={(e) => set(e.target.checked ? { ...r, protocol: "All", frontendPort: 0, backendPort: 0 } : { ...r, protocol: "Tcp", frontendPort: 80, backendPort: 80 })} /> High availability ports</label>
+      {!noHa && <label className="inline-check"><input type="checkbox" checked={ha} onChange={(e) => set(e.target.checked ? { ...r, protocol: "All", frontendPort: 0, backendPort: 0 } : { ...r, protocol: "Tcp", frontendPort: 80, backendPort: 80 })} /> High availability ports</label>}
       {!ha && (
         <>
           <label>Protocol<select value={r.protocol} onChange={(e) => set({ ...r, protocol: e.target.value as LbRule["protocol"] })}><option value="Tcp">TCP</option><option value="Udp">UDP</option></select></label>
@@ -207,8 +224,8 @@ function RuleForm({ lb, onSave, onCancel }: { lb: LoadBalancer; onSave: (r: LbRu
     <form className="panel" onSubmit={(e) => { e.preventDefault(); onSave(r); }}>
       <h3>Add load balancing rule</h3>
       <div className="form-grid">
-        <RuleFields r={r} set={setR}>
-          <label>Frontend IP address<select value={r.frontend} onChange={(e) => setR({ ...r, frontend: e.target.value })}>{lb.frontends.map((f) => <option key={f.name} value={f.name}>{f.name} ({f.privateIp})</option>)}</select></label>
+        <RuleFields r={r} set={setR} noHa={isPublicLb(lb)}>
+          <label>Frontend IP address<select value={r.frontend} onChange={(e) => setR({ ...r, frontend: e.target.value })}>{lb.frontends.map((f) => <option key={f.name} value={f.name}>{f.name} ({frontendIp(f)})</option>)}</select></label>
           <label>Backend pool<select value={r.backendPool} onChange={(e) => setR({ ...r, backendPool: e.target.value })}>{lb.backendPools.map((p) => <option key={p.name}>{p.name}</option>)}</select></label>
           <label>Health probe<select value={r.probe} onChange={(e) => setR({ ...r, probe: e.target.value })}>{lb.probes.map((p) => <option key={p.name}>{p.name}</option>)}</select></label>
         </RuleFields>
@@ -223,32 +240,45 @@ export function CreateLoadBalancer({ onClose }: { onClose: () => void }) {
   const { topology: t, tryUpdate } = useStore();
   const subnets = t.vnets.flatMap((v) => v.subnets.filter((s) => SPECIAL_SUBNETS[s.name] === undefined).map((s) => ({ id: s.id, label: `${v.name} / ${s.name} (${s.prefix})` })));
   const [name, setName] = useState("lb-internal");
+  const [type, setType] = useState<"Internal" | "Public">("Internal");
   const [subnetId, setSubnetId] = useState(subnets[0]?.id ?? "");
+  const [vnetId, setVnetId] = useState(t.vnets[0]?.id ?? "");
   const [ip, setIp] = useState("");
   const [vmIds, setVmIds] = useState<string[]>([]);
   const [probe, setProbe] = useState<LbProbe>({ name: "probe-80", protocol: "Tcp", port: 80 });
   const [rule, setRule] = useState<LbRule>({ name: "rule-80", frontend: "fe-1", backendPool: "pool-1", probe: "probe-80", protocol: "Tcp", frontendPort: 80, backendPort: 80 });
   if (!subnets.length) return <div className="panel"><p>Create a virtual network with a subnet first.</p><button className="cmd" type="button" onClick={onClose}>Close</button></div>;
-  const vms = candidateVms(t, { frontends: [{ subnetId }] });
+  const pub = type === "Public";
+  const vms = pub ? t.vms.filter((v) => findSubnet(t, v.subnetId)?.vnet.id === vnetId) : candidateVms(t, { frontends: [{ name: "fe-1", subnetId }], backendPools: [] });
   return (
-    <CreatePanel title="Create load balancer (Standard, internal)" onClose={onClose} apply={() => tryUpdate((d) => {
+    <CreatePanel title={`Create load balancer (Standard, ${pub ? "public" : "internal"})`} onClose={onClose} apply={() => tryUpdate((d) => {
       (d.loadBalancers ??= []).push({
         id: newId("lb"), name: name.trim(),
-        frontends: [{ name: "fe-1", subnetId, privateIp: ip.trim() || undefined }],
+        frontends: [pub ? { name: "fe-1", publicIp: nextPublicIp(usedPublicIps(d)) } : { name: "fe-1", subnetId, privateIp: ip.trim() || undefined }],
         backendPools: [{ name: "pool-1", vmIds: vmIds.filter((v) => vms.some((x) => x.id === v)) }],
         probes: [probe],
-        rules: [{ ...rule, frontend: "fe-1", backendPool: "pool-1", probe: probe.name }],
+        rules: [{ ...rule, ...(pub && rule.protocol === "All" ? { protocol: "Tcp" as const, frontendPort: 80, backendPort: 80 } : {}), frontend: "fe-1", backendPool: "pool-1", probe: probe.name }],
       });
     })}>
       <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
-      <label>Frontend virtual network / subnet<select value={subnetId} onChange={(e) => { setSubnetId(e.target.value); setVmIds([]); }}>{subnets.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}</select></label>
-      <label>Frontend private IP (empty = Dynamic)<input className="mono" value={ip} onChange={(e) => setIp(e.target.value)} /></label>
+      <label>Type<select value={type} onChange={(e) => { const v = e.target.value as "Internal" | "Public"; setType(v); setVmIds([]); if (name === "lb-internal" || name === "lb-public") setName(v === "Public" ? "lb-public" : "lb-internal"); }}><option>Internal</option><option>Public</option></select></label>
+      {pub ? (
+        <>
+          <label>Backend virtual network<select value={vnetId} onChange={(e) => { setVnetId(e.target.value); setVmIds([]); }}>{t.vnets.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label>
+          <p className="hint">Frontend: a new Standard static public IP (simulated from 203.0.113.0/24).</p>
+        </>
+      ) : (
+        <>
+          <label>Frontend virtual network / subnet<select value={subnetId} onChange={(e) => { setSubnetId(e.target.value); setVmIds([]); }}>{subnets.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}</select></label>
+          <label>Frontend private IP (empty = Dynamic)<input className="mono" value={ip} onChange={(e) => setIp(e.target.value)} /></label>
+        </>
+      )}
       <fieldset className="plain lb-pool"><legend>Backend pool pool-1 (VMs in the same virtual network)</legend>
         {vms.length ? vms.map((v) => <label key={v.id} className="inline-check"><input type="checkbox" checked={vmIds.includes(v.id)} onChange={(e) => setVmIds(e.target.checked ? [...vmIds, v.id] : vmIds.filter((x) => x !== v.id))} /> {v.name} ({v.privateIp})</label>) : <span className="hint">No VMs in this virtual network yet.</span>}
       </fieldset>
       <ProbeFields p={probe} set={setProbe} />
-      <RuleFields r={rule} set={setRule} />
-      <p className="hint">Standard SKU, internal frontend. Public frontends, inbound NAT rules, outbound rules and floating IP aren't simulated yet.</p>
+      <RuleFields r={rule} set={setRule} noHa={pub} />
+      <p className="hint">{pub ? "Standard SKU, public frontend: closed to inbound traffic until an NSG on the backends allows it." : "Standard SKU, internal frontend."} Inbound NAT rules, outbound rules and floating IP aren't simulated yet.</p>
     </CreatePanel>
   );
 }

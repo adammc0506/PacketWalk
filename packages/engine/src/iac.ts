@@ -499,7 +499,9 @@ function terraformPrivateLink(t: Topology, RGL: string[]): string[] {
 }
 
 // ---------------------------------------------------------------- Load balancers
-// Standard SKU, internal frontends. Learn (load-balancer/quickstart-load-balancer-standard-internal-bicep,
+// Standard SKU, internal or public frontends. A public frontend points at a Standard static public IP
+// (Learn skus: "the SKU of the public IP must be Standard"; quickstart-load-balancer-standard-public-bicep).
+// Learn (load-balancer/quickstart-load-balancer-standard-internal-bicep,
 // Microsoft.Network/loadBalancers template reference): frontendIPConfigurations, backendAddressPools,
 // probes and loadBalancingRules are properties of the load balancer; rules and NICs point at its
 // children by resource id. NIC-based pools are joined from the NIC's IP configuration
@@ -515,9 +517,18 @@ const lbChildId = (child: string, lb: string, name: string) => `resourceId('Micr
 function bicepLoadBalancers(t: Topology, NET: string): string[] {
   const L: string[] = [];
   for (const lb of loadBalancers(t)) {
+    for (const f of lb.frontends.filter((x) => x.publicIp)) {
+      L.push("", `// Azure assigns the public address at deployment; the simulator's ${f.publicIp} is only for the lab.`);
+      L.push(`resource ${ident("pip", `${lb.name}_${f.name}`)} 'Microsoft.Network/publicIPAddresses@${NET}' = {`, `  name: ${q(`${lb.name}-${f.name}-pip`)}`, "  location: location");
+      L.push("  sku: { name: 'Standard' }", "  properties: { publicIPAllocationMethod: 'Static' }", "}");
+    }
     L.push("", `resource ${ident("lb", lb.name)} 'Microsoft.Network/loadBalancers@${NET}' = {`, `  name: ${q(lb.name)}`, "  location: location", "  sku: { name: 'Standard', tier: 'Regional' }", "  properties: {", "    frontendIPConfigurations: [");
     for (const f of lb.frontends) {
-      const loc = findSubnet(t, f.subnetId);
+      if (f.publicIp) {
+        L.push("      {", `        name: ${q(f.name)}`, `        properties: { publicIPAddress: { id: ${ident("pip", `${lb.name}_${f.name}`)}.id } }`, "      }");
+        continue;
+      }
+      const loc = f.subnetId ? findSubnet(t, f.subnetId) : undefined;
       if (!loc) continue;
       L.push("      {", `        name: ${q(f.name)}`, "        properties: {", `          subnet: { id: resourceId('Microsoft.Network/virtualNetworks/subnets', ${ident("vnet", loc.vnet.name)}.name, ${q(loc.subnet.name)}) }`);
       if (f.privateIp) L.push("          privateIPAllocationMethod: 'Static'", `          privateIPAddress: ${q(f.privateIp)}`);
@@ -552,9 +563,17 @@ function terraformLoadBalancers(t: Topology, RGL: string[]): string[] {
     const ref = `azurerm_lb.${sym}.id`;
     const poolSym = (p: string) => ident("lbpool", `${lb.name}_${p}`);
     const probeSym = (p: string) => ident("lbprobe", `${lb.name}_${p}`);
+    for (const f of lb.frontends.filter((x) => x.publicIp)) {
+      L.push("", `# Azure assigns the public address at deployment; the simulator's ${f.publicIp} is only for the lab.`);
+      L.push(`resource "azurerm_public_ip" "${ident("pip", `${lb.name}_${f.name}`)}" {`, `  name                = ${tq(`${lb.name}-${f.name}-pip`)}`, ...RGL, '  allocation_method   = "Static"', '  sku                 = "Standard"', "}");
+    }
     L.push("", `resource "azurerm_lb" "${sym}" {`, `  name                = ${tq(lb.name)}`, ...RGL, '  sku                 = "Standard"');
     for (const f of lb.frontends) {
-      const loc = findSubnet(t, f.subnetId);
+      if (f.publicIp) {
+        L.push("", "  frontend_ip_configuration {", `    name                 = ${tq(f.name)}`, `    public_ip_address_id = azurerm_public_ip.${ident("pip", `${lb.name}_${f.name}`)}.id`, "  }");
+        continue;
+      }
+      const loc = f.subnetId ? findSubnet(t, f.subnetId) : undefined;
       if (!loc) continue;
       L.push("", "  frontend_ip_configuration {", `    name                          = ${tq(f.name)}`, `    subnet_id                     = azurerm_subnet.${ident("snet", `${loc.vnet.name}_${loc.subnet.name}`)}.id`);
       if (f.privateIp) L.push('    private_ip_address_allocation = "Static"', `    private_ip_address            = ${tq(f.privateIp)}`);

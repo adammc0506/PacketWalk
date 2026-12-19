@@ -33,7 +33,7 @@ export function ListPage({ kind }: { kind: TypeKey | "all" }) {
     ...(t.privateDnsZones ?? []).map((z) => ({ kind: "dnszones" as const, id: z.id, name: z.name, detail: `${z.records.length} record sets · ${z.links.length} links` })),
     ...(t.storageAccounts ?? []).map((s) => ({ kind: "storage" as const, id: s.id, name: s.name, detail: `${s.name}.blob.core.windows.net · public access ${s.publicNetworkAccess ?? "Enabled"}` })),
     ...(t.privateEndpoints ?? []).map((p) => ({ kind: "privateendpoints" as const, id: p.id, name: p.name, detail: `${p.privateIp ?? ""} → ${(t.storageAccounts ?? []).find((s) => s.id === p.storageAccountId)?.name ?? "(deleted)"} (${p.subresource})` })),
-    ...(t.loadBalancers ?? []).map((l) => ({ kind: "loadbalancers" as const, id: l.id, name: l.name, detail: `${l.frontends.map((f) => f.privateIp).join(", ")} · ${l.rules.length} rules · ${l.backendPools.reduce((n, p) => n + p.vmIds.length, 0)} backends` })),
+    ...(t.loadBalancers ?? []).map((l) => ({ kind: "loadbalancers" as const, id: l.id, name: l.name, detail: `${l.frontends.some((f) => f.publicIp) ? "Public" : "Internal"} · ${l.frontends.map((f) => f.publicIp ?? f.privateIp).join(", ")} · ${l.rules.length} rules · ${l.backendPools.reduce((n, p) => n + p.vmIds.length, 0)} backends` })),
   ];
   // ARM lists only the resources the caller can read.
   const all = every.filter((r) => canSee(r.kind, r.id));

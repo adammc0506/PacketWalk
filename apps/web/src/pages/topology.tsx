@@ -33,7 +33,8 @@ function devices(t: Topology): Device[] {
     ...t.vms.map((v) => ({ id: v.id, name: v.name, subnetId: v.subnetId, ip: v.privateIp, kind: v.ipForwarding ? ("nva" as const) : ("vm" as const), to: href("vms", v.id) })),
     ...(t.firewalls ?? []).map((f) => ({ id: f.id, name: f.name, subnetId: f.subnetId, ip: firewallPrivateIp(t, f), kind: "fw" as const, to: href("firewalls", f.id) })),
     ...(t.privateEndpoints ?? []).map((p) => ({ id: p.id, name: p.name, subnetId: p.subnetId, ip: p.privateIp, kind: "pe" as const, to: href("privateendpoints", p.id) })),
-    ...(t.loadBalancers ?? []).flatMap((l) => l.frontends.map((fe) => ({ id: `lbfe:${l.id}:${fe.name}`, name: l.frontends.length > 1 ? `${l.name}/${fe.name}` : l.name, subnetId: fe.subnetId, ip: fe.privateIp, kind: "lb" as const, to: href("loadbalancers", l.id) }))),
+    // Public frontends live outside any subnet, so only internal frontends are drawn.
+    ...(t.loadBalancers ?? []).flatMap((l) => l.frontends.flatMap((fe) => (fe.subnetId ? [{ id: `lbfe:${l.id}:${fe.name}`, name: l.frontends.length > 1 ? `${l.name}/${fe.name}` : l.name, subnetId: fe.subnetId, ip: fe.privateIp, kind: "lb" as const, to: href("loadbalancers", l.id) }] : []))),
   ];
 }
 

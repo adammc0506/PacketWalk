@@ -64,7 +64,8 @@ export function assignIps(t: Topology): Topology {
   const vms = t.vms.map((v) => ({ ...v }));
   const pes = (t.privateEndpoints ?? []).map((p) => ({ ...p }));
   const lbs = (t.loadBalancers ?? []).map((lb) => ({ ...lb, frontends: lb.frontends.map((f) => ({ ...f })) }));
-  const nics: { subnetId: string; privateIp?: string }[] = [...vms, ...pes, ...lbs.flatMap((lb) => lb.frontends)];
+  // Public load balancer frontends have no subnet and take no private address.
+  const nics: { subnetId: string; privateIp?: string }[] = [...vms, ...pes, ...lbs.flatMap((lb) => lb.frontends.filter((f): f is typeof f & { subnetId: string } => !!f.subnetId))];
   for (const nic of nics) {
     if (nic.privateIp) continue;
     const loc = findSubnet(t, nic.subnetId);
