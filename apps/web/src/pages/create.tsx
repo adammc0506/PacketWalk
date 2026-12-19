@@ -3,6 +3,7 @@ import { BLOB_PRIVATELINK_ZONE, SPECIAL_SUBNETS } from "@packetwalk/engine";
 import { useStore } from "../store";
 import { defaultGroups, newId } from "../templates";
 import type { TypeKey } from "./lists";
+import { CreateLoadBalancer } from "./loadBalancer";
 
 /** Shared create panel: runs a validated update and shows Azure-style errors if it's refused. */
 export function CreatePanel({ title, onClose, apply, children, submit: submitLabel = "Create" }: { title: string; onClose: () => void; apply: () => string[]; children: ReactNode; submit?: string }) {
@@ -37,6 +38,7 @@ export function CreateForm({ kind, onClose }: { kind: TypeKey; onClose: () => vo
   if (kind === "dnszones") return <CreateDnsZone onClose={onClose} />;
   if (kind === "storage") return <CreateStorage onClose={onClose} />;
   if (kind === "privateendpoints") return <CreatePrivateEndpoint onClose={onClose} />;
+  if (kind === "loadbalancers") return <CreateLoadBalancer onClose={onClose} />;
   return <CreateNamed onClose={onClose} kind="routetables" />;
 }
 

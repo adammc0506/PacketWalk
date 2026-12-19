@@ -13,6 +13,7 @@ import { FirewallPage, FirewallPolicyPage } from "./pages/firewall";
 import { DnsZonePage } from "./pages/dns";
 import { PrivateEndpointPage, StoragePage } from "./pages/storage";
 import { GuideBar } from "./guide";
+import { LoadBalancerPage } from "./pages/loadBalancer";
 import { AccountSwitcher, DirectoryPage, ResourceGroupPage, SubscriptionPage } from "./pages/iam";
 import { DevOpsPage } from "./pages/devops";
 import { FIRST_VISIT, LandingPage } from "./pages/landing";
@@ -39,6 +40,7 @@ function Page({ route }: { route: string[] }) {
   if (kind === "dnszones") return <DnsZonePage id={id} tab={tab} />;
   if (kind === "storage") return <StoragePage id={id} tab={tab} />;
   if (kind === "privateendpoints") return <PrivateEndpointPage id={id} tab={tab} />;
+  if (kind === "loadbalancers") return <LoadBalancerPage id={id} tab={tab} />;
   return <RouteTablePage id={id} tab={tab} />;
 }
 
@@ -55,6 +57,7 @@ function Search() {
     ...(t.privateDnsZones ?? []).map((v) => ({ to: href("dnszones", v.id), name: v.name, type: "Private DNS zone" })),
     ...(t.storageAccounts ?? []).map((v) => ({ to: href("storage", v.id), name: v.name, type: "Storage account" })),
     ...(t.privateEndpoints ?? []).map((v) => ({ to: href("privateendpoints", v.id), name: v.name, type: "Private endpoint" })),
+    ...(t.loadBalancers ?? []).map((v) => ({ to: href("loadbalancers", v.id), name: v.name, type: "Load balancer" })),
   ];
   // Search only finds what the signed-in user can read.
   const all = every.filter((r) => { const [, kind, id] = r.to.split("/"); return canSee(kind as TypeKey, id); });
@@ -84,6 +87,7 @@ const NAV: { to: string; label: string; icon: string; key: string }[] = [
   { to: href("dnszones"), label: "Private DNS zones", icon: "i-dns", key: "dnszones" },
   { to: href("storage"), label: "Storage accounts", icon: "i-st", key: "storage" },
   { to: href("privateendpoints"), label: "Private endpoints", icon: "i-pe", key: "privateendpoints" },
+  { to: href("loadbalancers"), label: "Load balancers", icon: "i-lb", key: "loadbalancers" },
   { to: href("subscription"), label: "Subscription", icon: "i-sub", key: "subscription" },
   { to: href("resourcegroup"), label: "Resource group", icon: "i-rg", key: "resourcegroup" },
   { to: href("directory"), label: "Directory (users, devices)", icon: "i-dir", key: "directory" },

@@ -1,6 +1,7 @@
 // Configuration checks: the deployment errors Azure would raise, plus warnings for
 // designs that deploy but probably don't behave as intended.
 
+import { loadBalancerIssues } from "./loadBalancer";
 import { cidrContains, cidrsOverlap, intToIp, parseCidr } from "./ip";
 import { FIREWALL_MAX_DNS_SERVERS, firewalls, isPrivateIp, policies } from "./firewall";
 import { AZURE_DNS, dnsServerAt, dnsZones, isPrivateLinkZone, proxyOffReason, RESERVED_ZONE_NAMES } from "./dns";
@@ -96,6 +97,9 @@ export function validate(t: Topology): Issue[] {
   }
   for (const pe of privateEndpoints(t)) {
     if (pe.privateIp && !isIp(pe.privateIp)) bad.push({ severity: "error", resource: pe.name, message: `${pe.privateIp} isn't a valid IP address.` });
+  }
+  for (const lb of t.loadBalancers ?? []) {
+    for (const f of lb.frontends) if (f.privateIp && !isIp(f.privateIp)) bad.push({ severity: "error", resource: `${lb.name}/${f.name}`, message: `${f.privateIp} isn't a valid IP address.` });
   }
   if (bad.length) return bad;
 
@@ -383,6 +387,7 @@ export function validate(t: Topology): Issue[] {
   for (const [vnetId, names] of regZones) {
     if (names.length > 1) err(t.vnets.find((v) => v.id === vnetId)!.name, `A virtual network can have autoregistration on only one private DNS zone; it's on for ${names.join(" and ")}.`);
   }
+  issues.push(...loadBalancerIssues(t, ips, (name) => SPECIAL_SUBNETS[name] !== undefined));
   issues.push(...directoryIssues(t));
   if (t.directory) issues.push(...deviceIssues(t.directory), ...caIssues(t.directory), ...directoryRoleIssues(t.directory));
   return issues;

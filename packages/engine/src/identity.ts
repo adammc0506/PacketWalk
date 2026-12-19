@@ -175,6 +175,7 @@ export const RESOURCE_TYPES = {
   dnszones: "Microsoft.Network/privateDnsZones",
   storage: "Microsoft.Storage/storageAccounts",
   privateendpoints: "Microsoft.Network/privateEndpoints",
+  loadbalancers: "Microsoft.Network/loadBalancers",
 } as const;
 export type ResourceKind = keyof typeof RESOURCE_TYPES;
 
@@ -189,6 +190,7 @@ function collection(t: Topology, kind: ResourceKind): { id: string; name: string
     case "dnszones": return t.privateDnsZones ?? [];
     case "storage": return t.storageAccounts ?? [];
     case "privateendpoints": return t.privateEndpoints ?? [];
+    case "loadbalancers": return t.loadBalancers ?? [];
   }
 }
 
@@ -468,6 +470,23 @@ export function requiredActions(before: Topology, after: Topology): RequiredActi
     const o = (before.privateEndpoints ?? []).find((x) => x.id === p.id);
     if (!o) joinSubnet(after, p.subnetId);
     for (const z of p.privateDnsZoneIds ?? []) if (!o?.privateDnsZoneIds?.includes(z)) join("dnszones", z);
+  }
+
+  // Load balancers: the frontend joins its subnet; adding a VM to a backend pool writes the VM's NIC
+  // and needs backendAddressPools/join/action on the pool (Learn load-balancer permissions table).
+  diff("loadbalancers", before.loadBalancers ?? [], after.loadBalancers ?? []);
+  for (const lb of after.loadBalancers ?? []) {
+    const o = (before.loadBalancers ?? []).find((x) => x.id === lb.id);
+    for (const f of lb.frontends) if (o?.frontends.find((x) => x.name === f.name)?.subnetId !== f.subnetId) joinSubnet(after, f.subnetId);
+    for (const p of lb.backendPools) {
+      const old = o?.backendPools.find((x) => x.name === p.name)?.vmIds ?? [];
+      for (const id of p.vmIds.filter((v) => !old.includes(v))) {
+        const vm = after.vms.find((v) => v.id === id);
+        if (!vm) continue;
+        need("Microsoft.Network/loadBalancers/backendAddressPools/join/action", `${resourceScopeByName("loadbalancers", lb.name)}/backendAddressPools/${p.name}`);
+        need("Microsoft.Network/networkInterfaces/write", nicScope(vm.name));
+      }
+    }
   }
 
   // Role assignments.

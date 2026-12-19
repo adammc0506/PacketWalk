@@ -63,7 +63,8 @@ export function peeredVnets(t: Topology, vnetId: string): VNet[] {
 export function assignIps(t: Topology): Topology {
   const vms = t.vms.map((v) => ({ ...v }));
   const pes = (t.privateEndpoints ?? []).map((p) => ({ ...p }));
-  const nics: { subnetId: string; privateIp?: string }[] = [...vms, ...pes];
+  const lbs = (t.loadBalancers ?? []).map((lb) => ({ ...lb, frontends: lb.frontends.map((f) => ({ ...f })) }));
+  const nics: { subnetId: string; privateIp?: string }[] = [...vms, ...pes, ...lbs.flatMap((lb) => lb.frontends)];
   for (const nic of nics) {
     if (nic.privateIp) continue;
     const loc = findSubnet(t, nic.subnetId);
@@ -71,5 +72,6 @@ export function assignIps(t: Topology): Topology {
     const used = nics.filter((o) => o.subnetId === nic.subnetId && o.privateIp).map((o) => o.privateIp!);
     nic.privateIp = nextFreeIp(loc.subnet.prefix, used) ?? undefined;
   }
-  return t.privateEndpoints ? { ...t, vms, privateEndpoints: pes } : { ...t, vms };
+  const out: Topology = t.privateEndpoints ? { ...t, vms, privateEndpoints: pes } : { ...t, vms };
+  return t.loadBalancers ? { ...out, loadBalancers: lbs } : out;
 }

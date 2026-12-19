@@ -17,6 +17,7 @@ export const TYPES = {
   dnszones: { title: "Private DNS zones", type: "Private DNS zone", icon: "i-dns" },
   storage: { title: "Storage accounts", type: "Storage account", icon: "i-st" },
   privateendpoints: { title: "Private endpoints", type: "Private endpoint", icon: "i-pe" },
+  loadbalancers: { title: "Load balancers", type: "Load balancer", icon: "i-lb" },
 } as const;
 export type TypeKey = keyof typeof TYPES;
 
@@ -32,6 +33,7 @@ export function ListPage({ kind }: { kind: TypeKey | "all" }) {
     ...(t.privateDnsZones ?? []).map((z) => ({ kind: "dnszones" as const, id: z.id, name: z.name, detail: `${z.records.length} record sets · ${z.links.length} links` })),
     ...(t.storageAccounts ?? []).map((s) => ({ kind: "storage" as const, id: s.id, name: s.name, detail: `${s.name}.blob.core.windows.net · public access ${s.publicNetworkAccess ?? "Enabled"}` })),
     ...(t.privateEndpoints ?? []).map((p) => ({ kind: "privateendpoints" as const, id: p.id, name: p.name, detail: `${p.privateIp ?? ""} → ${(t.storageAccounts ?? []).find((s) => s.id === p.storageAccountId)?.name ?? "(deleted)"} (${p.subresource})` })),
+    ...(t.loadBalancers ?? []).map((l) => ({ kind: "loadbalancers" as const, id: l.id, name: l.name, detail: `${l.frontends.map((f) => f.privateIp).join(", ")} · ${l.rules.length} rules · ${l.backendPools.reduce((n, p) => n + p.vmIds.length, 0)} backends` })),
   ];
   // ARM lists only the resources the caller can read.
   const all = every.filter((r) => canSee(r.kind, r.id));
@@ -70,7 +72,7 @@ export function HomePage() {
   const { topology: t, reset, canSee, mode } = useStore();
   const issues = validate(t);
   const n = (k: TypeKey, xs: { id: string }[] | undefined) => (xs ?? []).filter((x) => canSee(k, x.id)).length;
-  const counts: Record<TypeKey, number> = { vnets: n("vnets", t.vnets), vms: n("vms", t.vms), nsgs: n("nsgs", t.nsgs), routetables: n("routetables", t.routeTables), firewalls: n("firewalls", t.firewalls), fwpolicies: n("fwpolicies", t.firewallPolicies), dnszones: n("dnszones", t.privateDnsZones), storage: n("storage", t.storageAccounts), privateendpoints: n("privateendpoints", t.privateEndpoints) };
+  const counts: Record<TypeKey, number> = { vnets: n("vnets", t.vnets), vms: n("vms", t.vms), nsgs: n("nsgs", t.nsgs), routetables: n("routetables", t.routeTables), firewalls: n("firewalls", t.firewalls), fwpolicies: n("fwpolicies", t.firewallPolicies), dnszones: n("dnszones", t.privateDnsZones), storage: n("storage", t.storageAccounts), privateendpoints: n("privateendpoints", t.privateEndpoints), loadbalancers: n("loadbalancers", t.loadBalancers) };
   const pairs = t.peerings.filter((p) => p.localVnetId < p.remoteVnetId && canSee("vnets", p.localVnetId) && canSee("vnets", p.remoteVnetId));
   return (
     <Blade crumbs={[]} title="PacketWalk labs" type="Your lab: everything runs in this browser and is saved here" icon="i-all">

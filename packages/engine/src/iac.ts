@@ -511,11 +511,11 @@ function dnsRoleSummary(vm: Vm): string {
 // deployment can fail intermittently. API Microsoft.Authorization/roleAssignments@2022-04-01.
 
 const KIND_SYMBOL: Record<ResourceKind, string> = {
-  vnets: "vnet", vms: "vm", nsgs: "nsg", routetables: "rt", firewalls: "afw", fwpolicies: "afwp", dnszones: "pdz", storage: "st", privateendpoints: "pe",
+  vnets: "vnet", vms: "vm", nsgs: "nsg", routetables: "rt", firewalls: "afw", fwpolicies: "afwp", dnszones: "pdz", storage: "st", privateendpoints: "pe", loadbalancers: "lb",
 };
 const TF_TYPE: Record<ResourceKind, string> = {
   vnets: "azurerm_virtual_network", vms: "", nsgs: "azurerm_network_security_group", routetables: "azurerm_route_table", firewalls: "azurerm_firewall",
-  fwpolicies: "azurerm_firewall_policy", dnszones: "azurerm_private_dns_zone", storage: "azurerm_storage_account", privateendpoints: "azurerm_private_endpoint",
+  fwpolicies: "azurerm_firewall_policy", dnszones: "azurerm_private_dns_zone", storage: "azurerm_storage_account", privateendpoints: "azurerm_private_endpoint", loadbalancers: "azurerm_lb",
 };
 
 type ExportScope = { level: "Subscription" } | { level: "Resource group" } | { level: "Resource"; kind: ResourceKind; name: string; os?: string };
@@ -526,6 +526,8 @@ function exportScope(t: Topology, scope: string): ExportScope | undefined {
   if (s === SUBSCRIPTION_SCOPE.toLowerCase()) return { level: "Subscription" };
   if (s === RG_SCOPE.toLowerCase()) return { level: "Resource group" };
   for (const kind of Object.keys(RESOURCE_TYPES) as ResourceKind[]) {
+    // Load balancers aren't in the exported templates yet, so assignments on them are listed as not exported.
+    if (kind === "loadbalancers") continue;
     const list: { id: string; name: string; os?: string }[] = kind === "vnets" ? t.vnets : kind === "vms" ? t.vms : kind === "nsgs" ? t.nsgs : kind === "routetables" ? t.routeTables
       : kind === "firewalls" ? firewalls(t) : kind === "fwpolicies" ? policies(t) : kind === "dnszones" ? dnsZones(t) : kind === "storage" ? storageAccounts(t) : privateEndpoints(t);
     const r = list.find((x) => resourceScopeByName(kind, x.name).toLowerCase() === s);

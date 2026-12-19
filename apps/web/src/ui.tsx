@@ -99,8 +99,8 @@ export function Essentials({ rows }: { rows: [string, ReactNode][] }) {
 }
 
 export function Status({ value }: { value: string }) {
-  const good = ["Succeeded", "Connected", "Active", "Allow", "Enabled"].includes(value);
-  const bad = ["Deny", "Disconnected", "Failed", "Disabled"].includes(value);
+  const good = ["Succeeded", "Connected", "Active", "Allow", "Enabled", "Up"].includes(value);
+  const bad = ["Deny", "Disconnected", "Failed", "Disabled", "Down"].includes(value);
   return <span className={`status ${good ? "good" : bad ? "bad" : "neutral"}`}>{value}</span>;
 }
 

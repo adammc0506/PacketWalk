@@ -272,6 +272,54 @@ export interface PrivateEndpoint {
 
 import type { Directory } from "./identity";
 
+// ---- Azure Load Balancer (Standard, internal) ----
+// Learn: https://learn.microsoft.com/azure/load-balancer/components
+// A frontend IP configuration, backend pools, health probes and load-balancing rules that tie them together.
+
+export interface LbFrontend {
+  name: string;
+  /** A private frontend makes an internal load balancer. */
+  subnetId: string;
+  /** Static private IP; left empty, the engine assigns the next free address (Dynamic). */
+  privateIp?: string;
+}
+
+export interface LbBackendPool {
+  name: string;
+  /** NIC-based pool: VMs (their NICs). Learn: "any virtual machine in a single virtual network". */
+  vmIds: string[];
+}
+
+export type LbProbeProtocol = "Tcp" | "Http" | "Https";
+
+export interface LbProbe {
+  name: string;
+  protocol: LbProbeProtocol;
+  port: number;
+  /** HTTP(S) only, e.g. "/". */
+  requestPath?: string;
+}
+
+export interface LbRule {
+  name: string;
+  frontend: string;
+  backendPool: string;
+  probe: string;
+  /** "All" with ports 0 is an HA ports rule (internal Standard only). */
+  protocol: "Tcp" | "Udp" | "All";
+  frontendPort: number;
+  backendPort: number;
+}
+
+export interface LoadBalancer {
+  id: string;
+  name: string;
+  frontends: LbFrontend[];
+  backendPools: LbBackendPool[];
+  probes: LbProbe[];
+  rules: LbRule[];
+}
+
 export interface Topology {
   vnets: VNet[];
   peerings: PeeringLink[];
@@ -286,6 +334,8 @@ export interface Topology {
   /** Optional so topologies saved before private endpoints existed still load. */
   storageAccounts?: StorageAccount[];
   privateEndpoints?: PrivateEndpoint[];
+  /** Optional so topologies saved before load balancers existed still load. */
+  loadBalancers?: LoadBalancer[];
   /** The lab tenant: users, groups and Azure RBAC role assignments. Absent means the default tenant. */
   directory?: Directory;
   /** The simulated Azure DevOps project (repo + pipelines) that deploys this network. Absent = created on load. */

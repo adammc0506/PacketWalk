@@ -319,6 +319,8 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 .inline-check input { display: inline-block; width: auto; margin: 0; }
 .i-st { background: #3b7a2a; } .i-st::before { content: "▤"; font-size: 1.05em; }
 .i-pe { background: #5c2e91; } .i-pe::before { content: "⇥"; font-size: 1.05em; }
+.i-lb { background: #0b6a5e; } .i-lb::before { content: "⇶"; font-size: 1.05em; }
+fieldset.lb-pool { grid-column: 1 / -1; } fieldset.lb-pool legend { font-weight: 600; width: 100%; margin-bottom: 4px; }
 /* Long DNS names (privatelink zones, blob endpoints) must wrap on phones. */
 .panel code, .essentials dd, .hint code { overflow-wrap: anywhere; }
 .vm-box.pe { fill: #e8f3ec; stroke: #2e7d4f; }

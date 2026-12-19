@@ -3,6 +3,7 @@
 
 import { evaluateFirewall, isPrivateIp, firewallByPrivateIp, firewallByPublicIp, firewallDns, firewallPrivateIp, firewalls } from "./firewall";
 import { cidrContains } from "./ip";
+import { balance, lbFrontendAt } from "./loadBalancer";
 import { findSubnet, link, peeredVnets, vnetOfIp } from "./model";
 import { evaluateNsg, type Flow } from "./nsg";
 import { endpointByIp, endpointPolicies, storageAccounts, storageByPublicIp } from "./privatelink";
@@ -13,7 +14,7 @@ export type Verdict = "pass" | "fail" | "info";
 export type Symptom = "reply" | "timeout" | "refused";
 
 export interface TraceStep {
-  kind: "nsg" | "route" | "peering" | "appliance" | "firewall" | "host" | "listener" | "return" | "internet" | "service";
+  kind: "nsg" | "route" | "peering" | "appliance" | "firewall" | "host" | "listener" | "return" | "internet" | "service" | "loadbalancer";
   resource: string;
   detail: string;
   verdict: Verdict;
@@ -224,6 +225,17 @@ function forward(t: Topology, src: Node, startFlow: Flow, steps: TraceStep[], st
       case "VnetLocal":
       case "VNetPeering":
       case "InterfaceEndpoint": {
+        const fe = lbFrontendAt(t, flow.dstIp);
+        if (fe) {
+          const d = balance(t, fe.lb, fe.frontend.name, flow);
+          steps.push({ kind: "loadbalancer", resource: `${fe.lb.name} (${fe.frontend.name} ${flow.dstIp})`, detail: d.detail, verdict: d.ok ? "pass" : "fail" });
+          if (!d.ok || !d.backend || !d.flow) return fail("timeout", `${fe.lb.name}: ${d.detail}`);
+          flow = d.flow;
+          const backend: Node = d.backend;
+          if (!peeringAllows(t, from, backend, flow, steps)) return fail("timeout", lastFail(steps));
+          if (!checkNsgs(t, backend, flow, "Inbound", steps)) return fail("timeout", lastFail(steps));
+          return deliver(backend, flow, steps, hops);
+        }
         const target = nodeByIp(t, flow.dstIp);
         if (!target) {
           steps.push({ kind: "host", resource: flow.dstIp, detail: "No machine has this address.", verdict: "fail" });

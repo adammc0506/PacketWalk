@@ -48,6 +48,7 @@ export function Troubleshoot({ fixedSource }: { fixedSource?: string }) {
               {t.vms.filter((v) => canSee("vms", v.id)).map((v) => <option key={v.id} value={v.privateIp}>{v.name}</option>)}
               {pips.map((p) => <option key={p.ip} value={p.ip}>{p.name} public IP</option>)}
               {(t.privateEndpoints ?? []).filter((p) => p.privateIp).map((p) => <option key={p.id} value={p.privateIp}>{p.name} (private endpoint)</option>)}
+              {(t.loadBalancers ?? []).filter((l) => canSee("loadbalancers", l.id)).flatMap((l) => l.frontends.filter((f) => f.privateIp).map((f) => <option key={`${l.id}-${f.name}`} value={f.privateIp}>{l.name} frontend {f.name} (load balancer)</option>))}
             </datalist>
           </label>
           <label>Protocol
