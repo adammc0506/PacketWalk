@@ -6,6 +6,7 @@ import { firewalls, policies } from "./firewall";
 import { directoryOf, findPrincipal, resourceScopeByName, roleById, RESOURCE_TYPES, RG_SCOPE, SUBSCRIPTION_SCOPE, type ResourceKind } from "./identity";
 import { loadBalancers } from "./loadBalancer";
 import { findSubnet } from "./model";
+import { NAT_IDLE_TIMEOUT_DEFAULT, natGateways } from "./natGateway";
 import { privateEndpoints, storageAccounts } from "./privatelink";
 import type { FirewallRuleCollection, NsgRule, Topology, Vm } from "./types";
 
@@ -40,7 +41,6 @@ export function toBicep(t: Topology): string {
   L.push("//   az deployment group create -g <resource-group> -f main.bicep");
   L.push("");
   L.push("param location string = resourceGroup().location");
-  if (t.natGateways?.length) L.push("// Not exported yet: NAT gateways (" + t.natGateways.map((n) => n.name).join(", ") + ") and their subnet associations.");
   if (t.vms.length) {
     L.push("param adminUsername string = 'labadmin'");
     L.push("@secure()");
@@ -78,6 +78,8 @@ export function toBicep(t: Topology): string {
     L.push("    ]", "  }", "}");
   }
 
+  L.push(...bicepNatGateways(t, NET));
+
   for (const v of t.vnets) {
     L.push("", `resource ${ident("vnet", v.name)} 'Microsoft.Network/virtualNetworks@${NET}' = {`);
     L.push(`  name: ${q(v.name)}`, "  location: location", "  properties: {");
@@ -92,6 +94,8 @@ export function toBicep(t: Topology): string {
       if (s.privateEndpointNetworkPolicies && s.privateEndpointNetworkPolicies !== "Disabled") L.push(`          privateEndpointNetworkPolicies: ${q(s.privateEndpointNetworkPolicies)}`);
       if (nsg) L.push(`          networkSecurityGroup: { id: ${ident("nsg", nsg.name)}.id }`);
       if (rt) L.push(`          routeTable: { id: ${ident("rt", rt.name)}.id }`);
+      const ng = natGateways(t).find((n) => n.id === s.natGatewayId);
+      if (ng) L.push(`          natGateway: { id: ${ident("ng", ng.name)}.id }`);
       L.push("        }", "      }");
     }
     L.push("    ]", "  }", "}");
@@ -235,7 +239,6 @@ export function toTerraform(t: Topology): string {
   L.push("", "terraform {", "  required_providers {", "    azurerm = {", '      source  = "hashicorp/azurerm"', '      version = "~> 4.0"', "    }", "  }", "}");
   L.push("", "provider \"azurerm\" {", "  features {}", "}");
   L.push("", 'variable "location" {', '  default = "uksouth"', "}", "", 'variable "resource_group_name" {', '  default = "rg-packetwalk-lab"', "}");
-  if (t.natGateways?.length) L.push("", "# Not exported yet: NAT gateways (" + t.natGateways.map((n) => n.name).join(", ") + ") and their subnet associations.");
   if (t.vms.length) {
     L.push("", 'variable "admin_username" {', '  default = "labadmin"', "}", "", 'variable "admin_password" {', "  sensitive = true", "}", "", 'variable "vm_size" {', '  default = "Standard_B2s"', "}");
   }
@@ -271,6 +274,8 @@ export function toTerraform(t: Topology): string {
     L.push("}");
   }
 
+  L.push(...terraformNatGateways(t, RGL));
+
   for (const v of t.vnets) {
     const vn = ident("vnet", v.name);
     L.push("", `resource "azurerm_virtual_network" "${vn}" {`, `  name                = ${tq(v.name)}`, ...RGL, `  address_space       = [${v.addressSpaces.map(tq).join(", ")}]`, ...(v.dnsServers?.length ? [`  dns_servers         = [${v.dnsServers.map(tq).join(", ")}]`] : []), "}");
@@ -286,6 +291,8 @@ export function toTerraform(t: Topology): string {
       if (nsg) L.push("", `resource "azurerm_subnet_network_security_group_association" "${sn}" {`, `  subnet_id                 = azurerm_subnet.${sn}.id`, `  network_security_group_id = azurerm_network_security_group.${ident("nsg", nsg.name)}.id`, "}");
       const rt = t.routeTables.find((r) => r.id === s.routeTableId);
       if (rt) L.push("", `resource "azurerm_subnet_route_table_association" "${sn}" {`, `  subnet_id      = azurerm_subnet.${sn}.id`, `  route_table_id = azurerm_route_table.${ident("rt", rt.name)}.id`, "}");
+      const ng = natGateways(t).find((n) => n.id === s.natGatewayId);
+      if (ng) L.push("", `resource "azurerm_subnet_nat_gateway_association" "${sn}" {`, `  subnet_id      = azurerm_subnet.${sn}.id`, `  nat_gateway_id = azurerm_nat_gateway.${ident("ng", ng.name)}.id`, "}");
     }
   }
 
@@ -604,6 +611,47 @@ function terraformLoadBalancers(t: Topology, RGL: string[]): string[] {
 }
 
 /** The DNS server role's forwarding, for a comment (it's guest configuration, not an Azure resource). */
+// ---- NAT gateways
+// Learn (azure/templates/microsoft.network/natgateways): sku { name: 'Standard' }, properties
+// idleTimeoutInMinutes and publicIpAddresses [{ id }]; subnets point at it with
+// properties.natGateway { id }. Learn nat-overview: NAT gateway needs Standard SKU public IPs.
+// azurerm 4: azurerm_nat_gateway (sku_name, idle_timeout_in_minutes), one
+// azurerm_nat_gateway_public_ip_association per IP and azurerm_subnet_nat_gateway_association.
+
+/** The public IP resource name for a NAT gateway's n-th (0-based) address. */
+export const natPipName = (ng: string, i: number) => `${ng}-pip${i + 1}`;
+
+function bicepNatGateways(t: Topology, NET: string): string[] {
+  const L: string[] = [];
+  for (const ng of natGateways(t)) {
+    if (ng.publicIps.length) L.push("", `// Azure assigns the public addresses at deployment; the simulator's ${ng.publicIps.join(", ")} are only for the lab.`);
+    ng.publicIps.forEach((_ip, i) => {
+      L.push(`resource ${ident("pip", natPipName(ng.name, i))} 'Microsoft.Network/publicIPAddresses@${NET}' = {`, `  name: ${q(natPipName(ng.name, i))}`, "  location: location", "  sku: { name: 'Standard' }", "  properties: { publicIPAllocationMethod: 'Static' }", "}");
+    });
+    L.push("", `resource ${ident("ng", ng.name)} 'Microsoft.Network/natGateways@${NET}' = {`, `  name: ${q(ng.name)}`, "  location: location", "  sku: { name: 'Standard' }", "  properties: {", `    idleTimeoutInMinutes: ${ng.idleTimeoutMinutes ?? NAT_IDLE_TIMEOUT_DEFAULT}`);
+    L.push(`    publicIpAddresses: [ ${ng.publicIps.map((_ip, i) => `{ id: ${ident("pip", natPipName(ng.name, i))}.id }`).join(", ")} ]`, "  }", "}");
+  }
+  return L;
+}
+
+function terraformNatGateways(t: Topology, RGL: string[]): string[] {
+  const L: string[] = [];
+  for (const ng of natGateways(t)) {
+    const sym = ident("ng", ng.name);
+    if (ng.publicIps.length) L.push("", `# Azure assigns the public addresses at deployment; the simulator's ${ng.publicIps.join(", ")} are only for the lab.`);
+    ng.publicIps.forEach((_ip, i) => {
+      const pip = ident("pip", natPipName(ng.name, i));
+      L.push(`resource "azurerm_public_ip" "${pip}" {`, `  name                = ${tq(natPipName(ng.name, i))}`, ...RGL, '  allocation_method   = "Static"', '  sku                 = "Standard"', "}", "");
+    });
+    L.push(`resource "azurerm_nat_gateway" "${sym}" {`, `  name                    = ${tq(ng.name)}`, ...RGL.map((x) => x.replace("=", "    =")), '  sku_name                = "Standard"', `  idle_timeout_in_minutes = ${ng.idleTimeoutMinutes ?? NAT_IDLE_TIMEOUT_DEFAULT}`, "}");
+    ng.publicIps.forEach((_ip, i) => {
+      const pip = ident("pip", natPipName(ng.name, i));
+      L.push("", `resource "azurerm_nat_gateway_public_ip_association" "${ident("ngpip", natPipName(ng.name, i))}" {`, `  nat_gateway_id       = azurerm_nat_gateway.${sym}.id`, `  public_ip_address_id = azurerm_public_ip.${pip}.id`, "}");
+    });
+  }
+  return L;
+}
+
 function dnsRoleSummary(vm: Vm): string {
   const r = vm.dnsServer ?? {};
   const parts = [
@@ -639,10 +687,8 @@ function exportScope(t: Topology, scope: string): ExportScope | undefined {
   if (s === SUBSCRIPTION_SCOPE.toLowerCase()) return { level: "Subscription" };
   if (s === RG_SCOPE.toLowerCase()) return { level: "Resource group" };
   for (const kind of Object.keys(RESOURCE_TYPES) as ResourceKind[]) {
-    // NAT gateways aren't exported yet (NAT Gateway slice 2), so assignments on them are listed as not exported.
-    if (kind === "natgateways") continue;
     const list: { id: string; name: string; os?: string }[] = kind === "vnets" ? t.vnets : kind === "vms" ? t.vms : kind === "nsgs" ? t.nsgs : kind === "routetables" ? t.routeTables
-      : kind === "firewalls" ? firewalls(t) : kind === "fwpolicies" ? policies(t) : kind === "dnszones" ? dnsZones(t) : kind === "storage" ? storageAccounts(t) : kind === "loadbalancers" ? loadBalancers(t) : privateEndpoints(t);
+      : kind === "firewalls" ? firewalls(t) : kind === "fwpolicies" ? policies(t) : kind === "dnszones" ? dnsZones(t) : kind === "storage" ? storageAccounts(t) : kind === "loadbalancers" ? loadBalancers(t) : kind === "natgateways" ? natGateways(t) : privateEndpoints(t);
     const r = list.find((x) => resourceScopeByName(kind, x.name).toLowerCase() === s);
     if (r) return { level: "Resource", kind, name: r.name, os: r.os };
   }

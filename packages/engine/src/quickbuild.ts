@@ -12,7 +12,8 @@
 
 import { assignIps } from "./model";
 import { nextPublicIp, usedPublicIps } from "./loadBalancer";
-import type { LoadBalancer, Listener, LbProbeProtocol, NextHopType, NsgProtocol, NsgRule, PeeringLink, Route, Topology, Vm } from "./types";
+import { nextNatPublicIp } from "./natGateway";
+import type { NatGateway, LoadBalancer, Listener, LbProbeProtocol, NextHopType, NsgProtocol, NsgRule, PeeringLink, Route, Topology, Vm } from "./types";
 import { emptyTopology } from "./types";
 import { isCidr, isIp } from "./validate";
 
@@ -37,6 +38,7 @@ export const QUICK_BUILD_SYNTAX: { syntax: string; example: string }[] = [
   { syntax: "rule <nsg> <name> <priority> <in|out> <allow|deny> <tcp|udp|icmp|*> <source> <destination> <ports>", example: "rule nsg-web allow-http 100 in allow tcp * * 80" },
   { syntax: "rt <name>", example: "rt rt-spoke1" },
   { syntax: "route <rt> <name> <prefix> <appliance <ip>|internet|none|vnetlocal|gateway>", example: "route rt-spoke1 default 0.0.0.0/0 appliance 10.0.1.4" },
+  { syntax: "nat <name> [<vnet>/<subnet>[,<subnet>…]] [ips <count>|ip <ip>,…] [idle <minutes>]", example: "nat ng-spoke1 spoke1/snet-web,snet-app" },
   { syntax: "lb <name> <vnet>/<subnet>|public [ip <ip>] backends <vm>,… probe <tcp|http|https>/<port>[/path] rule <tcp|udp>/<port>[:<backend port>]|haports …", example: "lb lb-web spoke1/snet-lb backends web01,web02 probe tcp/80 rule tcp/80" },
 ];
 
@@ -155,7 +157,7 @@ export function parseQuickBuild(text: string): QuickBuildResult {
   for (const s of stmts) {
     const w = s.words;
     switch (w[0].toLowerCase()) {
-      case "vnet": case "nsg": case "rt": case "routetable": case "route-table": case "subnet": case "lb":
+      case "vnet": case "nsg": case "rt": case "routetable": case "route-table": case "subnet": case "lb": case "nat":
         break;
       case "vm": {
         const [, ref, name, ...opts] = w;
@@ -247,7 +249,7 @@ export function parseQuickBuild(text: string): QuickBuildResult {
         break;
       }
       default:
-        err(s, `Unknown statement "${w[0]}". Start with vnet, subnet, vm, peer, nsg, rule, rt, route or lb.`);
+        err(s, `Unknown statement "${w[0]}". Start with vnet, subnet, vm, peer, nsg, rule, rt, route, lb or nat.`);
     }
   }
   // Last: load balancers, whose backends are VMs. One frontend "fe", one pool "pool", one probe "probe".
@@ -300,6 +302,51 @@ export function parseQuickBuild(text: string): QuickBuildResult {
     if (!lb.rules.length) { err(s, `Load balancer "${name}" needs a rule, e.g. rule tcp/80 or haports.`); continue; }
     if (isPublic && !lb.frontends[0].publicIp) lb.frontends[0].publicIp = nextPublicIp(usedPublicIps(t));
     (t.loadBalancers ??= []).push(lb);
+  }
+  // NAT gateways: subnets of one VNet, one simulated public IP unless "ips" or "ip" says otherwise.
+  for (const s of stmts) {
+    const [kw, name, ...opts] = s.words;
+    if (kw.toLowerCase() !== "nat") continue;
+    if (!okName(s, name, "NAT gateway")) continue;
+    if ((t.natGateways ?? []).some((n) => n.name.toLowerCase() === name.toLowerCase())) { err(s, `NAT gateway "${name}" is defined twice.`); continue; }
+    const ng: NatGateway = { id: `qb-ng-${slug(name)}`, name, publicIps: [] };
+    const subnets: Topology["vnets"][number]["subnets"] = [];
+    let count = 1;
+    let ips: string[] | undefined;
+    let bad = false;
+    for (let i = 0; i < opts.length && !bad; i += 2) {
+      const k = opts[i].toLowerCase();
+      const v = opts[i + 1];
+      if (k.includes("/")) {
+        // <vnet>/<subnet>[,<subnet>…]: the first item names the VNet, the rest are subnets in it.
+        const [first, ...more] = opts[i].split(",").filter(Boolean);
+        const loc = resolveSubnet(s, first);
+        if (!loc) { bad = true; break; }
+        subnets.push(loc.subnet);
+        for (const sn of more) {
+          const x = resolveSubnet(s, `${loc.vnet.name}/${sn}`);
+          if (!x) { bad = true; break; }
+          subnets.push(x.subnet);
+        }
+        i--;
+      } else if (k === "ips") {
+        const n = Number(v);
+        if (!v || !Number.isInteger(n) || n < 0 || n > 16) { err(s, `"ips" needs a count from 0 to 16, e.g. ips 2.`); bad = true; } else count = n;
+      } else if (k === "ip") {
+        ips = (v ?? "").split(",").filter(Boolean);
+        if (!ips.length || ips.some((x) => !isIp(x))) { err(s, `"ip" needs public addresses, e.g. ip 203.0.113.150.`); bad = true; }
+      } else if (k === "idle") {
+        const n = Number(v);
+        if (!v || !Number.isInteger(n)) { err(s, `"idle" needs minutes, e.g. idle 10.`); bad = true; } else if (n !== 4) ng.idleTimeoutMinutes = n;
+      } else { err(s, `Unknown NAT gateway option "${opts[i]}" (use <vnet>/<subnet>, ips, ip or idle).`); bad = true; }
+    }
+    if (bad) continue;
+    const taken = subnets.find((x) => x.natGatewayId);
+    if (taken) { err(s, `Subnet "${taken.name}" already has a NAT gateway (one per subnet).`); continue; }
+    if (ips) ng.publicIps = ips;
+    else for (let n = 0; n < count; n++) ng.publicIps.push(nextNatPublicIp(new Set([...usedPublicIps(t), ...ng.publicIps])));
+    for (const x of subnets) x.natGatewayId = ng.id;
+    (t.natGateways ??= []).push(ng);
   }
   return { topology: assignIps(t), errors: errors.sort((a, b) => a.line - b.line) };
 }
@@ -370,6 +417,16 @@ export function toQuickBuild(t: Topology): string {
     for (const r of lb.rules) o.push(r.protocol === "All" ? "haports" : `rule ${r.protocol.toLowerCase()}/${r.frontendPort}${r.backendPort !== r.frontendPort ? `:${r.backendPort}` : ""}`);
     lines.push(`lb ${lb.name} ${fe.publicIp ? "public" : `${loc!.v.name}/${loc!.s.name}`} ${o.join(" ")}`);
   }
+  for (const ng of t.natGateways ?? []) {
+    if (!named(ng.name, "NAT gateway")) continue;
+    const subs = t.vnets.flatMap((v) => v.subnets.filter((s) => s.natGatewayId === ng.id).map((s) => ({ v, s })));
+    const o: string[] = [];
+    if (subs.length) o.push(`${subs[0].v.name}/${subs.filter((x) => x.v.id === subs[0].v.id).map((x) => x.s.name).join(",")}`);
+    if (subs.some((x) => x.v.id !== subs[0].v.id)) skipped.push(`NAT gateway "${ng.name}" subnets in more than one VNet`);
+    o.push(ng.publicIps.length ? `ip ${ng.publicIps.join(",")}` : "ips 0");
+    if ((ng.idleTimeoutMinutes ?? 4) !== 4) o.push(`idle ${ng.idleTimeoutMinutes}`);
+    lines.push(`nat ${ng.name} ${o.join(" ")}`);
+  }
   const done = new Set<PeeringLink>();
   for (const p of t.peerings) {
     if (done.has(p)) continue;
@@ -388,7 +445,6 @@ export function toQuickBuild(t: Topology): string {
     ...count(t.privateDnsZones?.length ?? 0, "private DNS zone(s)"),
     ...count(t.storageAccounts?.length ?? 0, "storage account(s)"),
     ...count(t.privateEndpoints?.length ?? 0, "private endpoint(s)"),
-    ...count(t.natGateways?.length ?? 0, "NAT gateway(s)"),
     ...count(t.vms.filter((v) => v.dnsServer || v.nicDnsServers?.length).length, "VM DNS setting(s)"),
     ...count(t.vnets.flatMap((v) => v.subnets).filter((s) => s.privateEndpointNetworkPolicies || s.defaultOutboundAccess !== undefined).length, "subnet policy setting(s)"),
   ];

@@ -15,8 +15,9 @@
 import { parseHcl, show, HclSyntaxError, type HclBody, type HclValue } from "./hcl";
 import { assignIps } from "./model";
 import { nextPublicIp, usedPublicIps } from "./loadBalancer";
+import { nextNatPublicIp } from "./natGateway";
 import type {
-  DnsRecordSet, Firewall, LbBackendPool, LbProbeProtocol, LoadBalancer, Vm, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
+  DnsRecordSet, Firewall, LbBackendPool, LbProbeProtocol, LoadBalancer, NatGateway, Vm, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
   NsgProtocol, NsgRule, PeeringLink, PrivateDnsZone, PrivateEndpoint, PrivateEndpointNetworkPolicies, Route, RouteTable, StorageAccount, Subnet, Topology, VNet,
 } from "./types";
 import { emptyTopology } from "./types";
@@ -559,6 +560,31 @@ export function parseTerraform(text: string): ImportResult {
   const lbExtras = ofType("azurerm_lb_nat_rule", "azurerm_lb_outbound_rule", "azurerm_lb_nat_pool", "azurerm_lb_backend_address_pool_address").length;
   if (lbExtras) notes.push(`${lbExtras} load balancer NAT/outbound rule or IP-based pool address resource(s) skipped: not simulated yet.`);
 
+  // ---- NAT gateways (azurerm 4: azurerm_nat_gateway, sku_name defaults to Standard and
+  // idle_timeout_in_minutes to 4; public IPs and subnets join through association resources).
+  const ngByKey = new Map<string, NatGateway>();
+  each("azurerm_nat_gateway", (r) => {
+    const name = nameOf(r);
+    const sku = optStr(r.body, "sku_name", r.line);
+    if (sku && sku !== "Standard") notes.push(`${name}: the ${sku} SKU isn't simulated; imported as Standard.`);
+    const ng: NatGateway = { id: `tf-ng-${slug(name)}`, name, publicIps: [] };
+    if (r.body.attrs.has("idle_timeout_in_minutes")) ng.idleTimeoutMinutes = num(r.body, "idle_timeout_in_minutes", r.line);
+    t.natGateways!.push(ng);
+    ngByKey.set(r.key, ng);
+  });
+  each("azurerm_nat_gateway_public_ip_association", (r) => {
+    const ng = idRef(r.body, "nat_gateway_id", ["azurerm_nat_gateway"], ngByKey, r.line);
+    refTo(attr(r.body, "public_ip_address_id"), ["azurerm_public_ip"], "public_ip_address_id", r.line);
+    const used = usedPublicIps(t);
+    ng.publicIps.push(nextNatPublicIp(used));
+  });
+  each("azurerm_subnet_nat_gateway_association", (r) => {
+    subnetRef(r.body, "subnet_id", r.line).natGatewayId = idRef(r.body, "nat_gateway_id", ["azurerm_nat_gateway"], ngByKey, r.line).id;
+  });
+  for (const ng of t.natGateways!) if (ng.publicIps.length) notes.push(`Azure assigns public IPs at deployment, so ${ng.name} got simulated ones: ${ng.publicIps.join(", ")}.`);
+  const prefixes = ofType("azurerm_nat_gateway_public_ip_prefix_association").length;
+  if (prefixes) notes.push(`${prefixes} NAT gateway public IP prefix association(s) skipped: prefixes aren't simulated (add public IPs instead).`);
+
   // ---- What wasn't imported
   const known = new Set([
     "azurerm_resource_group", "azurerm_network_security_group", "azurerm_network_security_rule", "azurerm_route_table", "azurerm_route", "azurerm_virtual_network", "azurerm_subnet",
@@ -568,6 +594,7 @@ export function parseTerraform(text: string): ImportResult {
     "azurerm_private_dns_cname_record", "azurerm_private_dns_zone_virtual_network_link", "azurerm_storage_account", "azurerm_private_endpoint", "azurerm_role_assignment",
     "azurerm_lb", "azurerm_lb_backend_address_pool", "azurerm_lb_probe", "azurerm_lb_rule", "azurerm_network_interface_backend_address_pool_association",
     "azurerm_lb_nat_rule", "azurerm_lb_outbound_rule", "azurerm_lb_nat_pool", "azurerm_lb_backend_address_pool_address",
+    "azurerm_nat_gateway", "azurerm_nat_gateway_public_ip_association", "azurerm_subnet_nat_gateway_association", "azurerm_nat_gateway_public_ip_prefix_association",
   ]);
   const ras = ofType("azurerm_role_assignment").length;
   if (ras) notes.push(`${ras} role assignment(s) skipped: they name principals by object ID, so the lab tenant's own assignments are kept.`);

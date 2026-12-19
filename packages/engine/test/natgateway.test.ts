@@ -1,31 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { assignIps, outboundMethod, requiredActions, runCommand, validate, walk, type Topology } from "../src/index";
-import { peer } from "./fixtures";
-
-/** One VNet, two private subnets, a NAT gateway on snet-app only; a hub with a firewall peered to it. */
-function natNet(): Topology {
-  return assignIps({
-    vnets: [
-      { id: "app", name: "vnet-app", addressSpaces: ["10.10.0.0/16"], subnets: [
-        { id: "s-app", name: "snet-app", prefix: "10.10.1.0/24", natGatewayId: "ng" },
-        { id: "s-db", name: "snet-db", prefix: "10.10.2.0/24" },
-      ] },
-      { id: "hub", name: "vnet-hub", addressSpaces: ["10.0.0.0/16"], subnets: [{ id: "afw", name: "AzureFirewallSubnet", prefix: "10.0.1.0/26" }] },
-    ],
-    peerings: [...peer("app", "hub", { allowForwardedTraffic: true })],
-    nsgs: [],
-    routeTables: [],
-    vms: [
-      { id: "web", name: "web01", os: "Linux", subnetId: "s-app" },
-      { id: "db", name: "db01", os: "Linux", subnetId: "s-db" },
-    ],
-    natGateways: [{ id: "ng", name: "ng-app", publicIps: ["203.0.113.150"] }],
-    firewalls: [{ id: "fw", name: "afw-hub", subnetId: "afw", publicIp: "203.0.113.10", policyId: "pol" }],
-    firewallPolicies: [{ id: "pol", name: "afwp", ruleCollectionGroups: [{ name: "rcg", priority: 100, collections: [
-      { kind: "Network", name: "out", priority: 100, action: "Allow", rules: [{ name: "any", protocols: ["Any"], sourceAddresses: ["*"], destinationAddresses: ["*"], destinationPorts: ["*"] }] },
-    ] }] }],
-  });
-}
+import { natNet } from "./fixtures";
 
 const web = (t: Topology) => walk(t, { sourceVmId: "web", destinationIp: "192.0.2.250", protocol: "Tcp", port: 443 });
 

@@ -36,12 +36,18 @@
 // template redeploys has exactly the pools the template gives it, and NICs it doesn't mention keep
 // theirs. The load balancer is one resource with its frontends, pools, probes and rules inline.
 //
+// NAT gateways: one resource (sku, idleTimeoutInMinutes, publicIpAddresses); subnets point at it
+// with properties.natGateway, so a redeployed VNet's subnets get exactly the template's association.
+// Deleting a NAT gateway a subnet still uses is refused (Learn nat-gateway manage-nat-gateway: remove
+// the subnet associations before deleting it). Its public IPs, like firewalls', keep their addresses.
+//
 // Not modelled: guest settings (listening ports, ICMP blocking, DNS server roles) aren't ARM
 // properties, so deployments keep them; Azure assigns public IPs, so firewalls keep theirs.
 
 import { RG_SCOPE } from "./identity";
 import { assignIps } from "./model";
 import { nextPublicIp, usedPublicIps } from "./loadBalancer";
+import { nextNatPublicIp } from "./natGateway";
 import { validate } from "./validate";
 import type { Firewall, FirewallPolicy, LoadBalancer, PeeringLink, PrivateDnsZone, Topology } from "./types";
 
@@ -122,6 +128,7 @@ export function armResources(t: Topology): ArmResource[] {
       addressPrefix: s.prefix,
       networkSecurityGroup: ref(nsgName(s.nsgId)),
       routeTable: ref(rtName(s.routeTableId)),
+      natGateway: ref(s.natGatewayId ? (t.natGateways ?? []).find((n) => n.id === s.natGatewayId)?.name ?? s.natGatewayId : undefined),
       defaultOutboundAccess: !!s.defaultOutboundAccess,
       privateEndpointNetworkPolicies: s.privateEndpointNetworkPolicies ?? "Disabled",
     } })),
@@ -196,6 +203,10 @@ export function armResources(t: Topology): ArmResource[] {
     probes: lb.probes.map((p) => ({ name: p.name, properties: { protocol: p.protocol, port: p.port, requestPath: p.protocol === "Tcp" ? undefined : p.requestPath ?? "/" } })),
     loadBalancingRules: lb.rules.map((r) => ({ name: r.name, properties: { frontendIPConfiguration: r.frontend, backendAddressPool: r.backendPool, probe: r.probe, protocol: r.protocol, frontendPort: r.frontendPort, backendPort: r.backendPort } })),
   } });
+  for (const ng of t.natGateways ?? []) add(`${NET}/natGateways`, ng.name, { sku: { name: "Standard" }, properties: {
+    idleTimeoutInMinutes: ng.idleTimeoutMinutes ?? 4,
+    publicIpAddresses: ng.publicIps.length ? ng.publicIps.map((_ip, i) => ref(`${ng.name}-pip${i + 1}`)) : undefined,
+  } });
   return out;
 }
 
@@ -230,6 +241,7 @@ function matchIds(current: Topology, tpl: Topology): Map<string, string> {
   byName(current.storageAccounts, tpl.storageAccounts);
   byName(current.privateEndpoints, tpl.privateEndpoints);
   byName(current.loadBalancers, tpl.loadBalancers);
+  byName(current.natGateways, tpl.natGateways);
   for (const p of tpl.peerings) {
     const local = map.get(p.localVnetId) ?? p.localVnetId;
     const c = current.peerings.find((q) => q.localVnetId === local && same(q.name, p.name));
@@ -253,7 +265,7 @@ function allIds(t: Topology): string[] {
     ...t.routeTables.map((r) => r.id), ...t.vms.map((v) => v.id), ...(t.firewalls ?? []).map((f) => f.id),
     ...(t.firewallPolicies ?? []).map((p) => p.id), ...(t.privateDnsZones ?? []).map((z) => z.id),
     ...(t.storageAccounts ?? []).map((s) => s.id), ...(t.privateEndpoints ?? []).map((p) => p.id),
-    ...(t.loadBalancers ?? []).map((l) => l.id),
+    ...(t.loadBalancers ?? []).map((l) => l.id), ...(t.natGateways ?? []).map((n) => n.id),
   ];
 }
 
@@ -300,6 +312,15 @@ function merge(current: Topology, template: Topology, remove: (armId: string, in
     f.publicIp = c ?? (usedPips.has(f.publicIp) ? nextPublicIp(usedPips) : f.publicIp);
     usedPips.add(f.publicIp);
   }
+  // NAT gateways keep the addresses Azure gave their public IPs; extra IPs get new simulated ones.
+  for (const ng of tpl.natGateways ?? []) {
+    const c = (current.natGateways ?? []).find((x) => x.id === ng.id)?.publicIps ?? [];
+    ng.publicIps = ng.publicIps.map((ip, i) => {
+      const keep = c[i] ?? (usedPips.has(ip) ? nextNatPublicIp(usedPips) : ip);
+      usedPips.add(keep);
+      return keep;
+    });
+  }
   for (const p of tpl.firewallPolicies ?? []) for (const g of p.ruleCollectionGroups) for (const c of g.collections) {
     if (c.kind === "Dnat") for (const r of c.rules) r.destinationAddress = pips.get(r.destinationAddress) ?? r.destinationAddress;
   }
@@ -318,6 +339,7 @@ function merge(current: Topology, template: Topology, remove: (armId: string, in
     storageAccounts: mergeById(current.storageAccounts, tpl.storageAccounts),
     privateEndpoints: mergeById(current.privateEndpoints, tpl.privateEndpoints),
     loadBalancers: mergeLoadBalancers(current, tpl),
+    ...(current.natGateways || tpl.natGateways?.length ? { natGateways: mergeById(current.natGateways, tpl.natGateways) } : {}),
   };
   const inTemplate = new Set(armIds(tpl));
   const drop = (id: string) => { const k = key(id); return remove(k, inTemplate.has(k)); };
@@ -369,6 +391,7 @@ function removeResources(t: Topology, drop: (armId: string) => boolean): Topolog
     privateDnsZones: zones,
     storageAccounts: (t.storageAccounts ?? []).filter((s) => !drop(idOf("Microsoft.Storage/storageAccounts", s.name))),
     privateEndpoints: pes,
+    ...(t.natGateways ? { natGateways: t.natGateways.filter((n) => !drop(idOf(`${NET}/natGateways`, n.name))) } : {}),
     ...(t.loadBalancers ? { loadBalancers: t.loadBalancers.filter((l) => !drop(idOf(`${NET}/loadBalancers`, l.name))).map((l) => ({ ...l, backendPools: l.backendPools.map((p) => ({ ...p, vmIds: p.vmIds.filter((id) => vmsLeft.has(id)) })) })) } : {}),
   };
 }
@@ -405,6 +428,11 @@ function deploymentErrors(before: Topology, after: Topology): string[] {
     if ((after.firewallPolicies ?? []).some((x) => x.id === p.id)) continue;
     const users = (after.firewalls ?? []).filter((f) => f.policyId === p.id).map((f) => f.name);
     if (users.length) errors.push(`FirewallPolicyInUse: Firewall policy ${p.name} is associated with ${users.join(", ")} and cannot be deleted.`);
+  }
+  for (const n of before.natGateways ?? []) {
+    if ((after.natGateways ?? []).some((x) => x.id === n.id)) continue;
+    const users = after.vnets.flatMap((v) => v.subnets.filter((s) => s.natGatewayId === n.id).map((s) => `${v.name}/subnets/${s.name}`));
+    if (users.length) errors.push(`NAT gateway ${n.name} is in use and cannot be deleted. Remove its association with the subnet(s) first: ${users.join(", ")}.`);
   }
   if (errors.length) return errors;
   const had = new Set(validate(before).filter((i) => i.severity === "error").map((i) => `${i.resource}: ${i.message}`));
@@ -526,6 +554,7 @@ export function azurermType(c: { type: string; props?: PropertyChange[] }): stri
     "microsoft.storage/storageaccounts": "azurerm_storage_account",
     "microsoft.network/privateendpoints": "azurerm_private_endpoint",
     "microsoft.network/loadbalancers": "azurerm_lb",
+    "microsoft.network/natgateways": "azurerm_nat_gateway",
   };
   return map[base] ?? c.type;
 }

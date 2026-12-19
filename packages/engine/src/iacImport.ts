@@ -10,10 +10,11 @@
 import { parseBicepFile, show, BicepSyntaxError, type BicepFile, type BicepResource, type BicepValue } from "./bicep";
 import { assignIps } from "./model";
 import { nextPublicIp, usedPublicIps } from "./loadBalancer";
+import { nextNatPublicIp } from "./natGateway";
 import { parseQuickBuild } from "./quickbuild";
 import { parseTerraform } from "./terraformImport";
 import type {
-  DnsRecordSet, Firewall, LbProbeProtocol, LoadBalancer, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
+  DnsRecordSet, Firewall, LbProbeProtocol, LoadBalancer, NatGateway, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
   NsgProtocol, NsgRule, PeeringLink, PrivateDnsZone, PrivateEndpoint, PrivateEndpointNetworkPolicies, RouteTable, StorageAccount, Subnet, Topology, Vm, VNet,
 } from "./types";
 import { emptyTopology } from "./types";
@@ -163,6 +164,7 @@ const TYPES = {
   pe: "microsoft.network/privateendpoints",
   zoneGroup: "microsoft.network/privateendpoints/privatednszonegroups",
   lb: "microsoft.network/loadbalancers",
+  ng: "microsoft.network/natgateways",
   roleAssignment: "microsoft.authorization/roleassignments",
 } as const;
 
@@ -287,6 +289,8 @@ function mapBicep(file: BicepFile): ImportResult {
   // VNets and subnets
   const vnetBySym = new Map<string, VNet>();
   const subnetBySym = new Map<string, Subnet>();
+  // Subnet -> NAT gateway symbol; resolved once the NAT gateways are read (they're mapped last).
+  const natPending: { subnet: Subnet; symbol: string; line: number }[] = [];
   const subnet = (vnet: VNet, name: string, props: BicepValue | undefined, line: number): Subnet => {
     if (props?.k !== "obj") throw new Fail(`subnet ${name} has no properties.`, line);
     const prefixes = strs(get(props, "addressPrefixes"), `subnet ${name} addressPrefixes`, line);
@@ -296,6 +300,8 @@ function mapBicep(file: BicepFile): ImportResult {
     if (nsg) s.nsgId = nsgBySym.get(refTo(nsg, TYPES.nsg, `subnet ${name} networkSecurityGroup`, line).symbol)?.id;
     const rt = get(props, "routeTable", "id");
     if (rt) s.routeTableId = rtBySym.get(refTo(rt, TYPES.rt, `subnet ${name} routeTable`, line).symbol)?.id;
+    const ngRef = get(props, "natGateway", "id");
+    if (ngRef) natPending.push({ subnet: s, symbol: refTo(ngRef, TYPES.ng, `subnet ${name} natGateway`, line).symbol, line });
     const doa = bool(get(props, "defaultOutboundAccess"), "defaultOutboundAccess");
     if (doa !== undefined) s.defaultOutboundAccess = doa;
     const pen = optStr(get(props, "privateEndpointNetworkPolicies"), "privateEndpointNetworkPolicies", line);
@@ -696,6 +702,33 @@ function mapBicep(file: BicepFile): ImportResult {
         else throw e;
       }
     }
+  }
+
+  // NAT gateways (Standard). Public IPs get simulated addresses, like firewalls and LB frontends.
+  const ngBySym = new Map<string, NatGateway>();
+  each(TYPES.ng, (r, body) => {
+    const name = nameOf(r, body);
+    const sku = get(body, "sku", "name");
+    if (sku?.k === "str" && sku.v !== "Standard") notes.push(`${name}: the ${sku.v} SKU isn't simulated; imported as Standard.`);
+    const props = get(body, "properties");
+    const ng: NatGateway = { id: `bi-ng-${slug(name)}`, name, publicIps: [] };
+    const idle = get(props as Obj, "idleTimeoutInMinutes");
+    if (idle) ng.idleTimeoutMinutes = num(idle, "idleTimeoutInMinutes", r.line);
+    for (const o of objs(get(props as Obj, "publicIpAddresses"), "publicIpAddresses")) {
+      refTo(get(o, "id"), TYPES.pip, `${name} publicIpAddresses`, o.line);
+      const used = usedPublicIps(t);
+      ng.publicIps.forEach((x) => used.add(x));
+      ng.publicIps.push(nextNatPublicIp(used));
+    }
+    if (objs(get(props as Obj, "publicIpPrefixes"), "publicIpPrefixes").length) notes.push(`${name}: public IP prefixes aren't simulated, so they were left off (add public IPs instead).`);
+    t.natGateways!.push(ng);
+    if (ng.publicIps.length) notes.push(`Azure assigns public IPs at deployment, so ${name} got simulated ones: ${ng.publicIps.join(", ")}.`);
+    ngBySym.set(r.symbol, ng);
+  });
+  for (const p of natPending) {
+    const ng = ngBySym.get(p.symbol);
+    if (ng) p.subnet.natGatewayId = ng.id;
+    else errors.push({ line: p.line, message: `subnet ${p.subnet.name}: its NAT gateway ${p.symbol} wasn't imported.` });
   }
 
   // What wasn't imported
