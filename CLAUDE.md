@@ -437,16 +437,33 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   servers" (`publicLbTemplate`, 203.0.113.100, HTTP probe, NSG allows Internet 80). Engine tests
   lbprobelab.test.ts.
 
+- NAT Gateway slice 1: engine + UI (`natGateway.ts`, `pages/natGateway.tsx`, `#/natgateways`). `Topology.natGateways`
+  (optional; `NatGateway` { publicIps (simulated 203.0.113.150 up, `nextNatPublicIp`), idleTimeoutMinutes 4-120 }) and
+  `Subnet.natGatewayId`. Walk's Internet case: firewall -> `firewallEgress` (NAT gateway on AzureFirewallSubnet = its IP,
+  Learn integrate-with-nat-gateway, also used for the firewall's internet SNAT), else subnet NAT gateway (no public IP =
+  fail), else default outbound access, else "private subnet" failure. Precedence from Learn nat-gateway-design: a 0.0.0.0/0
+  UDR to an appliance/gateway beats it (never reaches the Internet case), next hop Internet still uses it. `Trace.egressIp`;
+  `WHATS_MY_IP` (ifconfig.me, 192.0.2.250) in `publicDns`, `curl ifconfig.me` prints the egress IP (help mentions it).
+  `natGatewayIssues` (validate): <=16 IPs, public/unique (vs firewalls, LB frontends), idle timeout, one VNet, not
+  GatewaySubnet, missing NAT, warnings for no IP and for a 0.0.0.0/0 UDR that bypasses it. `outboundMethod` (VM Networking
+  "Outbound internet" row). RBAC: `natgateways` resource kind, subnet association needs natGateways/join/action. UI: list,
+  create (subnets of one VNet), blade tabs Outbound IP (add/remove), Subnets (associate/disassociate), Configuration (idle
+  timeout); VNet Subnets tab "NAT gateway" column (tryUpdate). Not yet in IaC: Bicep/Terraform print a "Not exported yet"
+  comment, quick-build lists them, role assignments on them are "Not exported", and a pipeline deploy of main.bicep drops
+  subnet associations (fixed by slice 2). Engine tests natgateway.test.ts.
+
 ## Next, in order
 
 1. (next) v2 items from the requirements doc, in this order, each with one guided lab once it works: NAT
    Gateway, Application Gateway/WAF, Private Resolver, Route Server, VPN/ExpressRoute, Front Door,
    governance/landing zone. One feature at a time: build it in slices, add its lab and gallery template,
    then start the next. Load Balancer is done (parts 1-4).
-   NAT Gateway next: slice 1 = engine + UI (NAT gateway resource with Standard public IPs, subnet
-   association, outbound walk uses it ahead of default outbound access / instance public IPs, Learn
-   nat-overview precedence: UDR to an NVA/firewall still wins), slice 2 = IaC/quick-build/deploy, slice 3 =
-   lab + gallery. Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
+   NAT Gateway in progress: slice 1 (engine + UI) done. Next: slice 2 = IaC (Bicep `Microsoft.Network/natGateways`
+   + `publicIPAddresses` + subnet `natGateway: { id }`; Terraform `azurerm_nat_gateway`, `azurerm_public_ip`,
+   `azurerm_nat_gateway_public_ip_association`, `azurerm_subnet_nat_gateway_association`), both importers, quick-build
+   (`nat <name> <vnet>/<subnet>[,<subnet>] [ips N]`), deploy.ts (ARM resource + subnet property, azurerm type, InUse on
+   delete), role assignment export. Slice 3 = lab (e.g. private subnet can't reach the internet -> add NAT gateway ->
+   curl ifconfig.me; then a 0.0.0.0/0 UDR to the firewall bypasses it, or NAT on AzureFirewallSubnet) + gallery template. Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
    rules, VM-to-public-frontend hairpin.
 
 ## Needs a human
