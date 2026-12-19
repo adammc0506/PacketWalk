@@ -535,6 +535,23 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   Bicep/Terraform export the WAF_v2 sku plus a "WAF policies aren't exported yet" comment, role assignments on policies are "Not
   exported", importers/quick-build don't know them, and deploy.ts keeps a gateway's current tier and policy associations when the
   template has none. Engine tests waf.test.ts.
+- Application Gateway slice 5: WAF IaC. Bicep `Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies@2024-05-01`
+  (policySettings state/mode/requestBodyCheck; managedRules.managedRuleSets ruleSetType/ruleSetVersion from `WAF_ARM_RULE_SET`:
+  DRS = Microsoft_DefaultRuleSet 2.2/2.1, CRS = OWASP 3.2 (Learn upgrade-ruleset-version); disabled rules as ruleGroupOverrides
+  grouped by `wafRuleGroup` (Learn rule group names: DRS SQLI/XSS/LFI..., MS-ThreatIntel-*, CRS REQUEST-9xx-...); exclusions
+  matchVariable/selectorMatchOperator/selector; customRules MatchRule with matchVariables/operator/negationConditon (ARM's
+  spelling)/matchValues/transforms) and gateway + listener `firewallPolicy: { id }`; Terraform `azurerm_web_application_firewall_policy`
+  (policy_settings, managed_rules exclusion + managed_rule_set rule_group_override rule enabled=false, custom_rules) and
+  `firewall_policy_id` on the gateway / http_listener. Both importers read them back (policies before gateways; WAF_v2 sku kept;
+  Learn defaults: Bicep mode absent = Detection, override rule state absent = Disabled; azurerm defaults: mode Prevention, type OWASP,
+  override rule enabled false; CAPTCHA/JSChallenge actions and RateLimitRule are errors; bot manager set, exceptions, scoped
+  exclusions, other exclusion variables and action overrides are notes). Enum lists in `wafNames.ts`. Quick-build
+  `waf <name> [prevention|detection] [ruleset drs2.2|drs2.1|crs3.2] [off] [disable <ids>] [exclude arg|header|cookie:<name>,…]
+  [blockip <cidrs>]` (blockip = custom rule BlockIp priority 10) and `agw ... waf <policy>` (WAF_v2 + global policy); toQuickBuild
+  lists other policy shapes and gateways with per-site policies. deploy.ts: WAF policy ARM resource (type
+  ApplicationGatewayWebApplicationFirewallPolicies, azurerm type), gateway sku/firewallPolicy and listener firewallPolicy are
+  properties (keep-current shim removed). Role assignments on policies export. Validation warns on disabled ids outside the rule
+  set's groups. Engine tests wafiac.test.ts.
 
 ## Next, in order
 
@@ -542,15 +559,9 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    Gateway, Application Gateway/WAF, Private Resolver, Route Server, VPN/ExpressRoute, Front Door,
    governance/landing zone. One feature at a time: build it in slices, add its lab and gallery template,
    then start the next. Load Balancer is done (parts 1-4).
-   NAT Gateway is done (slices 1-3). Application Gateway slices 1-4 (engine + UI, IaC, lab + gallery, WAF engine + UI) are done. Next:
-   Application Gateway slice 5 = WAF IaC: Bicep `Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies` (policySettings
-   state/mode, managedRules.managedRuleSets ruleSetType/ruleSetVersion + ruleGroupOverrides for disabled rules + exclusions, customRules
-   with matchConditions/matchVariables) and gateway `firewallPolicy: { id }` / listener `firewallPolicy`; Terraform
-   `azurerm_web_application_firewall_policy` + `firewall_policy_id` on the gateway / http_listener; both importers, quick-build (e.g. a
-   `waf` statement), deploy.ts as an ARM resource (then drop the keep-current-associations shim in `mergeAppGateways`), role
-   assignments on policies export. Check the exact ARM strings (ruleSetType/version, operator names) on Learn first.
-   Then slice 6 = a WAF lab (e.g. a policy in Detection lets SQL injection through, switch to Prevention, then a false positive on a
-   search field fixed with an exclusion, not by disabling 949110) + gallery template. Then move on to Private Resolver. Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
+   NAT Gateway is done (slices 1-3). Application Gateway slices 1-5 (engine + UI, IaC, lab + gallery, WAF engine + UI, WAF IaC) are done.
+   Next: Application Gateway slice 6 = a WAF lab (e.g. a policy in Detection lets SQL injection through, switch to Prevention, then a
+   false positive on a search field fixed with an exclusion, not by disabling 949110) + gallery template. Then move on to Private Resolver. Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
    rules, VM-to-public-frontend hairpin.
 
 ## Needs a human
