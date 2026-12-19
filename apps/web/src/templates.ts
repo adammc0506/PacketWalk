@@ -404,3 +404,109 @@ export function completeModeLab(): Topology {
     vms: [...t.vms, { id: "vm-tools01", name: "tools01", os: "Linux", subnetId: "snet-tools", listeners: [{ protocol: "Tcp", port: 22 }] }],
   });
 }
+
+const spokeDefaultRoute = (id: string, fwIp: string) => ({ id, name: id, routes: [{ name: "default-to-firewall", prefix: "0.0.0.0/0", nextHopType: "VirtualAppliance" as const, nextHopIp: fwIp }] });
+
+/**
+ * Gallery "Secured hub, finished": the firewall labs with every fix in, as a working reference.
+ * Both spokes send 0.0.0.0/0 to afw-hub (10.0.1.4), whose policy allows spoke-to-spoke ICMP and SSH
+ * and has DNS proxy on; both spokes use the firewall as their DNS server, so the blob private
+ * endpoint resolves from the privatelink zone linked to the hub (Learn azure-firewall dns-settings,
+ * private-endpoint-dns-integration "Virtual network workloads ... with DNS forwarder"). The /32
+ * InterfaceEndpoint route is more specific than the default route, so endpoint traffic goes direct.
+ */
+export function securedHubTemplate(): Topology {
+  const t = firewallDnsLab();
+  for (const v of t.vnets) for (const s of v.subnets) {
+    if (s.id.endsWith("-workload")) delete s.defaultOutboundAccess;
+    if (s.id === "snet-spoke1-workload") s.routeTableId = "rt-spoke1";
+    if (s.id === "snet-spoke2-workload") s.routeTableId = "rt-spoke2";
+  }
+  t.vnets = t.vnets.map((v) => (v.id === "vnet-hub" ? v : { ...v, dnsServers: ["10.0.1.4"] }));
+  t.routeTables = [spokeDefaultRoute("rt-spoke1", "10.0.1.4"), spokeDefaultRoute("rt-spoke2", "10.0.1.4")];
+  t.firewallPolicies = [{
+    id: "afwp-hub", name: "afwp-hub", dnsSettings: { enableProxy: true },
+    ruleCollectionGroups: defaultGroups().map((g) => (g.name !== "DefaultNetworkRuleCollectionGroup" ? g : {
+      ...g, collections: [{
+        kind: "Network" as const, name: "Allow-Spoke-To-Spoke", priority: 200, action: "Allow" as const, rules: [
+          { name: "icmp", protocols: ["Icmp" as const], sourceAddresses: ["10.1.0.0/16", "10.2.0.0/16"], destinationAddresses: ["10.1.0.0/16", "10.2.0.0/16"], destinationPorts: ["*"] },
+          { name: "ssh", protocols: ["Tcp" as const], sourceAddresses: ["10.1.0.0/16", "10.2.0.0/16"], destinationAddresses: ["10.1.0.0/16", "10.2.0.0/16"], destinationPorts: ["22"] },
+        ],
+      }],
+    })),
+  }];
+  return t;
+}
+
+/**
+ * Gallery "Publish a web server through Azure Firewall": web01 in a spoke, published on afw-hub's
+ * public IP with DNAT rules (HTTP and HTTPS from anywhere, SSH on 2222 from 198.51.100.0/24 only).
+ * Learn (tutorial-firewall-dnat, rule-processing "DNAT rules"): DNAT translates the public IP and
+ * port to the private ones, and the matching network rule is implicit. The spoke's default route
+ * points at the firewall so web01's own traffic is inspected too. The subnet NSG sees the
+ * firewall's private address as the source (inbound DNAT is SNATed), so it allows
+ * AzureFirewallSubnet and denies the rest of VirtualNetwork.
+ */
+export function dnatWebTemplate(): Topology {
+  return assignIps({
+    vnets: [
+      { id: "vnet-hub", name: "vnet-hub", addressSpaces: ["10.0.0.0/16"], subnets: [{ id: "snet-hub-afw", name: "AzureFirewallSubnet", prefix: "10.0.1.0/26" }] },
+      { id: "vnet-web", name: "vnet-web", addressSpaces: ["10.1.0.0/16"], subnets: [{ id: "snet-web", name: "snet-web", prefix: "10.1.1.0/24", nsgId: "nsg-snet-web", routeTableId: "rt-web" }] },
+    ],
+    peerings: peer("vnet-hub", "hub", "vnet-web", "web").map((p) => (p.localVnetId === "vnet-hub" ? p : { ...p, allowForwardedTraffic: true })),
+    nsgs: [{
+      id: "nsg-snet-web", name: "nsg-snet-web", rules: [
+        { name: "Allow-From-Firewall", priority: 100, direction: "Inbound", access: "Allow", protocol: "Tcp", source: "10.0.1.0/26", destination: "10.1.1.0/24", destinationPorts: "80,443,22" },
+        { name: "Deny-VNet-Inbound", priority: 4000, direction: "Inbound", access: "Deny", protocol: "*", source: "VirtualNetwork", destination: "*", destinationPorts: "*" },
+      ],
+    }],
+    routeTables: [spokeDefaultRoute("rt-web", "10.0.1.4")],
+    vms: [{ id: "vm-web01", name: "web01", os: "Linux", subnetId: "snet-web", privateIp: "10.1.1.4", listeners: [{ protocol: "Tcp", port: 80, body: "web01: hello from the spoke" }, { protocol: "Tcp", port: 443 }, { protocol: "Tcp", port: 22 }] }],
+    firewalls: [{ id: "afw-hub", name: "afw-hub", subnetId: "snet-hub-afw", publicIp: "203.0.113.30", policyId: "afwp-hub" }],
+    firewallPolicies: [{
+      id: "afwp-hub", name: "afwp-hub",
+      ruleCollectionGroups: defaultGroups().map((g) => (g.name !== "DefaultDnatRuleCollectionGroup" ? g : {
+        ...g, collections: [{
+          kind: "Dnat" as const, name: "Publish-web01", priority: 100, rules: [
+            { name: "web01-http", sourceAddresses: ["*"], protocols: ["Tcp" as const], destinationAddress: "203.0.113.30", destinationPort: 80, translatedAddress: "10.1.1.4", translatedPort: 80 },
+            { name: "web01-https", sourceAddresses: ["*"], protocols: ["Tcp" as const], destinationAddress: "203.0.113.30", destinationPort: 443, translatedAddress: "10.1.1.4", translatedPort: 443 },
+            { name: "web01-ssh-admins", sourceAddresses: ["198.51.100.0/24"], protocols: ["Tcp" as const], destinationAddress: "203.0.113.30", destinationPort: 2222, translatedAddress: "10.1.1.4", translatedPort: 22 },
+          ],
+        }],
+      })),
+    }],
+  });
+}
+
+/**
+ * Gallery "Central DNS server in the hub": the custom DNS lab done the usual way. dns01 (10.0.4.4)
+ * forwards everything to Azure DNS (168.63.129.16), both spokes use it, and the private zones are
+ * linked to the hub, which is where dns01's forwards are answered from (Learn
+ * private-endpoint-dns-integration, "Virtual network workloads ... with DNS forwarder";
+ * private-dns-privatednszone: with custom DNS servers the client VNet's own links aren't used).
+ * packetwalk.internal has autoregistration on all three VNets, so VM names resolve across spokes.
+ */
+export function centralDnsTemplate(): Topology {
+  const t = customDnsLab();
+  t.vnets = t.vnets.map((v) => ({
+    ...v,
+    subnets: v.subnets.filter((s) => s.id !== "snet-hub-nva").map((s) => {
+      const { routeTableId: _rt, defaultOutboundAccess: _out, ...rest } = s;
+      return rest;
+    }),
+    dnsServers: v.id === "vnet-hub" ? undefined : ["10.0.4.4"],
+  }));
+  t.routeTables = [];
+  t.vms = t.vms.filter((v) => v.id !== "vm-nva01").map((v) => (v.id === "vm-dns01" ? { ...v, dnsServer: { forwarders: ["168.63.129.16"] } } : v));
+  t.privateDnsZones = [
+    { id: "pdz-blob", name: "privatelink.blob.core.windows.net", records: [], links: [{ name: "link-vnet-hub", vnetId: "vnet-hub" }] },
+    {
+      id: "pdz-internal", name: "packetwalk.internal", records: [], links: [
+        { name: "link-vnet-hub", vnetId: "vnet-hub", registrationEnabled: true },
+        { name: "link-vnet-spoke1", vnetId: "vnet-spoke1", registrationEnabled: true },
+        { name: "link-vnet-spoke2", vnetId: "vnet-spoke2", registrationEnabled: true },
+      ],
+    },
+  ];
+  return t;
+}

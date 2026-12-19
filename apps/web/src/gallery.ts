@@ -2,7 +2,7 @@
 // lab guide, and "Reset sandbox" returns to the same starting point.
 
 import { emptyTopology, type Topology } from "@packetwalk/engine";
-import { customDnsLab, dnsLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, nsgLab, peeringLab, pipelineLab } from "./templates";
+import { centralDnsTemplate, customDnsLab, dnatWebTemplate, dnsLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, nsgLab, peeringLab, pipelineLab, securedHubTemplate } from "./templates";
 
 export interface GalleryTemplate {
   id: string;
@@ -49,6 +49,18 @@ export const GALLERY: GalleryTemplate[] = [
     build: forcedTunnelLab,
   },
   {
+    id: "secured-hub",
+    title: "Secured hub, finished",
+    description: "Working reference: both spokes default-routed through Azure Firewall, which allows spoke-to-spoke ICMP and SSH and proxies DNS, so the spokes resolve the hub's blob private endpoint privately.",
+    build: securedHubTemplate,
+  },
+  {
+    id: "dnat-web",
+    title: "Web server published through Azure Firewall",
+    description: "web01 in a spoke behind afw-hub (203.0.113.30). DNAT rules publish HTTP and HTTPS to anyone and SSH on port 2222 to 198.51.100.0/24 only. Test it from the Internet client in Connection troubleshoot.",
+    build: dnatWebTemplate,
+  },
+  {
     id: "private-endpoint",
     title: "Storage with a blob private endpoint",
     description: "Hub and spoke plus a storage account with public access disabled, a blob private endpoint in the hub, and its privatelink zone linked to the hub.",
@@ -59,6 +71,12 @@ export const GALLERY: GalleryTemplate[] = [
     title: "Custom DNS server in the hub",
     description: "The private endpoint setup with dns01, a DNS server VM in the hub that spoke 1 uses. It has no forwarders yet.",
     build: customDnsLab,
+  },
+  {
+    id: "central-dns",
+    title: "Central DNS server, working",
+    description: "dns01 in the hub forwards to Azure DNS and both spokes use it. The privatelink zone is linked to the hub only, and packetwalk.internal autoregisters every VM, so names resolve across spokes. web01 is Windows (blocks ping).",
+    build: centralDnsTemplate,
   },
   {
     id: "firewall-dns",
