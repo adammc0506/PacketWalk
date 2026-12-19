@@ -83,7 +83,8 @@ function QuickBuild() {
         `${t.vnets.length} VNet(s)`, `${t.vnets.reduce((n, v) => n + v.subnets.length, 0)} subnet(s)`, `${t.vms.length} VM(s)`, `${t.peerings.length} peering link(s)`, `${t.nsgs.length} NSG(s)`, `${t.routeTables.length} route table(s)`,
         ...count(t.firewalls?.length ?? 0, "firewall(s)"), ...count(t.firewallPolicies?.length ?? 0, "firewall policy(ies)"), ...count(t.privateDnsZones?.length ?? 0, "private DNS zone(s)"),
         ...count(t.storageAccounts?.length ?? 0, "storage account(s)"), ...count(t.privateEndpoints?.length ?? 0, "private endpoint(s)"),
-        ...count(t.loadBalancers?.length ?? 0, "load balancer(s)"),
+        ...count(t.loadBalancers?.length ?? 0, "load balancer(s)"), ...count(t.natGateways?.length ?? 0, "NAT gateway(s)"),
+        ...count(t.appGateways?.length ?? 0, "application gateway(s)"),
       ].join(", "),
     };
     setChecked(result);

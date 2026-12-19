@@ -491,6 +491,21 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   counts them, role assignments on them are "Not exported"; deploy.ts doesn't know them (pipelines leave them alone).
   Not modelled: WAF, path-based rules, redirects, rewrites, certificates/HTTPS end to end, FQDN targets, autoscale,
   request timeouts. Engine tests appgateway.test.ts (`agwNet()` in fixtures).
+- Application Gateway slice 2: IaC. Bicep: Standard static public IP `<gw>-pip` + `Microsoft.Network/applicationGateways@2024-05-01`
+  (sku Standard_v2 + capacity, gatewayIPConfigurations `appGatewayIpConfig`, frontends `appGwPublicFrontendIp` /
+  `appGwPrivateFrontendIp` (Static), frontendPorts `port_<n>`, pools with backendAddresses, probes (host 127.0.0.1, 30/30/3 like
+  the default probe), backendHttpSettingsCollection, httpListeners (hostNames), Basic requestRoutingRules with priority; children
+  via `resourceId('Microsoft.Network/applicationGateways/<child>', '<gw>', '<name>')`); NIC ipconfig
+  `applicationGatewayBackendAddressPools` + `dependsOn` the gateway; Https listeners get a "needs a certificate" comment.
+  Terraform: `azurerm_application_gateway` blocks + `azurerm_network_interface_application_gateway_backend_address_pool_association`
+  (pool id `"${azurerm_application_gateway.x.id}/backendAddressPools/<pool>"`; importer also takes one()/tolist() for a single
+  pool). Both importers read them back (Learn quickstart shape, autoscale = min capacity + note; public frontend simulated from
+  203.0.113.60; path-based rules, redirects, FQDN targets, dynamic private frontends are errors; certificates, WAF, rewrites
+  are notes). Quick-build `agw <name> <vnet>/<subnet> [private ip] [public ip] [instances n] backends <vm|ip>,… [backend
+  http|https/<port>] [probe /path] listen [private:]http|https/<port>[@host,…] …` (pool "pool", settings "settings", probe
+  "probe", rule per listener at 100, 110, …); toQuickBuild writes gateways of that shape. deploy.ts: gateway ARM resource, NIC
+  pool membership (`mergeAppGateways`), public IP kept, gateway subnet is InUseSubnetCannotBeDeleted, azurerm type. Role
+  assignments on gateways export. Engine tests agwiac.test.ts.
 
 ## Next, in order
 
@@ -498,12 +513,8 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    Gateway, Application Gateway/WAF, Private Resolver, Route Server, VPN/ExpressRoute, Front Door,
    governance/landing zone. One feature at a time: build it in slices, add its lab and gallery template,
    then start the next. Load Balancer is done (parts 1-4).
-   NAT Gateway is done (slices 1-3). Application Gateway slice 1 (engine + UI) is done. Next: Application Gateway
-   slice 2 = IaC (Bicep `Microsoft.Network/applicationGateways` with gatewayIPConfigurations, frontendIPConfigurations,
-   frontendPorts, httpListeners (hostNames), backendAddressPools, backendHttpSettingsCollection, probes,
-   requestRoutingRules with priority; NIC ipconfig `applicationGatewayBackendAddressPools`; Terraform
-   `azurerm_application_gateway` + `azurerm_network_interface_application_gateway_backend_address_pool_association`;
-   both importers, quick-build `agw` statement, deploy.ts resource, role assignments), then slice 3 = lab ("the
+   NAT Gateway is done (slices 1-3). Application Gateway slices 1 (engine + UI) and 2 (IaC) are done. Next:
+   Application Gateway slice 3 = lab ("the
    gateway returns 502": backend NSG allows only the client subnet) + gallery template, then WAF_v2 (WAF policy,
    managed rule set, detection/prevention) as its own slice before moving on. Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
    rules, VM-to-public-frontend hairpin.
