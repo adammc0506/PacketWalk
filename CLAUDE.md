@@ -373,13 +373,18 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   peerings, rule collection groups, zone groups only go with their parent; a peering whose remote VNet is
   deleted is dropped (portal-delete tidy-up). Engine tests completemodelab.test.ts. DevOps is done.
 
+- Gallery part 3 (cap reached, gallery work is finished): "Secured hub, finished" (`securedHubTemplate`:
+  firewallDnsLab with spoke default routes to afw-hub, spoke-to-spoke ICMP/SSH network rules, DNS proxy on,
+  spokes' DNS = firewall), "Web server published through Azure Firewall" (`dnatWebTemplate`: vnet-web
+  web01 10.1.1.4 behind afw-hub 203.0.113.30, DNAT 80/443 from anywhere and 2222->22 from 198.51.100.0/24,
+  subnet NSG allows AzureFirewallSubnet then denies VirtualNetwork), "Central DNS server, working"
+  (`centralDnsTemplate`: dns01 forwards to 168.63.129.16, both spokes use it, privatelink zone linked to
+  the hub, packetwalk.internal autoregistration on all VNets). Engine test gallery.test.ts imports the web
+  app's real GALLERY and checks every template validates and exports, plus the three templates' paths.
+
 ## Next, in order
 
-1. (next) Template gallery, capped: exactly 3 more gallery templates (one slice, or two at most), then
-   move straight on to item 2. Don't add more gallery work beyond these 3, and skip the optional
-   follow-ups (guest-settings import, application security groups) unless the Next list is otherwise empty.
-   Progress: 0 of 3 done.
-2. v2 items from the requirements doc, in this order, each with one guided lab once it works: Load
+1. (next) v2 items from the requirements doc, in this order, each with one guided lab once it works: Load
    Balancer, NAT Gateway, Application Gateway/WAF, Private Resolver, Route Server, VPN/ExpressRoute,
    Front Door, governance/landing zone. One feature at a time: build it in slices, add its lab and
    gallery template, then start the next.
