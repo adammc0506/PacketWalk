@@ -468,15 +468,44 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   `recordTest` now marks `egress:<vm>:<public ip>` for internet tests. Gallery "Private subnet behind a NAT gateway"
   (`natGatewayTemplate`). Engine tests natlab.test.ts.
 
+- Application Gateway slice 1: engine + UI (`appGateway.ts`, gateway walk in walk.ts, `pages/appGateway.tsx`,
+  `#/appgateways`). `Topology.appGateways` (optional): Standard_v2, dedicated `subnetId`, `publicIp` (required on v2,
+  simulated from 203.0.113.60 up), optional static `privateIp`, `instances` (default 2; `agwInstanceIps` takes subnet
+  addresses after the private frontends), listeners (Public/Private frontend, Http/Https, port, `hostNames` = multi-site,
+  wildcards via `hostMatches`), backend pools (vmIds and/or IP addresses), backend settings (protocol, port, optional
+  probe), probes (custom; none = default GET / on the settings' protocol and port, `effectiveProbe`), rules (priority).
+  `routeRequest`: rules by priority, basic listener matches any host, no match = 404. Walk: internet client to the
+  public frontend (`walkGatewayPublic`: gateway subnet's inbound NSG), VMs to the private frontend (VnetLocal/peering
+  case: peering, NSG); a listener accepts TCP (nc/tnc succeed), then `enterGateway` picks a healthy target
+  (`agwBackendHealth`: probe from the first instance IP through `gatewayLeg` = `forward` + `checkReturn`, so NSGs,
+  UDRs and asymmetry apply) and opens a new connection from an instance IP. `Trace.gateway` { status 200/404/502,
+  detail, backend, backendFlow }; curl prints 404/502 pages; `delivered` = the backend flow. VM to the public frontend =
+  "not simulated yet". `appGatewayIssues` (validate): dedicated subnet, address budget, /24 recommendation, public IP
+  required/unique, private IP in subnet, instances 1-125, ports 1-64999 except 53, <=5 host names + wildcard rules,
+  unique priority 1-20000, refs, probe protocol = settings protocol, warnings (GatewayManager 65200-65535 inbound,
+  AzureLoadBalancer deny, 0.0.0.0/0 forced tunnelling, basic rule shadowing multi-site, empty pool). NSG tag
+  `GatewayManager` matches no simulated flow. RBAC kind `appgateways`, pool adds need
+  applicationGateways/backendAddressPools/join/action + NIC write. UI: list, create (dedicated subnet only), blade tabs
+  Configuration, Frontend IP, Backend pools, Backend settings, Listeners, Rules, Health probes, Backend health; map
+  "AGW" device + path; troubleshoot destinations. Not yet in IaC: Bicep/Terraform print "Not exported yet", quick-build
+  counts them, role assignments on them are "Not exported"; deploy.ts doesn't know them (pipelines leave them alone).
+  Not modelled: WAF, path-based rules, redirects, rewrites, certificates/HTTPS end to end, FQDN targets, autoscale,
+  request timeouts. Engine tests appgateway.test.ts (`agwNet()` in fixtures).
+
 ## Next, in order
 
 1. (next) v2 items from the requirements doc, in this order, each with one guided lab once it works: NAT
    Gateway, Application Gateway/WAF, Private Resolver, Route Server, VPN/ExpressRoute, Front Door,
    governance/landing zone. One feature at a time: build it in slices, add its lab and gallery template,
    then start the next. Load Balancer is done (parts 1-4).
-   NAT Gateway is done (slices 1-3). Next: Application Gateway/WAF, slice 1 = engine + UI (Standard_v2: listeners,
-   backend pools, HTTP settings, rules, health probes; dedicated subnet; it's a reverse proxy, so the backend sees the
-   gateway's private IP as source), then IaC, then lab + gallery template. Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
+   NAT Gateway is done (slices 1-3). Application Gateway slice 1 (engine + UI) is done. Next: Application Gateway
+   slice 2 = IaC (Bicep `Microsoft.Network/applicationGateways` with gatewayIPConfigurations, frontendIPConfigurations,
+   frontendPorts, httpListeners (hostNames), backendAddressPools, backendHttpSettingsCollection, probes,
+   requestRoutingRules with priority; NIC ipconfig `applicationGatewayBackendAddressPools`; Terraform
+   `azurerm_application_gateway` + `azurerm_network_interface_application_gateway_backend_address_pool_association`;
+   both importers, quick-build `agw` statement, deploy.ts resource, role assignments), then slice 3 = lab ("the
+   gateway returns 502": backend NSG allows only the client subnet) + gallery template, then WAF_v2 (WAF policy,
+   managed rule set, detection/prevention) as its own slice before moving on. Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
    rules, VM-to-public-frontend hairpin.
 
 ## Needs a human
