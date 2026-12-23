@@ -32,6 +32,9 @@ import type {
 } from "./types";
 import { emptyTopology } from "./types";
 import { applyImportedMeta, AZURERM_ARM_TYPES, kindOfArmType } from "./armMeta";
+import { definitionFromArmId, importedGovernance, parametersFromArm } from "./governanceIac";
+import { mgScope } from "./governance";
+import type { PolicyAssignment } from "./policy";
 import type { ImportIssue, ImportResult } from "./iacImport";
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-");
@@ -1171,7 +1174,57 @@ export function parseTerraform(text: string): ImportResult {
     "azurerm_virtual_network_gateway", "azurerm_local_network_gateway", "azurerm_virtual_network_gateway_connection",
     "azurerm_express_route_circuit", "azurerm_express_route_circuit_peering",
     "azurerm_cdn_frontdoor_profile", "azurerm_cdn_frontdoor_endpoint", "azurerm_cdn_frontdoor_origin_group", "azurerm_cdn_frontdoor_origin", "azurerm_cdn_frontdoor_route",
+    "azurerm_management_group", "azurerm_management_group_subscription_association", "azurerm_management_group_policy_assignment", "azurerm_subscription_policy_assignment", "azurerm_resource_group_policy_assignment",
   ]);
+  // Governance (slice 4b): management groups (with subscription_ids) and policy assignments at any scope.
+  const MG = "azurerm_management_group";
+  const mgIdOf = (b: HclBody, name: string, line: number): string => {
+    const v = attr(b, name);
+    if (v?.k === "ref") return str(refTo(v, [MG], name, line).body, "name", line);
+    const id = str(b, name, line);
+    const m = /\/providers\/Microsoft\.Management\/managementGroups\/([^/]+)$/i.exec(id);
+    if (!m) throw new Fail(`${name} must be a management group id.`, line);
+    return m[1];
+  };
+  const groups: { id: string; displayName: string; parentId?: string }[] = [];
+  const subParents: { id: string; parentId: string }[] = [];
+  const pas: PolicyAssignment[] = [];
+  each(MG, (r) => {
+    const id = nameOf(r);
+    groups.push({ id, displayName: optStr(r.body, "display_name", r.line) ?? id, ...(r.body.attrs.has("parent_management_group_id") ? { parentId: mgIdOf(r.body, "parent_management_group_id", r.line) } : {}) });
+    for (const sub of strs(r.body, "subscription_ids", r.line)) subParents.push({ id: sub.replace(/^\/subscriptions\//i, ""), parentId: id });
+  });
+  if (ofType("azurerm_management_group_subscription_association").length) notes.push("azurerm_management_group_subscription_association isn't read: list subscriptions in the group's subscription_ids.");
+  const PA_TYPES = ["azurerm_management_group_policy_assignment", "azurerm_subscription_policy_assignment", "azurerm_resource_group_policy_assignment"];
+  each(PA_TYPES, (r) => {
+    const id = nameOf(r);
+    const scope = r.type === PA_TYPES[0] ? mgScope(mgIdOf(r.body, "management_group_id", r.line)) : r.type === PA_TYPES[1] ? str(r.body, "subscription_id", r.line) : str(r.body, "resource_group_id", r.line);
+    const defId = str(r.body, "policy_definition_id", r.line);
+    const d = definitionFromArmId(defId);
+    if (!d) throw new Fail(`policy definition ${defId} isn't simulated.`, r.line);
+    const values: Record<string, string | string[]> = {};
+    const pv = attr(r.body, "parameters");
+    if (pv) {
+      const m = pv.k === "call" && pv.fn === "jsonencode" && pv.args.length === 1 ? deref(pv.args[0]) : undefined;
+      if (m?.k !== "map") throw new Fail("parameters must be jsonencode({ name = { value = ... } }).", r.line);
+      for (const [k, e0] of m.entries) {
+        const e = deref(e0);
+        const v = e?.k === "map" ? deref(e.entries.get("value")) : undefined;
+        if (v?.k === "list") values[k] = v.items.map((x) => { const y = deref(x); if (y?.k === "str" && !y.interpolated) return y.v; throw new Fail(`parameters.${k} must hold plain strings.`, r.line); });
+        else if (v?.k === "str" && !v.interpolated) values[k] = v.v;
+        else throw new Fail(`parameters.${k} must be { value = <string or list> }.`, r.line);
+      }
+    }
+    const { parameters, unknown } = parametersFromArm(d.id, values);
+    for (const u of unknown) notes.push(`${r.key}: parameter ${u} isn't one PacketWalk simulates for ${d.displayName}, so it was left out.`);
+    const notScopes = strs(r.body, "not_scopes", r.line);
+    const description = optStr(r.body, "description", r.line);
+    pas.push({ id, displayName: optStr(r.body, "display_name", r.line) ?? id, definitionId: d.id, scope,
+      ...(description ? { description } : {}), ...(notScopes.length ? { notScopes } : {}), ...(bool(r.body, "enforce") === false ? { enforcementMode: "DoNotEnforce" as const } : {}), parameters });
+  });
+  const gov = importedGovernance(groups, subParents, pas);
+  if (gov) t.governance = gov;
+
   // Regions and tags (governance slice 4): literal values only; azurerm_resource_group.lab.location means the lab region.
   for (const r of resources) {
     const armType = AZURERM_ARM_TYPES[r.type];

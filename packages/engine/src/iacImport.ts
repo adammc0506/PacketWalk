@@ -29,6 +29,9 @@ import type {
 } from "./types";
 import { emptyTopology } from "./types";
 import { applyImportedMeta, kindOfArmType } from "./armMeta";
+import { definitionFromArmId, importedGovernance, parametersFromArm } from "./governanceIac";
+import { mgScope } from "./governance";
+import type { PolicyAssignment } from "./policy";
 
 export interface ImportIssue {
   line: number;
@@ -205,6 +208,9 @@ const TYPES = {
   fdOrigin: "microsoft.cdn/profiles/origingroups/origins",
   fdRoute: "microsoft.cdn/profiles/afdendpoints/routes",
   roleAssignment: "microsoft.authorization/roleassignments",
+  mg: "microsoft.management/managementgroups",
+  mgSub: "microsoft.management/managementgroups/subscriptions",
+  policyAssignment: "microsoft.authorization/policyassignments",
 } as const;
 
 const PROTOCOLS: Record<string, NsgProtocol> = { tcp: "Tcp", udp: "Udp", icmp: "Icmp", "*": "*" };
@@ -1420,6 +1426,58 @@ function mapBicep(file: BicepFile): ImportResult {
   });
   if (fds.length) t.frontDoors = fds;
 
+  // Governance (slice 4b): management groups, subscription placement, management group policy assignments.
+  const mgName = (v: BicepValue | undefined, what: string, line: number): string => {
+    const x = deref(v);
+    if (x?.k === "ref" && (x.path.length === 1 || (x.path.length === 2 && x.path[1] === "id"))) {
+      const target = bySym.get(String(x.path[0]));
+      if (target && typeOf(target) === TYPES.mg && target.body) return str(get(target.body, "name"), "name", target.line);
+      throw new Fail(`${what}: ${String(x.path[0])} isn't a management group in this file.`, line);
+    }
+    if (x?.k === "call" && x.fn === "tenantResourceId" && x.args.length === 2) return str(x.args[1], what, line);
+    const id = str(x, what, line);
+    const m = /\/providers\/Microsoft\.Management\/managementGroups\/([^/]+)$/i.exec(id);
+    if (!m) throw new Fail(`${what} must point at a management group.`, line);
+    return m[1];
+  };
+  const groups: { id: string; displayName: string; parentId?: string }[] = [];
+  const subParents: { id: string; parentId: string }[] = [];
+  const pas: PolicyAssignment[] = [];
+  each(TYPES.mg, (r, body) => {
+    const id = nameOf(r, body);
+    const parent = get(body, "properties", "details", "parent", "id");
+    groups.push({ id, displayName: optStr(get(body, "properties", "displayName"), "displayName", r.line) ?? id, ...(parent ? { parentId: mgName(parent, "details.parent.id", r.line) } : {}) });
+  });
+  each(TYPES.mgSub, (r, body) => {
+    const parent = body.props.get("parent");
+    if (!parent) throw new Fail("a subscription placement needs parent: <management group>.", r.line);
+    subParents.push({ id: nameOf(r, body), parentId: mgName(parent, "parent", r.line) });
+  });
+  each(TYPES.policyAssignment, (r, body) => {
+    const id = nameOf(r, body);
+    const scope = body.props.get("scope");
+    if (!scope) throw new Fail("only policy assignments with scope: <management group> are imported (a resource group file's own assignments aren't simulated yet).", r.line);
+    const defId = str(get(body, "properties", "policyDefinitionId"), "policyDefinitionId", r.line);
+    const d = definitionFromArmId(defId);
+    if (!d) throw new Fail(`policy definition ${defId} isn't simulated.`, r.line);
+    const values: Record<string, string | string[]> = {};
+    const pv = get(body, "properties", "parameters");
+    if (pv?.k === "obj") for (const [k] of pv.props) {
+      const v = deref(get(pv, k, "value"));
+      if (v?.k === "arr") values[k] = strs(v, `parameters.${k}`, r.line);
+      else values[k] = str(v, `parameters.${k}.value`, r.line);
+    }
+    const { parameters, unknown } = parametersFromArm(d.id, values);
+    for (const u of unknown) notes.push(`${r.symbol}: parameter ${u} isn't one PacketWalk simulates for ${d.displayName}, so it was left out.`);
+    const mode = optStr(get(body, "properties", "enforcementMode"), "enforcementMode", r.line);
+    const notScopes = strs(get(body, "properties", "notScopes"), "notScopes", r.line);
+    const description = optStr(get(body, "properties", "description"), "description", r.line);
+    pas.push({ id, displayName: optStr(get(body, "properties", "displayName"), "displayName", r.line) ?? id, definitionId: d.id, scope: mgScope(mgName(scope, "scope", r.line)),
+      ...(description ? { description } : {}), ...(notScopes.length ? { notScopes } : {}), ...(mode === "DoNotEnforce" ? { enforcementMode: "DoNotEnforce" as const } : {}), parameters });
+  });
+  const gov = importedGovernance(groups, subParents, pas);
+  if (gov) t.governance = gov;
+
   // Regions and tags (governance slice 4): literal values only; `location: location` (the resource group's
   // region) means the lab region.
   for (const r of file.resources) {
@@ -1449,6 +1507,7 @@ function mapBicep(file: BicepFile): ImportResult {
   if (roleAssignments.length) notes.push(`${roleAssignments.length} role assignment(s) skipped: they name principals by object ID, so the lab tenant's own assignments are kept.`);
   for (const r of file.resources) {
     if (r.loop) errors.push({ line: r.line, message: `${r.symbol}: loops ([for ...]) aren't supported by the importer.` });
+    else if (r.existing && typeOf(r) === TYPES.mg) continue;
     else if (r.existing) notes.push(`${r.symbol}: "existing" resources aren't imported (only resources this file deploys).`);
     else if (!known.has(typeOf(r))) notes.push(`${r.symbol} (${r.type}) isn't simulated, so it wasn't imported.`);
     else if (r.condition && typeOf(r) !== TYPES.roleAssignment) notes.push(`${r.symbol} is deployed only if (${r.condition}); it was imported as if the condition were true.`);

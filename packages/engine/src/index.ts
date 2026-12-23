@@ -35,3 +35,4 @@ export * from "./devops";
 export * from "./deploy";
 export * from "./pipelineRun";
 export * from "./armMeta";
+export * from "./governanceIac";
