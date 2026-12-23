@@ -2,7 +2,7 @@
 // lab guide, and "Reset sandbox" returns to the same starting point.
 
 import { emptyTopology, type Topology } from "@packetwalk/engine";
-import { agwHealthyTemplate, wafTunedTemplate, centralDnsTemplate, customDnsLab, dnatWebTemplate, dnsLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbHealthyTemplate, natGatewayTemplate, publicLbTemplate, resolverTemplate, routeServerTemplate, nsgLab, peeringLab, pipelineLab, securedHubTemplate } from "./templates";
+import { agwHealthyTemplate, wafTunedTemplate, centralDnsTemplate, customDnsLab, dnatWebTemplate, dnsLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbHealthyTemplate, natGatewayTemplate, publicLbTemplate, resolverTemplate, routeServerTemplate, vpnTemplate, nsgLab, peeringLab, pipelineLab, securedHubTemplate } from "./templates";
 
 export interface GalleryTemplate {
   id: string;
@@ -71,6 +71,12 @@ export const GALLERY: GalleryTemplate[] = [
     title: "Route Server with a BGP appliance",
     description: "rs-hub in the hub peers over BGP with nva01 (AS 65001), which advertises both spokes' ranges. The spokes use the hub's Route Server through their peerings, so spoke-to-spoke traffic goes through nva01 with no route tables.",
     build: routeServerTemplate,
+  },
+  {
+    id: "vpn-branch",
+    title: "Site-to-site VPN to a branch, with BGP",
+    description: "vgw-hub (AS 65010) and the branch's VPN device vgw-branch (AS 65020) run BGP over an IPsec tunnel; vnet-spoke1 uses the hub's gateway, so the branch learns 10.1.0.0/16 without listing it. Ping 10.1.1.4 from branch01, or read vgw-hub's BGP peers.",
+    build: vpnTemplate,
   },
   {
     id: "hub-spoke",

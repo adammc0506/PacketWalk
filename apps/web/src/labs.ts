@@ -1,7 +1,7 @@
 import { peerStatuses, agwBackendHealth, probeInstance, defaultRequest, effectiveWafPolicy, evaluateWaf, automaticSpName, firewallEgress, natGatewayForSubnet, WHATS_MY_IP, deployTemplate, parseNetworkText, repoFile, RG_SCOPE, BLOB_PRIVATELINK_ZONE, securityVerdict, checkAccess, firewallDns, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, inboundEndpointIp, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
 import type { LastTest } from "./store";
 import { href } from "./nav";
-import { agwLab, wafLab, resolverLab, routeServerLab, caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbProbeLab, natLab, nsgLab, peeringLab, completeModeLab, pipelineAccessLab, pipelineLab, privateEndpointLab, rbacLab } from "./templates";
+import { agwLab, wafLab, resolverLab, routeServerLab, vpnLab, caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbProbeLab, natLab, nsgLab, peeringLab, completeModeLab, pipelineAccessLab, pipelineLab, privateEndpointLab, rbacLab } from "./templates";
 
 export interface LabContext {
   t: Topology;
@@ -1814,7 +1814,85 @@ export const ROUTE_SERVER_LAB: Lab = {
   ],
 };
 
-export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, NSG_LAB, LB_PROBE_LAB, NAT_LAB, AGW_LAB, WAF_LAB, RESOLVER_LAB, ROUTE_SERVER_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB, PIPELINE_LAB, PIPELINE_ACCESS_LAB, COMPLETE_MODE_LAB];
+const vpnBranchToSpoke = (t: Topology) => lookupRoute(t, "snet-branch-servers", "10.1.1.4")?.nextHopType === "VirtualNetworkGateway";
+const vpnSpokeToBranch = (t: Topology) => lookupRoute(t, "snet-spoke1-app", "192.168.1.4")?.nextHopType === "VirtualNetworkGateway";
+
+export const VPN_LAB: Lab = {
+  id: "vpn-branch",
+  title: "The branch office can't reach the spoke",
+  goal: "A site-to-site VPN joins the branch office (vnet-branch stands in for it, with vgw-branch as its VPN device) to vnet-hub. branch01 can reach vm-hub01 over the tunnel, but not vm-spoke1 in vnet-spoke1, which is peered with the hub. Make branch01 reach vm-spoke1 through the tunnel.",
+  hint: "Traffic needs a route both ways. Ask what the branch's VPN device sends into the tunnel (its local network gateway for Azure), and whether the spoke knows about the gateway in the hub at all.",
+  doneText: "The branch now sends 10.1.0.0/16 into the tunnel because lgw-azure lists it (or because BGP advertises it), and vm-spoke1 has a route back to 192.168.0.0/16 because its peering uses the hub's VPN gateway (gateway transit on the hub side, \"use remote gateways\" on the spoke side). Learn's FAQ: with BGP the gateway advertises the VNet's prefixes and those of spokes using gateway transit, so new spokes appear at the branch without editing anything; with static routing every on-premises device needs the new prefix by hand.",
+  template: vpnLab,
+  steps: [
+    {
+      id: "see-hub",
+      title: "The tunnel works for the hub",
+      todo: "Open branch01's Terminal and run ping 10.0.1.4 (vm-hub01).",
+      why: "Start from what works: both connections use the same pre-shared key, so the tunnel is up and the hub's address space is routed through it. The trace goes branch01, vgw-branch, vgw-hub, vm-hub01.",
+      link: href("vms", "vm-branch01", "terminal"),
+      linkLabel: "Open branch01's terminal",
+      done: (c) => c.visited.includes("pass-via:vgw-hub:vm-branch01:10.0.1.4"),
+    },
+    {
+      id: "see-failure",
+      title: "But not for the spoke",
+      todo: "On branch01, run ping 10.1.1.4 (vm-spoke1).",
+      why: "Same tunnel, different destination. The ping fails before it leaves vnet-branch.",
+      link: href("vms", "vm-branch01", "terminal"),
+      linkLabel: "Open branch01's terminal",
+      done: (c) => c.visited.some((v) => v.startsWith("fail-at:") && v.endsWith(":vm-branch01:10.1.1.4")),
+    },
+    {
+      id: "read-routes",
+      title: "Read branch01's effective routes",
+      todo: "Open branch01's Effective routes and answer the question there: which route does 10.1.1.4 match?",
+      why: "The gateway route (source Virtual network gateway) covers only 10.0.0.0/16, the prefix the branch's local network gateway for Azure lists. 10.1.1.4 falls into Azure's 10.0.0.0/8 system route with next hop None.",
+      link: href("vms", "vm-branch01", "routes"),
+      linkLabel: "Open branch01's effective routes",
+      done: (c) => c.visited.includes("answer:read-routes"),
+      routeQuestion: { vmId: "vm-branch01", ip: "10.1.1.4", target: "vm-spoke1" },
+    },
+    {
+      id: "read-lng",
+      title: "Look at the branch's view of Azure",
+      todo: "Open lgw-azure, the local network gateway vgw-branch uses for its connection to the hub.",
+      why: "A local network gateway lists the prefixes behind the other end of the tunnel, and they become static routes. In a real branch this is the on-premises VPN device's configuration; here vgw-branch plays that device. lgw-azure lists 10.0.0.0/16 only: nobody added the spoke.",
+      link: href("localgateways", "lgw-azure"),
+      linkLabel: "Open lgw-azure",
+      done: (c) => c.visited.some((v) => v.startsWith("localgateways/lgw-azure")),
+    },
+    {
+      id: "fix-branch",
+      title: "Send the spoke's traffic into the tunnel",
+      todo: "On lgw-azure's Configuration, add 10.1.0.0/16 to the address space. (Or, for extra credit, use BGP instead: turn BGP on for both gateways with different ASNs, give each local network gateway the other side's ASN and BGP peer IP, and turn BGP on for both connections.)",
+      why: "With static routing the branch only sends what its local network gateway lists. With BGP, vgw-hub advertises its VNet and the spokes that use it, so the branch learns 10.1.0.0/16 by itself.",
+      link: href("localgateways", "lgw-azure", "configuration"),
+      linkLabel: "Open lgw-azure's configuration",
+      done: (c) => vpnBranchToSpoke(c.t),
+    },
+    {
+      id: "transit",
+      title: "Let the spoke use the hub's gateway",
+      todo: "On vnet-hub's Peerings tab, turn on gateway transit for hub-to-spoke1. Then on vnet-spoke1's Peerings tab, turn on \"use the remote virtual network's gateway or Route Server\" for spoke1-to-hub.",
+      why: "Without it the VPN gateway's routes stay in vnet-hub, so vm-spoke1 has no route back to 192.168.0.0/16 and the replies are dropped (next hop None). With it, vnet-spoke1 gets the gateway's routes and the hub's gateway accepts traffic for the spoke.",
+      link: href("vnets", "vnet-hub", "peerings"),
+      linkLabel: "Open vnet-hub's peerings",
+      done: (c) => vpnSpokeToBranch(c.t),
+    },
+    {
+      id: "prove-it",
+      title: "Ping the spoke through the tunnel",
+      todo: "Run ping 10.1.1.4 on branch01 again.",
+      why: "The trace now goes branch01, vgw-branch, vgw-hub, then across the peering to vm-spoke1, and back the same way.",
+      link: href("vms", "vm-branch01", "terminal"),
+      linkLabel: "Open branch01's terminal",
+      done: (c) => c.visited.includes("pass-via:vgw-hub:vm-branch01:10.1.1.4"),
+    },
+  ],
+};
+
+export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, NSG_LAB, LB_PROBE_LAB, NAT_LAB, AGW_LAB, WAF_LAB, RESOLVER_LAB, ROUTE_SERVER_LAB, VPN_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB, PIPELINE_LAB, PIPELINE_ACCESS_LAB, COMPLETE_MODE_LAB];
 export const labById = (id: string | undefined) => LABS.find((l) => l.id === id) ?? LABS[0];
 
 export function progress(lab: Lab, c: LabContext) {

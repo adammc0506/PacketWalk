@@ -810,3 +810,68 @@ export function routeServerTemplate(): Topology {
   }
   return t;
 }
+
+/**
+ * VPN gateway lab: a site-to-site VPN between vnet-hub (vgw-hub) and a branch office. PacketWalk has no
+ * real on-premises devices, so the branch is vnet-branch with its own VPN gateway (vgw-branch): the
+ * branch's VPN device. The tunnel is up (same pre-shared key both ways), but the branch's lgw-azure only
+ * lists 10.0.0.0/16, and the spoke peering doesn't use the hub's gateway, so branch01 reaches vm-hub01
+ * but not vm-spoke1.
+ */
+export function vpnLab(): Topology {
+  return assignIps({
+    vnets: [
+      { id: "vnet-hub", name: "vnet-hub", addressSpaces: ["10.0.0.0/16"], subnets: [
+        { id: "snet-hub-gw", name: "GatewaySubnet", prefix: "10.0.255.0/27" },
+        { id: "snet-hub-app", name: "snet-app", prefix: "10.0.1.0/24" },
+      ] },
+      { id: "vnet-spoke1", name: "vnet-spoke1", addressSpaces: ["10.1.0.0/16"], subnets: [{ id: "snet-spoke1-app", name: "snet-app", prefix: "10.1.1.0/24" }] },
+      { id: "vnet-branch", name: "vnet-branch", addressSpaces: ["192.168.0.0/16"], subnets: [
+        { id: "snet-branch-gw", name: "GatewaySubnet", prefix: "192.168.255.0/27" },
+        { id: "snet-branch-servers", name: "snet-servers", prefix: "192.168.1.0/24" },
+      ] },
+    ],
+    peerings: peer("vnet-hub", "hub", "vnet-spoke1", "spoke1"),
+    nsgs: [],
+    routeTables: [],
+    vms: [
+      { id: "vm-hub01", name: "vm-hub01", os: "Linux", subnetId: "snet-hub-app", privateIp: "10.0.1.4", listeners: [{ protocol: "Tcp", port: 22 }] },
+      { id: "vm-spoke1", name: "vm-spoke1", os: "Linux", subnetId: "snet-spoke1-app", privateIp: "10.1.1.4", listeners: [{ protocol: "Tcp", port: 22 }] },
+      { id: "vm-branch01", name: "branch01", os: "Linux", subnetId: "snet-branch-servers", privateIp: "192.168.1.4", listeners: [{ protocol: "Tcp", port: 22 }] },
+    ],
+    vpnGateways: [
+      { id: "vgw-hub", name: "vgw-hub", vnetId: "vnet-hub", sku: "VpnGw1AZ", publicIps: ["203.0.113.220"] },
+      { id: "vgw-branch", name: "vgw-branch", vnetId: "vnet-branch", sku: "VpnGw1AZ", publicIps: ["203.0.113.221"] },
+    ],
+    localNetworkGateways: [
+      { id: "lgw-branch", name: "lgw-branch", gatewayIp: "203.0.113.221", addressPrefixes: ["192.168.0.0/16"] },
+      { id: "lgw-azure", name: "lgw-azure", gatewayIp: "203.0.113.220", addressPrefixes: ["10.0.0.0/16"] },
+    ],
+    vpnConnections: [
+      { id: "cn-hub-to-branch", name: "cn-hub-to-branch", vpnGatewayId: "vgw-hub", localNetworkGatewayId: "lgw-branch", sharedKey: "PacketWalk123" },
+      { id: "cn-branch-to-hub", name: "cn-branch-to-hub", vpnGatewayId: "vgw-branch", localNetworkGatewayId: "lgw-azure", sharedKey: "PacketWalk123" },
+    ],
+  });
+}
+
+/**
+ * Gallery: vpnLab finished with BGP instead of static prefixes: vgw-hub AS 65010 and vgw-branch AS 65020,
+ * each local network gateway names the other side's ASN and BGP peer IP (the last usable GatewaySubnet
+ * address), and the spoke uses the hub's gateway, so the branch learns 10.1.0.0/16 without anyone listing it.
+ */
+export function vpnTemplate(): Topology {
+  const t = vpnLab();
+  for (const p of t.peerings) {
+    if (p.localVnetId === "vnet-hub") p.allowGatewayTransit = true;
+    else p.useRemoteGateways = true;
+  }
+  const [hub, branch] = t.vpnGateways!;
+  Object.assign(hub, { enableBgp: true, asn: 65010 });
+  Object.assign(branch, { enableBgp: true, asn: 65020 });
+  t.localNetworkGateways = [
+    { id: "lgw-branch", name: "lgw-branch", gatewayIp: "203.0.113.221", addressPrefixes: [], bgp: { asn: 65020, peerIp: "192.168.255.30" } },
+    { id: "lgw-azure", name: "lgw-azure", gatewayIp: "203.0.113.220", addressPrefixes: [], bgp: { asn: 65010, peerIp: "10.0.255.30" } },
+  ];
+  for (const c of t.vpnConnections!) c.enableBgp = true;
+  return t;
+}
