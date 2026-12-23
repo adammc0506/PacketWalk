@@ -10,10 +10,10 @@ import type { Issue } from "./validate";
 import { defaultCompliancePolicies, defaultDevices, type CompliancePolicy, type Device, type NoPolicyMarking } from "./devices";
 import { defaultCaPolicies, defaultNamedLocations, type CaPolicy, type NamedLocation } from "./conditionalAccess";
 import { GLOBAL_ADMIN_ID, directoryRolesOf, type DirectoryRoleAssignment } from "./entraRoles";
-import { policyActions } from "./policy";
+import { policyActions, resourceLocation } from "./policy";
 import {
   governanceOf, hierarchyRows, isRootMg, mgDisplayName, mgIdOfScope, mgScope, ROOT_SCOPE, rootMgScope, scopeInherits, subscriptionParent,
-  subscriptionScope, subscriptionsOf, TENANT_ID, type Governance,
+  subscriptionScope, subscriptionsOf, TENANT_ID, type Governance, placementOf, rgScope, resourceGroupsOf, subscriptionName, findResourceGroup,
 } from "./governance";
 
 export interface DirectoryUser {
@@ -251,12 +251,35 @@ export function collection(t: Topology, kind: ResourceKind): { id: string; name:
   }
 }
 
-export const resourceScopeByName = (kind: ResourceKind, name: string) => `${RG_SCOPE}/providers/${RESOURCE_TYPES[kind]}/${name}`;
+/** The ARM id of a resource by name; `placed` (the resource object) gives its subscription and resource group. */
+export const resourceScopeByName = (kind: ResourceKind, name: string, placed?: unknown) => {
+  const p = placementOf(placed);
+  return `${rgScope(p.subscriptionId, p.resourceGroup)}/providers/${RESOURCE_TYPES[kind]}/${name}`;
+};
+/** The ARM id of a resource object (its name in its own subscription and resource group). */
+export const resourceIdOf = (kind: ResourceKind, r: { name: string }) => resourceScopeByName(kind, r.name, r);
+/** The ARM id of a VM's network interface, `<vm>-nic` in the VM's resource group (as the templates name it). */
+export const nicIdOf = (vm: { name: string }) => armIdIn(vm, "Microsoft.Network/networkInterfaces", `${vm.name}-nic`);
+/** An ARM id of the given type and name in the same resource group as `placed`. */
+export const armIdIn = (placed: unknown, type: string, name: string) => { const p = placementOf(placed); return `${rgScope(p.subscriptionId, p.resourceGroup)}/providers/${type}/${name}`; };
 
 /** The ARM id of a resource, or undefined if it doesn't exist. */
 export function resourceScope(t: Topology, kind: ResourceKind, id: string): string | undefined {
   const r = collection(t, kind).find((x) => x.id === id);
-  return r ? resourceScopeByName(kind, r.name) : undefined;
+  return r ? resourceIdOf(kind, r) : undefined;
+}
+
+/** Resources in a resource group, as `{ kind, id, name }`. */
+export function resourcesInGroup(t: Topology, subscriptionId: string, resourceGroup: string): { kind: ResourceKind; id: string; name: string }[] {
+  const out: { kind: ResourceKind; id: string; name: string }[] = [];
+  const want = rgScope(subscriptionId, resourceGroup).toLowerCase();
+  for (const kind of Object.keys(RESOURCE_TYPES) as ResourceKind[]) {
+    for (const r of collection(t, kind)) {
+      const p = placementOf(r);
+      if (rgScope(p.subscriptionId, p.resourceGroup).toLowerCase() === want) out.push({ kind, id: r.id, name: r.name });
+    }
+  }
+  return out;
 }
 
 /** Every scope that exists in the lab, broadest first. */
@@ -267,9 +290,9 @@ export function allScopes(t: Topology): { scope: string; label: string; kind?: R
       ? { scope: mgScope(r.id), label: `Management group: ${r.name}` }
       : { scope: subscriptionScope(r.id), label: `Subscription: ${r.name}` });
   }
-  out.push({ scope: RG_SCOPE, label: `Resource group: ${RESOURCE_GROUP}` });
+  for (const g of resourceGroupsOf(t)) out.push({ scope: rgScope(g.subscriptionId, g.name), label: `Resource group: ${g.name}${subscriptionsOf(t).length > 1 ? ` (${subscriptionName(t, g.subscriptionId)})` : ""}` });
   for (const kind of Object.keys(RESOURCE_TYPES) as ResourceKind[]) {
-    for (const r of collection(t, kind)) out.push({ scope: resourceScopeByName(kind, r.name), label: `${RESOURCE_TYPES[kind].split("/")[1]}: ${r.name}`, kind, id: r.id });
+    for (const r of collection(t, kind)) out.push({ scope: resourceIdOf(kind, r), label: `${RESOURCE_TYPES[kind].split("/")[1]}: ${r.name}`, kind, id: r.id });
   }
   return out;
 }
@@ -437,7 +460,7 @@ export function requiredActions(before: Topology, after: Topology): RequiredActi
   const subnetScope = (t: Topology, subnetId: string) => {
     for (const v of t.vnets) {
       const s = v.subnets.find((x) => x.id === subnetId);
-      if (s) return `${resourceScopeByName("vnets", v.name)}/subnets/${s.name}`;
+      if (s) return `${resourceIdOf("vnets", v)}/subnets/${s.name}`;
     }
     return undefined;
   };
@@ -450,10 +473,10 @@ export function requiredActions(before: Topology, after: Topology): RequiredActi
     const both: [T, T][] = [];
     for (const x of a) {
       const y = b.find((r) => r.id === x.id);
-      if (!y) need(`${type}/delete`, resourceScopeByName(kind, x.name));
-      else { both.push([x, y]); if (!same(strip(x), strip(y))) need(`${type}/write`, resourceScopeByName(kind, y.name)); }
+      if (!y) need(`${type}/delete`, resourceIdOf(kind, x));
+      else { both.push([x, y]); if (!same(strip(x), strip(y))) need(`${type}/write`, resourceIdOf(kind, y)); }
     }
-    for (const y of b) if (!a.some((r) => r.id === y.id)) need(`${type}/write`, resourceScopeByName(kind, y.name));
+    for (const y of b) if (!a.some((r) => r.id === y.id)) need(`${type}/write`, resourceIdOf(kind, y));
     return both;
   }
 
@@ -464,17 +487,17 @@ export function requiredActions(before: Topology, after: Topology): RequiredActi
     for (const s of v.subnets) {
       const o = old?.subnets.find((x) => x.id === s.id);
       if (old && same(o, s)) continue;
-      if (old) need("Microsoft.Network/virtualNetworks/subnets/write", `${resourceScopeByName("vnets", v.name)}/subnets/${s.name}`);
+      if (old) need("Microsoft.Network/virtualNetworks/subnets/write", `${resourceIdOf("vnets", v)}/subnets/${s.name}`);
       if (s.nsgId && s.nsgId !== o?.nsgId) join("nsgs", s.nsgId);
       if (s.routeTableId && s.routeTableId !== o?.routeTableId) join("routetables", s.routeTableId);
       if (s.natGatewayId && s.natGatewayId !== o?.natGatewayId) join("natgateways", s.natGatewayId);
     }
-    for (const o of old?.subnets ?? []) if (!v.subnets.some((s) => s.id === o.id)) need("Microsoft.Network/virtualNetworks/subnets/delete", `${resourceScopeByName("vnets", v.name)}/subnets/${o.name}`);
+    for (const o of old?.subnets ?? []) if (!v.subnets.some((s) => s.id === o.id)) need("Microsoft.Network/virtualNetworks/subnets/delete", `${resourceIdOf("vnets", v)}/subnets/${o.name}`);
   }
 
   // Peerings are child resources of the local VNet.
   const vnetName = (t: Topology, id: string) => t.vnets.find((v) => v.id === id)?.name;
-  const peeringScope = (t: Topology, p: { localVnetId: string; name: string }) => `${resourceScopeByName("vnets", vnetName(t, p.localVnetId) ?? "?")}/virtualNetworkPeerings/${p.name}`;
+  const peeringScope = (t: Topology, p: { localVnetId: string; name: string }) => { const v = t.vnets.find((x) => x.id === p.localVnetId); return `${v ? resourceIdOf("vnets", v) : resourceScopeByName("vnets", "?")}/virtualNetworkPeerings/${p.name}`; };
   for (const p of before.peerings) {
     const q = after.peerings.find((x) => x.id === p.id);
     if (!q) { if (vnetName(after, p.localVnetId)) need("Microsoft.Network/virtualNetworks/virtualNetworkPeerings/delete", peeringScope(before, p)); }
@@ -492,14 +515,13 @@ export function requiredActions(before: Topology, after: Topology): RequiredActi
 
   // A VM and its NIC (<vm>-nic, as in the exported templates) are separate resources in ARM.
   const nicFields = (v: Topology["vms"][number]) => ({ subnetId: v.subnetId, privateIp: v.privateIp, nicNsgId: v.nicNsgId, nicDnsServers: v.nicDnsServers, ipForwarding: v.ipForwarding });
-  const nicScope = (name: string) => `${RG_SCOPE}/providers/Microsoft.Network/networkInterfaces/${name}-nic`;
-  for (const v of before.vms) if (!after.vms.some((x) => x.id === v.id)) { need("Microsoft.Compute/virtualMachines/delete", resourceScopeByName("vms", v.name)); need("Microsoft.Network/networkInterfaces/delete", nicScope(v.name)); }
+  for (const v of before.vms) if (!after.vms.some((x) => x.id === v.id)) { need("Microsoft.Compute/virtualMachines/delete", resourceIdOf("vms", v)); need("Microsoft.Network/networkInterfaces/delete", nicIdOf(v)); }
   for (const v of after.vms) {
     const o = before.vms.find((x) => x.id === v.id);
-    if (!o) need("Microsoft.Compute/virtualMachines/write", resourceScopeByName("vms", v.name));
-    else if (v.os !== o.os || !same(o.tags, v.tags)) need("Microsoft.Compute/virtualMachines/write", resourceScopeByName("vms", v.name));
+    if (!o) need("Microsoft.Compute/virtualMachines/write", resourceIdOf("vms", v));
+    else if (v.os !== o.os || !same(o.tags, v.tags)) need("Microsoft.Compute/virtualMachines/write", resourceIdOf("vms", v));
     if (!o || !same(nicFields(o), nicFields(v))) {
-      need("Microsoft.Network/networkInterfaces/write", nicScope(v.name));
+      need("Microsoft.Network/networkInterfaces/write", nicIdOf(v));
       if (!o || o.subnetId !== v.subnetId) joinSubnet(after, v.subnetId);
       if (v.nicNsgId && v.nicNsgId !== o?.nicNsgId) join("nsgs", v.nicNsgId);
     }
@@ -516,7 +538,7 @@ export function requiredActions(before: Topology, after: Topology): RequiredActi
   const zones = diff("dnszones", before.privateDnsZones ?? [], after.privateDnsZones ?? [], (z) => ({ ...z, records: undefined, links: undefined }));
   for (const z of after.privateDnsZones ?? []) {
     const old = zones.find(([, y]) => y.id === z.id)?.[0];
-    const zs = resourceScopeByName("dnszones", z.name);
+    const zs = resourceIdOf("dnszones", z);
     for (const r of z.records) {
       const o = old?.records.find((x) => x.type === r.type && x.name === r.name);
       if (old && !same(o, r)) need(`Microsoft.Network/privateDnsZones/${r.type}/write`, `${zs}/${r.type}/${r.name}`);
@@ -603,8 +625,8 @@ export function requiredActions(before: Topology, after: Topology): RequiredActi
       for (const id of (p.vmIds ?? []).filter((v) => !old.includes(v))) {
         const vm = after.vms.find((v) => v.id === id);
         if (!vm) continue;
-        need("Microsoft.Network/applicationGateways/backendAddressPools/join/action", `${resourceScopeByName("appgateways", gw.name)}/backendAddressPools/${p.name}`);
-        need("Microsoft.Network/networkInterfaces/write", nicScope(vm.name));
+        need("Microsoft.Network/applicationGateways/backendAddressPools/join/action", `${resourceIdOf("appgateways", gw)}/backendAddressPools/${p.name}`);
+        need("Microsoft.Network/networkInterfaces/write", nicIdOf(vm));
       }
     }
   }
@@ -616,8 +638,8 @@ export function requiredActions(before: Topology, after: Topology): RequiredActi
       for (const id of p.vmIds.filter((v) => !old.includes(v))) {
         const vm = after.vms.find((v) => v.id === id);
         if (!vm) continue;
-        need("Microsoft.Network/loadBalancers/backendAddressPools/join/action", `${resourceScopeByName("loadbalancers", lb.name)}/backendAddressPools/${p.name}`);
-        need("Microsoft.Network/networkInterfaces/write", nicScope(vm.name));
+        need("Microsoft.Network/loadBalancers/backendAddressPools/join/action", `${resourceIdOf("loadbalancers", lb)}/backendAddressPools/${p.name}`);
+        need("Microsoft.Network/networkInterfaces/write", nicIdOf(vm));
       }
     }
   }
@@ -626,10 +648,14 @@ export function requiredActions(before: Topology, after: Topology): RequiredActi
   for (const r of governanceActions(before, after)) need(r.action, r.scope);
   for (const r of policyActions(before, after)) need(r.action, r.scope);
 
-  // Role assignments. Two are made by the platform rather than through roleAssignments/write: the
-  // Owner assignment a management group's creator gets (Learn management-groups/create), and a Global
-  // Administrator's elevated access at root scope (checked in authorizationErrors).
-  const newMgs = new Set(governanceOf(after).managementGroups.filter((g) => !governanceOf(before).managementGroups.some((x) => x.id.toLowerCase() === g.id.toLowerCase())).map((g) => mgScope(g.id).toLowerCase()));
+  // Role assignments. Some are made by the platform rather than through roleAssignments/write: the
+  // Owner assignment a management group's creator gets (Learn management-groups/create), the Owner a new
+  // subscription's creator gets (Learn create-subscription-request: the acceptor "becomes the subscription
+  // owner"), and a Global Administrator's elevated access at root scope (checked in authorizationErrors).
+  const newMgs = new Set([
+    ...governanceOf(after).managementGroups.filter((g) => !governanceOf(before).managementGroups.some((x) => x.id.toLowerCase() === g.id.toLowerCase())).map((g) => mgScope(g.id).toLowerCase()),
+    ...subscriptionsOf(after).filter((s) => !subscriptionsOf(before).some((x) => x.id.toLowerCase() === s.id.toLowerCase())).map((s) => subscriptionScope(s.id).toLowerCase()),
+  ]);
   const platformMade = (a: RoleAssignment) => a.scope === ROOT_SCOPE || (newMgs.has(a.scope.toLowerCase()) && a.roleDefinitionId === roleByName("Owner").id);
   const da = directoryOf(before).roleAssignments.filter((a) => a.scope !== ROOT_SCOPE);
   const db = directoryOf(after).roleAssignments.filter((a) => !platformMade(a));
@@ -696,6 +722,15 @@ export function governanceActions(before: Topology, after: Topology): RequiredAc
     if ((n.parentId ?? TENANT_ID).toLowerCase() !== (m.parentId ?? TENANT_ID).toLowerCase()) { parentWrite(n.parentId); parentWrite(m.parentId); }
   }
   if ((gb.rootDisplayName ?? "") !== (ga.rootDisplayName ?? "")) need("Microsoft.Management/managementGroups/write", rootMgScope());
+  // Resource groups (Learn manage-resource-groups-portal; the operations are Microsoft.Resources/subscriptions/
+  // resourceGroups/write and /delete at the group's scope, which Owner and Contributor hold and Network Contributor doesn't).
+  const rgKey = (g: { subscriptionId: string; name: string }) => rgScope(g.subscriptionId, g.name).toLowerCase();
+  const rgsBefore = resourceGroupsOf(before), rgsAfter = resourceGroupsOf(after);
+  for (const g of rgsAfter) {
+    const o = rgsBefore.find((x) => rgKey(x) === rgKey(g));
+    if (!o || !same(o, g)) need("Microsoft.Resources/subscriptions/resourceGroups/write", rgScope(g.subscriptionId, g.name));
+  }
+  for (const g of rgsBefore) if (!rgsAfter.some((x) => rgKey(x) === rgKey(g))) need("Microsoft.Resources/subscriptions/resourceGroups/delete", rgScope(g.subscriptionId, g.name));
   for (const s of subscriptionsOf(before)) {
     const n = subscriptionsOf(after).find((x) => x.id === s.id);
     if (n && subscriptionParent(after, n.id).toLowerCase() !== subscriptionParent(before, s.id).toLowerCase()) { parentWrite(subscriptionParent(after, n.id)); parentWrite(subscriptionParent(before, s.id)); }
@@ -741,6 +776,36 @@ export function principalDenied(t: Topology, principalId: string, actions: Requi
 }
 
 // ---- Validation ----
+
+/**
+ * Where resources are placed. ARM refuses a deployment into a resource group that doesn't exist
+ * ("ResourceGroupNotFound: Resource group '<name>' could not be found."). Learn (network-overview): "Each NIC
+ * must be connected to a virtual network that exists in the same Azure location and subscription as the NIC",
+ * and (virtual-network-network-interface) "The VM you add the NIC to must also be in the same location and
+ * subscription as the NIC"; a NIC can be in a different resource group. Learn (private-endpoint-overview): the
+ * private endpoint "must be deployed in the same region and subscription as the virtual network".
+ */
+export function placementIssues(t: Topology): Issue[] {
+  const issues: Issue[] = [];
+  const err = (resource: string, message: string) => issues.push({ severity: "error", resource, message });
+  for (const kind of Object.keys(RESOURCE_TYPES) as ResourceKind[]) {
+    for (const r of collection(t, kind)) {
+      const p = placementOf(r);
+      if (!subscriptionsOf(t).some((x) => x.id.toLowerCase() === p.subscriptionId.toLowerCase())) err(r.name, `SubscriptionNotFound: The subscription '${p.subscriptionId}' could not be found.`);
+      else if (!findResourceGroup(t, p.subscriptionId, p.resourceGroup)) err(r.name, `ResourceGroupNotFound: Resource group '${p.resourceGroup}' could not be found in subscription ${subscriptionName(t, p.subscriptionId)}.`);
+    }
+  }
+  const vnetOfSubnet = (subnetId: string) => t.vnets.find((v) => v.subnets.some((s) => s.id === subnetId));
+  const sameHome = (label: string, what: string, kind: ResourceKind, r: { name: string }, subnetId: string) => {
+    const v = vnetOfSubnet(subnetId);
+    if (!v) return;
+    if (placementOf(r).subscriptionId.toLowerCase() !== placementOf(v).subscriptionId.toLowerCase()) err(label, `${what} must be in the same subscription as its virtual network ${v.name} (${subscriptionName(t, placementOf(v).subscriptionId)}).`);
+    if (resourceLocation(kind, r) !== resourceLocation("vnets", v)) err(label, `${what} must be in the same region as its virtual network ${v.name} (${resourceLocation("vnets", v)}).`);
+  };
+  for (const vm of t.vms) sameHome(vm.name, "A virtual machine's network interface", "vms", vm, vm.subnetId);
+  for (const pe of t.privateEndpoints ?? []) sameHome(pe.name, "A private endpoint", "privateendpoints", pe, pe.subnetId);
+  return issues;
+}
 
 /**
  * Tenant and role assignment checks. Learn / Microsoft Graph: a userPrincipalName must be unique
@@ -813,7 +878,7 @@ export function visibleResources(t: Topology, userId: string | undefined): Set<s
 /** The VNet whose ARM id is `resourceId` (case-insensitive), for "I know my resource ID". */
 export function vnetByResourceId(t: Topology, resourceId: string) {
   const want = resourceId.trim().toLowerCase().replace(/\/$/, "");
-  return t.vnets.find((v) => resourceScopeByName("vnets", v.name).toLowerCase() === want);
+  return t.vnets.find((v) => resourceIdOf("vnets", v).toLowerCase() === want);
 }
 
 /** The AuthorizationFailed text for a read the user isn't allowed, as the portal's "No access" shows. */

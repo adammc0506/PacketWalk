@@ -1,7 +1,7 @@
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { CreateErCircuit } from "./expressRoute";
 import { CreateFrontDoor } from "./frontDoor";
-import { BLOB_PRIVATELINK_ZONE, LAB_LOCATION, LOCATIONS, SPECIAL_SUBNETS } from "@packetwalk/engine";
+import { BLOB_PRIVATELINK_ZONE, inLabResourceGroup, LAB_LOCATION, LOCATIONS, RESOURCE_GROUP, resourceGroupsOf, SPECIAL_SUBNETS, SUBSCRIPTION_ID, subscriptionName, subscriptionsOf } from "@packetwalk/engine";
 import { failTitle } from "../ui";
 import { useStore } from "../store";
 import { defaultGroups, newId } from "../templates";
@@ -114,17 +114,37 @@ function CreateFirewall({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** Region and an optional tag, as on the portal's Basics and Tags tabs. */
+/** Subscription and resource group, as on the portal's Basics tab. Default = the lab's rg-packetwalk. */
+function usePlacement() {
+  const { topology: t } = useStore();
+  const groups = resourceGroupsOf(t);
+  const multiSub = subscriptionsOf(t).length > 1;
+  const [key, setKey] = useState(`${SUBSCRIPTION_ID}/${RESOURCE_GROUP}`);
+  const g = groups.find((x) => `${x.subscriptionId}/${x.name}` === key) ?? groups[0];
+  const field = groups.length > 1 ? (
+    <label>{multiSub ? "Subscription / resource group" : "Resource group"}
+      <select value={key} onChange={(e) => setKey(e.target.value)}>
+        {groups.map((x) => <option key={`${x.subscriptionId}/${x.name}`} value={`${x.subscriptionId}/${x.name}`}>{multiSub ? `${subscriptionName(t, x.subscriptionId)} / ${x.name}` : x.name}</option>)}
+      </select>
+    </label>
+  ) : null;
+  const meta: { subscriptionId?: string; resourceGroup?: string } = !g || inLabResourceGroup({ subscriptionId: g.subscriptionId, resourceGroup: g.name }) ? {} : { subscriptionId: g.subscriptionId, resourceGroup: g.name };
+  return { field, meta };
+}
+
+/** Placement, region and an optional tag, as on the portal's Basics and Tags tabs. */
 function useRegionAndTag() {
+  const place = usePlacement();
   const [location, setLocation] = useState(LAB_LOCATION);
   const [tag, setTag] = useState("");
   const fields = <>
+    {place.field}
     <label>Region<select value={location} onChange={(e) => setLocation(e.target.value)}>{LOCATIONS.map((l) => <option key={l}>{l}</option>)}</select></label>
     <label>Tags (optional, name=value, comma separated)<input className="mono" value={tag} onChange={(e) => setTag(e.target.value)} placeholder="costCenter=1234" /></label>
   </>;
   const tags = Object.fromEntries(tag.split(",").map((p) => p.split("=")).filter(([k]) => k?.trim()).map(([k, ...v]) => [k.trim(), v.join("=").trim()]));
-  const meta = { ...(location !== LAB_LOCATION ? { location } : {}), ...(Object.keys(tags).length ? { tags } : {}) };
-  return { fields, meta };
+  const meta = { ...place.meta, ...(location !== LAB_LOCATION ? { location } : {}), ...(Object.keys(tags).length ? { tags } : {}) };
+  return { fields, meta, setLocation };
 }
 
 function CreateVnet({ onClose }: { onClose: () => void }) {
@@ -159,6 +179,10 @@ function CreateVm({ onClose }: { onClose: () => void }) {
   const [subnetId, setSubnetId] = useState(subnets[0]?.id ?? "");
   const [ip, setIp] = useState("");
   const [ports, setPorts] = useState("80,443");
+  // Learn (virtual-network-network-interface): the VM, its NIC and the VNet share a region and subscription.
+  const vnetOf = (id: string) => t.vnets.find((v) => v.subnets.some((s) => s.id === id));
+  const { setLocation } = rt;
+  useEffect(() => { const v = vnetOf(subnetId); if (v) setLocation(v.location ?? LAB_LOCATION); }, [subnetId]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!subnets.length) return <div className="panel"><p>Create a virtual network with a subnet first.</p><button className="cmd" type="button" onClick={onClose}>Close</button></div>;
   return (
     <CreatePanel title="Create virtual machine (test machine)" onClose={onClose} apply={() => tryUpdate((d) => {
@@ -180,12 +204,14 @@ function CreateVm({ onClose }: { onClose: () => void }) {
 function CreateNamed({ onClose, kind }: { onClose: () => void; kind: "nsgs" | "routetables" }) {
   const { topology: t, tryUpdate } = useStore();
   const isNsg = kind === "nsgs";
+  const place = usePlacement();
   const [name, setName] = useState(isNsg ? `nsg-${t.nsgs.length + 1}` : `rt-${t.routeTables.length + 1}`);
   return (
     <CreatePanel title={isNsg ? "Create network security group" : "Create route table"} onClose={onClose} apply={() => tryUpdate((d) => {
-      if (isNsg) d.nsgs.push({ id: newId("nsg"), name: name.trim(), rules: [] });
-      else d.routeTables.push({ id: newId("rt"), name: name.trim(), routes: [] });
+      if (isNsg) d.nsgs.push({ id: newId("nsg"), name: name.trim(), ...place.meta, rules: [] });
+      else d.routeTables.push({ id: newId("rt"), name: name.trim(), ...place.meta, routes: [] });
     })}>
+      {place.field}
       <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
     </CreatePanel>
   );

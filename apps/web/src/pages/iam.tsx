@@ -4,8 +4,9 @@
 
 import {
   allScopes, assignmentsAtScope, BUILT_IN_ROLES, checkAccess, directoryOf, effectiveAssignments, devicesOf, findPrincipal, principalName, RESOURCE_GROUP, RG_SCOPE,
-  roleById, scopeLevel, scopeName, SUBSCRIPTION_ID, SUBSCRIPTION_NAME, SUBSCRIPTION_SCOPE, type Directory,
-  directoryRolesOf, mgDisplayName, subscriptionParent,
+  roleById, scopeLevel, scopeName, SUBSCRIPTION_ID, type Directory, type Topology,
+  directoryRolesOf, mgDisplayName, subscriptionParent, subscriptionsOf, subscriptionScope, resourceGroupsOf, defaultGovernance, newSubscriptionId,
+  roleByName, subscriptionName, rgScope, resourcesInGroup, rgNameProblem, findResourceGroup, LAB_LOCATION, LOCATIONS, RESOURCE_TYPES,
 } from "@packetwalk/engine";
 import { MoveSubscription } from "./governance";
 import { useState } from "react";
@@ -195,34 +196,172 @@ function Roles() {
 
 const SCOPE_MENU = [{ key: "overview", label: "Overview" }, { key: "iam", label: "Access control (IAM)" }, { key: "policies", label: "Policies" }];
 
-export function SubscriptionPage({ tab = "overview" }: { tab?: string }) {
+const SCOPE_TABS = new Set(SCOPE_MENU.map((m) => m.key));
+
+/** `#/subscription/<id>/<tab>`, or the older `#/subscription/<tab>` for the lab subscription. */
+export const subscriptionHref = (id: string, tab = "overview") => href("subscription", id, tab);
+/** `#/resourcegroup/<sub>%2F<rg>/<tab>`, or the older `#/resourcegroup/<tab>` for rg-packetwalk. */
+export const resourceGroupHref = (subscriptionId: string, name: string, tab = "overview") => href("resourcegroup", encodeURIComponent(`${subscriptionId}/${name}`), tab);
+
+/** Governance state with the default subscription and resource group written out, ready to edit. */
+function govForEdit(x: Topology) {
+  const subs = subscriptionsOf(x);
+  const rgs = resourceGroupsOf(x);
+  const g = (x.governance ??= defaultGovernance());
+  g.subscriptions = g.subscriptions?.length ? g.subscriptions : subs;
+  g.resourceGroups ??= rgs;
+  return g;
+}
+
+export function SubscriptionsPage() {
   const { topology: t } = useStore();
-  const [moving, setMoving] = useState(false);
-  const parent = subscriptionParent(t, SUBSCRIPTION_ID);
+  const [creating, setCreating] = useState(false);
   return (
-    <Blade crumbs={[{ label: "Subscriptions" }, { label: SUBSCRIPTION_NAME }]} title={SUBSCRIPTION_NAME} type="Subscription (simulated)" icon="i-sub" menu={SCOPE_MENU} active={tab} base={["subscription"]}>
-      {tab === "overview" && <>
-        {moving && <MoveSubscription id={SUBSCRIPTION_ID} onClose={() => setMoving(false)} />}
-        <Essentials rows={[["Subscription ID", <span className="mono">{SUBSCRIPTION_ID}</span>], ["Management group", <><a href={href("managementgroups", encodeURIComponent(parent))}>{mgDisplayName(t, parent)}</a> <button type="button" className="link" onClick={() => setMoving(true)}>Move</button></>], ["Resource groups", <a href={href("resourcegroup")}>{RESOURCE_GROUP}</a>], ["Your role", <YourRoles scope={SUBSCRIPTION_SCOPE} />]]} />
-        <p className="hint">Role assignments made here are inherited by the resource group and every resource in it. Assignments on its management group and the groups above it are inherited too.</p>
-      </>}
-      {tab === "iam" && <IamPanel scope={SUBSCRIPTION_SCOPE} />}
-      {tab === "policies" && <ScopePolicies scope={SUBSCRIPTION_SCOPE} />}
+    <Blade crumbs={[{ label: "Subscriptions" }]} title="Subscriptions" type="Simulated subscriptions" icon="i-sub" commands={<Cmd onClick={() => setCreating(true)}>+ Add</Cmd>}>
+      {creating && <CreateSubscription onClose={() => setCreating(false)} />}
+      <div className="grid-wrap"><table className="grid">
+        <thead><tr><th>Subscription name</th><th>Subscription ID</th><th>Management group</th><th>Resource groups</th><th>Your role</th></tr></thead>
+        <tbody>{subscriptionsOf(t).map((s) => {
+          const parent = subscriptionParent(t, s.id);
+          return (
+            <tr key={s.id}>
+              <td><a href={subscriptionHref(s.id)}>{s.name}</a></td>
+              <td className="mono">{s.id}</td>
+              <td><a href={href("managementgroups", encodeURIComponent(parent))}>{mgDisplayName(t, parent)}</a></td>
+              <td>{resourceGroupsOf(t).filter((g) => g.subscriptionId.toLowerCase() === s.id.toLowerCase()).length}</td>
+              <td><YourRoles scope={subscriptionScope(s.id)} /></td>
+            </tr>
+          );
+        })}</tbody>
+      </table></div>
+      <p className="hint">Each subscription is its own boundary for access and policy: roles and policies given on one don't reach resources in another, unless they come from a management group above both.</p>
     </Blade>
   );
 }
 
-export function ResourceGroupPage({ tab = "overview" }: { tab?: string }) {
-  const { topology: t } = useStore();
-  const resources = allScopes(t).filter((s) => s.kind);
+function CreateSubscription({ onClose }: { onClose: () => void }) {
+  const { topology: t, tryUpdate, user } = useStore();
+  const [name, setName] = useState(`Subscription ${subscriptionsOf(t).length + 1}`);
   return (
-    <Blade crumbs={[{ label: SUBSCRIPTION_NAME, to: href("subscription") }, { label: RESOURCE_GROUP }]} title={RESOURCE_GROUP} type="Resource group" icon="i-rg" menu={SCOPE_MENU} active={tab} base={["resourcegroup"]}>
+    <CreatePanel title="Add a subscription (simulated)" submit="Create" onClose={onClose} apply={() => {
+      if (!name.trim()) return ["A subscription needs a name."];
+      const id = newSubscriptionId(t, name.trim());
+      return tryUpdate((x) => {
+        govForEdit(x).subscriptions!.push({ id, name: name.trim() });
+        // Learn (create-subscription-request): the person who accepts the subscription "becomes the subscription owner".
+        if (user) x.directory!.roleAssignments.push({ id: newId("ra-sub-owner"), principalId: user.id, roleDefinitionId: roleByName("Owner").id, scope: subscriptionScope(id) });
+      });
+    }}>
+      <label>Subscription name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
+      <p className="hint">Real subscriptions need a billing role (for example invoice section owner or Azure subscription creator), which PacketWalk doesn't simulate. The new subscription goes under the tenant root group, and you become its Owner.</p>
+    </CreatePanel>
+  );
+}
+
+export function SubscriptionPage({ id, tab }: { id?: string; tab?: string }) {
+  const { topology: t } = useStore();
+  const [moving, setMoving] = useState(false);
+  const [creating, setCreating] = useState(false);
+  // Older links: #/subscription/<tab> is the lab subscription.
+  if (!id || SCOPE_TABS.has(id)) { tab = id ?? tab; id = SUBSCRIPTION_ID; }
+  tab ??= "overview";
+  const sub = subscriptionsOf(t).find((s) => s.id.toLowerCase() === id!.toLowerCase());
+  if (!sub) return <Blade crumbs={[{ label: "Subscriptions", to: href("subscription") }]} title="Subscription not found" type="Subscription" icon="i-sub"><Empty>There is no subscription {id} in this lab.</Empty></Blade>;
+  const scope = subscriptionScope(sub.id);
+  const parent = subscriptionParent(t, sub.id);
+  const groups = resourceGroupsOf(t).filter((g) => g.subscriptionId.toLowerCase() === sub.id.toLowerCase());
+  return (
+    <Blade crumbs={[{ label: "Subscriptions", to: href("subscription") }, { label: sub.name }]} title={sub.name} type="Subscription (simulated)" icon="i-sub" menu={SCOPE_MENU} active={tab} base={["subscription", sub.id]}
+      commands={tab === "overview" ? <Cmd onClick={() => setCreating(true)}>+ Create resource group</Cmd> : undefined}>
       {tab === "overview" && <>
-        <Essentials rows={[["Subscription", <a href={href("subscription")}>{SUBSCRIPTION_NAME}</a>], ["Resources", resources.length], ["Your role", <YourRoles scope={RG_SCOPE} />]]} />
-        <p className="hint">Every resource in this lab lives in this one resource group.</p>
+        {moving && <MoveSubscription id={sub.id} onClose={() => setMoving(false)} />}
+        {creating && <CreateResourceGroup subscriptionId={sub.id} onClose={() => setCreating(false)} />}
+        <Essentials rows={[["Subscription ID", <span className="mono">{sub.id}</span>], ["Management group", <><a href={href("managementgroups", encodeURIComponent(parent))}>{mgDisplayName(t, parent)}</a> <button type="button" className="link" onClick={() => setMoving(true)}>Move</button></>], ["Resource groups", groups.length ? groups.map((g, i) => <span key={g.name}>{i > 0 && ", "}<a href={resourceGroupHref(sub.id, g.name)}>{g.name}</a></span>) : "None"], ["Your role", <YourRoles scope={scope} />]]} />
+        <p className="hint">Role assignments made here are inherited by this subscription's resource groups and every resource in them. Assignments on its management group and the groups above it are inherited too.</p>
       </>}
-      {tab === "iam" && <IamPanel scope={RG_SCOPE} />}
-      {tab === "policies" && <ScopePolicies scope={RG_SCOPE} />}
+      {tab === "iam" && <IamPanel scope={scope} />}
+      {tab === "policies" && <ScopePolicies scope={scope} />}
+    </Blade>
+  );
+}
+
+export function ResourceGroupsPage() {
+  const { topology: t } = useStore();
+  const [creating, setCreating] = useState(false);
+  const multi = subscriptionsOf(t).length > 1;
+  return (
+    <Blade crumbs={[{ label: "Resource groups" }]} title="Resource groups" type="Resource groups" icon="i-rg" commands={<Cmd onClick={() => setCreating(true)}>+ Create</Cmd>}>
+      {creating && <CreateResourceGroup onClose={() => setCreating(false)} />}
+      <div className="grid-wrap"><table className="grid">
+        <thead><tr><th>Name</th><th>Subscription</th><th>Location</th><th>Resources</th><th>Your role</th></tr></thead>
+        <tbody>{resourceGroupsOf(t).map((g) => (
+          <tr key={`${g.subscriptionId}/${g.name}`}>
+            <td><a href={resourceGroupHref(g.subscriptionId, g.name)}>{g.name}</a></td>
+            <td><a href={subscriptionHref(g.subscriptionId)}>{subscriptionName(t, g.subscriptionId)}</a></td>
+            <td>{g.location ?? LAB_LOCATION}</td>
+            <td>{resourcesInGroup(t, g.subscriptionId, g.name).length}</td>
+            <td><YourRoles scope={rgScope(g.subscriptionId, g.name)} /></td>
+          </tr>
+        ))}</tbody>
+      </table></div>
+      {multi && <p className="hint">Resource group names only need to be unique within their subscription.</p>}
+    </Blade>
+  );
+}
+
+function CreateResourceGroup({ subscriptionId, onClose }: { subscriptionId?: string; onClose: () => void }) {
+  const { topology: t, tryUpdate } = useStore();
+  const [sub, setSub] = useState(subscriptionId ?? subscriptionsOf(t)[0].id);
+  const [name, setName] = useState("");
+  const [location, setLocation] = useState(LAB_LOCATION);
+  return (
+    <CreatePanel title="Create a resource group" submit="Create" onClose={onClose} apply={() => {
+      const p = rgNameProblem(name.trim());
+      if (p) return [p];
+      return tryUpdate((x) => { govForEdit(x).resourceGroups!.push({ subscriptionId: sub, name: name.trim(), ...(location !== LAB_LOCATION ? { location } : {}) }); });
+    }}>
+      <label>Subscription<select value={sub} onChange={(e) => setSub(e.target.value)}>{subscriptionsOf(t).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
+      <label>Resource group name<input value={name} onChange={(e) => setName(e.target.value)} placeholder="rg-corp-network" required /></label>
+      <label>Region<select value={location} onChange={(e) => setLocation(e.target.value)}>{LOCATIONS.map((l) => <option key={l}>{l}</option>)}</select></label>
+      <p className="hint">Needs <code>Microsoft.Resources/subscriptions/resourceGroups/write</code> (Owner or Contributor on the subscription; Network Contributor isn't enough). The region is where the group's metadata lives; its resources can be in any region.</p>
+    </CreatePanel>
+  );
+}
+
+export function ResourceGroupPage({ id, tab }: { id?: string; tab?: string }) {
+  const { topology: t, tryUpdate } = useStore();
+  const [errors, setErrors] = useState<string[]>([]);
+  let subId = SUBSCRIPTION_ID, name = RESOURCE_GROUP;
+  // Older links: #/resourcegroup/<tab> is rg-packetwalk.
+  if (!id || SCOPE_TABS.has(id)) tab = id ?? tab;
+  else { const d = decodeURIComponent(id); const i = d.indexOf("/"); subId = d.slice(0, i); name = d.slice(i + 1); }
+  tab ??= "overview";
+  const g = findResourceGroup(t, subId, name);
+  if (!g) return <Blade crumbs={[{ label: "Resource groups", to: href("resourcegroup") }]} title="Resource group not found" type="Resource group" icon="i-rg"><Empty>Resource group {name} doesn't exist in this lab.</Empty></Blade>;
+  const scope = rgScope(g.subscriptionId, g.name);
+  const resources = resourcesInGroup(t, g.subscriptionId, g.name);
+  const subName = subscriptionName(t, g.subscriptionId);
+  const del = () => {
+    if (resources.length) { setErrors(["Delete or move the resources in this resource group first. (In Azure, deleting a resource group deletes everything in it; PacketWalk only lets you delete an empty one.)"]); return; }
+    const errs = tryUpdate((x) => { govForEdit(x).resourceGroups = resourceGroupsOf(x).filter((r) => rgScope(r.subscriptionId, r.name).toLowerCase() !== scope.toLowerCase()); });
+    setErrors(errs);
+    if (!errs.length) window.location.hash = href("resourcegroup");
+  };
+  return (
+    <Blade crumbs={[{ label: subName, to: subscriptionHref(g.subscriptionId) }, { label: g.name }]} title={g.name} type="Resource group" icon="i-rg" menu={SCOPE_MENU} active={tab} base={["resourcegroup", encodeURIComponent(`${g.subscriptionId}/${g.name}`)]}
+      commands={tab === "overview" ? <Cmd onClick={del}>Delete resource group</Cmd> : undefined}>
+      {tab === "overview" && <>
+        {errors.length > 0 && <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong><ul>{errors.map((e) => <li key={e}>{e}</li>)}</ul></div>}
+        <Essentials rows={[["Subscription", <a href={subscriptionHref(g.subscriptionId)}>{subName}</a>], ["Subscription ID", <span className="mono">{g.subscriptionId}</span>], ["Location", g.location ?? LAB_LOCATION], ["Resources", resources.length], ["Your role", <YourRoles scope={scope} />]]} />
+        {resources.length === 0 ? <Empty>No resources in this group yet. Pick it under Subscription and resource group when you create a virtual network, VM, NSG or route table.</Empty> : (
+          <div className="grid-wrap"><table className="grid">
+            <thead><tr><th>Name</th><th>Type</th></tr></thead>
+            <tbody>{resources.map((r) => <tr key={`${r.kind}:${r.id}`}><td><a href={href(r.kind, r.id)}>{r.name}</a></td><td className="mono">{RESOURCE_TYPES[r.kind]}</td></tr>)}</tbody>
+          </table></div>
+        )}
+      </>}
+      {tab === "iam" && <IamPanel scope={scope} />}
+      {tab === "policies" && <ScopePolicies scope={scope} />}
     </Blade>
   );
 }

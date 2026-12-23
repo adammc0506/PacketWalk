@@ -6,6 +6,7 @@ import {
   assignableScopes, assignmentCompliance, defaultGovernance, effectiveEffect, LAB_LOCATION, LOCATIONS, paramValue, policyAssignmentArmId,
   policyAssignmentsOf, policyDefinitionById, POLICY_DEFINITIONS, resourceLocation, resourceTags, collection, scopeCompliance, scopeName,
   allScopes, type PolicyAssignment, type PolicyEffect, type ResourceKind, type Topology,
+  placementOf, subscriptionName,
 } from "@packetwalk/engine";
 import { useState } from "react";
 import { href, useStore } from "../store";
@@ -243,6 +244,10 @@ export function TagsPanel({ kind, id }: { kind: ResourceKind; id: string }) {
     if (o) o.tags = Object.keys(next).length ? next : undefined;
   }));
   return <>
+    <p>
+      Subscription: <a href={href("subscription", placementOf(r).subscriptionId, "overview")}>{subscriptionName(t, placementOf(r).subscriptionId)}</a>
+      {" · "}Resource group: <a href={href("resourcegroup", encodeURIComponent(`${placementOf(r).subscriptionId}/${placementOf(r).resourceGroup}`), "overview")}>{placementOf(r).resourceGroup}</a>
+    </p>
     <p>Region: <strong>{resourceLocation(kind, r)}</strong> <span className="hint">(a resource's region is set when it's created and can't change)</span></p>
     {errors.length > 0 && <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong> Nothing was changed.<ul>{errors.map((e) => <li key={e}>{e}</li>)}</ul></div>}
     {Object.keys(tags).length === 0 ? <p className="hint">No tags.</p> : (

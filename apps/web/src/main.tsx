@@ -22,7 +22,7 @@ import { ErCircuitPage } from "./pages/expressRoute";
 import { FrontDoorPage } from "./pages/frontDoor";
 import { WafPolicyPage } from "./pages/wafPolicy";
 import { DnsResolverPage, DnsRulesetPage } from "./pages/dnsResolver";
-import { AccountSwitcher, DirectoryPage, ResourceGroupPage, SubscriptionPage } from "./pages/iam";
+import { AccountSwitcher, DirectoryPage, ResourceGroupPage, ResourceGroupsPage, SubscriptionPage, SubscriptionsPage } from "./pages/iam";
 import { DevOpsPage } from "./pages/devops";
 import { ManagementGroupPage, ManagementGroupsPage } from "./pages/governance";
 import { PolicyPage } from "./pages/policy";
@@ -38,8 +38,8 @@ function Page({ route }: { route: string[] }) {
   if (kind === "all") return <ListPage kind="all" />;
   if (kind === "managementgroups") return id ? <ManagementGroupPage key={id} id={id} tab={tab} /> : <ManagementGroupsPage />;
   if (kind === "policy") return <PolicyPage tab={id} arg={tab} />;
-  if (kind === "subscription") return <SubscriptionPage tab={id} />;
-  if (kind === "resourcegroup") return <ResourceGroupPage tab={id} />;
+  if (kind === "subscription") return id ? <SubscriptionPage key={id} id={id} tab={tab} /> : <SubscriptionsPage />;
+  if (kind === "resourcegroup") return id ? <ResourceGroupPage key={id} id={id} tab={tab} /> : <ResourceGroupsPage />;
   if (kind === "directory") return <DirectoryPage tab={id} />;
   if (kind === "devops") return <DevOpsPage tab={id} arg={tab} />;
   if (!(kind in TYPES)) return <HomePage />;
@@ -137,8 +137,8 @@ const NAV: { to: string; label: string; icon: string; key: string }[] = [
   { to: href("wafpolicies"), label: "WAF policies", icon: "i-waf", key: "wafpolicies" },
   { to: href("managementgroups"), label: "Management groups", icon: "i-mg", key: "managementgroups" },
   { to: href("policy"), label: "Policy", icon: "i-policy", key: "policy" },
-  { to: href("subscription"), label: "Subscription", icon: "i-sub", key: "subscription" },
-  { to: href("resourcegroup"), label: "Resource group", icon: "i-rg", key: "resourcegroup" },
+  { to: href("subscription"), label: "Subscriptions", icon: "i-sub", key: "subscription" },
+  { to: href("resourcegroup"), label: "Resource groups", icon: "i-rg", key: "resourcegroup" },
   { to: href("directory"), label: "Directory (users, devices)", icon: "i-dir", key: "directory" },
   { to: href("troubleshoot"), label: "Connection troubleshoot", icon: "i-watch", key: "troubleshoot" },
   { to: href("export"), label: "Export template", icon: "i-code", key: "export" },

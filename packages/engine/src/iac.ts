@@ -3,7 +3,7 @@
 
 import { dnsZones } from "./dns";
 import { firewalls, policies } from "./firewall";
-import { directoryOf, findPrincipal, resourceScopeByName, roleById, RESOURCE_TYPES, RG_SCOPE, SUBSCRIPTION_SCOPE, type ResourceKind } from "./identity";
+import { directoryOf, findPrincipal, resourceIdOf, roleById, RESOURCE_TYPES, RG_SCOPE, SUBSCRIPTION_SCOPE, type ResourceKind } from "./identity";
 import { agwInstanceCount, appGateways } from "./appGateway";
 import { loadBalancers } from "./loadBalancer";
 import { findSubnet } from "./model";
@@ -1075,7 +1075,7 @@ function exportScope(t: Topology, scope: string): ExportScope | undefined {
   for (const kind of Object.keys(RESOURCE_TYPES) as ResourceKind[]) {
     const list: { id: string; name: string; os?: string }[] = kind === "vnets" ? t.vnets : kind === "vms" ? t.vms : kind === "nsgs" ? t.nsgs : kind === "routetables" ? t.routeTables
       : kind === "firewalls" ? firewalls(t) : kind === "fwpolicies" ? policies(t) : kind === "dnszones" ? dnsZones(t) : kind === "storage" ? storageAccounts(t) : kind === "loadbalancers" ? loadBalancers(t) : kind === "natgateways" ? natGateways(t) : kind === "appgateways" ? appGateways(t) : kind === "wafpolicies" ? (t.wafPolicies ?? []) : kind === "dnsresolvers" ? dnsResolvers(t) : kind === "dnsrulesets" ? forwardingRulesets(t) : kind === "routeservers" ? (t.routeServers ?? []) : kind === "vpngateways" ? [...(t.vpnGateways ?? []), ...(t.erGateways ?? [])] : kind === "localgateways" ? (t.localNetworkGateways ?? []) : kind === "connections" ? [...(t.vpnConnections ?? []), ...(t.erConnections ?? [])] : kind === "ercircuits" ? (t.erCircuits ?? []) : kind === "frontdoors" ? (t.frontDoors ?? []) : privateEndpoints(t);
-    const r = list.find((x) => resourceScopeByName(kind, x.name).toLowerCase() === s);
+    const r = list.find((x) => resourceIdOf(kind, x).toLowerCase() === s);
     if (r) return { level: "Resource", kind, name: r.name, os: r.os };
   }
   return undefined;

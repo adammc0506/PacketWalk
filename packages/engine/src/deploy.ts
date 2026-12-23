@@ -88,7 +88,8 @@
 // Not modelled: guest settings (listening ports, ICMP blocking, DNS server roles, BGP routers) aren't ARM
 // properties, so deployments keep them; Azure assigns public IPs, so firewalls keep theirs.
 
-import { RG_SCOPE } from "./identity";
+import { collection, RESOURCE_TYPES, RG_SCOPE, type ResourceKind } from "./identity";
+import { inLabResourceGroup } from "./governance";
 import { WAF_ARM_RULE_SET, wafRuleGroupOverrides } from "./waf";
 import { assignIps } from "./model";
 import { nextPublicIp, usedPublicIps } from "./loadBalancer";
@@ -752,13 +753,31 @@ export interface DeploymentResult {
  */
 export function deployTemplate(current: Topology, template: Topology, opts: { mode?: DeploymentMode; deleteIds?: Iterable<string> } = {}): DeploymentResult {
   const del = new Set([...(opts.deleteIds ?? [])].map(key));
-  const remove = (id: string, inTemplate: boolean) => !inTemplate && ((opts.mode === "Complete" && completeModeDeletes(id)) || del.has(id));
+  // Complete mode only deletes resources in the deployment's own resource group (Learn deployment-modes: "deletes
+  // resources that exist in the resource group but aren't specified in the template"). Pipelines deploy to
+  // rg-packetwalk, so resources placed in other resource groups (governance slice 3) are left alone.
+  const elsewhere = outsideLabGroup(current);
+  const top = (id: string) => (id.toLowerCase().split("/providers/")[1] ?? "").split("/").slice(0, 3).join("/");
+  const remove = (id: string, inTemplate: boolean) => !inTemplate && !elsewhere.has(top(id)) && ((opts.mode === "Complete" && completeModeDeletes(id)) || del.has(id));
   const after = merge(current, template, remove);
   const errors = deploymentErrors(current, after);
   const tplIds = new Set(armIds(template));
   const changes = diffResources(current, after, tplIds);
   const acts = changes.some((c) => c.change === "Create" || c.change === "Modify" || c.change === "Delete");
   return { after: errors.length || !acts ? current : after, changes, errors };
+}
+
+/** `<namespace>/<type>/<name>` (lower case) of top-level resources outside rg-packetwalk, VM NICs included. */
+function outsideLabGroup(t: Topology): Set<string> {
+  const out = new Set<string>();
+  for (const kind of Object.keys(RESOURCE_TYPES) as ResourceKind[]) {
+    for (const r of collection(t, kind)) {
+      if (inLabResourceGroup(r)) continue;
+      out.add(`${RESOURCE_TYPES[kind]}/${r.name}`.toLowerCase());
+      if (kind === "vms") out.add(`microsoft.network/networkinterfaces/${r.name}-nic`.toLowerCase());
+    }
+  }
+  return out;
 }
 
 /**

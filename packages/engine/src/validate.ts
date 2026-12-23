@@ -16,7 +16,7 @@ import { AZURE_DNS, dnsServerAt, dnsZones, isPrivateLinkZone, proxyOffReason, RE
 import { findSubnet, link } from "./model";
 import { BLOB_PRIVATELINK_ZONE, privateEndpoints, storageAccounts } from "./privatelink";
 import type { Topology } from "./types";
-import { directoryIssues } from "./identity";
+import { directoryIssues, placementIssues } from "./identity";
 import { governanceIssues } from "./governance";
 import { policyIssues } from "./policy";
 import { directoryRoleIssues } from "./entraRoles";
@@ -408,6 +408,7 @@ export function validate(t: Topology): Issue[] {
   issues.push(...wafIssues(t));
   issues.push(...directoryIssues(t));
   issues.push(...governanceIssues(t));
+  issues.push(...placementIssues(t));
   issues.push(...policyIssues(t));
   if (t.directory) issues.push(...deviceIssues(t.directory), ...caIssues(t.directory), ...directoryRoleIssues(t.directory));
   return issues;

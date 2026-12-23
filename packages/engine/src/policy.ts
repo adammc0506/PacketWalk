@@ -30,8 +30,8 @@
 
 import type { Topology, VNet } from "./types";
 import type { Issue } from "./validate";
-import { collection, RESOURCE_GROUP, RESOURCE_TYPES, resourceScopeByName, RG_SCOPE, requiredActions, scopeLevel, type ResourceKind } from "./identity";
-import { governanceOf, mgIdOfScope, findManagementGroup, isRootMg, mgScope, scopeInherits, subscriptionsOf, TENANT_ID } from "./governance";
+import { armIdIn, collection, nicIdOf, RESOURCE_TYPES, resourceIdOf, requiredActions, scopeLevel, type ResourceKind } from "./identity";
+import { governanceOf, mgIdOfScope, findManagementGroup, isRootMg, mgScope, resourceGroupsOf, rgScope, scopeInherits, subscriptionsOf, TENANT_ID } from "./governance";
 
 /** Region every lab resource is in unless it says otherwise. */
 export const LAB_LOCATION = "uksouth";
@@ -227,10 +227,10 @@ export function policyResources(t: Topology): PolicyResource[] {
   for (const kind of Object.keys(RESOURCE_TYPES) as ResourceKind[]) {
     for (const r of collection(t, kind)) {
       const key = `${kind}:${r.id}`;
-      const res: PolicyResource = { key, id: resourceScopeByName(kind, r.name), type: RESOURCE_TYPES[kind], name: r.name, indexed: true, location: resourceLocation(kind, r), tags: resourceTags(r), link: [kind, r.id] };
+      const res: PolicyResource = { key, id: resourceIdOf(kind, r), type: RESOURCE_TYPES[kind], name: r.name, indexed: true, location: resourceLocation(kind, r), tags: resourceTags(r), link: [kind, r.id] };
       if (kind === "vnets") res.vnet = vnetById.get(r.id);
       out.push(res);
-      const pip = (n: string, i = 0) => out.push({ key: `pip:${key}:${i}`, id: `${RG_SCOPE}/providers/Microsoft.Network/publicIPAddresses/${n}`, type: "Microsoft.Network/publicIPAddresses", name: n, indexed: true, location: res.location, tags: res.tags, owner: key, link: [kind, r.id] });
+      const pip = (n: string, i = 0) => out.push({ key: `pip:${key}:${i}`, id: armIdIn(r, "Microsoft.Network/publicIPAddresses", n), type: "Microsoft.Network/publicIPAddresses", name: n, indexed: true, location: res.location, tags: res.tags, owner: key, link: [kind, r.id] });
       if (kind === "firewalls") pip(`${r.name}-pip`);
       if (kind === "appgateways" || kind === "routeservers") pip(`${r.name}-pip`);
       if (kind === "loadbalancers") (t.loadBalancers ?? []).find((x) => x.id === r.id)?.frontends.forEach((f, i) => { if (f.publicIp) pip(`${r.name}-${f.name}-pip`, i); });
@@ -243,16 +243,16 @@ export function policyResources(t: Topology): PolicyResource[] {
     }
   }
   for (const v of t.vnets) for (const s of v.subnets) {
-    out.push({ key: `subnet:${s.id}`, id: `${resourceScopeByName("vnets", v.name)}/subnets/${s.name}`, type: "Microsoft.Network/virtualNetworks/subnets", name: s.name, indexed: false, tags: {}, vnet: v, subnet: s, link: ["vnets", v.id] });
+    out.push({ key: `subnet:${s.id}`, id: `${resourceIdOf("vnets", v)}/subnets/${s.name}`, type: "Microsoft.Network/virtualNetworks/subnets", name: s.name, indexed: false, tags: {}, vnet: v, subnet: s, link: ["vnets", v.id] });
   }
   for (const p of t.peerings) {
     const local = vnetById.get(p.localVnetId);
     const remote = vnetById.get(p.remoteVnetId);
     if (!local) continue;
-    out.push({ key: `peering:${p.id}`, id: `${resourceScopeByName("vnets", local.name)}/virtualNetworkPeerings/${p.name}`, type: "Microsoft.Network/virtualNetworks/virtualNetworkPeerings", name: p.name, indexed: false, tags: {}, remoteVnetId: remote ? resourceScopeByName("vnets", remote.name) : p.remoteVnetId, link: ["vnets", local.id] });
+    out.push({ key: `peering:${p.id}`, id: `${resourceIdOf("vnets", local)}/virtualNetworkPeerings/${p.name}`, type: "Microsoft.Network/virtualNetworks/virtualNetworkPeerings", name: p.name, indexed: false, tags: {}, remoteVnetId: remote ? resourceIdOf("vnets", remote) : p.remoteVnetId, link: ["vnets", local.id] });
   }
   for (const vm of t.vms) {
-    out.push({ key: `nic:${vm.id}`, id: `${RG_SCOPE}/providers/Microsoft.Network/networkInterfaces/${vm.name}-nic`, type: "Microsoft.Network/networkInterfaces", name: `${vm.name}-nic`, indexed: true, location: resourceLocation("vms", vm), tags: resourceTags(vm), owner: `vms:${vm.id}`, link: ["vms", vm.id] });
+    out.push({ key: `nic:${vm.id}`, id: nicIdOf(vm), type: "Microsoft.Network/networkInterfaces", name: `${vm.name}-nic`, indexed: true, location: resourceLocation("vms", vm), tags: resourceTags(vm), owner: `vms:${vm.id}`, link: ["vms", vm.id] });
   }
   return out;
 }
@@ -428,7 +428,7 @@ export function assignableScopes(t: Topology): { scope: string; label: string }[
     { scope: mgScope(TENANT_ID), label: "Management group: Tenant Root Group" },
     ...g.managementGroups.map((m) => ({ scope: mgScope(m.id), label: `Management group: ${m.displayName || m.id}` })),
     ...subscriptionsOf(t).map((s) => ({ scope: `/subscriptions/${s.id}`, label: `Subscription: ${s.name}` })),
-    { scope: RG_SCOPE, label: `Resource group: ${RESOURCE_GROUP}` },
+    ...resourceGroupsOf(t).map((r) => ({ scope: rgScope(r.subscriptionId, r.name), label: `Resource group: ${r.name}` })),
   ];
 }
 
@@ -436,7 +436,7 @@ function scopeExists(t: Topology, scope: string): boolean {
   const level = scopeLevel(scope);
   if (level === "Management group") { const id = mgIdOfScope(scope)!; return isRootMg(id) || !!findManagementGroup(t, id); }
   if (level === "Subscription") return subscriptionsOf(t).some((s) => lc(`/subscriptions/${s.id}`) === lc(scope.replace(/\/$/, "")));
-  if (level === "Resource group") return lc(scope.replace(/\/$/, "")) === lc(RG_SCOPE);
+  if (level === "Resource group") return resourceGroupsOf(t).some((r) => lc(rgScope(r.subscriptionId, r.name)) === lc(scope.replace(/\/$/, "")));
   return false;
 }
 

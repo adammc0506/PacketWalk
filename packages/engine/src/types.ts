@@ -35,6 +35,9 @@ export interface VNet {
   /** Azure tags and region (policy.ts). Absent = no tags, the lab region. */
   tags?: Record<string, string>;
   location?: string;
+  /** Placement (governance slice 3). Absent = the lab subscription / rg-packetwalk. */
+  subscriptionId?: string;
+  resourceGroup?: string;
   id: string;
   name: string;
   addressSpaces: Cidr[];
@@ -86,6 +89,9 @@ export interface NsgRule {
 export interface Nsg {
   id: string;
   name: string;
+  /** Placement (governance slice 3). Absent = the lab subscription / rg-packetwalk. */
+  subscriptionId?: string;
+  resourceGroup?: string;
   rules: NsgRule[];
 }
 
@@ -101,6 +107,9 @@ export interface Route {
 export interface RouteTable {
   id: string;
   name: string;
+  /** Placement (governance slice 3). Absent = the lab subscription / rg-packetwalk. */
+  subscriptionId?: string;
+  resourceGroup?: string;
   routes: Route[];
   /** "Propagate gateway routes" off. Kept for when gateways arrive. */
   disableBgpRoutePropagation?: boolean;
@@ -118,6 +127,9 @@ export interface Vm {
   /** Azure tags and region (policy.ts). Absent = no tags, the lab region. */
   tags?: Record<string, string>;
   location?: string;
+  /** Placement (governance slice 3). Absent = the lab subscription / rg-packetwalk. */
+  subscriptionId?: string;
+  resourceGroup?: string;
   id: string;
   name: string;
   os?: "Windows" | "Linux";

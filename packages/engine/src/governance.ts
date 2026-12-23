@@ -32,6 +32,8 @@ export const ROOT_MG_DEFAULT_NAME = "Tenant Root Group";
 export const ROOT_SCOPE = "/";
 const LAB_SUBSCRIPTION_ID = "00000000-0000-0000-0000-000000000000";
 const LAB_SUBSCRIPTION_NAME = "PacketWalk Lab";
+/** The resource group every resource is in unless it says otherwise. */
+export const LAB_RESOURCE_GROUP = "rg-packetwalk";
 
 export const MG_LIMIT = 10000;
 export const MG_MAX_DEPTH = 6;
@@ -51,12 +53,36 @@ export interface Subscription {
   parentId?: string;
 }
 
+/**
+ * A resource group. Learn (resource-name-rules, Microsoft.Resources/resourcegroups): scope subscription,
+ * 1-90 characters, underscores, hyphens, periods, parentheses and letters or digits, can't end with a period.
+ * Learn (manage-resource-groups-portal): "the resource group stores metadata about the resources ... you
+ * specify a location for the resource group"; its resources can be in other regions.
+ */
+export interface ResourceGroup {
+  subscriptionId: string;
+  name: string;
+  /** Where the group's metadata lives. Absent = the lab region. */
+  location?: string;
+}
+
+/**
+ * Where a resource lives: optional fields on any resource object (like tags and location). Absent =
+ * the lab subscription and rg-packetwalk, so older saves keep every resource where it was.
+ */
+export interface Placement {
+  subscriptionId?: string;
+  resourceGroup?: string;
+}
+
 export interface Governance {
   /** Display name of the tenant root group. Absent = "Tenant Root Group". */
   rootDisplayName?: string;
   managementGroups: ManagementGroup[];
   /** Absent or empty = the lab's one subscription under the root group. */
   subscriptions?: Subscription[];
+  /** Resource groups. Absent = the lab subscription's rg-packetwalk only. */
+  resourceGroups?: ResourceGroup[];
   /** Azure Policy assignments (policy.ts). Absent = none. */
   policyAssignments?: import("./policy").PolicyAssignment[];
 }
@@ -76,6 +102,55 @@ export function governanceOf(t: Topology): Governance {
 export function subscriptionsOf(t: Topology): Subscription[] {
   const subs = governanceOf(t).subscriptions;
   return subs && subs.length ? subs : [{ id: LAB_SUBSCRIPTION_ID, name: LAB_SUBSCRIPTION_NAME }];
+}
+
+export const LAB_SUBSCRIPTION = LAB_SUBSCRIPTION_ID;
+
+export function resourceGroupsOf(t: Topology): ResourceGroup[] {
+  return governanceOf(t).resourceGroups ?? [{ subscriptionId: LAB_SUBSCRIPTION_ID, name: LAB_RESOURCE_GROUP }];
+}
+
+export const rgScope = (subscriptionId: string, name: string) => `/subscriptions/${subscriptionId}/resourceGroups/${name}`;
+
+/** A resource's subscription and resource group, with the lab defaults filled in. */
+export function placementOf(r: unknown): { subscriptionId: string; resourceGroup: string } {
+  const p = (r ?? {}) as Placement;
+  return { subscriptionId: p.subscriptionId || LAB_SUBSCRIPTION_ID, resourceGroup: p.resourceGroup || LAB_RESOURCE_GROUP };
+}
+
+/** Is the resource in the lab's own rg-packetwalk (where pipelines deploy)? */
+export function inLabResourceGroup(r: unknown): boolean {
+  const p = placementOf(r);
+  return lc(p.subscriptionId) === lc(LAB_SUBSCRIPTION_ID) && lc(p.resourceGroup) === lc(LAB_RESOURCE_GROUP);
+}
+
+/** Resource group names are case-insensitive within a subscription. */
+export function findResourceGroup(t: Topology, subscriptionId: string, name: string): ResourceGroup | undefined {
+  return resourceGroupsOf(t).find((g) => lc(g.subscriptionId) === lc(subscriptionId) && lc(g.name) === lc(name));
+}
+
+export function subscriptionName(t: Topology, id: string): string {
+  return subscriptionsOf(t).find((s) => lc(s.id) === lc(id))?.name ?? id;
+}
+
+/** Learn resource-name-rules for Microsoft.Resources/resourcegroups. `\p{L}`/`\p{Nd}` stand in for Char.IsLetterOrDigit. */
+export function rgNameProblem(name: string): string | undefined {
+  if (!name) return "The resource group name is required.";
+  if (name.length > 90) return "A resource group name can be at most 90 characters.";
+  if (!/^[\p{L}\p{Nd}_\-.()]+$/u.test(name)) return "A resource group name can only contain letters, digits, underscores, hyphens, periods and parentheses.";
+  if (name.endsWith(".")) return "A resource group name can't end with a period.";
+  return undefined;
+}
+
+/** A new simulated subscription id (a GUID shape), different from the ones in use. */
+export function newSubscriptionId(t: Topology, seed: string): string {
+  const used = new Set(subscriptionsOf(t).map((s) => lc(s.id)));
+  const fnv = (text: string) => { let h = 2166136261; for (const ch of text) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619) >>> 0; } return h.toString(16).padStart(8, "0"); };
+  for (let n = 0; ; n++) {
+    const hex = [0, 1, 2, 3].map((i) => fnv(`${seed}#${n}#${i}`)).join("");
+    const id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+    if (!used.has(id)) return id;
+  }
 }
 
 export const rootDisplayName = (t: Topology) => governanceOf(t).rootDisplayName?.trim() || ROOT_MG_DEFAULT_NAME;
@@ -232,6 +307,17 @@ export function governanceIssues(t: Topology): Issue[] {
     if (subs.has(lc(s.id))) err(label, `Another subscription has the ID ${s.id}.`);
     subs.add(lc(s.id));
     if (s.parentId && !isRootMg(s.parentId) && !findManagementGroup(t, s.parentId)) err(label, `Its parent management group ${s.parentId} doesn't exist.`);
+  }
+  const rgs = new Set<string>();
+  for (const r of g.resourceGroups ?? []) {
+    const label = `Resource group ${r.name}`;
+    const p = rgNameProblem(r.name);
+    if (p) err(label, p);
+    if (!subscriptionsOf(t).some((s) => lc(s.id) === lc(r.subscriptionId))) err(label, `Its subscription ${r.subscriptionId} doesn't exist.`);
+    const k = `${lc(r.subscriptionId)}/${lc(r.name)}`;
+    // Learn: resource group names are unique within a subscription (case-insensitive, like every ARM name).
+    if (rgs.has(k)) err(label, `A resource group named ${r.name} already exists in subscription ${subscriptionName(t, r.subscriptionId)}.`);
+    rgs.add(k);
   }
   return issues;
 }

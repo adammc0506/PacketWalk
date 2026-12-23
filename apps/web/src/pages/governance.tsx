@@ -124,7 +124,7 @@ export function ManagementGroupsPage() {
             <tr key={`${r.kind}:${r.id}`}>
               <td style={{ paddingLeft: `${0.5 + r.depth * 1.25}rem` }}>
                 {r.depth > 0 && <span aria-hidden className="hint">└ </span>}
-                <a href={r.kind === "mg" ? href("managementgroups", encodeURIComponent(r.id)) : href("subscription")}>{r.name}</a>
+                <a href={r.kind === "mg" ? href("managementgroups", encodeURIComponent(r.id)) : href("subscription", r.id, "overview")}>{r.name}</a>
               </td>
               <td>{r.kind === "mg" ? (r.depth === 0 ? "Management group (root)" : "Management group") : "Subscription"}</td>
               <td className="mono">{r.id}</td>
@@ -187,7 +187,7 @@ export function ManagementGroupPage({ id: raw, tab = "overview" }: { id: string;
           ["ID", <span className="mono">{id}</span>],
           ["Parent", parent ? <a href={href("managementgroups", encodeURIComponent(parent))}>{mgDisplayName(t, parent)}</a> : "None (tenant root)"],
           ["Child management groups", kids.groups.length ? kids.groups.map((g, i) => <span key={g.id}>{i > 0 && ", "}<a href={href("managementgroups", encodeURIComponent(g.id))}>{g.displayName || g.id}</a></span>) : "None"],
-          ["Subscriptions", kids.subscriptions.length ? kids.subscriptions.map((s, i) => <span key={s.id}>{i > 0 && ", "}<a href={href("subscription")}>{s.name}</a></span>) : "None"],
+          ["Subscriptions", kids.subscriptions.length ? kids.subscriptions.map((s, i) => <span key={s.id}>{i > 0 && ", "}<a href={href("subscription", s.id, "overview")}>{s.name}</a></span>) : "None"],
           ["Your role", <YourRoles scope={scope} />],
         ]} />
         <p className="hint mono">{scope}</p>

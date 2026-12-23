@@ -5,7 +5,7 @@ import { href, useStore } from "../store";
 import { Blade, Cmd, Empty, Status } from "../ui";
 import { TopologyMap } from "./topology";
 import { LabCard, LabPicker, ModeSwitch, SandboxCard } from "../guide";
-import { firewallPrivateIp } from "@packetwalk/engine";
+import { collection, firewallPrivateIp, placementOf, resourceGroupsOf, type ResourceKind } from "@packetwalk/engine";
 
 export const TYPES = {
   vnets: { title: "Virtual networks", type: "Virtual network", icon: "i-vnet" },
@@ -66,6 +66,9 @@ export function ListPage({ kind }: { kind: TypeKey | "all" }) {
   useEffect(() => { if (user) markVisited(`seen:${kind}:${user.id}`); }, [kind, user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const meta = kind === "all" ? { title: "All resources", icon: "i-all" } : TYPES[kind];
   const [creating, setCreating] = useState(false);
+  // Once the lab has more than one resource group, say which one each resource is in.
+  const showRg = resourceGroupsOf(t).length > 1;
+  const rgOf = (k: TypeKey, id: string) => placementOf(collection(t, k as ResourceKind).find((x) => x.id === id)).resourceGroup;
   return (
     <Blade crumbs={[{ label: meta.title }]} title={meta.title} type="Resources in this lab" icon={meta.icon}>
       {kind !== "all" && (
@@ -74,12 +77,13 @@ export function ListPage({ kind }: { kind: TypeKey | "all" }) {
       {kind !== "all" && creating && <CreateForm key={kind} kind={kind} onClose={() => setCreating(false)} />}
       <div className="grid-wrap">
         <table className="grid">
-          <thead><tr><th>Name</th><th>Type</th><th>Details</th></tr></thead>
+          <thead><tr><th>Name</th><th>Type</th>{showRg && <th>Resource group</th>}<th>Details</th></tr></thead>
           <tbody>
             {list.map((r) => (
               <tr key={r.id}>
                 <td><span className={`res-icon small ${TYPES[r.kind].icon}`} aria-hidden /><a href={href(r.kind, r.id)}>{r.name}</a></td>
                 <td>{TYPES[r.kind].type}</td>
+                {showRg && <td>{rgOf(r.kind, r.id)}</td>}
                 <td className="mono">{r.detail}</td>
               </tr>
             ))}
