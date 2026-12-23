@@ -741,10 +741,25 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   Peering transit validation counts ER gateways. RBAC kind `ercircuits` (expressRouteCircuits); ER gateways/connections live under
   kinds `vpngateways`/`connections` (same ARM types). UI: circuit blade (Overview with "Provision (simulated provider)", Peerings form
   + BGP sessions, Connections, Route table learned/advertised), ER gateway blade (dispatched from VpnGatewayPage), ER connection blade
-  (from ConnectionPage), gateway/connection create forms have a type picker, lists/search/home tiles, map "ER" device. Not yet: IaC
-  (Bicep/Terraform print "Not exported yet: ExpressRoute ...", role assignments on them are "Not exported", quick-build lists them,
-  importers/deploy.ts don't know them), Route Server exchange with ER, Microsoft peering, Global Reach, FastPath, authorizations.
+  (from ConnectionPage), gateway/connection create forms have a type picker, lists/search/home tiles, map "ER" device. Not yet
+  (IaC came in slice 2): Route Server exchange with ER, Microsoft peering, Global Reach, FastPath, authorizations.
   Engine tests expressroute.test.ts (`erNet()` in fixtures).
+- ExpressRoute slice 2: IaC. Bicep (Learn quickstart-create-expressroute-vnet-bicep): `expressRouteCircuits` (sku
+  `<tier>_<family>`, serviceProviderProperties, allowClassicOperations false) + `/peerings` 'AzurePrivatePeering' (peerASN, /30s,
+  vlanId, state Disabled when off), Standard static public IP `<gw>-pip` (zones for ErGw*AZ) + `virtualNetworkGateways` gatewayType
+  'ExpressRoute' (ipconfig 'default'), `connections` connectionType 'ExpressRoute' with `peer: { id }` + dependsOn the peering;
+  comments say provider/location are simulated and peering/connections deploy once the provider has provisioned. ER gateways use
+  the `vgw_` symbol (role assignments of kind vpngateways), peering transit waits for them. Terraform azurerm_express_route_circuit
+  (sku block), azurerm_express_route_circuit_peering (express_route_circuit_name, ipv4_enabled), azurerm_virtual_network_gateway type
+  ExpressRoute, connection type ExpressRoute + express_route_circuit_id + depends_on. Importers: Bicep child or inline
+  `properties.peerings`; Microsoft peering, ExpressRoute Direct are errors; authorization keys, routing weight, FastPath bypass are
+  notes; imported circuits are Provisioned by the simulated provider (note), service key from `circuitServiceKey(id)`. Quick-build
+  `erc <name> <location> [bw n] [tier ...] [unlimited] [provisioned] [peering <asn>:<p/30>,<s/30>] [vlan n] [peeringoff]`,
+  `ergw <name> <vnet> [sku ..]`, `erconn <name> <ergw> <circuit>`. deploy.ts: circuit + peering + gateway + connection ARM resources;
+  existing circuits keep serviceKey/providerState, circuits a deployment creates start NotProvisioned (so peering is refused, like
+  Azure); peering is a child (incremental and complete keep it); complete mode deletes circuits/gateways/connections; GatewaySubnet
+  with an ER gateway is InUseSubnetCannotBeDeleted; azurerm types. Role assignments on circuits/ER gateways/connections export.
+  Engine tests eriac.test.ts.
 
 ## Next, in order
 
@@ -754,7 +769,7 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    then start the next. Load Balancer is done (parts 1-4).
    NAT Gateway is done (slices 1-3). Application Gateway/WAF is done (slices 1-6).
    Private Resolver is done (slices 1-3). Route Server is done (slices 1-3).
-   VPN gateway slices 1-3 (engine + UI, IaC, lab + gallery) are done. Route Server branch-to-branch with the VPN gateway is done (slices 1-2). ExpressRoute slice 1 (engine + UI) is done. Next: ExpressRoute slice 2 (IaC: Bicep `expressRouteCircuits` + `/peerings` AzurePrivatePeering, gateway `gatewayType: 'ExpressRoute'`, `connections` connectionType ExpressRoute with `peer: { id }`; Terraform azurerm_express_route_circuit / _peering / azurerm_virtual_network_gateway type ExpressRoute / connection type ExpressRoute; importers, quick-build, deploy.ts, role assignments), then slice 3 (lab + gallery: e.g. circuit not provisioned / peering ASN mismatch / spoke without gateway transit), then Front Door, then governance/landing zone. Optional later for Route Server: `vtysh -c "show ip bgp summary"`
+   VPN gateway slices 1-3 (engine + UI, IaC, lab + gallery) are done. Route Server branch-to-branch with the VPN gateway is done (slices 1-2). ExpressRoute slices 1-2 (engine + UI, IaC) are done. Next: ExpressRoute slice 3 (lab + gallery: e.g. circuit not provisioned / peering ASN mismatch / spoke without gateway transit), then Front Door, then governance/landing zone. Optional later for Route Server: `vtysh -c "show ip bgp summary"`
    in the terminal, an RS device on the map.
    Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
    rules, VM-to-public-frontend hairpin.
