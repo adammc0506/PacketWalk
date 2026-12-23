@@ -826,6 +826,26 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   `ZoomBar` in topology.tsx: − / Fit / + (steps 25%-200% of natural size, starting from the fitted scale measured with
   a ResizeObserver); Fit (default) scales to the panel width, other zooms scroll inside `.topo-canvas`. The compact map
   has no zoom bar. Note: a one-VNet-per-row layout was tried and dropped (hub links crossed spoke boxes).
+- Governance slice 1: hierarchy + RBAC inheritance (`governance.ts`, `pages/governance.tsx`, `#/managementgroups`).
+  `Topology.governance` (optional; absent = `defaultGovernance()`: no groups, the lab subscription under the root):
+  `managementGroups` [{ id, displayName, parentId? (absent = root) }], `subscriptions` [{ id, name, parentId? }],
+  `rootDisplayName`. Root group id = `TENANT_ID` ("Tenant Root Group"); scopes `mgScope(id)` =
+  /providers/Microsoft.Management/managementGroups/<id>, root scope "/" (`ROOT_SCOPE`). `scopeInherits(t, outer, inner)`
+  (string parents for sub > RG > resource, the MG tree via `mgAncestors`, "/" over everything) now drives
+  `effectiveAssignments` / `assignmentsAtScope`; `allScopes` lists groups and subscriptions; `scopeLevel` adds "Root" /
+  "Management group"; `scopeName(scope, t?)`. Learn rules: ID 1-90 alnum - _ . ( ), starts alnum, no trailing period,
+  immutable; <= 6 levels below root; no loops; delete only when empty; root can't move/delete; nobody has root access by
+  default. `governanceActions` (in requiredActions): moving a child needs managementGroups/write (subscriptions:
+  managementGroups/subscriptions/write) + roleAssignments/write + delete on the child, managementGroups/write on target and
+  current parent unless root; rename = write, delete = delete; creating needs nothing (hierarchy protection off) and the
+  creator's Owner assignment on the new group is platform-made. `authorizationErrors` re-checks the child's rights after the
+  move (Learn: inherited Owner can only move where you'd still be Owner) and allows elevated access (User Access
+  Administrator at "/") only for a Global Administrator, for themselves (`hasElevatedAccess`). Roles Management Group
+  Contributor / Reader (Learn ids). `governanceIssues` in validate. MG/root role assignments are "Not exported" in IaC.
+  UI: Management groups blade (tree with your role per row, create, move subscription, elevate access panel), group blade
+  (Overview with children, Access control (IAM), Settings: rename, move, delete), subscription blade "Management group" row
+  with Move, side nav entry. Engine tests governance.test.ts. Not yet: resources in more than one subscription/resource
+  group, Azure Policy, IaC for groups, lab/gallery.
 
 ## Next, in order
 
@@ -835,7 +855,7 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    then start the next. Load Balancer is done (parts 1-4).
    NAT Gateway is done (slices 1-3). Application Gateway/WAF is done (slices 1-6).
    Private Resolver is done (slices 1-3). Route Server is done (slices 1-3).
-   VPN gateway slices 1-3 (engine + UI, IaC, lab + gallery) are done. Route Server branch-to-branch with the VPN gateway is done (slices 1-2). ExpressRoute is done (slices 1-3). Front Door is done (slices 1-3). Next: governance/landing zone (the last v2 item; read its part of the requirements doc and slice it like the others: engine + UI, IaC, lab + gallery). Optional later for Front Door: WAF policy on Front Door (Premium managed rules, custom rules), rule sets, custom domains and certificates, caching, HTTPS redirect, session affinity, Private Link origins, X-Azure-FDID header check, a map device. Optional later for ExpressRoute: Route Server route exchange with the ER gateway, Microsoft peering, Global Reach, FastPath, authorizations. Optional later for Route Server: `vtysh -c "show ip bgp summary"`
+   VPN gateway slices 1-3 (engine + UI, IaC, lab + gallery) are done. Route Server branch-to-branch with the VPN gateway is done (slices 1-2). ExpressRoute is done (slices 1-3). Front Door is done (slices 1-3). Now: governance/landing zone (the last v2 item; requirements doc section "Governance: management groups, subscriptions and landing zones"). Slice 1 (hierarchy + RBAC inheritance) is done. Remaining slices, in order: 2) Azure Policy, lightweight: a curated set of built-in-style definitions (deny public IPs, allowed locations, subnets must have an NSG, require a tag, deny peering to VNets outside the hub) with Deny/Audit/Modify effects, assigned at any scope and inherited, Deny refusing edits/deployments with RequestDisallowedByPolicy and the policy name, a Compliance view per scope, Resource Policy Contributor role; 3) more than one subscription and resource group (resources placed in a subscription/RG, ARM ids from that, cross-subscription peering needing rights on both sides); 4) IaC for groups/policies; 5) landing zone starter template (Platform: Connectivity/Identity/Management; Landing zones: Corp/Online; Sandbox) + lab "build in a governed landing zone" + gallery. Optional later for Front Door: WAF policy on Front Door (Premium managed rules, custom rules), rule sets, custom domains and certificates, caching, HTTPS redirect, session affinity, Private Link origins, X-Azure-FDID header check, a map device. Optional later for ExpressRoute: Route Server route exchange with the ER gateway, Microsoft peering, Global Reach, FastPath, authorizations. Optional later for Route Server: `vtysh -c "show ip bgp summary"`
    in the terminal, an RS device on the map.
    Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
    rules, VM-to-public-frontend hairpin.
