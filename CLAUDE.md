@@ -695,6 +695,13 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   current public IPs by index and LNGs that named a template gateway's simulated address follow it, GatewaySubnet with a gateway is
   InUseSubnetCannotBeDeleted, connections go with their gateway/LNG, complete mode deletes all three, azurerm types. Role assignments
   on gateways/LNGs/connections export. Engine tests vpniac.test.ts.
+- VPN gateway slice 3: lab "The branch office can't reach the spoke" (`vpnLab()`: vnet-hub vgw-hub 203.0.113.220 + vm-hub01
+  10.0.1.4, vnet-spoke1 vm-spoke1 10.1.1.4 peered without transit, vnet-branch (stands in for the branch; vgw-branch 203.0.113.221
+  is its VPN device) branch01 192.168.1.4; lgw-branch 192.168.0.0/16, lgw-azure only 10.0.0.0/16; both connections key
+  PacketWalk123). Steps: ping vm-hub01 passes (`pass-via:vgw-hub:...`), ping vm-spoke1 fails, route question on branch01
+  (10.0.0.0/8 None), open lgw-azure (route mark), branch route to 10.1.1.4 via VirtualNetworkGateway (static prefix or BGP both
+  count), spoke route to 192.168.1.4 via the gateway (transit + use remote), ping passes. Gallery "Site-to-site VPN to a branch,
+  with BGP" (`vpnTemplate`: AS 65010/65020, LNGs with BGP peer IPs only). Engine tests vpnlab.test.ts.
 
 ## Next, in order
 
@@ -704,9 +711,9 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    then start the next. Load Balancer is done (parts 1-4).
    NAT Gateway is done (slices 1-3). Application Gateway/WAF is done (slices 1-6).
    Private Resolver is done (slices 1-3). Route Server is done (slices 1-3).
-   VPN gateway slices 1 (engine + UI) and 2 (IaC) are done. Next: VPN slice 3, lab +
-   gallery (e.g. "The branch office can't reach the spoke": static LNG missing the spoke prefix / no gateway transit; fix with
-   transit + BGP). Then Route Server branch-to-branch with the VPN gateway, then ExpressRoute (decide scope from Learn). Optional later for Route Server: `vtysh -c "show ip bgp summary"`
+   VPN gateway slices 1-3 (engine + UI, IaC, lab + gallery) are done. Next: Route Server branch-to-branch with the VPN gateway (Learn route-server-faq / expressroute-vpn-support:
+   with allowBranchToBranchTraffic the VPN gateway and Route Server exchange routes, so NVA routes reach the branch and the branch
+   routes reach the NVA), then ExpressRoute (decide scope from Learn), then Front Door, then governance/landing zone. Optional later for Route Server: `vtysh -c "show ip bgp summary"`
    in the terminal, an RS device on the map.
    Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
    rules, VM-to-public-frontend hairpin.
