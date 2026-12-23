@@ -18,12 +18,14 @@ import { nextPublicIp, usedPublicIps } from "./loadBalancer";
 import { nextNatPublicIp } from "./natGateway";
 import { nextRouteServerPublicIp } from "./routeServer";
 import { nextVpnPublicIp, VPN_SKUS } from "./vpnGateway";
+import { circuitServiceKey, ER_GATEWAY_SKUS } from "./expressRoute";
 import { ruleSetFromArm, WAF_MANDATORY_RULE } from "./waf";
 import { WAF_ACTIONS, WAF_EXCLUSION_OPERATORS, WAF_EXCLUSION_VARIABLES, WAF_OPERATORS, WAF_TRANSFORMS, WAF_VARIABLES } from "./wafNames";
 import type {
   WafCustomRule, WafExclusion, WafMatchCondition, WafPolicy,
   AgwProtocol, AppGateway, DnsRecordSet, Firewall, LbBackendPool, LbProbeProtocol, LoadBalancer, NatGateway, Vm, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
   DnsForwardingRuleset, DnsResolver, ResolverOutboundEndpoint, RouteServer, LocalNetworkGateway, VpnConnection, VpnGateway, VpnGatewaySku,
+  ErCircuitFamily, ErCircuitTier, ErConnection, ErGateway, ErGatewaySku, ExpressRouteCircuit,
   NsgProtocol, NsgRule, PeeringLink, PrivateDnsZone, PrivateEndpoint, PrivateEndpointNetworkPolicies, Route, RouteTable, StorageAccount, Subnet, Topology, VNet,
 } from "./types";
 import { emptyTopology } from "./types";
@@ -903,14 +905,69 @@ export function parseTerraform(text: string): ImportResult {
   // address_space, bgp_settings { asn, bgp_peering_address }; azurerm_virtual_network_gateway_connection
   // type "IPsec", shared_key, bgp_enabled). Each ip_configuration gets a simulated public IP, and a
   // gateway_address of azurerm_public_ip.<x>.ip_address points at it.
+  // ---- ExpressRoute (azurerm 4: azurerm_express_route_circuit service_provider_name, peering_location,
+  // bandwidth_in_mbps, sku { tier, family }; azurerm_express_route_circuit_peering peering_type, peer_asn,
+  // primary/secondary_peer_address_prefix, vlan_id, ipv4_enabled (default true); azurerm_virtual_network_gateway
+  // type "ExpressRoute"; azurerm_virtual_network_gateway_connection type "ExpressRoute" + express_route_circuit_id).
+  // Provisioning is the provider's, not Terraform's: the simulated provider provisions imported circuits.
+  const ercByKey = new Map<string, ExpressRouteCircuit>();
+  const circuits: ExpressRouteCircuit[] = [];
+  each("azurerm_express_route_circuit", (r) => {
+    const name = nameOf(r);
+    if (r.body.attrs.has("express_route_port_id")) throw new Fail("ExpressRoute Direct (express_route_port_id) isn't simulated.", r.line);
+    const sku = blocks(r.body, "sku")[0];
+    if (!sku) throw new Fail("a circuit needs a sku block (tier, family).", r.line);
+    const tierS = str(sku.body, "tier", sku.line);
+    const famS = str(sku.body, "family", sku.line);
+    const tier = (["Local", "Standard", "Premium"] as ErCircuitTier[]).find((x) => x.toLowerCase() === tierS.toLowerCase());
+    const family = (["MeteredData", "UnlimitedData"] as ErCircuitFamily[]).find((x) => x.toLowerCase() === famS.toLowerCase());
+    if (!tier) throw new Fail(`sku tier ${tierS} isn't simulated (Local, Standard, Premium).`, sku.line);
+    if (!family) throw new Fail(`sku family ${famS} isn't simulated (MeteredData, UnlimitedData).`, sku.line);
+    const id = `tf-erc-${slug(name)}`;
+    const c: ExpressRouteCircuit = {
+      id, name, tier, family, serviceProvider: str(r.body, "service_provider_name", r.line), peeringLocation: str(r.body, "peering_location", r.line),
+      bandwidthMbps: num(r.body, "bandwidth_in_mbps", r.line), serviceKey: circuitServiceKey(id), providerState: "Provisioned",
+    };
+    notes.push(`${name}: the provider's provisioning isn't in Terraform, so the simulated provider provisioned it.`);
+    circuits.push(c);
+    ercByKey.set(r.key, c);
+  });
+  each("azurerm_express_route_circuit_peering", (r) => {
+    const type = str(r.body, "peering_type", r.line);
+    if (type !== "AzurePrivatePeering") throw new Fail(`${type} isn't simulated (only AzurePrivatePeering; Microsoft peering isn't simulated yet).`, r.line);
+    const c = nameRef(r.body, "express_route_circuit_name", "azurerm_express_route_circuit", ercByKey, circuits, "ExpressRoute circuit", r.line);
+    if (c.privatePeering) throw new Fail(`${c.name} already has Azure private peering.`, r.line);
+    c.privatePeering = {
+      peerAsn: num(r.body, "peer_asn", r.line), primaryPrefix: str(r.body, "primary_peer_address_prefix", r.line),
+      secondaryPrefix: str(r.body, "secondary_peer_address_prefix", r.line), vlanId: num(r.body, "vlan_id", r.line),
+    };
+    if (bool(r.body, "ipv4_enabled") === false) c.privatePeering.state = "Disabled";
+    if (blocks(r.body, "ipv6").length) notes.push(`${c.name}: IPv6 private peering isn't simulated, so it was left off.`);
+  });
+  if (circuits.length) t.erCircuits = circuits;
+
   const vgwByKey = new Map<string, VpnGateway>();
+  const ergwByKey = new Map<string, ErGateway>();
+  const erGws: ErGateway[] = [];
   const vpnPip = new Map<string, string>();
   const gws: VpnGateway[] = [];
   const bgpFlag = (b: HclBody) => bool(b, "bgp_enabled") ?? bool(b, "enable_bgp");
   each("azurerm_virtual_network_gateway", (r) => {
     const name = nameOf(r);
     const type = str(r.body, "type", r.line);
-    if (type.toLowerCase() !== "vpn") throw new Fail(`${type} gateways aren't simulated yet (only type "Vpn").`, r.line);
+    if (type.toLowerCase() === "expressroute") {
+      const skuName = str(r.body, "sku", r.line);
+      const sku = (Object.keys(ER_GATEWAY_SKUS) as ErGatewaySku[]).find((k) => k.toLowerCase() === skuName.toLowerCase());
+      if (!sku) throw new Fail(`sku ${skuName} isn't a simulated ExpressRoute gateway SKU (${Object.keys(ER_GATEWAY_SKUS).join(", ")}).`, r.line);
+      const cfg = blocks(r.body, "ip_configuration")[0];
+      if (!cfg) throw new Fail("an ExpressRoute gateway needs an ip_configuration block in GatewaySubnet.", r.line);
+      const sn = subnetRef(cfg.body, "subnet_id", cfg.line);
+      const gw: ErGateway = { id: `tf-ergw-${slug(name)}`, name, vnetId: t.vnets.find((v) => v.subnets.includes(sn))!.id, sku };
+      erGws.push(gw);
+      ergwByKey.set(r.key, gw);
+      return;
+    }
+    if (type.toLowerCase() !== "vpn") throw new Fail(`${type} gateways aren't simulated (type "Vpn" or "ExpressRoute").`, r.line);
     const vpnType = optStr(r.body, "vpn_type", r.line) ?? "RouteBased";
     if (vpnType.toLowerCase() !== "routebased") throw new Fail(`policy-based VPN gateways aren't simulated (use vpn_type "RouteBased").`, r.line);
     const skuName = str(r.body, "sku", r.line);
@@ -940,6 +997,7 @@ export function parseTerraform(text: string): ImportResult {
     vgwByKey.set(r.key, gw);
   });
   if (gws.length) t.vpnGateways = gws;
+  if (erGws.length) t.erGateways = erGws;
   const lgwByKey = new Map<string, LocalNetworkGateway>();
   const lgws: LocalNetworkGateway[] = [];
   each("azurerm_local_network_gateway", (r) => {
@@ -961,10 +1019,19 @@ export function parseTerraform(text: string): ImportResult {
   });
   if (lgws.length) t.localNetworkGateways = lgws;
   const conns: VpnConnection[] = [];
+  const erConns: ErConnection[] = [];
   each("azurerm_virtual_network_gateway_connection", (r) => {
     const name = nameOf(r);
     const type = str(r.body, "type", r.line);
-    if (type.toLowerCase() !== "ipsec") throw new Fail(`${type} connections aren't simulated yet (only site-to-site "IPsec").`, r.line);
+    if (type.toLowerCase() === "expressroute") {
+      const gw = idRef(r.body, "virtual_network_gateway_id", ["azurerm_virtual_network_gateway"], ergwByKey, r.line);
+      const c = idRef(r.body, "express_route_circuit_id", ["azurerm_express_route_circuit"], ercByKey, r.line);
+      if (r.body.attrs.has("authorization_key")) notes.push(`${name}: authorization_key isn't simulated (circuit and gateway are in the same subscription here).`);
+      for (const k of ["routing_weight", "express_route_gateway_bypass", "private_link_fast_path_enabled"]) if (r.body.attrs.has(k)) notes.push(`${name}: ${k} isn't simulated, so it was left off.`);
+      erConns.push({ id: `tf-cn-${slug(name)}`, name, erGatewayId: gw.id, circuitId: c.id });
+      return;
+    }
+    if (type.toLowerCase() !== "ipsec") throw new Fail(`${type} connections aren't simulated yet (site-to-site "IPsec" or "ExpressRoute").`, r.line);
     const gw = idRef(r.body, "virtual_network_gateway_id", ["azurerm_virtual_network_gateway"], vgwByKey, r.line);
     const lng = idRef(r.body, "local_network_gateway_id", ["azurerm_local_network_gateway"], lgwByKey, r.line);
     const kv = attr(r.body, "shared_key");
@@ -976,6 +1043,7 @@ export function parseTerraform(text: string): ImportResult {
     conns.push(c);
   });
   if (conns.length) t.vpnConnections = conns;
+  if (erConns.length) t.erConnections = erConns;
 
   // ---- What wasn't imported
   const known = new Set([
@@ -992,6 +1060,7 @@ export function parseTerraform(text: string): ImportResult {
     "azurerm_private_dns_resolver_dns_forwarding_ruleset", "azurerm_private_dns_resolver_forwarding_rule", "azurerm_private_dns_resolver_virtual_network_link",
     "azurerm_route_server", "azurerm_route_server_bgp_connection",
     "azurerm_virtual_network_gateway", "azurerm_local_network_gateway", "azurerm_virtual_network_gateway_connection",
+    "azurerm_express_route_circuit", "azurerm_express_route_circuit_peering",
   ]);
   const ras = ofType("azurerm_role_assignment").length;
   if (ras) notes.push(`${ras} role assignment(s) skipped: they name principals by object ID, so the lab tenant's own assignments are kept.`);

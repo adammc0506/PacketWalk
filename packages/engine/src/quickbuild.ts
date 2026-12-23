@@ -16,6 +16,8 @@ import { nextNatPublicIp } from "./natGateway";
 import { DNS_RESOLVER_DELEGATION } from "./resolver";
 import { nextRouteServerPublicIp, ROUTE_SERVER_ASN } from "./routeServer";
 import { nextVpnPublicIp, VPN_GATEWAY_ASN, VPN_SKUS } from "./vpnGateway";
+import { circuitServiceKey, ER_GATEWAY_SKUS, ER_PROVIDERS } from "./expressRoute";
+import type { ErCircuitTier, ErGatewaySku, ExpressRouteCircuit } from "./types";
 import type { BgpNetwork, DnsForwardingRule, DnsForwardingRuleset, DnsResolver, RouteServer, LocalNetworkGateway, VpnConnection, VpnGateway, VpnGatewaySku } from "./types";
 import type { AgwProtocol, AppGateway, NatGateway, LoadBalancer, Listener, LbProbeProtocol, NextHopType, NsgProtocol, NsgRule, PeeringLink, Route, Topology, Vm, WafExclusion, WafPolicy, WafRuleSet } from "./types";
 import { emptyTopology } from "./types";
@@ -53,6 +55,9 @@ export const QUICK_BUILD_SYNTAX: { syntax: string; example: string }[] = [
   { syntax: "vpngw <name> <vnet> [sku <sku>] [activeactive] [bgp] [asn <asn>] [ip <public ip>[,<ip>]] (uses the vnet's GatewaySubnet)", example: "vpngw vgw-hub hub bgp" },
   { syntax: "lgw <name> <ip|vpngw> [prefixes <cidr>,…] [bgp <asn>@<peer ip>]", example: "lgw lgw-branch vgw-branch prefixes 192.168.0.0/16" },
   { syntax: "s2s <name> <vpngw> <lgw> key <shared key> [bgp]", example: "s2s cn-hub-to-branch vgw-hub lgw-branch key PacketWalk123" },
+  { syntax: "erc <name> <peering location> [bw <mbps>] [tier local|standard|premium] [unlimited] [provisioned] [peering <asn>:<primary /30>,<secondary /30>] [vlan <id>] [peeringoff]", example: "erc er-london London provisioned peering 65020:172.16.0.0/30,172.16.0.4/30" },
+  { syntax: "ergw <name> <vnet> [sku <sku>] (uses the vnet's GatewaySubnet)", example: "ergw ergw-hub hub" },
+  { syntax: "erconn <name> <ergw> <circuit>", example: "erconn cn-hub-er ergw-hub er-london" },
   { syntax: "lb <name> <vnet>/<subnet>|public [ip <ip>] backends <vm>,… probe <tcp|http|https>/<port>[/path] rule <tcp|udp>/<port>[:<backend port>]|haports …", example: "lb lb-web spoke1/snet-lb backends web01,web02 probe tcp/80 rule tcp/80" },
 ];
 
@@ -180,7 +185,7 @@ export function parseQuickBuild(text: string): QuickBuildResult {
   for (const s of stmts) {
     const w = s.words;
     switch (w[0].toLowerCase()) {
-      case "vnet": case "nsg": case "rt": case "routetable": case "route-table": case "subnet": case "lb": case "nat": case "agw": case "waf": case "resolver": case "ruleset": case "fwd": case "rs": case "bgp": case "vpngw": case "lgw": case "s2s":
+      case "vnet": case "nsg": case "rt": case "routetable": case "route-table": case "subnet": case "lb": case "nat": case "agw": case "waf": case "resolver": case "ruleset": case "fwd": case "rs": case "bgp": case "vpngw": case "lgw": case "s2s": case "erc": case "ergw": case "erconn":
         break;
       case "vm": {
         const [, ref, name, ...opts] = w;
@@ -281,7 +286,7 @@ export function parseQuickBuild(text: string): QuickBuildResult {
         break;
       }
       default:
-        err(s, `Unknown statement "${w[0]}". Start with vnet, subnet, vm, peer, nsg, rule, rt, route, lb, nat, waf, agw, resolver, ruleset, fwd, rs, bgp, vpngw, lgw or s2s.`);
+        err(s, `Unknown statement "${w[0]}". Start with vnet, subnet, vm, peer, nsg, rule, rt, route, lb, nat, waf, agw, resolver, ruleset, fwd, rs, bgp, vpngw, lgw, s2s, erc, ergw or erconn.`);
     }
   }
   // Route Servers: in the vnet's RouteServerSubnet; peers default to the name of the VM with that IP.
@@ -400,6 +405,78 @@ export function parseQuickBuild(text: string): QuickBuildResult {
     if (bad) continue;
     if (!c.sharedKey) { err(s, `A connection needs a pre-shared key: … key <shared key>.`); continue; }
     (t.vpnConnections ??= []).push(c);
+  }
+  // ExpressRoute: circuits (the simulated provider; "provisioned" = the provider has done its part), gateways in
+  // the vnet's GatewaySubnet, then connections.
+  for (const s of stmts) {
+    const [kw, name, loc, ...opts] = s.words;
+    if (kw.toLowerCase() !== "erc") continue;
+    if (!okName(s, name, "ExpressRoute circuit")) continue;
+    if ((t.erCircuits ?? []).some((c) => c.name.toLowerCase() === name.toLowerCase())) { err(s, `ExpressRoute circuit "${name}" is defined twice.`); continue; }
+    if (!loc) { err(s, "Write ExpressRoute circuits as: erc <name> <peering location> …"); continue; }
+    const id = `qb-erc-${slug(name)}`;
+    const c: ExpressRouteCircuit = { id, name, serviceProvider: ER_PROVIDERS[0], peeringLocation: loc, bandwidthMbps: 1000, tier: "Standard", family: "MeteredData", serviceKey: circuitServiceKey(id), providerState: "NotProvisioned" };
+    let vlan: number | undefined;
+    let off = false;
+    let bad = false;
+    for (let i = 0; i < opts.length && !bad; i++) {
+      const k = opts[i].toLowerCase();
+      const v = opts[i + 1] ?? "";
+      if (k === "bw" || k === "bandwidth") {
+        if (!/^\d+$/.test(v)) { err(s, `"bw" needs the bandwidth in Mbps, e.g. bw 1000.`); bad = true; } else c.bandwidthMbps = Number(v);
+        i++;
+      } else if (k === "tier") {
+        const tier = (["Local", "Standard", "Premium"] as ErCircuitTier[]).find((x) => x.toLowerCase() === v.toLowerCase());
+        if (!tier) { err(s, `"tier" needs local, standard or premium.`); bad = true; } else c.tier = tier;
+        i++;
+      } else if (k === "unlimited") c.family = "UnlimitedData";
+      else if (k === "metered") c.family = "MeteredData";
+      else if (k === "provisioned") c.providerState = "Provisioned";
+      else if (k === "peering") {
+        const m = /^(\d+):([\d./]+),([\d./]+)$/.exec(v);
+        if (!m || !isCidr(m[2]) || !isCidr(m[3])) { err(s, `"peering" needs <asn>:<primary /30>,<secondary /30>, e.g. peering 65020:172.16.0.0/30,172.16.0.4/30.`); bad = true; } else c.privatePeering = { peerAsn: Number(m[1]), primaryPrefix: m[2], secondaryPrefix: m[3], vlanId: 100 };
+        i++;
+      } else if (k === "vlan") {
+        if (!/^\d+$/.test(v)) { err(s, `"vlan" needs a VLAN id, e.g. vlan 100.`); bad = true; } else vlan = Number(v);
+        i++;
+      } else if (k === "peeringoff") off = true;
+      else { err(s, `Unknown ExpressRoute circuit option "${opts[i]}" (use bw, tier, unlimited, provisioned, peering, vlan or peeringoff).`); bad = true; }
+    }
+    if (bad) continue;
+    if ((vlan !== undefined || off) && !c.privatePeering) { err(s, `"vlan" and "peeringoff" go with "peering".`); continue; }
+    if (c.privatePeering) {
+      if (vlan !== undefined) c.privatePeering.vlanId = vlan;
+      if (off) c.privatePeering.state = "Disabled";
+    }
+    (t.erCircuits ??= []).push(c);
+  }
+  for (const s of stmts) {
+    const [kw, name, vn, ...opts] = s.words;
+    if (kw.toLowerCase() !== "ergw") continue;
+    if (!okName(s, name, "ExpressRoute gateway")) continue;
+    if ((t.erGateways ?? []).some((g) => g.name.toLowerCase() === name.toLowerCase())) { err(s, `ExpressRoute gateway "${name}" is defined twice.`); continue; }
+    const vnet = t.vnets.find((v) => v.id === vnetByName.get((vn ?? "").toLowerCase()));
+    if (!vnet) { err(s, `Write ExpressRoute gateways as: ergw <name> <vnet> …; "${vn ?? ""}" isn't a vnet.`); continue; }
+    if (!vnet.subnets.some((x) => x.name === "GatewaySubnet")) { err(s, `An ExpressRoute gateway needs a subnet named GatewaySubnet (/27 or larger): subnet ${vnet.name}/GatewaySubnet <cidr>.`); continue; }
+    let sku: ErGatewaySku = "ErGw1AZ";
+    if (opts.length) {
+      const found = opts[0].toLowerCase() === "sku" ? (Object.keys(ER_GATEWAY_SKUS) as ErGatewaySku[]).find((x) => x.toLowerCase() === (opts[1] ?? "").toLowerCase()) : undefined;
+      if (!found || opts.length > 2) { err(s, `Use: ergw <name> <vnet> [sku ${Object.keys(ER_GATEWAY_SKUS).join("|")}].`); continue; }
+      sku = found;
+    }
+    (t.erGateways ??= []).push({ id: `qb-ergw-${slug(name)}`, name, vnetId: vnet.id, sku });
+  }
+  for (const s of stmts) {
+    const [kw, name, gwName, cName, ...rest] = s.words;
+    if (kw.toLowerCase() !== "erconn") continue;
+    if (!okName(s, name, "connection")) continue;
+    if ([...(t.erConnections ?? []), ...(t.vpnConnections ?? [])].some((c) => c.name.toLowerCase() === name.toLowerCase())) { err(s, `Connection "${name}" is defined twice.`); continue; }
+    const gw = (t.erGateways ?? []).find((g) => g.name.toLowerCase() === (gwName ?? "").toLowerCase());
+    const c = (t.erCircuits ?? []).find((x) => x.name.toLowerCase() === (cName ?? "").toLowerCase());
+    if (!gw) { err(s, `No ExpressRoute gateway called "${gwName ?? ""}". Write connections as: erconn <name> <ergw> <circuit>.`); continue; }
+    if (!c) { err(s, `No ExpressRoute circuit called "${cName ?? ""}".`); continue; }
+    if (rest.length) { err(s, `Unexpected "${rest.join(" ")}": write connections as erconn <name> <ergw> <circuit>.`); continue; }
+    (t.erConnections ??= []).push({ id: `qb-cn-${slug(name)}`, name, erGatewayId: gw.id, circuitId: c.id });
   }
   // BGP routers on VMs (in-guest config, like FRR's router bgp / neighbor / network).
   for (const s of stmts) {
@@ -904,6 +981,22 @@ export function toQuickBuild(t: Topology): string {
     if (!gw || !l || !NAME_RE.test(c.name) || !/^\S+$/.test(c.sharedKey) || c.sharedKey.includes("#") || c.sharedKey.includes(";")) { skipped.push(`connection "${c.name}" (missing gateway, or its name or key can't be written)`); continue; }
     lines.push(`s2s ${c.name} ${gw.name} ${l.name} key ${c.sharedKey}${c.enableBgp ? " bgp" : ""}`);
   }
+  for (const c of t.erCircuits ?? []) {
+    if (!NAME_RE.test(c.name) || !/^\S+$/.test(c.peeringLocation) || c.serviceProvider !== ER_PROVIDERS[0]) { skipped.push(`ExpressRoute circuit "${c.name}" (its name, provider or location can't be written)`); continue; }
+    const p = c.privatePeering;
+    lines.push(`erc ${c.name} ${c.peeringLocation} bw ${c.bandwidthMbps}${c.tier !== "Standard" ? ` tier ${c.tier.toLowerCase()}` : ""}${c.family === "UnlimitedData" ? " unlimited" : ""}${c.providerState === "Provisioned" ? " provisioned" : ""}${p ? ` peering ${p.peerAsn}:${p.primaryPrefix},${p.secondaryPrefix} vlan ${p.vlanId}${p.state === "Disabled" ? " peeringoff" : ""}` : ""}`);
+  }
+  for (const gw of t.erGateways ?? []) {
+    const vnet = t.vnets.find((v) => v.id === gw.vnetId);
+    if (!vnet || !vnet.subnets.some((x) => x.name === "GatewaySubnet") || !NAME_RE.test(gw.name)) { skipped.push(`ExpressRoute gateway "${gw.name}" (no GatewaySubnet, or the name can't be written)`); continue; }
+    lines.push(`ergw ${gw.name} ${vnet.name} sku ${gw.sku}`);
+  }
+  for (const cn of t.erConnections ?? []) {
+    const gw = (t.erGateways ?? []).find((g) => g.id === cn.erGatewayId);
+    const c = (t.erCircuits ?? []).find((x) => x.id === cn.circuitId);
+    if (!gw || !c || !NAME_RE.test(cn.name)) { skipped.push(`connection "${cn.name}" (missing gateway or circuit, or the name can't be written)`); continue; }
+    lines.push(`erconn ${cn.name} ${gw.name} ${c.name}`);
+  }
   for (const vm of t.vms) {
     if (!vm.bgp || !NAME_RE.test(vm.name)) continue;
     const b = vm.bgp;
@@ -941,9 +1034,6 @@ export function toQuickBuild(t: Topology): string {
     ...count(t.privateDnsZones?.length ?? 0, "private DNS zone(s)"),
     ...count(t.storageAccounts?.length ?? 0, "storage account(s)"),
     ...count(t.privateEndpoints?.length ?? 0, "private endpoint(s)"),
-    ...count(t.erCircuits?.length ?? 0, "ExpressRoute circuit(s)"),
-    ...count(t.erGateways?.length ?? 0, "ExpressRoute gateway(s)"),
-    ...count(t.erConnections?.length ?? 0, "ExpressRoute connection(s)"),
     ...count(t.vms.filter((v) => v.dnsServer || v.nicDnsServers?.length).length, "VM DNS setting(s)"),
     ...count(t.vnets.flatMap((v) => v.subnets).filter((s) => s.privateEndpointNetworkPolicies || s.defaultOutboundAccess !== undefined).length, "subnet policy setting(s)"),
   ];

@@ -13,6 +13,7 @@ import { nextPublicIp, usedPublicIps } from "./loadBalancer";
 import { nextNatPublicIp } from "./natGateway";
 import { nextRouteServerPublicIp } from "./routeServer";
 import { nextVpnPublicIp, VPN_SKUS } from "./vpnGateway";
+import { circuitServiceKey, ER_GATEWAY_SKUS } from "./expressRoute";
 import { parseQuickBuild } from "./quickbuild";
 import { parseTerraform } from "./terraformImport";
 import { ruleSetFromArm, WAF_MANDATORY_RULE } from "./waf";
@@ -21,6 +22,7 @@ import type {
   WafCustomRule, WafExclusion, WafMatchCondition, WafPolicy,
   AgwProtocol, AppGateway, DnsRecordSet, Firewall, LbProbeProtocol, LoadBalancer, NatGateway, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
   DnsForwardingRuleset, DnsResolver, ResolverOutboundEndpoint, RouteServer, LocalNetworkGateway, VpnConnection, VpnGateway, VpnGatewaySku,
+  ErCircuitFamily, ErCircuitTier, ErConnection, ErGateway, ErGatewaySku, ErPrivatePeering, ExpressRouteCircuit,
   NsgProtocol, NsgRule, PeeringLink, PrivateDnsZone, PrivateEndpoint, PrivateEndpointNetworkPolicies, RouteTable, StorageAccount, Subnet, Topology, Vm, VNet,
 } from "./types";
 import { emptyTopology } from "./types";
@@ -192,6 +194,8 @@ const TYPES = {
   vgw: "microsoft.network/virtualnetworkgateways",
   lgw: "microsoft.network/localnetworkgateways",
   conn: "microsoft.network/connections",
+  erc: "microsoft.network/expressroutecircuits",
+  ercPeering: "microsoft.network/expressroutecircuits/peerings",
   roleAssignment: "microsoft.authorization/roleassignments",
 } as const;
 
@@ -1130,7 +1134,57 @@ function mapBicep(file: BicepFile): ImportResult {
   // connections). Route-based Vpn gateways only; each ipConfiguration gets a simulated public IP, and a
   // local network gateway whose gatewayIpAddress is `pip.properties.ipAddress` points at that address.
   // Absent enableBgp / activeActive mean false; absent bgpSettings.asn means the default 65515.
+  // ExpressRoute circuits (Learn quickstart-create-expressroute-vnet-bicep): sku tier + family,
+  // serviceProviderProperties, and Azure private peering as an expressRouteCircuits/peerings child (or inline
+  // properties.peerings). The provider's provisioning state isn't a template property: the simulated provider
+  // provisions imported circuits so their peering and connections work (a note says so).
+  const ercBySym = new Map<string, ExpressRouteCircuit>();
+  const circuits: ExpressRouteCircuit[] = [];
+  const erPeering = (c: ExpressRouteCircuit, o: Obj, name: string, line: number) => {
+    const props = get(o, "properties") as Obj | undefined;
+    const type = optStr(get(props, "peeringType"), `${c.name} peering peeringType`, line) ?? name;
+    if (type.toLowerCase() !== "azureprivatepeering") throw new Fail(`${c.name}: ${type} isn't simulated (only AzurePrivatePeering; Microsoft peering isn't simulated yet).`, line);
+    if (c.privatePeering) throw new Fail(`${c.name} already has Azure private peering.`, line);
+    const pp: ErPrivatePeering = {
+      peerAsn: num(get(props, "peerASN"), `${c.name} peerASN`, line),
+      primaryPrefix: str(get(props, "primaryPeerAddressPrefix"), `${c.name} primaryPeerAddressPrefix`, line),
+      secondaryPrefix: str(get(props, "secondaryPeerAddressPrefix"), `${c.name} secondaryPeerAddressPrefix`, line),
+      vlanId: num(get(props, "vlanId"), `${c.name} vlanId`, line),
+    };
+    const st = optStr(get(props, "state"), `${c.name} peering state`, line);
+    if (st && st.toLowerCase() === "disabled") pp.state = "Disabled";
+    if (get(props, "ipv6PeeringConfig")) notes.push(`${c.name}: IPv6 private peering isn't simulated, so it was left off.`);
+    c.privatePeering = pp;
+  };
+  each(TYPES.erc, (r, body) => {
+    const name = nameOf(r, body);
+    const props = get(body, "properties") as Obj | undefined;
+    const sp = get(props, "serviceProviderProperties") as Obj | undefined;
+    if (props?.k !== "obj" || sp?.k !== "obj") throw new Fail(`${name}: serviceProviderProperties is missing (ExpressRoute Direct ports aren't simulated).`, r.line);
+    const tier = oneOf(str(get(body, "sku", "tier"), `${name} sku.tier`, r.line), ["Local", "Standard", "Premium"] as ErCircuitTier[], `${name} sku.tier`, r.line);
+    const family = oneOf(str(get(body, "sku", "family"), `${name} sku.family`, r.line), ["MeteredData", "UnlimitedData"] as ErCircuitFamily[], `${name} sku.family`, r.line);
+    const c: ExpressRouteCircuit = {
+      id: `bi-erc-${slug(name)}`, name, tier, family,
+      serviceProvider: str(get(sp, "serviceProviderName"), `${name} serviceProviderName`, r.line),
+      peeringLocation: str(get(sp, "peeringLocation"), `${name} peeringLocation`, r.line),
+      bandwidthMbps: num(get(sp, "bandwidthInMbps"), `${name} bandwidthInMbps`, r.line),
+      serviceKey: circuitServiceKey(`bi-erc-${slug(name)}`), providerState: "Provisioned",
+    };
+    for (const o of objs(get(props, "peerings"), "peerings")) erPeering(c, o, str(get(o, "name"), "peering name", o.line), o.line);
+    if (get(props, "expressRoutePort")) notes.push(`${name}: ExpressRoute Direct isn't simulated, so expressRoutePort was left off.`);
+    notes.push(`${name}: the provider's provisioning isn't in a template, so the simulated provider provisioned it.`);
+    circuits.push(c);
+    ercBySym.set(r.symbol, c);
+  });
+  each(TYPES.ercPeering, (r, body) => {
+    const { parent, name } = resolveParent(r, body, TYPES.erc, circuits, ercBySym, "ExpressRoute circuit");
+    erPeering(parent, body, name, r.line);
+  });
+  if (circuits.length) t.erCircuits = circuits;
+
   const vgwBySym = new Map<string, VpnGateway>();
+  const ergwBySym = new Map<string, ErGateway>();
+  const erGws: ErGateway[] = [];
   const vpnPip = new Map<string, string>();
   const gws: VpnGateway[] = [];
   each(TYPES.vgw, (r, body) => {
@@ -1138,7 +1192,20 @@ function mapBicep(file: BicepFile): ImportResult {
     const props = get(body, "properties") as Obj | undefined;
     if (props?.k !== "obj") throw new Fail(`${name} has no properties.`, r.line);
     const type = optStr(get(props, "gatewayType"), "gatewayType", r.line) ?? "Vpn";
-    if (type.toLowerCase() !== "vpn") throw new Fail(`${name}: ${type} gateways aren't simulated yet (only gatewayType 'Vpn').`, r.line);
+    if (type.toLowerCase() === "expressroute") {
+      // An ExpressRoute gateway: sku name + one ipConfiguration in GatewaySubnet (its public IP isn't simulated).
+      const skuName = str(get(props, "sku", "name"), `${name} sku.name`, r.line);
+      const sku = (Object.keys(ER_GATEWAY_SKUS) as ErGatewaySku[]).find((k) => k.toLowerCase() === skuName.toLowerCase());
+      if (!sku) throw new Fail(`${name}: sku ${skuName} isn't a simulated ExpressRoute gateway SKU (${Object.keys(ER_GATEWAY_SKUS).join(", ")}).`, r.line);
+      const cfg = objs(get(props, "ipConfigurations"), "ipConfigurations")[0];
+      if (!cfg) throw new Fail(`${name}: an ExpressRoute gateway needs an ipConfigurations entry in GatewaySubnet.`, r.line);
+      const loc = subnetRef(get(cfg, "properties", "subnet", "id"), `${name} ipConfigurations subnet`, cfg.line);
+      const gw: ErGateway = { id: `bi-ergw-${slug(name)}`, name, vnetId: loc.vnet.id, sku };
+      erGws.push(gw);
+      ergwBySym.set(r.symbol, gw);
+      return;
+    }
+    if (type.toLowerCase() !== "vpn") throw new Fail(`${name}: ${type} gateways aren't simulated (gatewayType 'Vpn' or 'ExpressRoute').`, r.line);
     const vpnType = optStr(get(props, "vpnType"), "vpnType", r.line) ?? "RouteBased";
     if (vpnType.toLowerCase() !== "routebased") throw new Fail(`${name}: policy-based VPN gateways aren't simulated (use vpnType 'RouteBased').`, r.line);
     const skuName = str(get(props, "sku", "name"), `${name} sku.name`, r.line);
@@ -1169,6 +1236,7 @@ function mapBicep(file: BicepFile): ImportResult {
     vgwBySym.set(r.symbol, gw);
   });
   if (gws.length) t.vpnGateways = gws;
+  if (erGws.length) t.erGateways = erGws;
   const lgwBySym = new Map<string, LocalNetworkGateway>();
   const lgws: LocalNetworkGateway[] = [];
   each(TYPES.lgw, (r, body) => {
@@ -1192,12 +1260,22 @@ function mapBicep(file: BicepFile): ImportResult {
   });
   if (lgws.length) t.localNetworkGateways = lgws;
   const conns: VpnConnection[] = [];
+  const erConns: ErConnection[] = [];
   each(TYPES.conn, (r, body) => {
     const name = nameOf(r, body);
     const props = get(body, "properties") as Obj | undefined;
     if (props?.k !== "obj") throw new Fail(`${name} has no properties.`, r.line);
     const type = str(get(props, "connectionType"), `${name} connectionType`, r.line);
-    if (type.toLowerCase() !== "ipsec") throw new Fail(`${name}: ${type} connections aren't simulated yet (only site-to-site 'IPsec').`, r.line);
+    if (type.toLowerCase() === "expressroute") {
+      const gw = ergwBySym.get(refTo(get(props, "virtualNetworkGateway1", "id"), TYPES.vgw, `${name} virtualNetworkGateway1`, r.line).symbol);
+      const c = ercBySym.get(refTo(get(props, "peer", "id"), TYPES.erc, `${name} peer`, r.line).symbol);
+      if (!gw || !c) throw new Fail(`${name}: virtualNetworkGateway1 must be an ExpressRoute gateway and peer an ExpressRoute circuit, both imported.`, r.line);
+      if (get(props, "authorizationKey")) notes.push(`${name}: authorizationKey isn't simulated (circuit and gateway are in the same subscription here).`);
+      for (const k of ["routingWeight", "expressRouteGatewayBypass", "enablePrivateLinkFastPath"]) if (get(props, k)) notes.push(`${name}: ${k} isn't simulated, so it was left off.`);
+      erConns.push({ id: `bi-cn-${slug(name)}`, name, erGatewayId: gw.id, circuitId: c.id });
+      return;
+    }
+    if (type.toLowerCase() !== "ipsec") throw new Fail(`${name}: ${type} connections aren't simulated yet (site-to-site 'IPsec' or 'ExpressRoute').`, r.line);
     const gw = vgwBySym.get(refTo(get(props, "virtualNetworkGateway1", "id"), TYPES.vgw, `${name} virtualNetworkGateway1`, r.line).symbol);
     const lng = lgwBySym.get(refTo(get(props, "localNetworkGateway2", "id"), TYPES.lgw, `${name} localNetworkGateway2`, r.line).symbol);
     if (!gw || !lng) throw new Fail(`${name}: its gateway or local network gateway wasn't imported.`, r.line);
@@ -1212,6 +1290,7 @@ function mapBicep(file: BicepFile): ImportResult {
     conns.push(c);
   });
   if (conns.length) t.vpnConnections = conns;
+  if (erConns.length) t.erConnections = erConns;
 
   // What wasn't imported
   const known = new Set<string>(Object.values(TYPES));

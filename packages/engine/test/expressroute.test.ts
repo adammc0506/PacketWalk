@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { circuitEdge, edgeRoutes, effectiveRoutes, erConnectionStatus, lookupRoute, peeringAddresses, requiredActions, validate, walk, toBicep, toQuickBuild, type Topology } from "../src/index";
+import { circuitEdge, edgeRoutes, effectiveRoutes, erConnectionStatus, lookupRoute, peeringAddresses, requiredActions, validate, walk, type Topology } from "../src/index";
 import { erNet, vpnNet } from "./fixtures";
 
 const ping = (t: Topology, from: string, to: string) => walk(t, { sourceVmId: from, destinationIp: to, protocol: "Icmp" });
@@ -107,7 +107,7 @@ describe("ExpressRoute private peering", () => {
     expect(errors(t).join(" ")).toMatch(/must be \/27 or larger/);
   });
 
-  it("needs write on the circuit and a GatewaySubnet join for the gateway, and isn't exported yet", () => {
+  it("needs write on the circuit and a GatewaySubnet join for the gateway", () => {
     const t = erNet();
     const before: Topology = { ...t, erCircuits: [], erGateways: [], erConnections: [] };
     const acts = requiredActions(before, t).map((a) => a.action);
@@ -115,7 +115,5 @@ describe("ExpressRoute private peering", () => {
     expect(acts).toContain("Microsoft.Network/virtualNetworkGateways/write");
     expect(acts).toContain("Microsoft.Network/connections/write");
     expect(acts).toContain("Microsoft.Network/virtualNetworks/subnets/join/action");
-    expect(toBicep(t)).toMatch(/Not exported yet: ExpressRoute circuit\(s\) er-london/);
-    expect(toQuickBuild(t)).toMatch(/1 ExpressRoute circuit/);
   });
 });

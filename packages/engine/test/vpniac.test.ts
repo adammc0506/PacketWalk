@@ -192,7 +192,7 @@ resource v2v 'Microsoft.Network/connections@2024-05-01' = {
     expect(res.topology.vpnGateways!.map((g) => `${g.name} ${g.sku} ${g.publicIps.join(",")}`)).toEqual(["vgw VpnGw2AZ 203.0.113.220"]);
     expect(res.topology.localNetworkGateways![0].gatewayIp).toBe("198.51.100.7");
     const msgs = res.errors.map((e) => e.message).join("\n");
-    expect(msgs).toMatch(/ExpressRoute gateways aren't simulated yet/);
+    expect(msgs).toMatch(/ergw: an ExpressRoute gateway needs an ipConfigurations entry/);
     expect(msgs).toMatch(/sharedKey comes from parameter key, which has no default value/);
     expect(msgs).toMatch(/Vnet2Vnet connections aren't simulated yet/);
   });

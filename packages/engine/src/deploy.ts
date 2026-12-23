@@ -71,6 +71,15 @@
 // network gateway that named the template's simulated gateway address follows it. A GatewaySubnet holding a
 // gateway can't be deleted; connections go when their gateway or local network gateway does.
 //
+// ExpressRoute: expressRouteCircuits (sku, serviceProviderProperties) with the AzurePrivatePeering child
+// (expressRouteCircuits/peerings: not in Learn's complete-mode table, so it only goes with its circuit),
+// virtualNetworkGateways with gatewayType ExpressRoute and connections with connectionType ExpressRoute + peer.
+// deployment-complete-mode-deletion lists expressRouteCircuits, virtualNetworkGateways and connections as Yes.
+// The service key and the provider's provisioning state are Azure's, not the template's: an existing circuit keeps
+// them, and a circuit a deployment creates starts NotProvisioned (Learn quickstart-create-expressroute-vnet-bicep:
+// "You will need to call the provider to complete the provisioning process before you can link the virtual
+// network to the circuit"), so its peering and connections are refused until the provider has provisioned it.
+//
 // Not modelled: guest settings (listening ports, ICMP blocking, DNS server roles, BGP routers) aren't ARM
 // properties, so deployments keep them; Azure assigns public IPs, so firewalls keep theirs.
 
@@ -82,8 +91,9 @@ import type { AppGateway } from "./types";
 import { nextNatPublicIp } from "./natGateway";
 import { nextRouteServerPublicIp } from "./routeServer";
 import { nextVpnPublicIp, vpnGatewayAsn } from "./vpnGateway";
+import { circuitServiceKey } from "./expressRoute";
 import { validate } from "./validate";
-import type { DnsForwardingRuleset, DnsResolver, Firewall, FirewallPolicy, LoadBalancer, PeeringLink, PrivateDnsZone, RouteServer, Topology, VpnConnection, VpnGateway, LocalNetworkGateway } from "./types";
+import type { DnsForwardingRuleset, DnsResolver, Firewall, FirewallPolicy, LoadBalancer, PeeringLink, PrivateDnsZone, RouteServer, Topology, VpnConnection, VpnGateway, LocalNetworkGateway, ErConnection, ErGateway, ExpressRouteCircuit } from "./types";
 
 export type DeploymentMode = "Incremental" | "Complete";
 
@@ -290,6 +300,25 @@ export function armResources(t: Topology): ArmResource[] {
     localNetworkGateway2: ref((t.localNetworkGateways ?? []).find((g) => g.id === c.localNetworkGatewayId)?.name ?? c.localNetworkGatewayId),
     sharedKey: c.sharedKey, enableBgp: !!c.enableBgp,
   } });
+  for (const c of t.erCircuits ?? []) {
+    add(`${NET}/expressRouteCircuits`, c.name, { sku: { name: `${c.tier}_${c.family}`, tier: c.tier, family: c.family }, properties: {
+      serviceProviderProperties: { serviceProviderName: c.serviceProvider, peeringLocation: c.peeringLocation, bandwidthInMbps: String(c.bandwidthMbps) },
+    } });
+    const p = c.privatePeering;
+    if (p) add(`${NET}/expressRouteCircuits/${c.name}/peerings`, "AzurePrivatePeering", { properties: {
+      peeringType: "AzurePrivatePeering", peerASN: String(p.peerAsn), primaryPeerAddressPrefix: p.primaryPrefix, secondaryPeerAddressPrefix: p.secondaryPrefix,
+      vlanId: String(p.vlanId), state: p.state ?? "Enabled",
+    } });
+  }
+  for (const gw of t.erGateways ?? []) add(`${NET}/virtualNetworkGateways`, gw.name, { properties: {
+    gatewayType: "ExpressRoute", sku: { name: gw.sku, tier: gw.sku },
+    ipConfigurations: [{ name: "default", properties: { subnet: ref(`${vnetName(gw.vnetId) ?? gw.vnetId}/subnets/GatewaySubnet`), publicIPAddress: ref(`${gw.name}-pip`) } }],
+  } });
+  for (const c of t.erConnections ?? []) add(`${NET}/connections`, c.name, { properties: {
+    connectionType: "ExpressRoute",
+    virtualNetworkGateway1: ref((t.erGateways ?? []).find((g) => g.id === c.erGatewayId)?.name ?? c.erGatewayId),
+    peer: ref((t.erCircuits ?? []).find((x) => x.id === c.circuitId)?.name ?? c.circuitId),
+  } });
   for (const r of t.dnsResolvers ?? []) {
     add(`${NET}/dnsResolvers`, r.name, { properties: { virtualNetwork: ref(vnetName(r.vnetId) ?? r.vnetId) } });
     for (const ep of r.inboundEndpoints) add(`${NET}/dnsResolvers/${r.name}/inboundEndpoints`, ep.name, { properties: { ipConfigurations: [{
@@ -358,6 +387,9 @@ function matchIds(current: Topology, tpl: Topology): Map<string, string> {
   byName(current.vpnGateways, tpl.vpnGateways);
   byName(current.localNetworkGateways, tpl.localNetworkGateways);
   byName(current.vpnConnections, tpl.vpnConnections);
+  byName(current.erCircuits, tpl.erCircuits);
+  byName(current.erGateways, tpl.erGateways);
+  byName(current.erConnections, tpl.erConnections);
   for (const p of tpl.peerings) {
     const local = map.get(p.localVnetId) ?? p.localVnetId;
     const c = current.peerings.find((q) => q.localVnetId === local && same(q.name, p.name));
@@ -386,6 +418,7 @@ function allIds(t: Topology): string[] {
     ...(t.dnsResolvers ?? []).flatMap((r) => [r.id, ...r.inboundEndpoints.map((e) => e.id), ...r.outboundEndpoints.map((e) => e.id)]),
     ...(t.dnsForwardingRulesets ?? []).map((r) => r.id), ...(t.routeServers ?? []).map((r) => r.id),
     ...(t.vpnGateways ?? []).map((g) => g.id), ...(t.localNetworkGateways ?? []).map((g) => g.id), ...(t.vpnConnections ?? []).map((c) => c.id),
+    ...(t.erCircuits ?? []).map((c) => c.id), ...(t.erGateways ?? []).map((g) => g.id), ...(t.erConnections ?? []).map((c) => c.id),
   ];
 }
 
@@ -497,6 +530,12 @@ function merge(current: Topology, template: Topology, remove: (armId: string, in
     ...(current.vpnGateways || tpl.vpnGateways?.length ? { vpnGateways: mergeById<VpnGateway>(current.vpnGateways, tpl.vpnGateways) } : {}),
     ...(current.localNetworkGateways || tpl.localNetworkGateways?.length ? { localNetworkGateways: mergeById<LocalNetworkGateway>(current.localNetworkGateways, tpl.localNetworkGateways) } : {}),
     ...(current.vpnConnections || tpl.vpnConnections?.length ? { vpnConnections: mergeById<VpnConnection>(current.vpnConnections, tpl.vpnConnections) } : {}),
+    // A circuit keeps Azure's service key and the provider's state; private peering is a child resource, so incremental keeps it.
+    ...(current.erCircuits || tpl.erCircuits?.length ? { erCircuits: mergeById<ExpressRouteCircuit>(current.erCircuits,
+      (tpl.erCircuits ?? []).map((x) => ({ ...x, serviceKey: circuitServiceKey(x.id), providerState: "NotProvisioned" as const })),
+      (c, x) => ({ ...x, serviceKey: c.serviceKey, providerState: c.providerState, privatePeering: x.privatePeering ?? c.privatePeering })) } : {}),
+    ...(current.erGateways || tpl.erGateways?.length ? { erGateways: mergeById<ErGateway>(current.erGateways, tpl.erGateways) } : {}),
+    ...(current.erConnections || tpl.erConnections?.length ? { erConnections: mergeById<ErConnection>(current.erConnections, tpl.erConnections) } : {}),
   };
   const inTemplate = new Set(armIds(tpl));
   const drop = (id: string) => { const k = key(id); return remove(k, inTemplate.has(k)); };
@@ -575,6 +614,7 @@ function removeResources(t: Topology, drop: (armId: string) => boolean): Topolog
     ...(t.routeServers ? { routeServers: t.routeServers.filter((r) => !drop(idOf(`${NET}/virtualHubs`, r.name))).map((r) => ({ ...r,
       peers: r.peers.filter((p) => !drop(idOf(`${NET}/virtualHubs/${r.name}/bgpConnections`, p.name))) })) } : {}),
     ...vpnLeft(t, (type, name) => drop(idOf(type, name))),
+    ...erLeft(t, (type, name) => drop(idOf(type, name))),
     ...(t.loadBalancers ? { loadBalancers: t.loadBalancers.filter((l) => !drop(idOf(`${NET}/loadBalancers`, l.name))).map((l) => ({ ...l, backendPools: l.backendPools.map((p) => ({ ...p, vmIds: p.vmIds.filter((id) => vmsLeft.has(id)) })) })) } : {}),
   };
 }
@@ -587,6 +627,18 @@ function vpnLeft(t: Topology, drop: (type: string, name: string) => boolean): Pa
   if (gws) out.vpnGateways = gws;
   if (lngs) out.localNetworkGateways = lngs;
   if (t.vpnConnections) out.vpnConnections = t.vpnConnections.filter((c) => !drop(`${NET}/connections`, c.name) && (gws ?? []).some((g) => g.id === c.vpnGatewayId) && (lngs ?? []).some((l) => l.id === c.localNetworkGatewayId));
+  return out;
+}
+
+/** ExpressRoute circuits, gateways and connections left after `drop`; connections go with their gateway or circuit. */
+function erLeft(t: Topology, drop: (type: string, name: string) => boolean): Partial<Topology> {
+  const out: Partial<Topology> = {};
+  const circuits = t.erCircuits?.filter((c) => !drop(`${NET}/expressRouteCircuits`, c.name))
+    .map((c) => (c.privatePeering && drop(`${NET}/expressRouteCircuits/${c.name}/peerings`, "AzurePrivatePeering") ? { ...c, privatePeering: undefined } : c));
+  const gws = t.erGateways?.filter((g) => !drop(`${NET}/virtualNetworkGateways`, g.name) && t.vnets.some((v) => v.id === g.vnetId));
+  if (circuits) out.erCircuits = circuits;
+  if (gws) out.erGateways = gws;
+  if (t.erConnections) out.erConnections = t.erConnections.filter((c) => !drop(`${NET}/connections`, c.name) && (gws ?? []).some((g) => g.id === c.erGatewayId) && (circuits ?? []).some((x) => x.id === c.circuitId));
   return out;
 }
 
@@ -610,6 +662,8 @@ function deploymentErrors(before: Topology, after: Topology): string[] {
     ...(after.routeServers ?? []).filter((r) => r.subnetId === subnetId).map((r) => `${RG_SCOPE}/providers/${NET}/virtualHubs/${r.name}/ipConfigurations/ipconfig1`),
     ...(after.vpnGateways ?? []).filter((g) => after.vnets.some((v) => v.id === g.vnetId && v.subnets.some((x) => x.id === subnetId && x.name === "GatewaySubnet")) || before.vnets.some((v) => v.id === g.vnetId && v.subnets.some((x) => x.id === subnetId && x.name === "GatewaySubnet")))
       .map((g) => `${RG_SCOPE}/providers/${NET}/virtualNetworkGateways/${g.name}/ipConfigurations/vnetGatewayConfig1`),
+    ...(after.erGateways ?? []).filter((g) => [...after.vnets, ...before.vnets].some((v) => v.id === g.vnetId && v.subnets.some((x) => x.id === subnetId && x.name === "GatewaySubnet")))
+      .map((g) => `${RG_SCOPE}/providers/${NET}/virtualNetworkGateways/${g.name}/ipConfigurations/default`),
   ];
   for (const v of before.vnets) for (const s of v.subnets) {
     if (after.vnets.some((x) => x.subnets.some((y) => y.id === s.id))) continue;
@@ -740,6 +794,7 @@ export function formatWhatIf(changes: ResourceChange[]): string[] {
 export function azurermType(c: { type: string; props?: PropertyChange[] }): string {
   const base = c.type.toLowerCase();
   if (base.endsWith("/virtualnetworkpeerings")) return "azurerm_virtual_network_peering";
+  if (/expressroutecircuits\/[^/]+\/peerings$/.test(base)) return "azurerm_express_route_circuit_peering";
   if (base.endsWith("/rulecollectiongroups")) return "azurerm_firewall_policy_rule_collection_group";
   if (/virtualhubs\/[^/]+\/ipconfigurations$/.test(base)) return "azurerm_route_server (ip configuration)";
   if (/virtualhubs\/[^/]+\/bgpconnections$/.test(base)) return "azurerm_route_server_bgp_connection";
@@ -768,6 +823,7 @@ export function azurermType(c: { type: string; props?: PropertyChange[] }): stri
     "microsoft.network/virtualnetworkgateways": "azurerm_virtual_network_gateway",
     "microsoft.network/localnetworkgateways": "azurerm_local_network_gateway",
     "microsoft.network/connections": "azurerm_virtual_network_gateway_connection",
+    "microsoft.network/expressroutecircuits": "azurerm_express_route_circuit",
     "microsoft.network/dnsresolvers": "azurerm_private_dns_resolver",
     "microsoft.network/dnsforwardingrulesets": "azurerm_private_dns_resolver_dns_forwarding_ruleset",
     "microsoft.network/applicationgateways": "azurerm_application_gateway",

@@ -88,6 +88,8 @@ function QuickBuild() {
         ...count(t.dnsResolvers?.length ?? 0, "DNS private resolver(s)"), ...count(t.dnsForwardingRulesets?.length ?? 0, "forwarding ruleset(s)"),
         ...count(t.routeServers?.length ?? 0, "Route Server(s)"),
         ...count(t.vpnGateways?.length ?? 0, "VPN gateway(s)"), ...count(t.vpnConnections?.length ?? 0, "VPN connection(s)"),
+        ...count(t.erCircuits?.length ?? 0, "ExpressRoute circuit(s)"), ...count(t.erGateways?.length ?? 0, "ExpressRoute gateway(s)"),
+        ...count(t.erConnections?.length ?? 0, "ExpressRoute connection(s)"),
       ].join(", "),
     };
     setChecked(result);
