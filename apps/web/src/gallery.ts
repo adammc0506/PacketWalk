@@ -2,7 +2,7 @@
 // lab guide, and "Reset sandbox" returns to the same starting point.
 
 import { emptyTopology, type Topology } from "@packetwalk/engine";
-import { agwHealthyTemplate, wafTunedTemplate, centralDnsTemplate, customDnsLab, dnatWebTemplate, dnsLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbHealthyTemplate, natGatewayTemplate, publicLbTemplate, resolverTemplate, routeServerTemplate, vpnTemplate, branchToBranchTemplate, nsgLab, peeringLab, pipelineLab, securedHubTemplate } from "./templates";
+import { agwHealthyTemplate, wafTunedTemplate, centralDnsTemplate, customDnsLab, dnatWebTemplate, dnsLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbHealthyTemplate, natGatewayTemplate, publicLbTemplate, resolverTemplate, routeServerTemplate, vpnTemplate, branchToBranchTemplate, erTemplate, nsgLab, peeringLab, pipelineLab, securedHubTemplate } from "./templates";
 
 export interface GalleryTemplate {
   id: string;
@@ -83,6 +83,12 @@ export const GALLERY: GalleryTemplate[] = [
     title: "Route Server and VPN gateway, branch-to-branch",
     description: "rs-hub exchanges routes with the active-active vgw-hub (branch-to-branch), so the branch learns nva01's SD-WAN prefix 10.200.0.0/16 over BGP and nva01 learns the branch's. Ping 10.200.1.4 from branch01, or read rs-hub's Advertised routes.",
     build: branchToBranchTemplate,
+  },
+  {
+    id: "expressroute",
+    title: "ExpressRoute to an office, with a spoke",
+    description: "er-london is provisioned with Azure private peering to ce01 (AS 65020, the office's edge router); ergw-hub is connected to it and vnet-spoke1 uses the hub's gateway. Ping 10.1.1.4 from srv01, or read er-london's Route table.",
+    build: erTemplate,
   },
   {
     id: "hub-spoke",

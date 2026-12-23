@@ -1,7 +1,7 @@
-import { peerStatuses, routeExchange, agwBackendHealth, probeInstance, defaultRequest, effectiveWafPolicy, evaluateWaf, automaticSpName, firewallEgress, natGatewayForSubnet, WHATS_MY_IP, deployTemplate, parseNetworkText, repoFile, RG_SCOPE, BLOB_PRIVATELINK_ZONE, securityVerdict, checkAccess, firewallDns, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, inboundEndpointIp, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
+import { circuitEdge, edgeRoutes, peerStatuses, routeExchange, agwBackendHealth, probeInstance, defaultRequest, effectiveWafPolicy, evaluateWaf, automaticSpName, firewallEgress, natGatewayForSubnet, WHATS_MY_IP, deployTemplate, parseNetworkText, repoFile, RG_SCOPE, BLOB_PRIVATELINK_ZONE, securityVerdict, checkAccess, firewallDns, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, inboundEndpointIp, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
 import type { LastTest } from "./store";
 import { href } from "./nav";
-import { agwLab, wafLab, resolverLab, routeServerLab, vpnLab, branchToBranchLab, caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbProbeLab, natLab, nsgLab, peeringLab, completeModeLab, pipelineAccessLab, pipelineLab, privateEndpointLab, rbacLab } from "./templates";
+import { agwLab, wafLab, resolverLab, routeServerLab, vpnLab, branchToBranchLab, erLab, caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbProbeLab, natLab, nsgLab, peeringLab, completeModeLab, pipelineAccessLab, pipelineLab, privateEndpointLab, rbacLab } from "./templates";
 
 export interface LabContext {
   t: Topology;
@@ -1971,7 +1971,104 @@ export const B2B_LAB: Lab = {
   ],
 };
 
-export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, NSG_LAB, LB_PROBE_LAB, NAT_LAB, AGW_LAB, WAF_LAB, RESOLVER_LAB, ROUTE_SERVER_LAB, VPN_LAB, B2B_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB, PIPELINE_LAB, PIPELINE_ACCESS_LAB, COMPLETE_MODE_LAB];
+// ---- ExpressRoute: an unprovisioned circuit, private peering to configure, then gateway transit for the spoke.
+const erCircuitOf = (t: Topology) => t.erCircuits?.find((c) => c.id === "er-london");
+const erSessionsUp = (t: Topology) => { const c = erCircuitOf(t); const e = c && circuitEdge(t, c); return !!e && e.sessions.length === 2 && e.sessions.every((s) => s.state === "Established"); };
+
+export const ER_LAB: Lab = {
+  id: "expressroute",
+  title: "The office can't reach Azure over ExpressRoute",
+  goal: "The office (vnet-onprem stands in for it; ce01 is its edge router, AS 65020) is meant to reach vnet-hub and vnet-spoke1 over the ExpressRoute circuit er-london, which ergw-hub is already connected to. The provider's handoff: primary link 172.16.0.0/30, secondary 172.16.0.4/30, VLAN 100. Nothing gets through yet. Make srv01 reach vm-hub01 and then vm-spoke1 over the circuit.",
+  hint: "Work along the path: is the circuit provisioned by the provider, is Azure private peering configured to match ce01, and does the spoke use the hub's gateway?",
+  doneText: "A circuit needs three things before traffic flows: the provider provisions it (you hand over the service key), Azure private peering is configured with your router's ASN and two /30s (your router takes the first address of each, Microsoft's edge the second, AS 12076), and a gateway connection links a VNet. Both BGP sessions should be up for the SLA. The circuit only advertises the VNets that are linked, so a spoke reaches on-premises through the hub's ExpressRoute gateway with gateway transit on the hub side and \"use remote gateways\" on the spoke side.",
+  template: erLab,
+  steps: [
+    {
+      id: "see-failure",
+      title: "See the failure",
+      todo: "Open srv01's Terminal and run ping 10.0.1.4 (vm-hub01).",
+      why: "rt-onprem sends 10.0.0.0/8 to ce01, the edge router, but the packet dies there: ce01 has nothing to send it into.",
+      link: href("vms", "vm-srv01", "terminal"),
+      linkLabel: "Open srv01's terminal",
+      done: (c) => c.visited.some((v) => v.startsWith("fail-at:") && v.endsWith(":vm-srv01:10.0.1.4")),
+    },
+    {
+      id: "read-circuit",
+      title: "Look at the circuit",
+      todo: "Open er-london and read its Overview: provider status, private peering, connections.",
+      why: "The connection to ergw-hub exists, but the provider status is Not provisioned and Azure private peering isn't configured. Learn: the provider must provision the circuit, and private peering must be configured, before a virtual network can be linked to it.",
+      link: href("ercircuits", "er-london"),
+      linkLabel: "Open er-london",
+      done: (c) => c.visited.some((v) => v.startsWith("ercircuits/er-london")),
+    },
+    {
+      id: "provision",
+      title: "Have the provider provision the circuit",
+      todo: "In Azure you would send the service key to the connectivity provider. Here, press \"Provision (simulated provider)\" on er-london's Overview.",
+      why: "Until the provider finishes its side, Azure refuses private peering on the circuit. Billing starts when the service key is issued, not when the provider is done.",
+      link: href("ercircuits", "er-london"),
+      linkLabel: "Open er-london",
+      done: (c) => erCircuitOf(c.t)?.providerState === "Provisioned",
+    },
+    {
+      id: "peering",
+      title: "Configure Azure private peering",
+      todo: "On er-london's Peerings tab, set up Azure private peering from the provider's handoff: peer ASN 65020 (ce01), primary 172.16.0.0/30, secondary 172.16.0.4/30, VLAN 100. Check that both BGP sessions come up.",
+      why: "In each /30 your router uses the first address and Microsoft the second, so ce01's neighbors 172.16.0.2 and 172.16.0.6 are Microsoft's edge routers (AS 12076). The peer ASN must match ce01's own ASN, or the sessions stay idle. Two sessions, one per link, are needed for the SLA.",
+      link: href("ercircuits", "er-london", "peerings"),
+      linkLabel: "Open er-london's peerings",
+      done: (c) => erSessionsUp(c.t),
+    },
+    {
+      id: "ping-hub",
+      title: "Ping the hub over the circuit",
+      todo: "Run ping 10.0.1.4 on srv01 again.",
+      why: "The trace now goes srv01, ce01, the circuit, ergw-hub, vm-hub01. ce01 learned 10.0.0.0/16 from Microsoft's edge, and vnet-hub learned 192.168.0.0/16 as a \"Virtual network gateway\" route.",
+      link: href("vms", "vm-srv01", "terminal"),
+      linkLabel: "Open srv01's terminal",
+      done: (c) => c.visited.includes("pass-via:ergw-hub:vm-srv01:10.0.1.4"),
+    },
+    {
+      id: "spoke-fails",
+      title: "But not the spoke",
+      todo: "On srv01, run ping 10.1.1.4 (vm-spoke1).",
+      why: "Same circuit, different VNet. Look at er-london's Route table: only 10.0.0.0/16 is advertised to ce01, because only vnet-hub is linked.",
+      link: href("vms", "vm-srv01", "terminal"),
+      linkLabel: "Open srv01's terminal",
+      done: (c) => c.visited.some((v) => v.startsWith("fail-at:") && v.endsWith(":vm-srv01:10.1.1.4")),
+    },
+    {
+      id: "read-routes",
+      title: "Read vm-spoke1's effective routes",
+      todo: "Open vm-spoke1's Effective routes and answer the question there: which route does 192.168.1.4 match?",
+      why: "vnet-spoke1 doesn't get ergw-hub's routes, so 192.168.1.4 falls into Azure's 192.168.0.0/16 system route with next hop None. The way back is missing too.",
+      link: href("vms", "vm-spoke1", "routes"),
+      linkLabel: "Open vm-spoke1's effective routes",
+      done: (c) => c.visited.includes("answer:read-routes"),
+      routeQuestion: { vmId: "vm-spoke1", ip: "192.168.1.4", target: "srv01" },
+    },
+    {
+      id: "transit",
+      title: "Let the spoke use the hub's gateway",
+      todo: "On vnet-hub's Peerings tab, turn on gateway transit for hub-to-spoke1. Then on vnet-spoke1's Peerings tab, turn on \"use the remote virtual network's gateway or Route Server\" for spoke1-to-hub.",
+      why: "With gateway transit, the ExpressRoute gateway advertises vnet-spoke1's 10.1.0.0/16 to the office as well, and vnet-spoke1 learns 192.168.0.0/16. No second gateway or circuit connection is needed.",
+      link: href("vnets", "vnet-hub", "peerings"),
+      linkLabel: "Open vnet-hub's peerings",
+      done: (c) => lookupRoute(c.t, "snet-spoke1-app", "192.168.1.4")?.nextHopType === "VirtualNetworkGateway" && !!erCircuitOf(c.t) && edgeRoutes(c.t, erCircuitOf(c.t)!).some((r) => r.prefix === "10.1.0.0/16"),
+    },
+    {
+      id: "prove-it",
+      title: "Ping the spoke over the circuit",
+      todo: "Run ping 10.1.1.4 on srv01 again.",
+      why: "The trace goes srv01, ce01, the circuit, ergw-hub, then across the peering to vm-spoke1, and back the same way.",
+      link: href("vms", "vm-srv01", "terminal"),
+      linkLabel: "Open srv01's terminal",
+      done: (c) => c.visited.includes("pass-via:ergw-hub:vm-srv01:10.1.1.4"),
+    },
+  ],
+};
+
+export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, NSG_LAB, LB_PROBE_LAB, NAT_LAB, AGW_LAB, WAF_LAB, RESOLVER_LAB, ROUTE_SERVER_LAB, VPN_LAB, B2B_LAB, ER_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB, PIPELINE_LAB, PIPELINE_ACCESS_LAB, COMPLETE_MODE_LAB];
 export const labById = (id: string | undefined) => LABS.find((l) => l.id === id) ?? LABS[0];
 
 export function progress(lab: Lab, c: LabContext) {

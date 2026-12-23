@@ -936,3 +936,55 @@ export function branchToBranchTemplate(): Topology {
   t.localNetworkGateways![1].bgp = { asn: 65515, peerIp: "10.0.255.4" };
   return t;
 }
+
+/**
+ * ExpressRoute lab: vnet-hub has ergw-hub (ErGw1AZ) and vm-hub01; vnet-spoke1 (vm-spoke1) is peered with the hub
+ * without gateway transit. vnet-onprem stands in for the office: ce01 is the customer edge router (IP forwarding, BGP AS
+ * 65020, neighbors 172.16.0.2 and 172.16.0.6 = the MSEE addresses of 172.16.0.0/30 and 172.16.0.4/30, remote AS 12076,
+ * advertising 192.168.0.0/16) and rt-onprem sends 10.0.0.0/8 from snet-servers to ce01. Circuit er-london exists and
+ * ergw-hub is already connected to it, but the provider hasn't provisioned it and there's no private peering.
+ */
+export function erLab(): Topology {
+  return assignIps({
+    vnets: [
+      { id: "vnet-hub", name: "vnet-hub", addressSpaces: ["10.0.0.0/16"], subnets: [
+        { id: "snet-hub-gw", name: "GatewaySubnet", prefix: "10.0.255.0/27" },
+        { id: "snet-hub-app", name: "snet-app", prefix: "10.0.1.0/24" },
+      ] },
+      { id: "vnet-spoke1", name: "vnet-spoke1", addressSpaces: ["10.1.0.0/16"], subnets: [{ id: "snet-spoke1-app", name: "snet-app", prefix: "10.1.1.0/24" }] },
+      { id: "vnet-onprem", name: "vnet-onprem", addressSpaces: ["192.168.0.0/16"], subnets: [
+        { id: "snet-onprem-edge", name: "snet-edge", prefix: "192.168.0.0/24" },
+        { id: "snet-onprem-servers", name: "snet-servers", prefix: "192.168.1.0/24", routeTableId: "rt-onprem" },
+      ] },
+    ],
+    peerings: peer("vnet-hub", "hub", "vnet-spoke1", "spoke1"),
+    nsgs: [],
+    routeTables: [{ id: "rt-onprem", name: "rt-onprem", routes: [{ name: "to-azure", prefix: "10.0.0.0/8", nextHopType: "VirtualAppliance", nextHopIp: "192.168.0.4" }] }],
+    vms: [
+      { id: "vm-hub01", name: "vm-hub01", os: "Linux", subnetId: "snet-hub-app", privateIp: "10.0.1.4", listeners: [{ protocol: "Tcp", port: 22 }] },
+      { id: "vm-spoke1", name: "vm-spoke1", os: "Linux", subnetId: "snet-spoke1-app", privateIp: "10.1.1.4", listeners: [{ protocol: "Tcp", port: 22 }] },
+      { id: "vm-ce01", name: "ce01", os: "Linux", subnetId: "snet-onprem-edge", privateIp: "192.168.0.4", ipForwarding: true,
+        bgp: { asn: 65020, neighbors: [{ ip: "172.16.0.2", remoteAsn: 12076 }, { ip: "172.16.0.6", remoteAsn: 12076 }], networks: [{ prefix: "192.168.0.0/16" }] } },
+      { id: "vm-srv01", name: "srv01", os: "Linux", subnetId: "snet-onprem-servers", privateIp: "192.168.1.4", listeners: [{ protocol: "Tcp", port: 22 }] },
+    ],
+    erCircuits: [{
+      id: "er-london", name: "er-london", serviceProvider: "Simulated Carrier", peeringLocation: "London", bandwidthMbps: 1000, tier: "Standard", family: "MeteredData",
+      serviceKey: "6f1c2a9e-4b7d-4e2a-9c51-8d3e0b7a1f24", providerState: "NotProvisioned",
+    }],
+    erGateways: [{ id: "ergw-hub", name: "ergw-hub", vnetId: "vnet-hub", sku: "ErGw1AZ" }],
+    erConnections: [{ id: "cn-hub-er-london", name: "cn-hub-er-london", erGatewayId: "ergw-hub", circuitId: "er-london" }],
+  });
+}
+
+/** Gallery: erLab finished: er-london provisioned with private peering (AS 65020, VLAN 100), and vnet-spoke1 uses ergw-hub. */
+export function erTemplate(): Topology {
+  const t = erLab();
+  const c = t.erCircuits![0];
+  c.providerState = "Provisioned";
+  c.privatePeering = { peerAsn: 65020, primaryPrefix: "172.16.0.0/30", secondaryPrefix: "172.16.0.4/30", vlanId: 100 };
+  for (const p of t.peerings) {
+    if (p.localVnetId === "vnet-hub") p.allowGatewayTransit = true;
+    else p.useRemoteGateways = true;
+  }
+  return t;
+}
