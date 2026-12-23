@@ -1,0 +1,59 @@
+// Live-site smoke check, run after every deploy (CLAUDE.md "Rules").
+// Usage: NODE_PATH=$(npm root -g) node scripts/smoke-live.cjs [base url]
+// Default base: https://packetwalk.adammc0506.workers.dev/?v=<timestamp> (cache-busting).
+// Uses the session's pre-installed Playwright + Chromium; nothing is added to package.json.
+// Exits 1 and prints FAIL lines if anything is wrong.
+const { chromium, devices } = require("playwright");
+
+const base = process.argv[2] ?? `https://packetwalk.adammc0506.workers.dev/?v=${Date.now()}`;
+const fails = [];
+const check = (ok, msg) => { console.log(`${ok ? "ok  " : "FAIL"} ${msg}`); if (!ok) fails.push(msg); };
+
+async function open(browser, opts, hash) {
+  const ctx = await browser.newContext(opts);
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+  await page.goto(base + hash);
+  await page.evaluate(() => localStorage.setItem("packetwalk.welcomed.v1", "1"));
+  await page.goto(base + hash);
+  await page.waitForTimeout(800);
+  return { ctx, page, errors };
+}
+
+/** The side menu must scroll by itself so its last link ("About PacketWalk") can be reached. */
+async function menuScrolls(page, label) {
+  const nav = page.locator("nav.sidenav");
+  const m = await nav.evaluate((n) => ({ scroll: n.scrollHeight, client: n.clientHeight, overflow: getComputedStyle(n).overflowY, view: window.innerHeight }));
+  check(m.client <= m.view, `${label}: menu fits the screen (${m.client}px of ${m.view}px)`);
+  check(m.scroll <= m.client || m.overflow === "auto" || m.overflow === "scroll", `${label}: menu scrolls (overflow-y ${m.overflow})`);
+  await nav.evaluate((n) => { n.scrollTop = n.scrollHeight; });
+  const last = page.getByRole("link", { name: "About PacketWalk" });
+  const inView = await last.evaluate((e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= window.innerHeight; });
+  check(inView, `${label}: last menu link reachable by scrolling the menu`);
+}
+
+(async () => {
+  const browser = await chromium.launch();
+
+  // Phone: open the drawer and scroll it.
+  const phone = await open(browser, devices["iPhone 13"], "#/vnets");
+  check((await phone.page.locator("main h1").count()) > 0, "phone: page renders");
+  await phone.page.locator(".menu-btn").click();
+  await phone.page.waitForTimeout(300);
+  await menuScrolls(phone.page, "phone");
+  check(phone.errors.length === 0, `phone: no console errors ${phone.errors.join(" | ")}`);
+  await phone.ctx.close();
+
+  // Short desktop window: the menu stays in view and scrolls on its own.
+  const desk = await open(browser, { viewport: { width: 1280, height: 600 } }, "#/vnets");
+  check((await desk.page.locator("main h1").count()) > 0, "desktop: page renders");
+  await menuScrolls(desk.page, "desktop");
+  check(desk.errors.length === 0, `desktop: no console errors ${desk.errors.join(" | ")}`);
+  await desk.ctx.close();
+
+  await browser.close();
+  console.log(fails.length ? `\n${fails.length} check(s) failed` : "\nAll live checks passed");
+  process.exit(fails.length ? 1 : 0);
+})();

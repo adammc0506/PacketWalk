@@ -14,6 +14,10 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
 - Before every push: `npm run typecheck && npm test && npm run build` must pass.
 - After a push, check the live site (wait ~2 minutes) and fix anything broken straight away. The host
   is on the session allowlist, so curl and Playwright (headless Chromium) can open it; add `?v=N`.
+  Always run `NODE_PATH=$(npm root -g) node scripts/smoke-live.cjs` as part of that check: on an iPhone-sized
+  screen and a short desktop window it checks the page renders without console errors and that the side menu
+  scrolls on its own down to its last link (a user reported it couldn't scroll). A FAIL line is a broken site:
+  fix it before anything else. Add new checks there when something breaks that a script can catch.
 - Commit author: `PacketWalk <noreply@packetwalk.dev>`.
 
 ## Layout
