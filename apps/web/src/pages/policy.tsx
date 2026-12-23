@@ -263,7 +263,7 @@ export function TagsPanel({ kind, id }: { kind: ResourceKind; id: string }) {
       <label>Value<input value={value} onChange={(e) => setValue(e.target.value)} placeholder="1234" maxLength={256} /></label>
       <button type="submit" className="cmd">Add tag</button>
     </form>
-    <p className="hint">Changing tags updates the resource, so Azure Policy evaluates it again (a Require-a-tag Deny assignment can refuse removing a tag).</p>
+    <p className="hint">Changing tags updates the resource, so Azure Policy evaluates it again (a Require-a-tag Deny assignment can refuse removing a tag). Tags and the region are written into the <a href={href("export")}>exported</a> Bicep and Terraform; a pipeline deployment sets exactly the tags its template gives the resource.</p>
   </>;
 }
 

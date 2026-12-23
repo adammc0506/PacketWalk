@@ -28,6 +28,7 @@ import type {
   NsgProtocol, NsgRule, PeeringLink, PrivateDnsZone, PrivateEndpoint, PrivateEndpointNetworkPolicies, RouteTable, StorageAccount, Subnet, Topology, Vm, VNet,
 } from "./types";
 import { emptyTopology } from "./types";
+import { applyImportedMeta, kindOfArmType } from "./armMeta";
 
 export interface ImportIssue {
   line: number;
@@ -1418,6 +1419,29 @@ function mapBicep(file: BicepFile): ImportResult {
     ep.profile.routes.push(route);
   });
   if (fds.length) t.frontDoors = fds;
+
+  // Regions and tags (governance slice 4): literal values only; `location: location` (the resource group's
+  // region) means the lab region.
+  for (const r of file.resources) {
+    if (r.existing || r.loop || !r.body) continue;
+    const kind = kindOfArmType(r.type);
+    if (!kind) continue;
+    const nv = deref(get(r.body, "name"));
+    if (nv?.k !== "str" || nv.interpolated) continue;
+    const lv = get(r.body, "location");
+    const location = lv?.k === "str" && !lv.interpolated ? lv.v : undefined;
+    const tv = get(r.body, "tags");
+    let tags: Record<string, string> | undefined;
+    if (tv?.k === "obj") {
+      tags = {};
+      for (const [k, v0] of tv.props) {
+        const v = deref(v0);
+        if (v?.k === "str" && !v.interpolated) tags[k] = v.v;
+        else notes.push(`${r.symbol}: tag ${k} isn't a plain string, so it wasn't imported.`);
+      }
+    } else if (tv) notes.push(`${r.symbol}: tags must be an object of plain strings to be imported.`);
+    if (location || tags) applyImportedMeta(t, kind, nv.v, location, tags);
+  }
 
   // What wasn't imported
   const known = new Set<string>(Object.values(TYPES));

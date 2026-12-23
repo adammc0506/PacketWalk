@@ -31,6 +31,7 @@ import type {
   NsgProtocol, NsgRule, PeeringLink, PrivateDnsZone, PrivateEndpoint, PrivateEndpointNetworkPolicies, Route, RouteTable, StorageAccount, Subnet, Topology, VNet,
 } from "./types";
 import { emptyTopology } from "./types";
+import { applyImportedMeta, AZURERM_ARM_TYPES, kindOfArmType } from "./armMeta";
 import type { ImportIssue, ImportResult } from "./iacImport";
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-");
@@ -1171,6 +1172,27 @@ export function parseTerraform(text: string): ImportResult {
     "azurerm_express_route_circuit", "azurerm_express_route_circuit_peering",
     "azurerm_cdn_frontdoor_profile", "azurerm_cdn_frontdoor_endpoint", "azurerm_cdn_frontdoor_origin_group", "azurerm_cdn_frontdoor_origin", "azurerm_cdn_frontdoor_route",
   ]);
+  // Regions and tags (governance slice 4): literal values only; azurerm_resource_group.lab.location means the lab region.
+  for (const r of resources) {
+    const armType = AZURERM_ARM_TYPES[r.type];
+    const kind = armType ? kindOfArmType(armType) : undefined;
+    if (!kind) continue;
+    const nv = attr(r.body, "name");
+    if (nv?.k !== "str" || nv.interpolated) continue;
+    const lv = attr(r.body, "location");
+    const location = lv?.k === "str" && !lv.interpolated ? lv.v : undefined;
+    const tv = attr(r.body, "tags");
+    let tags: Record<string, string> | undefined;
+    if (tv?.k === "map") {
+      tags = {};
+      for (const [k, v0] of tv.entries) {
+        const v = deref(v0);
+        if (v?.k === "str" && !v.interpolated) tags[k] = v.v;
+        else notes.push(`${r.key}: tag ${k} isn't a plain string, so it wasn't imported.`);
+      }
+    } else if (tv) notes.push(`${r.key}: tags must be a map of plain strings to be imported.`);
+    if (location || tags) applyImportedMeta(t, kind, nv.v, location, tags);
+  }
   const ras = ofType("azurerm_role_assignment").length;
   if (ras) notes.push(`${ras} role assignment(s) skipped: they name principals by object ID, so the lab tenant's own assignments are kept.`);
   for (const r of resources) if (!known.has(r.type)) notes.push(`${r.key} isn't simulated, so it wasn't imported.`);

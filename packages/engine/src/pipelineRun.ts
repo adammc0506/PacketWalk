@@ -199,6 +199,7 @@ function runCommand(ctx: Ctx, ws: JobWs, c: PipelineCommand, as: SignedIn | null
       }
     }
     // Azure Policy evaluates every resource the template PUTs during validation (create validates first).
+    let modified: Topology | undefined;
     if (c.action !== "what-if" && !r.errors.length) {
       const tplIds = new Set(armResources(tpl.topology).map((res) => res.id.toLowerCase()));
       const pol = evaluateRequest(ctx.net, r.after, (res) => tplIds.has(res.id.toLowerCase()) || (!!res.owner && tplIds.has((policyResources(r.after).find((o) => o.key === res.owner)?.id ?? "").toLowerCase())));
@@ -207,6 +208,8 @@ function runCommand(ctx: Ctx, ws: JobWs, c: PipelineCommand, as: SignedIn | null
         log.push(`ERROR: {"code":"InvalidTemplateDeployment","message":"The template deployment failed because of policy violation. Please see details for more information.","details":${JSON.stringify(pol.errors.map((e) => ({ code: "RequestDisallowedByPolicy", message: e.replace(/^RequestDisallowedByPolicy: /, "") })))}}`);
         return false;
       }
+      // Modify policies add their tags to the request.
+      if (pol.modified.length) { modified = pol.topology; for (const m of pol.modified) log.push(`Azure Policy (Modify) added a tag: ${m}`); }
     }
     if (c.mode === "Complete") log.push("WARNING: Complete mode deletes every resource in the resource group that the template doesn't define.");
     if (c.action === "what-if") {
@@ -222,7 +225,7 @@ function runCommand(ctx: Ctx, ws: JobWs, c: PipelineCommand, as: SignedIn | null
     const name = depName;
     log.push(` - Running ..`);
     if (r.errors.length) { log.push(...armError("DeploymentFailed", r.errors)); return false; }
-    ctx.net = r.after;
+    ctx.net = modified ?? r.after;
     count(ctx, r.changes);
     const acting = r.changes.filter((ch) => ch.change === "Create" || ch.change === "Modify" || ch.change === "Delete");
     for (const ch of acting) log.push(`  ${ch.change === "Create" ? "Created" : ch.change === "Delete" ? "Deleted" : "Updated"} ${ch.id.split("/providers/")[1]}`);
@@ -285,8 +288,20 @@ function runCommand(ctx: Ctx, ws: JobWs, c: PipelineCommand, as: SignedIn | null
     for (const d of refused) log.push("╷", `│ Error: unexpected status 403 (403 Forbidden) with error: AuthorizationFailed: ${d.message}`, "╵");
     return false;
   }
+  // Azure Policy evaluates each create or update the provider sends (Learn effect-deny: the request is refused
+  // with 403 before it reaches the resource provider); Modify adds its tags to the request. The provider
+  // reports a refused PUT as an error and Terraform stops.
+  const written = new Set(plan.changes.filter((y) => y.change === "Create" || y.change === "Modify").map((y) => y.id.toLowerCase()));
+  const after = policyResources(plan.after);
+  const pol = evaluateRequest(ctx.net, plan.after, (res) => written.has(res.id.toLowerCase()) || (!!res.owner && written.has((after.find((o) => o.key === res.owner)?.id ?? "").toLowerCase())));
+  if (pol.errors.length) {
+    for (const id of pol.deniedBy) if (!ctx.denied.includes(`RequestDisallowedByPolicy:${id}`)) ctx.denied.push(`RequestDisallowedByPolicy:${id}`);
+    for (const e of pol.errors) log.push("╷", `│ Error: unexpected status 403 (403 Forbidden) with error: ${e}`, "╵");
+    return false;
+  }
+  for (const m of pol.modified) log.push(`Azure Policy (Modify) added a tag: ${m}`);
   for (const ch of plan.changes.filter((y) => y.change !== "NoChange" && y.change !== "Ignore")) log.push(`${ch.name}: ${ch.change === "Create" ? "Creation complete" : ch.change === "Delete" ? "Destruction complete" : "Modifications complete"}`);
-  ctx.net = plan.after;
+  ctx.net = pol.topology;
   count(ctx, plan.changes);
   ctx.tfState = armIds(config);
   ctx.tfSerial++;

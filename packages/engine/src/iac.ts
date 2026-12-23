@@ -2,6 +2,7 @@
 // the same network. Test machines become a NIC plus a small VM.
 
 import { dnsZones } from "./dns";
+import { bicepWithMeta, terraformWithMeta } from "./armMeta";
 import { firewalls, policies } from "./firewall";
 import { directoryOf, findPrincipal, resourceIdOf, roleById, RESOURCE_TYPES, RG_SCOPE, SUBSCRIPTION_SCOPE, type ResourceKind } from "./identity";
 import { agwInstanceCount, appGateways } from "./appGateway";
@@ -142,7 +143,7 @@ export function toBicep(t: Topology): string {
   L.push(...bicepResolvers(t));
   L.push(...bicepFrontDoors(t));
   L.push(...bicepRoleAssignments(t));
-  return L.join("\n") + "\n";
+  return bicepWithMeta(L.join("\n") + "\n", t);
 }
 
 const ipProto = (p: string) => (p === "Any" ? "Any" : p.toUpperCase());
@@ -377,7 +378,7 @@ export function toTerraform(t: Topology): string {
   L.push(...terraformResolvers(t, RGL));
   L.push(...terraformFrontDoors(t));
   L.push(...terraformRoleAssignments(t));
-  return L.join("\n") + "\n";
+  return terraformWithMeta(L.join("\n") + "\n", t);
 }
 
 function terraformFirewalls(t: Topology, RGL: string[]): string[] {

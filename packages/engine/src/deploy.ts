@@ -88,8 +88,9 @@
 // Not modelled: guest settings (listening ports, ICMP blocking, DNS server roles, BGP routers) aren't ARM
 // properties, so deployments keep them; Azure assigns public IPs, so firewalls keep theirs.
 
-import { collection, RESOURCE_TYPES, RG_SCOPE, type ResourceKind } from "./identity";
+import { collection, RESOURCE_GROUP, RESOURCE_TYPES, RG_SCOPE, type ResourceKind } from "./identity";
 import { inLabResourceGroup } from "./governance";
+import { policyResources } from "./policy";
 import { WAF_ARM_RULE_SET, wafRuleGroupOverrides } from "./waf";
 import { assignIps } from "./model";
 import { nextPublicIp, usedPublicIps } from "./loadBalancer";
@@ -361,6 +362,15 @@ export function armResources(t: Topology): ArmResource[] {
       originGroup: ref(`${p.name}/originGroups/${r.originGroup}`), supportedProtocols: r.protocols, patternsToMatch: r.patterns,
       forwardingProtocol: r.forwardingProtocol, linkToDefaultDomain: "Enabled", enabledState: r.enabled === false ? "Disabled" : "Enabled",
     } });
+  }
+  // Region and tags of every resource that has them (governance slice 4): what-if shows tag changes, and a
+  // redeploy replaces the tags (Learn deployment-modes: "all properties are reapplied").
+  const meta = new Map(policyResources(t).filter((r) => r.indexed).map((r) => [`${r.type}|${r.name}`.toLowerCase(), r]));
+  for (const r of out) {
+    const m = meta.get(`${r.type}|${r.name}`.toLowerCase());
+    if (!m) continue;
+    if (m.location) r.props.location = m.location;
+    for (const [k, v] of Object.entries(m.tags)) r.props[`tags.${k}`] = v;
   }
   return out;
 }
@@ -733,6 +743,15 @@ function deploymentErrors(before: Topology, after: Topology): string[] {
     if ((after.natGateways ?? []).some((x) => x.id === n.id)) continue;
     const users = after.vnets.flatMap((v) => v.subnets.filter((s) => s.natGatewayId === n.id).map((s) => `${v.name}/subnets/${s.name}`));
     if (users.length) errors.push(`NAT gateway ${n.name} is in use and cannot be deleted. Remove its association with the subnet(s) first: ${users.join(", ")}.`);
+  }
+  // A resource can't move region: ARM refuses the PUT with InvalidResourceLocation (the resource has to be
+  // deleted and created again, or given a new name).
+  const was = new Map(armResources(before).map((r) => [key(r.id), r]));
+  for (const r of armResources(after)) {
+    const b = was.get(key(r.id));
+    if (b?.props.location && r.props.location && b.props.location.toLowerCase() !== r.props.location.toLowerCase()) {
+      errors.push(`InvalidResourceLocation: The resource '${r.name}' already exists in location '${b.props.location}' in resource group '${RESOURCE_GROUP}'. A resource with the same name cannot be created in location '${r.props.location}'. Please select a new resource name.`);
+    }
   }
   if (errors.length) return errors;
   const had = new Set(validate(before).filter((i) => i.severity === "error").map((i) => `${i.resource}: ${i.message}`));
