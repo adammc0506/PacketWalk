@@ -760,6 +760,15 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   Azure); peering is a child (incremental and complete keep it); complete mode deletes circuits/gateways/connections; GatewaySubnet
   with an ER gateway is InUseSubnetCannotBeDeleted; azurerm types. Role assignments on circuits/ER gateways/connections export.
   Engine tests eriac.test.ts.
+- ExpressRoute slice 3 (ExpressRoute is done): lab "The office can't reach Azure over ExpressRoute" (`erLab()`: vnet-hub with
+  ergw-hub (ErGw1AZ) + vm-hub01 10.0.1.4, vnet-spoke1 vm-spoke1 10.1.1.4 peered without transit, vnet-onprem stands in for the
+  office: ce01 192.168.0.4 (IP forwarding, BGP AS 65020, neighbors 172.16.0.2/.6 remote AS 12076, network 192.168.0.0/16) and
+  srv01 192.168.1.4 behind rt-onprem 10.0.0.0/8 -> ce01; er-london NotProvisioned, no peering, cn-hub-er-london already exists).
+  Steps: ping 10.0.1.4 from srv01 fails, open er-london (route mark), provision (simulated provider), private peering from the
+  handoff (checked: both `circuitEdge` sessions Established), ping hub (`pass-via:ergw-hub:...`), ping spoke fails, route question
+  on vm-spoke1 for 192.168.1.4 (192.168.0.0/16 None), gateway transit both sides (checked with `lookupRoute` + `edgeRoutes`
+  advertising 10.1.0.0/16), ping spoke passes. Gallery "ExpressRoute to an office, with a spoke" (`erTemplate`). Engine tests
+  erlab.test.ts.
 
 ## Next, in order
 
@@ -769,7 +778,7 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    then start the next. Load Balancer is done (parts 1-4).
    NAT Gateway is done (slices 1-3). Application Gateway/WAF is done (slices 1-6).
    Private Resolver is done (slices 1-3). Route Server is done (slices 1-3).
-   VPN gateway slices 1-3 (engine + UI, IaC, lab + gallery) are done. Route Server branch-to-branch with the VPN gateway is done (slices 1-2). ExpressRoute slices 1-2 (engine + UI, IaC) are done. Next: ExpressRoute slice 3 (lab + gallery: e.g. circuit not provisioned / peering ASN mismatch / spoke without gateway transit), then Front Door, then governance/landing zone. Optional later for Route Server: `vtysh -c "show ip bgp summary"`
+   VPN gateway slices 1-3 (engine + UI, IaC, lab + gallery) are done. Route Server branch-to-branch with the VPN gateway is done (slices 1-2). ExpressRoute is done (slices 1-3). Next: Front Door (slice 1: engine + UI; start by reading Learn's Front Door Standard/Premium docs: profiles, endpoints, origin groups with health probes, origins, routes with patterns, rules engine later, WAF later; model the Internet client reaching an endpoint hostname and Front Door picking a healthy origin, e.g. a public LB / application gateway / storage), then governance/landing zone. Optional later for ExpressRoute: Route Server route exchange with the ER gateway, Microsoft peering, Global Reach, FastPath, authorizations. Optional later for Route Server: `vtysh -c "show ip bgp summary"`
    in the terminal, an RS device on the map.
    Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
    rules, VM-to-public-frontend hairpin.
