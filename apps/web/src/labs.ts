@@ -1,7 +1,7 @@
-import { circuitEdge, edgeRoutes, peerStatuses, routeExchange, agwBackendHealth, probeInstance, defaultRequest, effectiveWafPolicy, evaluateWaf, automaticSpName, firewallEgress, natGatewayForSubnet, WHATS_MY_IP, deployTemplate, parseNetworkText, repoFile, RG_SCOPE, BLOB_PRIVATELINK_ZONE, securityVerdict, checkAccess, firewallDns, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, inboundEndpointIp, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
+import { fdEndpointHost, FRONT_DOOR_BACKEND_IP, FRONT_DOOR_IP, frontDoorOriginHealth, circuitEdge, edgeRoutes, peerStatuses, routeExchange, agwBackendHealth, probeInstance, defaultRequest, effectiveWafPolicy, evaluateWaf, automaticSpName, firewallEgress, natGatewayForSubnet, WHATS_MY_IP, deployTemplate, parseNetworkText, repoFile, RG_SCOPE, BLOB_PRIVATELINK_ZONE, securityVerdict, checkAccess, firewallDns, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, inboundEndpointIp, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
 import type { LastTest } from "./store";
 import { href } from "./nav";
-import { agwLab, wafLab, resolverLab, routeServerLab, vpnLab, branchToBranchLab, erLab, caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbProbeLab, natLab, nsgLab, peeringLab, completeModeLab, pipelineAccessLab, pipelineLab, privateEndpointLab, rbacLab } from "./templates";
+import { frontDoorLab, agwLab, wafLab, resolverLab, routeServerLab, vpnLab, branchToBranchLab, erLab, caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbProbeLab, natLab, nsgLab, peeringLab, completeModeLab, pipelineAccessLab, pipelineLab, privateEndpointLab, rbacLab } from "./templates";
 
 export interface LabContext {
   t: Topology;
@@ -2068,7 +2068,105 @@ export const ER_LAB: Lab = {
   ],
 };
 
-export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, NSG_LAB, LB_PROBE_LAB, NAT_LAB, AGW_LAB, WAF_LAB, RESOLVER_LAB, ROUTE_SERVER_LAB, VPN_LAB, B2B_LAB, ER_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB, PIPELINE_LAB, PIPELINE_ACCESS_LAB, COMPLETE_MODE_LAB];
+// ---- Front Door lab
+const FD_ORIGIN = "203.0.113.100";
+const FD_OFFICE = "198.51.100.10";
+const fdWeb01 = (t: Topology) => t.vms.find((v) => v.id === "vm-web01");
+/** Is TCP 80 from `src` allowed into web01 (subnet + NIC NSGs)? */
+const fdAllowed = (t: Topology, src: string) => { const vm = fdWeb01(t); return !!vm && securityVerdict(t, vm, { srcIp: src, dstIp: vm.privateIp ?? "10.70.1.4", protocol: "Tcp", port: 80 }, "Inbound").allowed; };
+/** afd-shop's origin lb-web passes its health probe. */
+const fdOriginUp = (t: Topology) => {
+  const g = (t.frontDoors ?? []).find((p) => p.id === "afd-shop")?.originGroups.find((x) => x.name === "og-web");
+  return !!g && frontDoorOriginHealth(t, g).some((o) => o.healthy && o.hostName === FD_ORIGIN);
+};
+/** Front Door gets in, but the rest of the internet (any address outside the office and the tag) doesn't. */
+const fdLocked = (t: Topology) => fdOriginUp(t) && fdAllowed(t, FRONT_DOOR_BACKEND_IP) && !fdAllowed(t, "198.18.0.20");
+
+export const FRONT_DOOR_LAB: Lab = {
+  id: "front-door-504",
+  title: "Front Door says 504",
+  goal: `afd-shop puts Azure Front Door in front of the shop: its endpoint (${fdEndpointHost("shop")}) sends every path to origin group og-web, whose origin is the public load balancer lb-web (${FD_ORIGIN}). The shop works when the office browses ${FD_ORIGIN} directly, but through Front Door every request gets 504 Gateway Timeout. Fix it, then make sure Front Door is the only way in.`,
+  hint: "Front Door ends the client's connection at its edge and opens a new one to the origin from its own addresses: the AzureFrontDoor.Backend service tag. Its health probes come from there too.",
+  doneText: "Front Door is a reverse proxy at Microsoft's edge: the origin sees Front Door's addresses, not the client's (the client is in X-Forwarded-For), so origin NSGs must allow the AzureFrontDoor.Backend service tag. Allowing only that tag also closes the direct path, so nobody can skip Front Door (and its WAF, when you add one). Learn adds a second check because the tag is shared by every Front Door customer: the origin should also check the X-Azure-FDID header for your profile's ID (not simulated here).",
+  template: frontDoorLab,
+  steps: [
+    {
+      id: "see-504",
+      title: "See the 504",
+      todo: "Open afd-shop, Test a request, and send GET / over HTTP.",
+      why: "Front Door accepted the request at its edge and matched route-web, but got no answer from the origin in time, so it returns 504 Gateway Timeout.",
+      link: href("frontdoors", "afd-shop", "test"),
+      linkLabel: "Open afd-shop's Test a request",
+      done: (c) => c.visited.includes(`http:504:${INTERNET_SOURCE}:${FRONT_DOOR_IP}`) || c.visited.includes(`http:200:${INTERNET_SOURCE}:${FRONT_DOOR_IP}`),
+    },
+    {
+      id: "direct",
+      title: "Try the origin directly",
+      todo: `In Connection troubleshoot, test from the Internet client (the office, ${FD_OFFICE}) to ${FD_ORIGIN} on TCP 80.`,
+      why: "From the office the load balancer and both web servers answer, so the origin itself is fine. The difference is who's asking.",
+      link: href("troubleshoot"),
+      linkLabel: "Open Connection troubleshoot",
+      done: (c) => c.visited.includes(`pass:${INTERNET_SOURCE}:${FD_ORIGIN}`),
+    },
+    {
+      id: "read-health",
+      title: "Read the origin health",
+      todo: "Open afd-shop, Origin groups, and read why lb-web is unhealthy.",
+      why: "og-web probes its origins with HEAD / over HTTP every 30 seconds; only a 200 counts as healthy. When every origin fails, Front Door still sends requests round robin across them all, which is why you get a timeout rather than an error page.",
+      link: href("frontdoors", "afd-shop", "origingroups"),
+      linkLabel: "Open afd-shop's origin groups",
+      done: (c) => c.visited.includes("frontdoors/afd-shop/origingroups"),
+    },
+    {
+      id: "which-rule",
+      title: "Find the rule that blocks Front Door",
+      todo: `Open web01's Effective security rules and answer the question there: which rule decides TCP 80 from ${FRONT_DOOR_BACKEND_IP}, one of Front Door's backend addresses?`,
+      why: "Allow-Office-80 only names the office's range. Front Door's connections come from the AzureFrontDoor.Backend range, so nothing allows them and the default DenyAllInBound drops them. A public load balancer passes the client's address through, so the web subnet's NSG is the one that decides.",
+      link: href("vms", "vm-web01", "security"),
+      linkLabel: "Open web01's effective security rules",
+      done: (c) => c.visited.includes("answer:which-rule"),
+      securityQuestion: { vmId: "vm-web01", srcIp: FRONT_DOOR_BACKEND_IP, dstIp: "10.70.1.4", protocol: "Tcp", port: 80, direction: "Inbound", label: `TCP 80 from ${FRONT_DOOR_BACKEND_IP} (AzureFrontDoor.Backend)` },
+    },
+    {
+      id: "allow-fd",
+      title: "Let Front Door in",
+      todo: "Open nsg-snet-web, Inbound security rules, and add an Allow rule for TCP 80 with source service tag AzureFrontDoor.Backend (say priority 110). Don't open port 80 to Internet.",
+      why: "Learn's origin security guidance: allow the AzureFrontDoor.Backend service tag rather than Internet or address lists. Microsoft keeps the tag up to date as Front Door's addresses change.",
+      link: href("nsgs", "nsg-snet-web", "inbound"),
+      linkLabel: "Open nsg-snet-web inbound rules",
+      done: (c) => fdLocked(c.t),
+    },
+    {
+      id: "get-200",
+      title: "Get a 200 through Front Door",
+      todo: "Send GET / from afd-shop's Test a request again.",
+      why: "The probe now gets 200, so lb-web is healthy and Front Door forwards the request over HTTP (route-web forwards HTTP only) to the load balancer, which picks web01 or web02.",
+      link: href("frontdoors", "afd-shop", "test"),
+      linkLabel: "Open afd-shop's Test a request",
+      done: (c) => fdLocked(c.t) && c.visited.includes(`http:200:${INTERNET_SOURCE}:${FRONT_DOOR_IP}`),
+    },
+    {
+      id: "close-direct",
+      title: "Close the side door",
+      todo: `Delete Allow-Office-80 from nsg-snet-web, so the office (${FD_OFFICE}) can't reach ${FD_ORIGIN} directly any more.`,
+      why: "While the origin answers anyone besides Front Door, people can bypass Front Door's routing, caching and WAF by browsing the load balancer's address. Everyone, the office included, should come in through the endpoint.",
+      link: href("nsgs", "nsg-snet-web", "inbound"),
+      linkLabel: "Open nsg-snet-web inbound rules",
+      done: (c) => fdLocked(c.t) && !fdAllowed(c.t, FD_OFFICE),
+    },
+    {
+      id: "direct-fails",
+      title: "Check the direct path is closed",
+      todo: `Test from the Internet client to ${FD_ORIGIN} on TCP 80 in Connection troubleshoot again, then send one more request through Front Door.`,
+      why: "The direct connection is now dropped by DenyAllInBound, while Front Door still gets through on the AzureFrontDoor.Backend rule.",
+      link: href("troubleshoot"),
+      linkLabel: "Open Connection troubleshoot",
+      done: (c) => fdLocked(c.t) && !fdAllowed(c.t, FD_OFFICE) && c.visited.some((v) => v.startsWith("fail-at:") && v.endsWith(`:${INTERNET_SOURCE}:${FD_ORIGIN}`)),
+    },
+  ],
+};
+
+export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, NSG_LAB, LB_PROBE_LAB, NAT_LAB, AGW_LAB, WAF_LAB, RESOLVER_LAB, ROUTE_SERVER_LAB, VPN_LAB, B2B_LAB, ER_LAB, FRONT_DOOR_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB, PIPELINE_LAB, PIPELINE_ACCESS_LAB, COMPLETE_MODE_LAB];
 export const labById = (id: string | undefined) => LABS.find((l) => l.id === id) ?? LABS[0];
 
 export function progress(lab: Lab, c: LabContext) {

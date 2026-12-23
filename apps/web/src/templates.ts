@@ -988,3 +988,55 @@ export function erTemplate(): Topology {
   }
   return t;
 }
+
+/**
+ * Lab "Front Door says 504": afd-shop's endpoint shop sends everything (/*) to origin group og-web, whose only origin is the
+ * public load balancer lb-web (203.0.113.100, HTTP 80 to web01/web02). nsg-snet-web lets only the office (198.51.100.0/24)
+ * in on 80, so the shop works when the office browses the load balancer directly, but Front Door's probes and requests come
+ * from the AzureFrontDoor.Backend service tag (Learn frontdoor/origin-security) and hit DenyAllInBound: every probe fails,
+ * Front Door round-robins across the unhealthy origin anyway (Learn health-probes) and the request times out: 504 (Learn
+ * troubleshoot-issues). The fix is an inbound allow for AzureFrontDoor.Backend, then closing the direct path so only Front
+ * Door reaches the origin.
+ */
+export function frontDoorLab(): Topology {
+  return assignIps({
+    vnets: [{
+      id: "vnet-web", name: "vnet-web", addressSpaces: ["10.70.0.0/16"], subnets: [
+        { id: "snet-web", name: "snet-web", prefix: "10.70.1.0/24", nsgId: "nsg-snet-web" },
+      ],
+    }],
+    peerings: [],
+    nsgs: [{
+      id: "nsg-snet-web", name: "nsg-snet-web", rules: [
+        { name: "Allow-Office-80", priority: 100, direction: "Inbound", access: "Allow", protocol: "Tcp", source: "198.51.100.0/24", destination: "*", destinationPorts: "80" },
+      ],
+    }],
+    routeTables: [],
+    vms: [
+      { id: "vm-web01", name: "web01", os: "Linux", subnetId: "snet-web", privateIp: "10.70.1.4", listeners: [{ protocol: "Tcp", port: 80, body: "shop: served by web01" }] },
+      { id: "vm-web02", name: "web02", os: "Linux", subnetId: "snet-web", privateIp: "10.70.1.5", listeners: [{ protocol: "Tcp", port: 80, body: "shop: served by web02" }] },
+    ],
+    firewalls: [],
+    firewallPolicies: [],
+    loadBalancers: [{
+      id: "lb-web", name: "lb-web",
+      frontends: [{ name: "fe-web", publicIp: "203.0.113.100" }],
+      backendPools: [{ name: "pool-web", vmIds: ["vm-web01", "vm-web02"] }],
+      probes: [{ name: "probe-http", protocol: "Http", port: 80, requestPath: "/" }],
+      rules: [{ name: "rule-http", frontend: "fe-web", backendPool: "pool-web", probe: "probe-http", protocol: "Tcp", frontendPort: 80, backendPort: 80 }],
+    }],
+    frontDoors: [{
+      id: "afd-shop", name: "afd-shop", sku: "Standard_AzureFrontDoor",
+      endpoints: [{ name: "shop" }],
+      originGroups: [{ name: "og-web", probe: { path: "/", protocol: "Http", method: "HEAD", intervalSeconds: 30 }, origins: [{ name: "lb-web", hostName: "203.0.113.100" }] }],
+      routes: [{ name: "route-web", endpoint: "shop", originGroup: "og-web", patterns: ["/*"], protocols: ["Http", "Https"], forwardingProtocol: "HttpOnly" }],
+    }],
+  });
+}
+
+/** Gallery: frontDoorLab finished: nsg-snet-web lets only AzureFrontDoor.Backend in on 80, so the origin is reachable through Front Door only. */
+export function frontDoorTemplate(): Topology {
+  const t = frontDoorLab();
+  t.nsgs[0].rules = [{ name: "Allow-FrontDoor-80", priority: 110, direction: "Inbound", access: "Allow", protocol: "Tcp", source: "AzureFrontDoor.Backend", destination: "*", destinationPorts: "80" }];
+  return t;
+}
