@@ -796,6 +796,23 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   accepts endpoint host names (datalist) with an HTTP path; NSG effective rules expand the tag. Not modelled: custom domains,
   certificates, caching, rule sets, WAF, Private Link origins, session affinity, HTTPS redirect, origin path, map device.
   Engine tests frontdoor.test.ts (`fdNet()` in fixtures).
+- Front Door slice 2: IaC. Bicep API 2024-02-01 (Learn quickstart-create-front-door-bicep): `Microsoft.Cdn/profiles` (location
+  'global', sku), `/afdEndpoints`, `/originGroups` (loadBalancingSettings; healthProbeSettings left out = probes off),
+  `/originGroups/origins` (hostName, ports, originHostHeader, priority, weight, enabledState), `/afdEndpoints/routes` (originGroup,
+  supportedProtocols, patternsToMatch, forwardingProtocol, linkToDefaultDomain 'Enabled' (ARM default is Disabled), httpsRedirect
+  'Disabled', dependsOn the group's origins). Origins on a lab public IP (LB frontend, AGW, firewall) point at that public IP
+  resource (`pip.properties.ipAddress` / `azurerm_public_ip.x.ip_address`, `originPip` in iac.ts); importers map those back to the
+  simulated address (`pipFor` / `pipIp` now also hold LB and AGW public IPs). Terraform azurerm_cdn_frontdoor_profile / _endpoint /
+  _origin_group (session_affinity_enabled = false, latency written: azurerm defaults true / 50) / _origin (certificate_name_check_enabled,
+  weight written: azurerm default 500) / _route (cdn_frontdoor_origin_ids, link_to_default_domain, https_redirect_enabled = false:
+  azurerm default true). Importers: CDN SKUs are errors; session affinity, HTTPS redirect, linkToDefaultDomain off, custom domains,
+  rule sets, caching, origin path, Private Link are notes. Quick-build `afd <name> [premium] [endpoint a,b]`, `afdgroup <p>/<g>
+  [probe http|https[/path]] [get] [interval s] [noprobe] [samples n/x] [latency ms]`, `afdorigin <p>/<g> <name> <host> [priority]
+  [weight] [http] [https] [hostheader] [disabled]` (creates the group with probe HEAD / Http 100 s), `afdroute <p>/<r> <endpoint>
+  <group> [patterns] [protocols] [forward http|https|match] [disabled]`; toQuickBuild writes profiles. deploy.ts: Microsoft.Cdn ARM
+  resources (routes under `afdEndpoints/<ep>/routes`), incremental keeps unnamed children, complete mode per Learn's table (profiles
+  and afdEndpoints Yes; origin groups, origins, routes No; an endpoint takes its routes), azurerm types. Role assignments on profiles
+  export. Engine tests fdiac.test.ts.
 - Topology map zoom (user report: lab 1's map "didn't show machine A" on a phone; the SVG had min-width 560px and
   the unpeered vnet-a was sorted last, off the right edge). `layout` keeps the lab's VNet order apart from the hub;
   `ZoomBar` in topology.tsx: − / Fit / + (steps 25%-200% of natural size, starting from the fitted scale measured with
@@ -810,7 +827,7 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    then start the next. Load Balancer is done (parts 1-4).
    NAT Gateway is done (slices 1-3). Application Gateway/WAF is done (slices 1-6).
    Private Resolver is done (slices 1-3). Route Server is done (slices 1-3).
-   VPN gateway slices 1-3 (engine + UI, IaC, lab + gallery) are done. Route Server branch-to-branch with the VPN gateway is done (slices 1-2). ExpressRoute is done (slices 1-3). Front Door slice 1 (engine + UI) is done. Next: Front Door slice 2 = IaC (Bicep Microsoft.Cdn/profiles + afdEndpoints + originGroups + origins + routes from Learn's quickstart template; Terraform azurerm_cdn_frontdoor_profile / _endpoint / _origin_group / _origin / _route; both importers, quick-build `afd ...`, deploy.ts resources incl. complete mode, role assignments), then slice 3 = lab + gallery template (e.g. "Front Door says 504": origin NSG lets only the Internet client in / blocks AzureFrontDoor.Backend, or a priority-1 origin down; also show locking the origin to the AzureFrontDoor.Backend tag), optionally a map device; later: WAF policy on Front Door, rule sets, custom domains. Then governance/landing zone. Optional later for ExpressRoute: Route Server route exchange with the ER gateway, Microsoft peering, Global Reach, FastPath, authorizations. Optional later for Route Server: `vtysh -c "show ip bgp summary"`
+   VPN gateway slices 1-3 (engine + UI, IaC, lab + gallery) are done. Route Server branch-to-branch with the VPN gateway is done (slices 1-2). ExpressRoute is done (slices 1-3). Front Door slices 1-2 (engine + UI, IaC) are done. Next: Front Door slice 3 = lab + gallery template (e.g. "Front Door says 504": origin NSG lets only the Internet client in / blocks AzureFrontDoor.Backend, or a priority-1 origin down; also show locking the origin to the AzureFrontDoor.Backend tag), optionally a map device; later: WAF policy on Front Door, rule sets, custom domains. Then governance/landing zone. Optional later for ExpressRoute: Route Server route exchange with the ER gateway, Microsoft peering, Global Reach, FastPath, authorizations. Optional later for Route Server: `vtysh -c "show ip bgp summary"`
    in the terminal, an RS device on the map.
    Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
    rules, VM-to-public-frontend hairpin.
