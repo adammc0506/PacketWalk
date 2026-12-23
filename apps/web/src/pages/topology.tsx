@@ -1,5 +1,6 @@
 import { agwInstanceIps, firewallPrivateIp, gatewaySubnet, vpnGatewayBgpIps, erGatewayIp, peeringState, type Topology, type VNet } from "@packetwalk/engine";
 import { href, useStore, type LastTest } from "../store";
+import { useEffect, useRef, useState } from "react";
 import { Blade, useReducedMotion } from "../ui";
 
 // Layout constants (SVG units).
@@ -65,15 +66,20 @@ function vnetHeight(t: Topology, v: VNet): number {
   return HEAD + v.subnets.reduce((sum, s) => sum + subnetHeight(t, s.id) + 10, 0) + PAD - 10 + (v.subnets.length ? 0 : 30);
 }
 
-/** Hub (most peerings) on top, everything else in rows of three underneath. */
-export function layout(t: Topology): Layout {
+/**
+ * Hub (most peerings, if it has more than one) on top, everything else underneath in the order the
+ * lab lists them (so vnet-a comes before vnet-b), `perRow` to a row. Narrow screens use fewer per
+ * row, so no network ends up off the side of the map.
+ */
+export function layout(t: Topology, perRow = 3): Layout {
   const degree = (id: string) => t.vnets.filter((o) => o.id !== id && peeringState(t, id, o.id) !== "None").length;
-  const sorted = [...t.vnets].sort((a, b) => degree(b.id) - degree(a.id));
-  const hub = sorted[0] && degree(sorted[0].id) > 1 ? sorted[0] : undefined;
-  const rest = hub ? sorted.slice(1) : sorted;
+  const top = [...t.vnets].sort((a, b) => degree(b.id) - degree(a.id))[0];
+  const hub = top && degree(top.id) > 1 ? top : undefined;
+  const rest = t.vnets.filter((v) => v !== hub);
   const rows: VNet[][] = [];
   if (hub) rows.push([hub]);
-  for (let i = 0; i < rest.length; i += 3) rows.push(rest.slice(i, i + 3));
+  const n = Math.max(1, perRow);
+  for (let i = 0; i < rest.length; i += n) rows.push(rest.slice(i, i + n));
   const cols = Math.max(1, ...rows.map((r) => r.length));
   const width = cols * VW + (cols - 1) * GAP_X + 80;
 
@@ -248,9 +254,40 @@ function hopPath(L: Layout, ids: string[]): { d: string; end: Pt; length: number
 
 // ---------------------------------------------------------------------------------------------
 
+const ZOOMS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2];
+
+/** Zoom out / fit / zoom in for the map. Steps are multiples of the map's natural size. */
+function ZoomBar({ zoom, setZoom, fitScale }: { zoom: number | "fit"; setZoom: (z: number | "fit") => void; fitScale: number }) {
+  // From "fit", the steps go from the scale the map is drawn at now.
+  const cur = zoom === "fit" ? fitScale : zoom;
+  const out = [...ZOOMS].reverse().find((z) => z < cur - 0.01);
+  const inn = ZOOMS.find((z) => z > cur + 0.01);
+  return (
+    <div className="topo-zoom" role="group" aria-label="Map zoom">
+      <button type="button" className="cmd" aria-label="Zoom out" title="Zoom out" disabled={out === undefined} onClick={() => out !== undefined && setZoom(out)}>−</button>
+      <button type="button" className="cmd" aria-pressed={zoom === "fit"} title="Fit the whole map to the panel" onClick={() => setZoom("fit")}>Fit</button>
+      <button type="button" className="cmd" aria-label="Zoom in" title="Zoom in" disabled={inn === undefined} onClick={() => inn !== undefined && setZoom(inn)}>+</button>
+      <span className="hint-inline" aria-live="polite">{zoom === "fit" ? `Fit (${Math.round(fitScale * 100)}%)` : `${Math.round(zoom * 100)}%`}</span>
+    </div>
+  );
+}
+
 export function TopologyMap({ compact = false }: { compact?: boolean }) {
   const { topology: full, lastTest, canSee } = useStore();
   const reduced = useReducedMotion();
+  // Zoom: "fit" scales the whole map to the panel's width (nothing is ever off to the side); a number
+  // draws it at that multiple of its natural size, and the panel scrolls.
+  const [zoom, setZoom] = useState<number | "fit">("fit");
+  const canvas = useRef<HTMLDivElement>(null);
+  const [avail, setAvail] = useState(0);
+  useEffect(() => {
+    const el = canvas.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => setAvail(el.clientWidth));
+    ro.observe(el);
+    setAvail(el.clientWidth);
+    return () => ro.disconnect();
+  }, []);
   // Only what the signed-in user can read is drawn, as ARM returns nothing else.
   const t: Topology = {
     ...full,
@@ -285,7 +322,9 @@ export function TopologyMap({ compact = false }: { compact?: boolean }) {
 
   return (
     <div className={compact ? "topo compact" : "topo"}>
-      <svg viewBox={`0 0 ${L.width} ${L.height}`} role="img" aria-label="Topology map of the lab's virtual networks, subnets and machines">
+      {!compact && <ZoomBar zoom={zoom} setZoom={setZoom} fitScale={avail ? avail / L.width : 1} />}
+      <div className="topo-canvas" ref={canvas}>
+      <svg viewBox={`0 0 ${L.width} ${L.height}`} style={zoom === "fit" ? undefined : { width: L.width * zoom, maxWidth: "none", maxHeight: "none" }} role="img" aria-label="Topology map of the lab's virtual networks, subnets and machines">
         <defs>
           <pattern id="topo-dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r="1.1" className="topo-dot" /></pattern>
           <linearGradient id="topo-vnet-head" x1="0" x2="1"><stop offset="0" className="topo-head-a" /><stop offset="1" className="topo-head-b" /></linearGradient>
@@ -378,6 +417,7 @@ export function TopologyMap({ compact = false }: { compact?: boolean }) {
           </g>
         ))}
       </svg>
+      </div>
       <ul className="topo-legend" aria-label="Legend">
         <li><span className="lg-badge lg-vm">VM</span>Virtual machine</li>
         <li><span className="lg-badge lg-nva">NVA</span>Appliance</li>

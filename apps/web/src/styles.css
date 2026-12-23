@@ -178,7 +178,11 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 /* Topology map */
 .topo { --dev-vm: #7c5cff; --dev-nva: #e8792b; --dev-fw: #e5484d; --dev-pe: #12a594; --dev-lb: #0b84c6; --dev-agw: #1f8f6a; --dev-vpn: #b5527a; --dev-er: #6b3fa0; --peer: var(--accent);
   background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 10px; overflow-x: auto; }
-.topo svg { display: block; width: 100%; min-width: 560px; height: auto; font-family: var(--font); }
+.topo-canvas { overflow: auto; max-width: 100%; }
+.topo-zoom { display: flex; align-items: center; gap: 6px; margin: 0 2px 8px; }
+.topo-zoom .cmd { min-width: 34px; justify-content: center; border: 1px solid var(--line); border-radius: 6px; }
+.topo-zoom .cmd[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.topo svg { display: block; width: 100%; height: auto; font-family: var(--font); }
 .topo.compact svg { max-height: 440px; }
 .topo a { cursor: pointer; text-decoration: none; }
 .topo-dot { fill: var(--line-strong); opacity: 0.55; }
