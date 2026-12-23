@@ -42,7 +42,7 @@ function ComplianceOverview() {
       <div><dt>Non-compliant resources</dt><dd>{c.nonCompliant}</dd></div>
       <div><dt>Assignments that apply</dt><dd>{c.byAssignment.length}</dd></div>
     </dl></div>
-    {c.byAssignment.length === 0 ? <p className="hint">No policy is assigned at this scope or above it. Use "Assign policy" to add one.</p> : (
+    {c.byAssignment.length === 0 ? <p className="hint">No policy is assigned at, above or inside this scope. Use "Assign policy" to add one.</p> : (
       <div className="grid-wrap"><table className="grid">
         <thead><tr><th>Assignment</th><th>Scope</th><th>Effect</th><th>Enforcement</th><th>Compliance</th><th>Non-compliant resources</th></tr></thead>
         <tbody>{c.byAssignment.map(({ assignment: a, nonCompliant, total }) => (

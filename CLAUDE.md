@@ -846,6 +846,25 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   (Overview with children, Access control (IAM), Settings: rename, move, delete), subscription blade "Management group" row
   with Move, side nav entry. Engine tests governance.test.ts. Not yet: resources in more than one subscription/resource
   group, Azure Policy, IaC for groups, lab/gallery.
+- Governance slice 2: Azure Policy (`policy.ts`, `pages/policy.tsx`, `#/policy/<overview|assignments|definitions>`, assignment
+  detail at `#/policy/overview/<encoded assignment id>`). `Governance.policyAssignments` (optional) { id, displayName, definitionId,
+  scope (MG/subscription/RG), notScopes, enforcementMode, parameters }. `POLICY_DEFINITIONS`, real ones copied from the azure-policy
+  repo (Allowed locations e56962a6, Not allowed resource types 6c112d4e, Require a tag 871b6d14, Add a tag 4f9dc7db (Modify),
+  Subnets should be associated with an NSG e71308d3 (AuditIfNotExists; the Defender assessment = "subnet has an NSG")) and Azure
+  landing zone customs (Deny-Subnet-Without-Nsg with excludedSubnets, Deny-VNET-Peering-To-Non-Approved-VNETs), each evaluated by
+  `policyMatch` (TS, no policy-language interpreter); Indexed mode skips subnets/peerings, 'global' (Front Door) passes Allowed
+  locations. `policyResources`: every kind + subnets + peerings + NICs + synthesized public IPs (`<fw>-pip`, `<nat>-pip1`, ... with
+  their owner). `requestedResources` = `<type>/write` from requiredActions (in-guest edits don't count; VM tag changes do) + new
+  public IPs. `evaluateRequest`: Learn order Modify (adds tags) -> Deny (RequestDisallowedByPolicy in ARM's wording, assignment and
+  definition ids) -> Audit; DoNotEnforce/Disabled skipped. Store: RBAC, then policy, then validation (`update`/`tryUpdate`), marks
+  `policy-denied:<assignment id>`; pipeline Bicep validate/create evaluates every template resource ("The template deployment failed
+  because of policy violation", run.denied `RequestDisallowedByPolicy:<id>`). Terraform apply isn't policy-checked yet. Compliance:
+  `assignmentCompliance`, `scopeCompliance` (assignments at/above and inside the scope). `policyActions` (policyAssignments/write|delete
+  at the assignment scope) in requiredActions; role Resource Policy Contributor (36243c78). `policyIssues` in validate. Tags/region:
+  optional `tags`/`location` on resource objects (typed on VNet and Vm; `resourceTags`/`resourceLocation`, default `LAB_LOCATION`
+  uksouth, `LOCATIONS`); every resource blade gets a "Tags" tab (Blade in ui.tsx); VNet/VM create have Region + Tags; scope blades
+  (subscription, RG, management group) have a "Policies" tab. Not yet: tags/location in IaC export/import (and pipeline deploys drop
+  tags), exemptions, initiatives, remediation tasks, custom definitions. Engine tests policy.test.ts.
 
 ## Next, in order
 
@@ -855,7 +874,7 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    then start the next. Load Balancer is done (parts 1-4).
    NAT Gateway is done (slices 1-3). Application Gateway/WAF is done (slices 1-6).
    Private Resolver is done (slices 1-3). Route Server is done (slices 1-3).
-   VPN gateway slices 1-3 (engine + UI, IaC, lab + gallery) are done. Route Server branch-to-branch with the VPN gateway is done (slices 1-2). ExpressRoute is done (slices 1-3). Front Door is done (slices 1-3). Now: governance/landing zone (the last v2 item; requirements doc section "Governance: management groups, subscriptions and landing zones"). Slice 1 (hierarchy + RBAC inheritance) is done. Remaining slices, in order: 2) Azure Policy, lightweight: a curated set of built-in-style definitions (deny public IPs, allowed locations, subnets must have an NSG, require a tag, deny peering to VNets outside the hub) with Deny/Audit/Modify effects, assigned at any scope and inherited, Deny refusing edits/deployments with RequestDisallowedByPolicy and the policy name, a Compliance view per scope, Resource Policy Contributor role; 3) more than one subscription and resource group (resources placed in a subscription/RG, ARM ids from that, cross-subscription peering needing rights on both sides); 4) IaC for groups/policies; 5) landing zone starter template (Platform: Connectivity/Identity/Management; Landing zones: Corp/Online; Sandbox) + lab "build in a governed landing zone" + gallery. Optional later for Front Door: WAF policy on Front Door (Premium managed rules, custom rules), rule sets, custom domains and certificates, caching, HTTPS redirect, session affinity, Private Link origins, X-Azure-FDID header check, a map device. Optional later for ExpressRoute: Route Server route exchange with the ER gateway, Microsoft peering, Global Reach, FastPath, authorizations. Optional later for Route Server: `vtysh -c "show ip bgp summary"`
+   VPN gateway slices 1-3 (engine + UI, IaC, lab + gallery) are done. Route Server branch-to-branch with the VPN gateway is done (slices 1-2). ExpressRoute is done (slices 1-3). Front Door is done (slices 1-3). Now: governance/landing zone (the last v2 item; requirements doc section "Governance: management groups, subscriptions and landing zones"). Slices 1 (hierarchy + RBAC inheritance) and 2 (Azure Policy) are done. Remaining slices, in order: 3) more than one subscription and resource group (resources placed in a subscription/RG, ARM ids from that, cross-subscription peering needing rights on both sides); 4) IaC for groups/policies (and resource tags/location in Bicep/Terraform export, import and pipeline deploys; Terraform apply policy check); 5) landing zone starter template (Platform: Connectivity/Identity/Management; Landing zones: Corp/Online; Sandbox) + lab "build in a governed landing zone" + gallery. Optional later for Front Door: WAF policy on Front Door (Premium managed rules, custom rules), rule sets, custom domains and certificates, caching, HTTPS redirect, session affinity, Private Link origins, X-Azure-FDID header check, a map device. Optional later for ExpressRoute: Route Server route exchange with the ER gateway, Microsoft peering, Global Reach, FastPath, authorizations. Optional later for Route Server: `vtysh -c "show ip bgp summary"`
    in the terminal, an RS device on the map.
    Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
    rules, VM-to-public-frontend hairpin.
