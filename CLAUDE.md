@@ -703,6 +703,17 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   count), spoke route to 192.168.1.4 via the gateway (transit + use remote), ping passes. Gallery "Site-to-site VPN to a branch,
   with BGP" (`vpnTemplate`: AS 65010/65020, LNGs with BGP peer IPs only). Engine tests vpnlab.test.ts.
 
+- Route Server + VPN gateway branch-to-branch slice 1: engine + UI. `routeExchange(t, rs)` / `exchangeForGateway(t, gw)` in
+  routeServer.ts (Route Server FAQ: no exchange by default, branch-to-branch turns it on; "Azure VPN gateway must be configured in
+  active-active mode and have the ASN set to 65515"; BGP on the gateway not required). With the exchange on, `advertisedRoutes` adds
+  `routeServerRoutes(t, gw)` (= `programmedRoutes`) behind the gateway ASN, `fromRouteServer` set (no 0.0.0.0/0, no VNet overlaps),
+  and `routeServerAdvertised` (now { prefix, from, asPath }) adds the gateway's `tunnelRoutes` behind 65515 (not the internal BGP-peer
+  /32). Validation warns when a VPN gateway sharing a VNet with Route Server isn't active-active / 65515. A branch LNG may use ASN
+  65515 when it names a simulated gateway with that ASN. UI: Route Server overview row + Configuration "Route exchange" panel,
+  Advertised routes From/AS path; VPN gateway BGP tab Origin column + Route Server note. Engine tests branchtobranch.test.ts (`b2bNet()`
+  in fixtures: hub with rs-hub, nva01 AS 65001 advertising 10.200.0.0/16, active-active vgw-hub; vnet-sdwan stands in for the SD-WAN
+  site (rt-gateway / rt-site send traffic through nva01); vnet-branch with vgw-branch AS 65020 over BGP).
+
 ## Next, in order
 
 1. (next) v2 items from the requirements doc, in this order, each with one guided lab once it works: NAT
@@ -711,9 +722,9 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    then start the next. Load Balancer is done (parts 1-4).
    NAT Gateway is done (slices 1-3). Application Gateway/WAF is done (slices 1-6).
    Private Resolver is done (slices 1-3). Route Server is done (slices 1-3).
-   VPN gateway slices 1-3 (engine + UI, IaC, lab + gallery) are done. Next: Route Server branch-to-branch with the VPN gateway (Learn route-server-faq / expressroute-vpn-support:
-   with allowBranchToBranchTraffic the VPN gateway and Route Server exchange routes, so NVA routes reach the branch and the branch
-   routes reach the NVA), then ExpressRoute (decide scope from Learn), then Front Door, then governance/landing zone. Optional later for Route Server: `vtysh -c "show ip bgp summary"`
+   VPN gateway slices 1-3 (engine + UI, IaC, lab + gallery) are done. Branch-to-branch slice 1 (engine + UI) is done. Next: its lab + gallery template
+   (slice 2: build the lab from `b2bNet()` in test/fixtures.ts, branch-to-branch off; steps: ping site01 from branch01 fails, route
+   question, open rs-hub Configuration, enable branch-to-branch, read vgw-branch BGP learned routes, ping passes via nva01), then ExpressRoute (decide scope from Learn), then Front Door, then governance/landing zone. Optional later for Route Server: `vtysh -c "show ip bgp summary"`
    in the terminal, an RS device on the map.
    Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
    rules, VM-to-public-frontend hairpin.

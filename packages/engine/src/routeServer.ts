@@ -227,6 +227,9 @@ export function routeServerAdvertised(t: Topology, rs: RouteServer): RouteServer
   const ex = routeExchange(t, rs);
   if (ex.active && ex.gateway) {
     for (const r of tunnelRoutes(t, ex.gateway)) {
+      // VPN FAQ: the host route to the on-premises BGP peer IP is added "internally"; it isn't a branch prefix.
+      const lng = (t.localNetworkGateways ?? []).find((l) => l.id === r.connection.localNetworkGatewayId);
+      if (lng?.bgp && r.prefix === `${lng.bgp.peerIp}/32`) continue;
       if (out.some((o) => o.prefix === r.prefix)) continue;
       out.push({ prefix: r.prefix, from: `${ex.gateway.name} (${r.connection.name})`, asPath: [ROUTE_SERVER_ASN, ...(r.asPath ?? [])] });
     }

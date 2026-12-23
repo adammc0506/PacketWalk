@@ -41,6 +41,7 @@ describe("Route Server branch-to-branch with a VPN gateway", () => {
   it("with branch-to-branch the NVA hears the branch's routes behind 65515", () => {
     const t = b2b(b2bNet());
     expect(routeServerAdvertised(t, rs(t)).find((r) => r.prefix === "192.168.0.0/16")).toMatchObject({ asPath: [65515, 65020] });
+    expect(routeServerAdvertised(t, rs(t)).map((r) => r.prefix)).not.toContain("192.168.255.30/32");
   });
 
   it("the branch doesn't send the NVA route back over the connection it came from", () => {
