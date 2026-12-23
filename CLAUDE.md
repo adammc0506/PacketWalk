@@ -713,6 +713,13 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   Advertised routes From/AS path; VPN gateway BGP tab Origin column + Route Server note. Engine tests branchtobranch.test.ts (`b2bNet()`
   in fixtures: hub with rs-hub, nva01 AS 65001 advertising 10.200.0.0/16, active-active vgw-hub; vnet-sdwan stands in for the SD-WAN
   site (rt-gateway / rt-site send traffic through nva01); vnet-branch with vgw-branch AS 65020 over BGP).
+- Route Server + VPN gateway branch-to-branch slice 2 (branch-to-branch is done): lab "The branch can't reach the SD-WAN site"
+  (`branchToBranchLab()`: b2bNet's shape with template ids; vgw-hub starts active-standby with lgw-azure peering 10.0.255.30,
+  branch-to-branch off). Steps: ping 10.200.1.4 from branch01 fails, route question (10.0.0.0/8 None), open vgw-hub BGP peers
+  (route mark), enable branch-to-branch, make vgw-hub active-active (checked with `routeExchange(...).active`), move lgw-azure's BGP
+  peer IP to 10.0.255.4 (checked with `lookupRoute` from snet-branch-servers), ping passes (`pass-via:vm-nva01:...`). Gallery
+  "Route Server and VPN gateway, branch-to-branch" (`branchToBranchTemplate`). Engine tests b2blab.test.ts (Bicep/Terraform keep
+  the flags; only quick-build keeps the NVA's in-guest BGP, so only it pings after a round trip).
 
 ## Next, in order
 
@@ -722,9 +729,7 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    then start the next. Load Balancer is done (parts 1-4).
    NAT Gateway is done (slices 1-3). Application Gateway/WAF is done (slices 1-6).
    Private Resolver is done (slices 1-3). Route Server is done (slices 1-3).
-   VPN gateway slices 1-3 (engine + UI, IaC, lab + gallery) are done. Branch-to-branch slice 1 (engine + UI) is done. Next: its lab + gallery template
-   (slice 2: build the lab from `b2bNet()` in test/fixtures.ts, branch-to-branch off; steps: ping site01 from branch01 fails, route
-   question, open rs-hub Configuration, enable branch-to-branch, read vgw-branch BGP learned routes, ping passes via nva01), then ExpressRoute (decide scope from Learn), then Front Door, then governance/landing zone. Optional later for Route Server: `vtysh -c "show ip bgp summary"`
+   VPN gateway slices 1-3 (engine + UI, IaC, lab + gallery) are done. Route Server branch-to-branch with the VPN gateway is done (slices 1-2). Next: ExpressRoute (decide scope from Learn), then Front Door, then governance/landing zone. Optional later for Route Server: `vtysh -c "show ip bgp summary"`
    in the terminal, an RS device on the map.
    Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
    rules, VM-to-public-frontend hairpin.
