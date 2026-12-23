@@ -675,10 +675,26 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   VPN gateway. RBAC kinds `vpngateways` (virtualNetworkGateways, joins GatewaySubnet), `localgateways`, `connections`. UI: three
   lists/creates, gateway blade (Overview, Configuration: SKU/active-active/BGP/ASN, Connections + add, Gateway routes, BGP peers
   learned/advertised), LNG blade (edit), connection blade (status + reason, shared key, BGP toggle); map "VPN" device in
-  GatewaySubnet (id = gateway id, so tested paths draw through both gateways). Not yet: IaC (Bicep/Terraform print "Not exported
-  yet: VPN gateway resources ..."; role assignments on them are "Not exported"; importers/quick-build/deploy.ts don't know them;
-  pipelines leave them alone), Route Server branch-to-branch with the VPN gateway, VNet-to-VNet connection type, ExpressRoute,
+  GatewaySubnet (id = gateway id, so tested paths draw through both gateways). Not yet (IaC came in slice 2): Route Server branch-to-branch with the VPN gateway, VNet-to-VNet connection type, ExpressRoute,
   P2S, policy-based, custom IPsec policies, NAT rules. Engine tests vpngateway.test.ts (`vpnNet()` in fixtures).
+- VPN gateway slice 2: IaC. Bicep (API 2024-05-01): Standard static public IPs `<gw>-pip1/2` (zones 1-3 for AZ SKUs, Learn
+  about-zone-redundant-vnet-gateways) + `virtualNetworkGateways` (gatewayType Vpn, vpnType RouteBased, `vpnGatewayGeneration:
+  'Generation2'` for VpnGw4/5, sku name/tier, activeActive, enableBgp, bgpSettings.asn only when BGP is on or the ASN isn't 65515,
+  ipConfigurations `vnetGatewayConfig1/2` in GatewaySubnet), `localNetworkGateways` (gatewayIpAddress = `pip.properties.ipAddress`
+  when it is a gateway's public IP in the same file, else literal; localNetworkAddressSpace; bgpSettings asn/bgpPeeringAddress),
+  `connections` (IPsec, virtualNetworkGateway1/localNetworkGateway2 `{ id, properties: {} }`, enableBgp, sharedKey = a `@secure()`
+  param per distinct key, `vpnSharedKey`, `vpnSharedKey2`…, default = the lab key). Terraform azurerm_public_ip (zones),
+  azurerm_virtual_network_gateway (type, vpn_type, sku, generation, active_active, bgp_enabled, bgp_settings, ip_configuration),
+  azurerm_local_network_gateway (gateway_address = `azurerm_public_ip.x.ip_address` or literal, address_space, bgp_settings),
+  azurerm_virtual_network_gateway_connection (type IPsec, shared_key = sensitive variable `vpn_shared_key[_n]`, bgp_enabled; importer
+  also reads the deprecated enable_bgp). Peerings with transit `dependsOn` the VNet's VPN gateway too. Importers: simulated IPs from
+  203.0.113.220 via `nextVpnPublicIp` in file order, LNG pip refs resolve to them; ExpressRoute/policy-based gateways, non-IPsec
+  connections, LNG FQDNs and key params without defaults are errors; P2S, NAT rules, IPsec policies are notes. Quick-build `vpngw
+  <name> <vnet> [sku] [activeactive] [bgp] [asn n] [ip a,b]`, `lgw <name> <ip|vpngw> [prefixes …] [bgp <asn>@<ip>]`, `s2s <name>
+  <vpngw> <lgw> key <k> [bgp]`. deploy.ts: the three ARM resources (bgpSettings.asn = effective ASN, so no false Modify), gateways keep
+  current public IPs by index and LNGs that named a template gateway's simulated address follow it, GatewaySubnet with a gateway is
+  InUseSubnetCannotBeDeleted, connections go with their gateway/LNG, complete mode deletes all three, azurerm types. Role assignments
+  on gateways/LNGs/connections export. Engine tests vpniac.test.ts.
 
 ## Next, in order
 
@@ -688,13 +704,7 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    then start the next. Load Balancer is done (parts 1-4).
    NAT Gateway is done (slices 1-3). Application Gateway/WAF is done (slices 1-6).
    Private Resolver is done (slices 1-3). Route Server is done (slices 1-3).
-   VPN gateway slice 1 (engine + UI) is done. Next: VPN slice 2, IaC: Bicep `virtualNetworkGateways` (gatewayType Vpn, vpnType
-   RouteBased, sku name/tier, activeActive, enableBgp, bgpSettings.asn, ipConfigurations with GatewaySubnet + Standard static
-   public IPs `<gw>-pip1/2`), `localNetworkGateways` (gatewayIpAddress, localNetworkAddressSpace, bgpSettings asn/bgpPeeringAddress),
-   `connections` (connectionType IPsec, virtualNetworkGateway1, localNetworkGateway2, sharedKey as a @secure() param, enableBgp);
-   Terraform azurerm_virtual_network_gateway / azurerm_local_network_gateway / azurerm_virtual_network_gateway_connection; both
-   importers, quick-build (`vpngw`, `lgw`, `s2s` statements), deploy.ts (ARM resources, GatewaySubnet InUse, public IPs kept,
-   complete-mode table), role assignments. Check the ARM template reference on Learn for property names. Then slice 3: lab +
+   VPN gateway slices 1 (engine + UI) and 2 (IaC) are done. Next: VPN slice 3, lab +
    gallery (e.g. "The branch office can't reach the spoke": static LNG missing the spoke prefix / no gateway transit; fix with
    transit + BGP). Then Route Server branch-to-branch with the VPN gateway, then ExpressRoute (decide scope from Learn). Optional later for Route Server: `vtysh -c "show ip bgp summary"`
    in the terminal, an RS device on the map.
