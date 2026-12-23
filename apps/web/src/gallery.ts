@@ -2,7 +2,7 @@
 // lab guide, and "Reset sandbox" returns to the same starting point.
 
 import { emptyTopology, type Topology } from "@packetwalk/engine";
-import { agwHealthyTemplate, wafTunedTemplate, centralDnsTemplate, customDnsLab, dnatWebTemplate, dnsLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbHealthyTemplate, natGatewayTemplate, publicLbTemplate, resolverTemplate, routeServerTemplate, vpnTemplate, nsgLab, peeringLab, pipelineLab, securedHubTemplate } from "./templates";
+import { agwHealthyTemplate, wafTunedTemplate, centralDnsTemplate, customDnsLab, dnatWebTemplate, dnsLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbHealthyTemplate, natGatewayTemplate, publicLbTemplate, resolverTemplate, routeServerTemplate, vpnTemplate, branchToBranchTemplate, nsgLab, peeringLab, pipelineLab, securedHubTemplate } from "./templates";
 
 export interface GalleryTemplate {
   id: string;
@@ -77,6 +77,12 @@ export const GALLERY: GalleryTemplate[] = [
     title: "Site-to-site VPN to a branch, with BGP",
     description: "vgw-hub (AS 65010) and the branch's VPN device vgw-branch (AS 65020) run BGP over an IPsec tunnel; vnet-spoke1 uses the hub's gateway, so the branch learns 10.1.0.0/16 without listing it. Ping 10.1.1.4 from branch01, or read vgw-hub's BGP peers.",
     build: vpnTemplate,
+  },
+  {
+    id: "route-server-vpn",
+    title: "Route Server and VPN gateway, branch-to-branch",
+    description: "rs-hub exchanges routes with the active-active vgw-hub (branch-to-branch), so the branch learns nva01's SD-WAN prefix 10.200.0.0/16 over BGP and nva01 learns the branch's. Ping 10.200.1.4 from branch01, or read rs-hub's Advertised routes.",
+    build: branchToBranchTemplate,
   },
   {
     id: "hub-spoke",

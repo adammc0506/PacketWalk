@@ -1,7 +1,7 @@
-import { peerStatuses, agwBackendHealth, probeInstance, defaultRequest, effectiveWafPolicy, evaluateWaf, automaticSpName, firewallEgress, natGatewayForSubnet, WHATS_MY_IP, deployTemplate, parseNetworkText, repoFile, RG_SCOPE, BLOB_PRIVATELINK_ZONE, securityVerdict, checkAccess, firewallDns, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, inboundEndpointIp, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
+import { peerStatuses, routeExchange, agwBackendHealth, probeInstance, defaultRequest, effectiveWafPolicy, evaluateWaf, automaticSpName, firewallEgress, natGatewayForSubnet, WHATS_MY_IP, deployTemplate, parseNetworkText, repoFile, RG_SCOPE, BLOB_PRIVATELINK_ZONE, securityVerdict, checkAccess, firewallDns, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, inboundEndpointIp, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
 import type { LastTest } from "./store";
 import { href } from "./nav";
-import { agwLab, wafLab, resolverLab, routeServerLab, vpnLab, caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbProbeLab, natLab, nsgLab, peeringLab, completeModeLab, pipelineAccessLab, pipelineLab, privateEndpointLab, rbacLab } from "./templates";
+import { agwLab, wafLab, resolverLab, routeServerLab, vpnLab, branchToBranchLab, caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbProbeLab, natLab, nsgLab, peeringLab, completeModeLab, pipelineAccessLab, pipelineLab, privateEndpointLab, rbacLab } from "./templates";
 
 export interface LabContext {
   t: Topology;
@@ -1892,7 +1892,86 @@ export const VPN_LAB: Lab = {
   ],
 };
 
-export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, NSG_LAB, LB_PROBE_LAB, NAT_LAB, AGW_LAB, WAF_LAB, RESOLVER_LAB, ROUTE_SERVER_LAB, VPN_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB, PIPELINE_LAB, PIPELINE_ACCESS_LAB, COMPLETE_MODE_LAB];
+// ---- Route Server + VPN gateway: branch-to-branch, so the branch learns the SD-WAN appliance's routes.
+const B2B_SITE = "10.200.1.4";
+const b2bExchange = (t: Topology) => { const rs = t.routeServers?.find((r) => r.id === "rs-hub"); return rs ? routeExchange(t, rs) : undefined; };
+
+export const B2B_LAB: Lab = {
+  id: "route-server-vpn",
+  title: "The branch can't reach the SD-WAN site",
+  goal: `The hub has Azure Route Server rs-hub, an SD-WAN appliance nva01 (AS 65001) that advertises the SD-WAN site 10.200.0.0/16 to it, and a VPN gateway vgw-hub with a BGP site-to-site connection to a branch office (vnet-branch stands in for the branch, vgw-branch for its VPN device; vnet-sdwan stands in for the SD-WAN site behind nva01). branch01 can't reach site01 (${B2B_SITE}). Make the branch learn the SD-WAN routes over BGP, with no static prefixes, and ping site01 through nva01.`,
+  hint: "Route Server and the VPN gateway don't pass routes to each other by default. Check rs-hub's Configuration, then read what Route Server needs from the VPN gateway, and what changing the gateway does to its BGP address.",
+  doneText: "With branch-to-branch on, Route Server hands nva01's routes to vgw-hub, which advertises 10.200.0.0/16 to the branch over BGP (AS path 65515 65001), and nva01 learns the branch's 192.168.0.0/16 the same way. Learn's FAQ lists the gateway requirements: active-active and ASN 65515. Going active-active gave vgw-hub BGP addresses at the start of GatewaySubnet (10.0.255.4 and .5), so the branch's local network gateway had to follow. This is how SD-WAN and VPN (or ExpressRoute) branches reach each other through an Azure hub.",
+  template: branchToBranchLab,
+  steps: [
+    {
+      id: "see-failure",
+      title: "See the failure",
+      todo: `Open branch01's Terminal and run ping ${B2B_SITE} (site01).`,
+      why: "Start from evidence. The ping dies before it reaches the tunnel.",
+      link: href("vms", "vm-branch01", "terminal"),
+      linkLabel: "Open branch01's terminal",
+      done: (c) => c.visited.some((v) => v.startsWith("fail-at:") && v.endsWith(`:vm-branch01:${B2B_SITE}`)),
+    },
+    {
+      id: "read-routes",
+      title: "Read branch01's effective routes",
+      todo: `Open branch01's Effective routes and answer the question there: which route does ${B2B_SITE} match?`,
+      why: "The branch only knows what vgw-branch learned over BGP: vnet-hub's 10.0.0.0/16. Nothing covers 10.200.0.0/16, so it falls into Azure's 10.0.0.0/8 system route with next hop None.",
+      link: href("vms", "vm-branch01", "routes"),
+      linkLabel: "Open branch01's effective routes",
+      done: (c) => c.visited.includes("answer:read-routes"),
+      routeQuestion: { vmId: "vm-branch01", ip: B2B_SITE, target: "site01" },
+    },
+    {
+      id: "read-advertised",
+      title: "See what vgw-hub advertises",
+      todo: "Open vgw-hub, BGP peers, and read the Advertised routes and the note about rs-hub.",
+      why: "vgw-hub advertises its VNet's 10.0.0.0/16, but not 10.200.0.0/16, even though Route Server learned it from nva01. By default Route Server doesn't propagate routes between NVAs and the virtual network gateway.",
+      link: href("vpngateways", "vgw-hub", "bgp"),
+      linkLabel: "Open vgw-hub's BGP peers",
+      done: (c) => c.visited.includes("vpngateways/vgw-hub/bgp"),
+    },
+    {
+      id: "enable-b2b",
+      title: "Turn on branch-to-branch",
+      todo: "Open rs-hub, Configuration, and turn on Branch-to-branch. Then read the Route exchange panel.",
+      why: "Branch-to-branch is the switch that makes Route Server exchange routes with the VPN or ExpressRoute gateway in its VNet. It's not the whole story here: the panel says why the exchange still isn't on.",
+      link: href("routeservers", "rs-hub", "configuration"),
+      linkLabel: "Open rs-hub's configuration",
+      done: (c) => !!c.t.routeServers?.find((r) => r.id === "rs-hub")?.branchToBranch,
+    },
+    {
+      id: "active-active",
+      title: "Make vgw-hub active-active",
+      todo: "Open vgw-hub, Configuration, and turn on Active-active mode (keep the ASN at 65515).",
+      why: "Learn's Route Server FAQ: \"Azure VPN gateway must be configured in active-active mode and have the ASN set to 65515.\" Active-active adds a second instance with its own public IP, and gives the gateway two BGP addresses, the first two in GatewaySubnet.",
+      link: href("vpngateways", "vgw-hub", "configuration"),
+      linkLabel: "Open vgw-hub's configuration",
+      done: (c) => !!b2bExchange(c.t)?.active,
+    },
+    {
+      id: "fix-lng",
+      title: "Point the branch at vgw-hub's new BGP address",
+      todo: "The branch's BGP session dropped. Open lgw-azure and change its BGP peer IP address from 10.0.255.30 to 10.0.255.4 (vgw-hub's instance at 203.0.113.220).",
+      why: "A local network gateway tells the branch's device where Azure's BGP speaker is. Active-standby used GatewaySubnet's last usable address; active-active uses .4 and .5. With the session back up, vgw-branch learns 10.200.0.0/16 with AS path 65515 65001.",
+      link: href("localgateways", "lgw-azure"),
+      linkLabel: "Open lgw-azure",
+      done: (c) => !!b2bExchange(c.t)?.active && lookupRoute(c.t, "snet-branch-servers", B2B_SITE)?.nextHopType === "VirtualNetworkGateway",
+    },
+    {
+      id: "prove-it",
+      title: "Ping through the appliance",
+      todo: `Run ping ${B2B_SITE} on branch01 again.`,
+      why: "The ping goes branch01, vgw-branch, the tunnel, vgw-hub, then rt-gateway sends it to nva01, which forwards it to site01. The reply comes back through nva01 and the tunnel. Route Server never touches the packets.",
+      link: href("vms", "vm-branch01", "terminal"),
+      linkLabel: "Open branch01's terminal",
+      done: (c) => c.visited.includes(`pass-via:vm-nva01:vm-branch01:${B2B_SITE}`),
+    },
+  ],
+};
+
+export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, NSG_LAB, LB_PROBE_LAB, NAT_LAB, AGW_LAB, WAF_LAB, RESOLVER_LAB, ROUTE_SERVER_LAB, VPN_LAB, B2B_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB, PIPELINE_LAB, PIPELINE_ACCESS_LAB, COMPLETE_MODE_LAB];
 export const labById = (id: string | undefined) => LABS.find((l) => l.id === id) ?? LABS[0];
 
 export function progress(lab: Lab, c: LabContext) {

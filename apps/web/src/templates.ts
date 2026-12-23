@@ -875,3 +875,64 @@ export function vpnTemplate(): Topology {
   for (const c of t.vpnConnections!) c.enableBgp = true;
   return t;
 }
+
+/**
+ * Route Server + VPN gateway lab (branch-to-branch): vnet-hub has rs-hub, nva01 (an SD-WAN appliance, AS 65001,
+ * advertising 10.200.0.0/16) and vgw-hub (AS 65515, BGP on, active-standby). vnet-sdwan stands in for the
+ * SD-WAN site behind nva01 (rt-gateway and rt-site send traffic through nva01 both ways; the peering stands in
+ * for the overlay). vnet-branch (vgw-branch, AS 65020) is a branch office over BGP. Branch-to-branch is off and
+ * vgw-hub isn't active-active, so the branch never learns the SD-WAN site's prefix.
+ */
+export function branchToBranchLab(): Topology {
+  return assignIps({
+    vnets: [
+      { id: "vnet-hub", name: "vnet-hub", addressSpaces: ["10.0.0.0/16"], subnets: [
+        { id: "snet-hub-gw", name: "GatewaySubnet", prefix: "10.0.255.0/27", routeTableId: "rt-gateway" },
+        { id: "snet-rs", name: "RouteServerSubnet", prefix: "10.0.1.0/26" },
+        { id: "snet-nva", name: "snet-nva", prefix: "10.0.2.0/24" },
+      ] },
+      { id: "vnet-sdwan", name: "vnet-sdwan", addressSpaces: ["10.200.0.0/16"], subnets: [{ id: "snet-site", name: "snet-site", prefix: "10.200.1.0/24", routeTableId: "rt-site" }] },
+      { id: "vnet-branch", name: "vnet-branch", addressSpaces: ["192.168.0.0/16"], subnets: [
+        { id: "snet-branch-gw", name: "GatewaySubnet", prefix: "192.168.255.0/27" },
+        { id: "snet-branch-servers", name: "snet-servers", prefix: "192.168.1.0/24" },
+      ] },
+    ],
+    peerings: peer("vnet-hub", "hub", "vnet-sdwan", "sdwan").map((p) => ({ ...p, allowForwardedTraffic: true })),
+    nsgs: [],
+    routeTables: [
+      { id: "rt-gateway", name: "rt-gateway", routes: [{ name: "sdwan-via-nva01", prefix: "10.200.0.0/16", nextHopType: "VirtualAppliance", nextHopIp: "10.0.2.4" }] },
+      { id: "rt-site", name: "rt-site", routes: [{ name: "branch-via-nva01", prefix: "192.168.0.0/16", nextHopType: "VirtualAppliance", nextHopIp: "10.0.2.4" }] },
+    ],
+    vms: [
+      { id: "vm-nva01", name: "nva01", os: "Linux", subnetId: "snet-nva", privateIp: "10.0.2.4", ipForwarding: true, bgp: {
+        asn: 65001,
+        neighbors: [{ ip: "10.0.1.4", remoteAsn: 65515 }, { ip: "10.0.1.5", remoteAsn: 65515 }],
+        networks: [{ prefix: "10.200.0.0/16" }],
+      } },
+      { id: "vm-site01", name: "site01", os: "Linux", subnetId: "snet-site", privateIp: "10.200.1.4", listeners: [{ protocol: "Tcp", port: 22 }] },
+      { id: "vm-branch01", name: "branch01", os: "Linux", subnetId: "snet-branch-servers", privateIp: "192.168.1.4", listeners: [{ protocol: "Tcp", port: 22 }] },
+    ],
+    routeServers: [{ id: "rs-hub", name: "rs-hub", subnetId: "snet-rs", publicIp: "203.0.113.200", peers: [{ name: "nva01", peerIp: "10.0.2.4", peerAsn: 65001 }] }],
+    vpnGateways: [
+      { id: "vgw-hub", name: "vgw-hub", vnetId: "vnet-hub", sku: "VpnGw1AZ", enableBgp: true, publicIps: ["203.0.113.220"] },
+      { id: "vgw-branch", name: "vgw-branch", vnetId: "vnet-branch", sku: "VpnGw1AZ", enableBgp: true, asn: 65020, publicIps: ["203.0.113.221"] },
+    ],
+    localNetworkGateways: [
+      { id: "lgw-branch", name: "lgw-branch", gatewayIp: "203.0.113.221", addressPrefixes: [], bgp: { asn: 65020, peerIp: "192.168.255.30" } },
+      { id: "lgw-azure", name: "lgw-azure", gatewayIp: "203.0.113.220", addressPrefixes: [], bgp: { asn: 65515, peerIp: "10.0.255.30" } },
+    ],
+    vpnConnections: [
+      { id: "cn-hub-to-branch", name: "cn-hub-to-branch", vpnGatewayId: "vgw-hub", localNetworkGatewayId: "lgw-branch", sharedKey: "PacketWalk123", enableBgp: true },
+      { id: "cn-branch-to-hub", name: "cn-branch-to-hub", vpnGatewayId: "vgw-branch", localNetworkGatewayId: "lgw-azure", sharedKey: "PacketWalk123", enableBgp: true },
+    ],
+  });
+}
+
+/** Gallery: branchToBranchLab finished: branch-to-branch on, vgw-hub active-active (203.0.113.220/.222), lgw-azure peers with 10.0.255.4. */
+export function branchToBranchTemplate(): Topology {
+  const t = branchToBranchLab();
+  t.routeServers![0].branchToBranch = true;
+  Object.assign(t.vpnGateways![0], { activeActive: true, publicIps: ["203.0.113.220", "203.0.113.222"] });
+  t.localNetworkGateways![1].bgp = { asn: 65515, peerIp: "10.0.255.4" };
+  return t;
+}
