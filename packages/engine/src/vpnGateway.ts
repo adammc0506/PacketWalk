@@ -13,6 +13,7 @@
 import { cidrContains, cidrsOverlap, intToIp, parseCidr } from "./ip";
 import { findSubnet, link, peeredVnets } from "./model";
 import type { EffectiveRoute } from "./routes";
+import { exchangeForGateway, programmedRoutes } from "./routeServer";
 import type { LocalNetworkGateway, Topology, VNet, VpnConnection, VpnGateway, VpnGatewaySku } from "./types";
 
 /** FAQ: "Azure VPN gateways have a default ASN of 65515 assigned, whether BGP is enabled or not". */
@@ -156,6 +157,8 @@ function bgpSession(t: Topology, gw: VpnGateway, conn: VpnConnection, lng: Local
 export interface BgpAdvert {
   prefix: string;
   asPath: number[];
+  /** Set for NVA routes the gateway got from Route Server (branch-to-branch). */
+  fromRouteServer?: string;
 }
 
 /**
@@ -177,6 +180,12 @@ export function advertisedRoutes(t: Topology, gw: VpnGateway, exceptConnId?: str
       if (r.rejected || r.prefix === "0.0.0.0/0" || own.some((v) => cidrsOverlap(v, r.prefix))) continue;
       out.push({ prefix: r.prefix, asPath: [asn, ...r.asPath] });
     }
+  }
+  // Route Server FAQ: with branch-to-branch, "the NVA-advertised routes will be advertised to the ... on-premises".
+  // The same exception applies as for other BGP-learned routes (no default route, no VNet overlaps).
+  for (const r of routeServerRoutes(t, gw)) {
+    if (r.prefix === "0.0.0.0/0" || own.some((v) => cidrsOverlap(v, r.prefix))) continue;
+    out.push({ prefix: r.prefix, asPath: [asn, ...r.asPath], fromRouteServer: r.peer });
   }
   const seen = new Set<string>();
   return out.filter((r) => { const k = `${r.prefix}|${r.asPath.join(" ")}`; if (seen.has(k)) return false; seen.add(k); return true; });
@@ -210,6 +219,13 @@ export function vpnLearnedRoutes(t: Topology, gw: VpnGateway): VpnLearnedRoute[]
     const st = connectionStatus(t, c);
     return st.state === "Connected" && st.bgp?.state === "Connected" ? learnedOver(t, gw, c, st, 1) : [];
   });
+}
+
+/** NVA routes a gateway gets from the Route Server in its VNet when branch-to-branch exchange is on (Route Server FAQ). */
+export function routeServerRoutes(t: Topology, gw: VpnGateway): { prefix: string; nextHop: string; asPath: number[]; peer: string }[] {
+  const x = exchangeForGateway(t, gw);
+  if (!x?.exchange.active) return [];
+  return programmedRoutes(t, x.rs);
 }
 
 export interface TunnelRoute {
@@ -355,7 +371,10 @@ export function vpnGatewayIssues(t: Topology) {
     if (!isIp(l.gatewayIp)) err(l.name, `${l.gatewayIp || "(empty)"} isn't a valid IP address for the VPN device.`);
     for (const p of l.addressPrefixes) if (!isCidr(p)) err(l.name, `${p || "(empty)"} isn't a valid address prefix like 192.168.1.0/24.`);
     if (l.bgp) {
-      const bad = asnBad(l.bgp.asn, false);
+      // In PacketWalk the far side is often another simulated Azure gateway (the branch's local network gateway
+      // describes vgw-hub). Its ASN can be 65515, which a real on-premises device can't use, so allow it there.
+      const standsInForAzure = vpnGatewayByPublicIp(t, l.gatewayIp) && vpnGatewayAsn(vpnGatewayByPublicIp(t, l.gatewayIp)!) === l.bgp.asn;
+      const bad = asnBad(l.bgp.asn, !!standsInForAzure);
       if (bad) err(l.name, `BGP: ${bad}`);
       if (!isIp(l.bgp.peerIp)) err(l.name, `BGP peer IP ${l.bgp.peerIp || "(empty)"} isn't a valid IP address.`);
       // FAQ: "Don't add the /32 route in the Address space field, because it's redundant."

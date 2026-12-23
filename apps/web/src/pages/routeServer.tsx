@@ -1,4 +1,4 @@
-import { findSubnet, nextRouteServerPublicIp, peerStatuses, programmedRoutes, ROUTE_SERVER_ASN, ROUTE_SERVER_LIMITS, routeServerAdvertised, routeServerIps, routeServerVnet, routeServerVnets, usedPublicIps, vmByIp, type RouteServer, type RouteServerPeer } from "@packetwalk/engine";
+import { findSubnet, nextRouteServerPublicIp, peerStatuses, programmedRoutes, ROUTE_SERVER_ASN, ROUTE_SERVER_LIMITS, routeExchange, routeServerAdvertised, routeServerIps, routeServerVnet, routeServerVnets, usedPublicIps, vmByIp, type RouteServer, type RouteServerPeer } from "@packetwalk/engine";
 import { useState } from "react";
 import { href, useStore } from "../store";
 import { newId } from "../templates";
@@ -26,6 +26,7 @@ export function RouteServerPage({ id, tab = "overview" }: { id: string; tab?: st
   const loc = findSubnet(t, rs.subnetId);
   const ips = routeServerIps(t, rs);
   const statuses = peerStatuses(t, rs);
+  const exchange = routeExchange(t, rs);
   const banner = errors.length > 0 && <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong><ul>{errors.map((e) => <li key={e}>{e}</li>)}</ul></div>;
   const vmLink = (ip: string) => { const vm = vmByIp(t, ip); return vm ? <a href={href("vms", vm.id, "networking")}>{vm.name}</a> : <span className="hint">no VM</span>; };
 
@@ -42,6 +43,7 @@ export function RouteServerPage({ id, tab = "overview" }: { id: string; tab?: st
             ["Route Server IP addresses (BGP peer IPs)", <span className="mono">{ips.join(", ") || "—"}</span>],
             ["Public IP address", <span className="mono">{rs.publicIp}</span>],
             ["Branch-to-branch", rs.branchToBranch ? "Enabled" : "Disabled"],
+            ["Route exchange with VPN gateway", exchange.gateway ? (exchange.active ? <>On with <a href={href("vpngateways", exchange.gateway.id)}>{exchange.gateway.name}</a></> : `Off (${exchange.gateway.name})`) : "No VPN gateway in this VNet"],
             ["Routing preference", "ExpressRoute"],
             ["BGP peers", `${statuses.filter((p) => p.up).length} of ${rs.peers.length} up`],
             ["Provisioning state", <Status value="Succeeded" />],
@@ -73,7 +75,13 @@ export function RouteServerPage({ id, tab = "overview" }: { id: string; tab?: st
           {banner}
           <div className="panel">
             <Toggle label="Branch-to-branch" checked={!!rs.branchToBranch} onChange={(v) => edit((x) => { x.branchToBranch = v || undefined; })} />
-            <p className="hint">Exchanges routes between NVAs and VPN or ExpressRoute gateways in this VNet. Gateways aren't simulated yet, so this setting changes nothing here; it's kept for export.</p>
+            <p className="hint">By default Route Server doesn't pass routes between its NVAs and the virtual network gateway in {loc?.vnet.name ?? "its VNet"}. With branch-to-branch on, the VPN gateway re-advertises NVA routes over its BGP connections (so branches learn them), and NVAs learn the gateway's routes. The VPN gateway must be active-active with ASN {ROUTE_SERVER_ASN}; BGP on the gateway itself isn't required. ExpressRoute isn't simulated.</p>
+          </div>
+          <div className="panel">
+            <h3>Route exchange</h3>
+            {exchange.active
+              ? <p><Status value="Connected" /> Exchanging routes with <a href={href("vpngateways", exchange.gateway!.id, "bgp")}>{exchange.gateway!.name}</a>.</p>
+              : <p><Status value="Off" /> {exchange.reason}</p>}
           </div>
         </>
       )}
@@ -103,10 +111,10 @@ export function RouteServerPage({ id, tab = "overview" }: { id: string; tab?: st
       {tab === "advertised" && (
         <>
           <div className="grid-wrap"><table className="grid">
-            <thead><tr><th>Network</th><th>Virtual network</th><th>AS path</th></tr></thead>
-            <tbody>{routeServerAdvertised(t, rs).map((r) => <tr key={r.prefix}><td className="mono">{r.prefix}</td><td>{r.vnet}</td><td className="mono">{ROUTE_SERVER_ASN}</td></tr>)}</tbody>
+            <thead><tr><th>Network</th><th>From</th><th>AS path</th></tr></thead>
+            <tbody>{routeServerAdvertised(t, rs).map((r) => <tr key={r.prefix}><td className="mono">{r.prefix}</td><td>{r.from}</td><td className="mono">{r.asPath.join(" ")}</td></tr>)}</tbody>
           </table></div>
-          <p className="hint">Route Server advertises {routeServerVnet(t, rs)?.name ?? "its VNet"}'s address space and those of peered VNets that use it as their remote gateway, to every BGP peer with an established session.</p>
+          <p className="hint">Route Server advertises {routeServerVnet(t, rs)?.name ?? "its VNet"}'s address space and those of peered VNets that use it as their remote gateway, to every BGP peer with an established session. With branch-to-branch exchange on, it adds the VPN gateway's routes (local network gateway prefixes and BGP-learned branch routes).{!exchange.active && exchange.gateway ? ` Not now: ${exchange.reason}` : ""}</p>
         </>
       )}
     </Blade>

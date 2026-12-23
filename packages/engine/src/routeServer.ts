@@ -11,8 +11,8 @@ import { cidrContains, ipToInt, parseCidr } from "./ip";
 import { findSubnet, link, peeredVnets, vmByIp } from "./model";
 import { securityVerdict } from "./nsg";
 import { effectiveRoutes, type EffectiveRoute } from "./routes";
-import { vpnGatewayInVnet } from "./vpnGateway";
-import type { BgpNetwork, RouteServer, RouteServerPeer, Topology, Vm, VNet } from "./types";
+import { tunnelRoutes, vpnGatewayAsn, vpnGatewayInVnet } from "./vpnGateway";
+import type { BgpNetwork, RouteServer, RouteServerPeer, Topology, Vm, VNet, VpnGateway } from "./types";
 
 /** FAQ: "Azure Route Server uses ASN 65515 by default." */
 export const ROUTE_SERVER_ASN = 65515;
@@ -179,9 +179,59 @@ export function peerStatuses(t: Topology, rs: RouteServer): PeerStatus[] {
   });
 }
 
-/** What Route Server advertises to its NVA peers: the address spaces of its VNet and of peered VNets using it (FAQ). */
-export function routeServerAdvertised(t: Topology, rs: RouteServer): { prefix: string; vnet: string }[] {
-  return routeServerVnets(t, rs).flatMap((v) => v.addressSpaces.map((prefix) => ({ prefix, vnet: v.name })));
+export interface RouteExchange {
+  /** True when Route Server and the VPN gateway exchange routes. */
+  active: boolean;
+  gateway?: VpnGateway;
+  /** Why not. */
+  reason?: string;
+}
+
+/**
+ * Route exchange between a Route Server's NVAs and the VPN gateway in the same VNet. FAQ: "By default, Azure
+ * Route Server doesn't propagate routes it receives from an NVA and a virtual network gateway to each other.
+ * The Route Server exchanges these routes after you enable branch-to-branch in it." FAQ: "Azure VPN gateway
+ * must be configured in active-active mode and have the ASN set to 65515." FAQ: "It's not a requirement to have
+ * BGP enabled on the VPN gateway to communicate with the Route Server." ExpressRoute isn't simulated.
+ */
+export function routeExchange(t: Topology, rs: RouteServer): RouteExchange {
+  const vnet = routeServerVnet(t, rs);
+  const gateway = vnet ? vpnGatewayInVnet(t, vnet.id) : undefined;
+  if (!gateway) return { active: false, reason: `${vnet?.name ?? "The VNet"} has no VPN gateway.` };
+  if (!rs.branchToBranch) return { active: false, gateway, reason: `Branch-to-branch is disabled on ${rs.name}, so it doesn't propagate routes between its NVAs and ${gateway.name}.` };
+  if (!gateway.activeActive) return { active: false, gateway, reason: `${gateway.name} is active-standby. An Azure VPN gateway must be configured in active-active mode to work with Route Server.` };
+  if (vpnGatewayAsn(gateway) !== ROUTE_SERVER_ASN) return { active: false, gateway, reason: `${gateway.name} uses AS ${vpnGatewayAsn(gateway)}. An Azure VPN gateway must have the ASN set to ${ROUTE_SERVER_ASN} to work with Route Server.` };
+  return { active: true, gateway };
+}
+
+/** The Route Server whose NVA routes a VPN gateway gets (and re-advertises over its BGP connections), if the exchange is on. */
+export function exchangeForGateway(t: Topology, gw: VpnGateway): { rs: RouteServer; exchange: RouteExchange } | undefined {
+  const rs = routeServerInVnet(t, gw.vnetId);
+  return rs ? { rs, exchange: routeExchange(t, rs) } : undefined;
+}
+
+export interface RouteServerAdvert {
+  prefix: string;
+  /** Where the prefix comes from: a VNet name, or the VPN gateway (branch-to-branch). */
+  from: string;
+  asPath: number[];
+}
+
+/**
+ * What Route Server advertises to its NVA peers: the address spaces of its VNet and of peered VNets using it
+ * (FAQ), plus, with branch-to-branch, the VPN gateway's routes (its local network gateway prefixes and what it
+ * learned over BGP), behind Route Server's own ASN.
+ */
+export function routeServerAdvertised(t: Topology, rs: RouteServer): RouteServerAdvert[] {
+  const out: RouteServerAdvert[] = routeServerVnets(t, rs).flatMap((v) => v.addressSpaces.map((prefix) => ({ prefix, from: v.name, asPath: [ROUTE_SERVER_ASN] })));
+  const ex = routeExchange(t, rs);
+  if (ex.active && ex.gateway) {
+    for (const r of tunnelRoutes(t, ex.gateway)) {
+      if (out.some((o) => o.prefix === r.prefix)) continue;
+      out.push({ prefix: r.prefix, from: `${ex.gateway.name} (${r.connection.name})`, asPath: [ROUTE_SERVER_ASN, ...(r.asPath ?? [])] });
+    }
+  }
+  return out;
 }
 
 export interface ProgrammedRoute {
@@ -304,6 +354,13 @@ export function routeServerIssues(t: Topology) {
       if (vm && !reachableVnet(t, rs, vm)) warn(r, `${vm.name} isn't in ${loc.vnet.name} or a VNet peered with it, so the BGP session can't come up.`);
       if (!vm) warn(r, `No VM has ${p.peerIp}, so this peer stays Connecting.`);
     });
+
+    // FAQ: "Azure VPN gateway must be configured in active-active mode and have the ASN set to 65515."
+    const gw = vpnGatewayInVnet(t, loc.vnet.id);
+    if (gw && (!gw.activeActive || vpnGatewayAsn(gw) !== ROUTE_SERVER_ASN)) {
+      const ex = routeExchange(t, rs);
+      warn(rs.name, `${gw.name} doesn't meet Route Server's requirements (active-active mode, ASN ${ROUTE_SERVER_ASN})${rs.branchToBranch ? `, so branch-to-branch exchanges no routes: ${ex.reason}` : "."}`);
+    }
 
     // Learn (troubleshoot-route-server): an advertised 0.0.0.0/0 is programmed "for all the virtual machines
     // (VMs) in the virtual network including the NVA itself"; the NVA's subnet needs a UDR to override it.

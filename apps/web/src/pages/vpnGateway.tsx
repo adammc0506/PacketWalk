@@ -1,5 +1,5 @@
 import {
-  advertisedRoutes, connectionStatus, gatewaySubnet, localNetworkGateways, NEW_VPN_SKUS, nextVpnPublicIp, sharedKeyProblem, tunnelRoutes, usedPublicIps,
+  advertisedRoutes, connectionStatus, exchangeForGateway, gatewaySubnet, localNetworkGateways, NEW_VPN_SKUS, nextVpnPublicIp, sharedKeyProblem, tunnelRoutes, usedPublicIps,
   vpnConnections, vpnGatewayAsn, vpnGatewayBgpIps, vpnGatewayVnet, vpnGatewayVnets, vpnLearnedRoutes, VPN_GATEWAY_ASN, VPN_SKUS,
   type LocalNetworkGateway, type Topology, type VpnConnection, type VpnGateway, type VpnGatewaySku,
 } from "@packetwalk/engine";
@@ -140,9 +140,14 @@ export function VpnGatewayPage({ id, tab = "overview" }: { id: string; tab?: str
           </table></div>
           <h3>Advertised routes</h3>
           <div className="grid-wrap"><table className="grid">
-            <thead><tr><th>Network</th><th>AS path</th></tr></thead>
-            <tbody>{advertisedRoutes(t, gw).map((r, i) => <tr key={i}><td className="mono">{r.prefix}</td><td className="mono">{r.asPath.join(" ")}</td></tr>)}</tbody>
+            <thead><tr><th>Network</th><th>AS path</th><th>Origin</th></tr></thead>
+            <tbody>{advertisedRoutes(t, gw).map((r, i) => <tr key={i}><td className="mono">{r.prefix}</td><td className="mono">{r.asPath.join(" ")}</td><td>{r.fromRouteServer ? `Route Server (from ${r.fromRouteServer}, branch-to-branch)` : ""}</td></tr>)}</tbody>
           </table></div>
+          {(() => {
+            const x = exchangeForGateway(t, gw);
+            if (!x) return null;
+            return <p className="hint">Route Server <a href={href("routeservers", x.rs.id, "configuration")}>{x.rs.name}</a> is in this VNet. {x.exchange.active ? "Branch-to-branch is on, so NVA routes it learns are re-advertised here." : `Its NVA routes aren't re-advertised: ${x.exchange.reason}`}</p>;
+          })()}
           <p className="hint">The gateway advertises its VNet's prefixes (and those of spokes using it through gateway transit), the prefixes of every connected local network gateway, and routes learned from other BGP sessions, except the default route and routes that overlap a VNet prefix. It rejects learned routes whose AS path contains its own ASN, or that are identical to a VNet prefix behind it.</p>
         </>
       )}

@@ -324,3 +324,56 @@ export function vpnNet(): Topology {
     ],
   });
 }
+
+/**
+ * Route Server + VPN gateway in one hub (branch-to-branch). nva01 (AS 65001) advertises 10.200.0.0/16, the
+ * SD-WAN site that vnet-sdwan stands in for (route tables send traffic through nva01 both ways). The branch
+ * (vgw-branch, AS 65020) connects to the active-active vgw-hub (AS 65515) over BGP. Branch-to-branch is off.
+ */
+export function b2bNet(): Topology {
+  return assignIps({
+    vnets: [
+      { id: "hub", name: "vnet-hub", addressSpaces: ["10.0.0.0/16"], subnets: [
+        { id: "hub-gw", name: "GatewaySubnet", prefix: "10.0.255.0/27", routeTableId: "rt-gateway" },
+        { id: "hub-rs", name: "RouteServerSubnet", prefix: "10.0.1.0/26" },
+        { id: "hub-nva", name: "snet-nva", prefix: "10.0.2.0/24" },
+      ] },
+      { id: "sdwan", name: "vnet-sdwan", addressSpaces: ["10.200.0.0/16"], subnets: [{ id: "sd-app", name: "snet-site", prefix: "10.200.1.0/24", routeTableId: "rt-site" }] },
+      { id: "branch", name: "vnet-branch", addressSpaces: ["192.168.0.0/16"], subnets: [
+        { id: "br-gw", name: "GatewaySubnet", prefix: "192.168.255.0/27" },
+        { id: "br-app", name: "snet-office", prefix: "192.168.1.0/24" },
+      ] },
+    ],
+    peerings: [
+      { id: "hub-sdwan", name: "hub-to-sdwan", localVnetId: "hub", remoteVnetId: "sdwan", allowForwardedTraffic: true },
+      { id: "sdwan-hub", name: "sdwan-to-hub", localVnetId: "sdwan", remoteVnetId: "hub", allowForwardedTraffic: true },
+    ],
+    nsgs: [],
+    routeTables: [
+      { id: "rt-gateway", name: "rt-gateway", routes: [{ name: "to-sdwan", prefix: "10.200.0.0/16", nextHopType: "VirtualAppliance", nextHopIp: "10.0.2.4" }] },
+      { id: "rt-site", name: "rt-site", routes: [{ name: "to-branch", prefix: "192.168.0.0/16", nextHopType: "VirtualAppliance", nextHopIp: "10.0.2.4" }] },
+    ],
+    vms: [
+      { id: "nva", name: "nva01", os: "Linux", subnetId: "hub-nva", privateIp: "10.0.2.4", ipForwarding: true, bgp: {
+        asn: 65001,
+        neighbors: [{ ip: "10.0.1.4", remoteAsn: 65515 }, { ip: "10.0.1.5", remoteAsn: 65515 }],
+        networks: [{ prefix: "10.200.0.0/16" }],
+      } },
+      { id: "site01", name: "site01", os: "Linux", subnetId: "sd-app", privateIp: "10.200.1.4", listeners: [{ protocol: "Tcp", port: 22 }] },
+      { id: "branch01", name: "branch01", os: "Linux", subnetId: "br-app", privateIp: "192.168.1.4", listeners: [{ protocol: "Tcp", port: 22 }] },
+    ],
+    routeServers: [{ id: "rs", name: "rs-hub", subnetId: "hub-rs", publicIp: "203.0.113.200", peers: [{ name: "nva01", peerIp: "10.0.2.4", peerAsn: 65001 }] }],
+    vpnGateways: [
+      { id: "vgw-hub", name: "vgw-hub", vnetId: "hub", sku: "VpnGw1AZ", activeActive: true, enableBgp: true, publicIps: ["203.0.113.220", "203.0.113.221"] },
+      { id: "vgw-branch", name: "vgw-branch", vnetId: "branch", sku: "VpnGw1AZ", enableBgp: true, asn: 65020, publicIps: ["203.0.113.222"] },
+    ],
+    localNetworkGateways: [
+      { id: "lgw-branch", name: "lgw-branch", gatewayIp: "203.0.113.222", addressPrefixes: [], bgp: { asn: 65020, peerIp: "192.168.255.30" } },
+      { id: "lgw-azure", name: "lgw-azure", gatewayIp: "203.0.113.220", addressPrefixes: [], bgp: { asn: 65515, peerIp: "10.0.255.4" } },
+    ],
+    vpnConnections: [
+      { id: "cn-hub", name: "cn-hub-to-branch", vpnGatewayId: "vgw-hub", localNetworkGatewayId: "lgw-branch", sharedKey: "PacketWalk123", enableBgp: true },
+      { id: "cn-branch", name: "cn-branch-to-hub", vpnGatewayId: "vgw-branch", localNetworkGatewayId: "lgw-azure", sharedKey: "PacketWalk123", enableBgp: true },
+    ],
+  });
+}
