@@ -796,6 +796,11 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   accepts endpoint host names (datalist) with an HTTP path; NSG effective rules expand the tag. Not modelled: custom domains,
   certificates, caching, rule sets, WAF, Private Link origins, session affinity, HTTPS redirect, origin path, map device.
   Engine tests frontdoor.test.ts (`fdNet()` in fixtures).
+- Topology map zoom (user report: lab 1's map "didn't show machine A" on a phone; the SVG had min-width 560px and
+  the unpeered vnet-a was sorted last, off the right edge). `layout` keeps the lab's VNet order apart from the hub;
+  `ZoomBar` in topology.tsx: − / Fit / + (steps 25%-200% of natural size, starting from the fitted scale measured with
+  a ResizeObserver); Fit (default) scales to the panel width, other zooms scroll inside `.topo-canvas`. The compact map
+  has no zoom bar. Note: a one-VNet-per-row layout was tried and dropped (hub links crossed spoke boxes).
 
 ## Next, in order
 
