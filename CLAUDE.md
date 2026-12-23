@@ -909,6 +909,22 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   definitions are errors, unknown parameters notes; Bicep RG-file assignments without scope are errors). Export page
   Network | Governance switch (governance.bicep / governance.tf). Engine tests governanceiac.test.ts. Resource groups
   themselves aren't exported (main.bicep deploys into one).
+- Governance slice 4c: placement in IaC (`placementIac.ts`). `outsidePlacements(t)` (type|name -> group, NICs/public IPs
+  follow their owner). Bicep (`bicepWithPlacement` post-pass): main.bicep deploys rg-packetwalk only (`-g rg-packetwalk` in
+  the header + a list of what's elsewhere); resources in other groups become `existing` with `scope: resourceGroup('rg')` /
+  `resourceGroup('<sub>', 'rg')` only if referenced, their children (`parent:`) are dropped, dependsOn entries removed,
+  resourceId() calls naming them get the subscription and group (Learn bicep/existing-resource, resourceId). Role assignments
+  on resources/groups the file doesn't deploy are "Not exported" (Learn scope-extension-resources). Bicep import:
+  `parseBicep(text, { context })` looks `existing` resources up in the network (NSG, route table, VNet, firewall policy, zone,
+  storage, WAF policy, NAT gateway, ruleset, circuit, LNG; others are errors; scope must match, else ARM's ResourceNotFound
+  text), uses them for references and leaves them out of the result; without context (sandbox) it's the old note. `deref`
+  strips scope args from resourceId(sub, rg, type, ...). Pipelines pass the network. Terraform (`terraformWithPlacement`):
+  literal `resource_group_name` for resources elsewhere (children follow the first parent reference), `provider =
+  azurerm.sub_<name>` + aliased provider blocks for other subscriptions; importer: the config's own azurerm_resource_group
+  (or the most used literal group) = rg-packetwalk, other literals / provider aliases become placement, and a sandbox gets
+  the missing groups/subscriptions in governance. deploy.ts: `matchIds` matches type+name+placement; `placementClashes`
+  refuses a template resource named like one in another group (PacketWalk keeps names unique) with how to use `existing`.
+  Export page hint. Engine tests placementiac.test.ts.
 
 ## Next, in order
 
@@ -918,7 +934,7 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    then start the next. Load Balancer is done (parts 1-4).
    NAT Gateway is done (slices 1-3). Application Gateway/WAF is done (slices 1-6).
    Private Resolver is done (slices 1-3). Route Server is done (slices 1-3).
-   VPN gateway slices 1-3 (engine + UI, IaC, lab + gallery) are done. Route Server branch-to-branch with the VPN gateway is done (slices 1-2). ExpressRoute is done (slices 1-3). Front Door is done (slices 1-3). Now: governance/landing zone (the last v2 item; requirements doc section "Governance: management groups, subscriptions and landing zones"). Slices 1 (hierarchy + RBAC inheritance), 2 (Azure Policy) and 3 (several subscriptions and resource groups) are done. Slices 4a (tags/regions in IaC, Terraform apply policy check) and 4b (management groups + policy assignments as code) are done. Remaining slices, in order: 4c) placement in IaC: names are unique per kind in the lab, so a deploy matches resources in any group by type+name and mergeById replaces the object, dropping its subscriptionId/resourceGroup (moves it into rg-packetwalk): either keep placement on merge or export only rg-packetwalk's resources (cascade dependants; cross-RG references would need resourceId strings / existing resources the importers don't read yet); 5) landing zone starter template (Platform: Connectivity/Identity/Management; Landing zones: Corp/Online; Sandbox) + lab "build in a governed landing zone" + gallery. Optional later for Front Door: WAF policy on Front Door (Premium managed rules, custom rules), rule sets, custom domains and certificates, caching, HTTPS redirect, session affinity, Private Link origins, X-Azure-FDID header check, a map device. Optional later for ExpressRoute: Route Server route exchange with the ER gateway, Microsoft peering, Global Reach, FastPath, authorizations. Optional later for Route Server: `vtysh -c "show ip bgp summary"`
+   VPN gateway slices 1-3 (engine + UI, IaC, lab + gallery) are done. Route Server branch-to-branch with the VPN gateway is done (slices 1-2). ExpressRoute is done (slices 1-3). Front Door is done (slices 1-3). Now: governance/landing zone (the last v2 item; requirements doc section "Governance: management groups, subscriptions and landing zones"). Slices 1 (hierarchy + RBAC inheritance), 2 (Azure Policy) and 3 (several subscriptions and resource groups) are done. Slices 4a (tags/regions in IaC, Terraform apply policy check) and 4b (management groups + policy assignments as code) are done. Slice 4c (placement in IaC) is done (optional later: `existing` lookups for the other kinds, e.g. load balancers, firewalls, VPN gateways; moving resources between groups). Remaining: 5) landing zone starter template (Platform: Connectivity/Identity/Management; Landing zones: Corp/Online; Sandbox) + lab "build in a governed landing zone" + gallery. Optional later for Front Door: WAF policy on Front Door (Premium managed rules, custom rules), rule sets, custom domains and certificates, caching, HTTPS redirect, session affinity, Private Link origins, X-Azure-FDID header check, a map device. Optional later for ExpressRoute: Route Server route exchange with the ER gateway, Microsoft peering, Global Reach, FastPath, authorizations. Optional later for Route Server: `vtysh -c "show ip bgp summary"`
    in the terminal, an RS device on the map.
    Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
    rules, VM-to-public-frontend hairpin.
