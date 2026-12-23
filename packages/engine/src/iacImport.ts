@@ -14,11 +14,13 @@ import { nextNatPublicIp } from "./natGateway";
 import { nextRouteServerPublicIp } from "./routeServer";
 import { nextVpnPublicIp, VPN_SKUS } from "./vpnGateway";
 import { circuitServiceKey, ER_GATEWAY_SKUS } from "./expressRoute";
+import { FD_DEFAULT_PRIORITY, FD_DEFAULT_WEIGHT } from "./frontDoor";
 import { parseQuickBuild } from "./quickbuild";
 import { parseTerraform } from "./terraformImport";
 import { ruleSetFromArm, WAF_MANDATORY_RULE } from "./waf";
 import { WAF_ACTIONS, WAF_EXCLUSION_OPERATORS, WAF_EXCLUSION_VARIABLES, WAF_OPERATORS, WAF_TRANSFORMS, WAF_VARIABLES } from "./wafNames";
 import type {
+  FdOrigin, FdOriginGroup, FdRoute, FrontDoorProfile,
   WafCustomRule, WafExclusion, WafMatchCondition, WafPolicy,
   AgwProtocol, AppGateway, DnsRecordSet, Firewall, LbProbeProtocol, LoadBalancer, NatGateway, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
   DnsForwardingRuleset, DnsResolver, ResolverOutboundEndpoint, RouteServer, LocalNetworkGateway, VpnConnection, VpnGateway, VpnGatewaySku,
@@ -196,6 +198,11 @@ const TYPES = {
   conn: "microsoft.network/connections",
   erc: "microsoft.network/expressroutecircuits",
   ercPeering: "microsoft.network/expressroutecircuits/peerings",
+  fd: "microsoft.cdn/profiles",
+  fdEndpoint: "microsoft.cdn/profiles/afdendpoints",
+  fdGroup: "microsoft.cdn/profiles/origingroups",
+  fdOrigin: "microsoft.cdn/profiles/origingroups/origins",
+  fdRoute: "microsoft.cdn/profiles/afdendpoints/routes",
   roleAssignment: "microsoft.authorization/roleassignments",
 } as const;
 
@@ -690,10 +697,11 @@ function mapBicep(file: BicepFile): ImportResult {
       if (fp?.k !== "obj") throw new Fail(`frontend ${fname} has no properties.`, f.line);
       const pipRef = get(fp, "publicIPAddress", "id");
       if (pipRef) {
-        refTo(pipRef, TYPES.pip, `frontend ${fname} publicIPAddress`, f.line);
+        const pipSym = refTo(pipRef, TYPES.pip, `frontend ${fname} publicIPAddress`, f.line).symbol;
         const used = usedPublicIps(t);
         lb.frontends.forEach((x) => x.publicIp && used.add(x.publicIp));
         lb.frontends.push({ name: fname, publicIp: nextPublicIp(used) });
+        pipFor.set(pipSym, lb.frontends[lb.frontends.length - 1].publicIp!);
         continue;
       }
       if (get(fp, "publicIPAddress")) throw new Fail(`frontend ${fname}: publicIPAddress should be { id: <public IP resource>.id }.`, f.line);
@@ -901,9 +909,10 @@ function mapBicep(file: BicepFile): ImportResult {
       if (fp?.k !== "obj") throw new Fail(`frontend ${fname} has no properties.`, f.line);
       const pipRef = get(fp, "publicIPAddress", "id");
       if (pipRef) {
-        refTo(pipRef, TYPES.pip, `frontend ${fname} publicIPAddress`, f.line);
+        const pipSym = refTo(pipRef, TYPES.pip, `frontend ${fname} publicIPAddress`, f.line).symbol;
         if (gw.publicIp) throw new Fail(`frontend ${fname}: an application gateway has one public frontend IP.`, f.line);
         gw.publicIp = nextPublicIp(usedPublicIps(t), 60);
+        pipFor.set(pipSym, gw.publicIp);
         fe.set(fname.toLowerCase(), "Public");
         continue;
       }
@@ -1291,6 +1300,124 @@ function mapBicep(file: BicepFile): ImportResult {
   });
   if (conns.length) t.vpnConnections = conns;
   if (erConns.length) t.erConnections = erConns;
+
+  // Front Door (Learn quickstart-create-front-door-bicep; azure/templates/microsoft.cdn/*). Profiles, then
+  // endpoints and origin groups, origins, routes. ARM defaults: origin priority 1, weight 50, ports 80/443,
+  // enabledState Enabled; route forwardingProtocol MatchRequest, supportedProtocols Http + Https,
+  // linkToDefaultDomain Disabled, httpsRedirect Disabled. No healthProbeSettings = probes disabled.
+  const fdBySym = new Map<string, FrontDoorProfile>();
+  const fds: FrontDoorProfile[] = [];
+  const fdEpBySym = new Map<string, { profile: FrontDoorProfile; name: string }>();
+  const fdGroupBySym = new Map<string, { profile: FrontDoorProfile; group: FdOriginGroup }>();
+  const enabledState = (v: BicepValue | undefined, what: string, line: number) => {
+    const st = optStr(v, what, line);
+    return st === undefined ? true : oneOf(st, ["Enabled", "Disabled"] as const, what, line) === "Enabled";
+  };
+  const fdParent = <T>(r: BicepResource, body: Obj, parentType: string, bySym: Map<string, T>, byName: (n: string) => T | undefined, what: string) => {
+    const p = parentOf(r, body, parentType);
+    const found = p.parent ? bySym.get(p.parent.symbol) : byName(p.parentName!);
+    if (!found) throw new Fail(`its parent ${what} ${p.parent?.symbol ?? p.parentName} wasn't imported.`, r.line);
+    return { parent: found, name: p.name };
+  };
+  each(TYPES.fd, (r, body) => {
+    const name = nameOf(r, body);
+    const skuName = str(get(body, "sku", "name"), `${name} sku.name`, r.line);
+    if (/^(standard|premium)_(microsoft|verizon|akamai|chinacdn)|^standard_955bandwidth|^standard_avgbandwidth/i.test(skuName)) throw new Fail(`${name}: ${skuName} is an Azure CDN profile, not Front Door (Standard_AzureFrontDoor or Premium_AzureFrontDoor).`, r.line);
+    const sku = oneOf(skuName, ["Standard_AzureFrontDoor", "Premium_AzureFrontDoor"] as const, `${name} sku.name`, r.line);
+    const p: FrontDoorProfile = { id: `bi-afd-${slug(name)}`, name, sku, endpoints: [], originGroups: [], routes: [] };
+    fds.push(p);
+    fdBySym.set(r.symbol, p);
+  });
+  const fdByName = (n: string) => fds.find((x) => x.name.toLowerCase() === n.toLowerCase());
+  each(TYPES.fdEndpoint, (r, body) => {
+    const { parent, name } = fdParent(r, body, TYPES.fd, fdBySym, fdByName, "Front Door profile");
+    if (!enabledState(get(body, "properties", "enabledState"), `${name} enabledState`, r.line)) notes.push(`${parent.name}/${name}: disabled endpoints aren't simulated; it was imported enabled.`);
+    if (get(body, "properties", "autoGeneratedDomainNameLabelScope")) notes.push(`${parent.name}/${name}: autoGeneratedDomainNameLabelScope isn't simulated (the host name always comes from the endpoint name, like TenantReuse).`);
+    parent.endpoints.push({ name });
+    fdEpBySym.set(r.symbol, { profile: parent, name });
+  });
+  each(TYPES.fdGroup, (r, body) => {
+    const { parent, name } = fdParent(r, body, TYPES.fd, fdBySym, fdByName, "Front Door profile");
+    const props = get(body, "properties") as Obj | undefined;
+    const lbs = get(props, "loadBalancingSettings") as Obj | undefined;
+    const g: FdOriginGroup = { name, origins: [] };
+    if (lbs?.k === "obj") {
+      const n = get(lbs, "sampleSize"); if (n) g.sampleSize = num(n, `${name} sampleSize`, r.line);
+      const x = get(lbs, "successfulSamplesRequired"); if (x) g.successfulSamplesRequired = num(x, `${name} successfulSamplesRequired`, r.line);
+      const ms = get(lbs, "additionalLatencyInMilliseconds"); if (ms) { const v = num(ms, `${name} additionalLatencyInMilliseconds`, r.line); if (v) g.additionalLatencyMs = v; }
+    }
+    const hp = get(props, "healthProbeSettings");
+    if (hp?.k === "obj") {
+      g.probe = {
+        path: optStr(get(hp, "probePath"), `${name} probePath`, r.line) ?? "/",
+        method: oneOf(optStr(get(hp, "probeRequestType"), `${name} probeRequestType`, r.line) ?? "HEAD", ["HEAD", "GET"] as const, `${name} probeRequestType`, r.line),
+        protocol: oneOf(optStr(get(hp, "probeProtocol"), `${name} probeProtocol`, r.line) ?? "Http", ["Http", "Https"] as const, `${name} probeProtocol`, r.line),
+        intervalSeconds: get(hp, "probeIntervalInSeconds") ? num(get(hp, "probeIntervalInSeconds"), `${name} probeIntervalInSeconds`, r.line) : 100,
+      };
+    }
+    const aff = optStr(get(props, "sessionAffinityState"), `${name} sessionAffinityState`, r.line);
+    if (aff?.toLowerCase() === "enabled") notes.push(`${parent.name}/${name}: session affinity isn't simulated, so it was left off.`);
+    parent.originGroups.push(g);
+    fdGroupBySym.set(r.symbol, { profile: parent, group: g });
+  });
+  each(TYPES.fdOrigin, (r, body) => {
+    const p = parentOf(r, body, TYPES.fdGroup);
+    const found = p.parent ? fdGroupBySym.get(p.parent.symbol) : undefined;
+    if (!found) throw new Fail(`an origin needs "parent: <origin group symbol>" pointing at an imported origin group.`, r.line);
+    const name = p.name;
+    const props = get(body, "properties") as Obj | undefined;
+    if (props?.k !== "obj") throw new Fail(`${name} has no properties.`, r.line);
+    /** A literal host, or a public IP resource's address (`pip.properties.ipAddress`). */
+    const host = (v0: BicepValue | undefined, what: string): string => {
+      const v = deref(v0);
+      if (v?.k === "ref" && v.path.length === 3 && String(v.path[1]).toLowerCase() === "properties" && String(v.path[2]).toLowerCase() === "ipaddress") {
+        const sym = refTo({ ...v, path: [v.path[0]] }, TYPES.pip, what, r.line).symbol;
+        const ip = pipFor.get(sym);
+        if (!ip) throw new Fail(`${what} points at public IP ${sym}, which no load balancer, application gateway or firewall in this file uses.`, r.line);
+        return ip;
+      }
+      if (v?.k === "ref") throw new Fail(`${what}: ${show(v)} isn't simulated; use a host name, an IP address or <public IP>.properties.ipAddress.`, v.line);
+      return str(v, what, r.line);
+    };
+    const o: FdOrigin = { name, hostName: host(get(props, "hostName"), `${name} hostName`) };
+    const hh = get(props, "originHostHeader");
+    if (hh) { const h = host(hh, `${name} originHostHeader`); if (h !== o.hostName) o.originHostHeader = h; }
+    const nOpt = (k: string) => { const v = get(props, k); return v === undefined ? undefined : num(v, `${name} ${k}`, r.line); };
+    const hp = nOpt("httpPort"); if (hp !== undefined && hp !== 80) o.httpPort = hp;
+    const sp = nOpt("httpsPort"); if (sp !== undefined && sp !== 443) o.httpsPort = sp;
+    const pr = nOpt("priority"); if (pr !== undefined && pr !== FD_DEFAULT_PRIORITY) o.priority = pr;
+    const w = nOpt("weight"); if (w !== undefined && w !== FD_DEFAULT_WEIGHT) o.weight = w;
+    if (!enabledState(get(props, "enabledState"), `${name} enabledState`, r.line)) o.enabled = false;
+    if (get(props, "sharedPrivateLinkResource")) notes.push(`${found.profile.name}/${name}: Private Link origins aren't simulated yet, so it connects over the internet.`);
+    if (get(props, "originPath")) notes.push(`${found.profile.name}/${name}: an origin path isn't simulated, so it was left off.`);
+    found.group.origins.push(o);
+  });
+  each(TYPES.fdRoute, (r, body) => {
+    const p = parentOf(r, body, TYPES.fdEndpoint);
+    const ep = p.parent ? fdEpBySym.get(p.parent.symbol) : undefined;
+    if (!ep) throw new Fail(`a route needs "parent: <endpoint symbol>" pointing at an imported endpoint.`, r.line);
+    const name = p.name;
+    const props = get(body, "properties") as Obj | undefined;
+    if (props?.k !== "obj") throw new Fail(`${name} has no properties.`, r.line);
+    const g = fdGroupBySym.get(refTo(get(props, "originGroup", "id"), TYPES.fdGroup, `${name} originGroup`, r.line).symbol);
+    if (!g || g.profile !== ep.profile) throw new Fail(`${name}: originGroup must be an origin group of the same profile.`, r.line);
+    const protos = strs(get(props, "supportedProtocols"), `${name} supportedProtocols`, r.line).map((x) => oneOf(x, ["Http", "Https"] as const, `${name} supportedProtocols`, r.line));
+    const route: FdRoute = {
+      name, endpoint: ep.name, originGroup: g.group.name,
+      patterns: strs(get(props, "patternsToMatch"), `${name} patternsToMatch`, r.line),
+      protocols: protos.length ? protos : ["Http", "Https"],
+      forwardingProtocol: oneOf(optStr(get(props, "forwardingProtocol"), `${name} forwardingProtocol`, r.line) ?? "MatchRequest", ["HttpOnly", "HttpsOnly", "MatchRequest"] as const, `${name} forwardingProtocol`, r.line),
+    };
+    if (!route.patterns.length) throw new Fail(`${name}: patternsToMatch is missing (e.g. [ '/*' ]).`, r.line);
+    if (!enabledState(get(props, "enabledState"), `${name} enabledState`, r.line)) route.enabled = false;
+    const link = optStr(get(props, "linkToDefaultDomain"), `${name} linkToDefaultDomain`, r.line);
+    if (link?.toLowerCase() !== "enabled") notes.push(`${ep.profile.name}/${name}: linkToDefaultDomain isn't 'Enabled', so in Azure it only serves custom domains; custom domains aren't simulated, so it was imported on the endpoint's own domain.`);
+    if (optStr(get(props, "httpsRedirect"), `${name} httpsRedirect`, r.line)?.toLowerCase() === "enabled") notes.push(`${ep.profile.name}/${name}: HTTPS redirect isn't simulated, so HTTP requests are served instead of redirected.`);
+    const extras = ["customDomains", "ruleSets", "cacheConfiguration", "originPath"].filter((k) => get(props, k));
+    if (extras.length) notes.push(`${ep.profile.name}/${name}: ${extras.join(", ")} aren't simulated yet, so they were left off.`);
+    ep.profile.routes.push(route);
+  });
+  if (fds.length) t.frontDoors = fds;
 
   // What wasn't imported
   const known = new Set<string>(Object.values(TYPES));

@@ -144,7 +144,7 @@ describe("Front Door: validation and export", () => {
     expect(e).toContain("already used by afd-shop/shop");
   });
 
-  it("templates say Front Door isn't exported yet", () => {
-    expect(toBicep(fdNet())).toContain("// Not exported yet: Front Door profile(s) afd-shop.");
+  it("templates export Front Door (see fdiac.test.ts)", () => {
+    expect(toBicep(fdNet())).toContain("resource afd_shop 'Microsoft.Cdn/profiles@2024-02-01'");
   });
 });

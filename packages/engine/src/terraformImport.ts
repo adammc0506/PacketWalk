@@ -19,9 +19,11 @@ import { nextNatPublicIp } from "./natGateway";
 import { nextRouteServerPublicIp } from "./routeServer";
 import { nextVpnPublicIp, VPN_SKUS } from "./vpnGateway";
 import { circuitServiceKey, ER_GATEWAY_SKUS } from "./expressRoute";
+import { FD_DEFAULT_PRIORITY, FD_DEFAULT_WEIGHT } from "./frontDoor";
 import { ruleSetFromArm, WAF_MANDATORY_RULE } from "./waf";
 import { WAF_ACTIONS, WAF_EXCLUSION_OPERATORS, WAF_EXCLUSION_VARIABLES, WAF_OPERATORS, WAF_TRANSFORMS, WAF_VARIABLES } from "./wafNames";
 import type {
+  FdOrigin, FdOriginGroup, FdRoute, FrontDoorProfile,
   WafCustomRule, WafExclusion, WafMatchCondition, WafPolicy,
   AgwProtocol, AppGateway, DnsRecordSet, Firewall, LbBackendPool, LbProbeProtocol, LoadBalancer, NatGateway, Vm, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
   DnsForwardingRuleset, DnsResolver, ResolverOutboundEndpoint, RouteServer, LocalNetworkGateway, VpnConnection, VpnGateway, VpnGatewaySku,
@@ -514,10 +516,11 @@ export function parseTerraform(text: string): ImportResult {
       const fname = str(f.body, "name", f.line, "frontend name");
       const pipV = attr(f.body, "public_ip_address_id");
       if (pipV) {
-        refTo(pipV, ["azurerm_public_ip"], "public_ip_address_id", f.line);
+        const pipKey = refTo(pipV, ["azurerm_public_ip"], "public_ip_address_id", f.line).key;
         const used = usedPublicIps(t);
         lb.frontends.forEach((x) => x.publicIp && used.add(x.publicIp));
         lb.frontends.push({ name: fname, publicIp: nextPublicIp(used) });
+        pipIp.set(pipKey, lb.frontends[lb.frontends.length - 1].publicIp!);
         continue;
       }
       const fe: LoadBalancer["frontends"][number] = { name: fname, subnetId: subnetRef(f.body, "subnet_id", f.line).id };
@@ -699,9 +702,10 @@ export function parseTerraform(text: string): ImportResult {
     for (const f of blocks(r.body, "frontend_ip_configuration")) {
       const fname = str(f.body, "name", f.line, "frontend name");
       if (f.body.attrs.has("public_ip_address_id")) {
-        refTo(attr(f.body, "public_ip_address_id"), ["azurerm_public_ip"], "public_ip_address_id", f.line);
+        const pipKey = refTo(attr(f.body, "public_ip_address_id"), ["azurerm_public_ip"], "public_ip_address_id", f.line).key;
         if (gw.publicIp) throw new Fail(`frontend ${fname}: an application gateway has one public frontend IP.`, f.line);
         gw.publicIp = nextPublicIp(usedPublicIps(t), 60);
+        pipIp.set(pipKey, gw.publicIp);
         fe.set(fname, "Public");
         continue;
       }
@@ -1045,6 +1049,110 @@ export function parseTerraform(text: string): ImportResult {
   if (conns.length) t.vpnConnections = conns;
   if (erConns.length) t.erConnections = erConns;
 
+  // ---- Front Door (azurerm 4, website/docs/r/cdn_frontdoor_*.html.markdown). Provider defaults: origin
+  // enabled true, http_port 80, https_port 443, priority 1, weight 500; origin group load_balancing
+  // sample_size 4, successful_samples_required 3, additional_latency_in_milliseconds 50, session_affinity_enabled
+  // true, health_probe request_type HEAD and path "/"; route enabled true, forwarding_protocol MatchRequest,
+  // https_redirect_enabled true, link_to_default_domain true.
+  const fdByKey = new Map<string, FrontDoorProfile>();
+  const fds: FrontDoorProfile[] = [];
+  const fdEpByKey = new Map<string, { profile: FrontDoorProfile; name: string }>();
+  const fdGroupByKey = new Map<string, { profile: FrontDoorProfile; group: FdOriginGroup }>();
+  const fdOriginByKey = new Map<string, { group: FdOriginGroup; origin: FdOrigin }>();
+  const pick1 = <T extends string>(v: string, allowed: readonly T[], what: string, line: number): T => {
+    const m = allowed.find((x) => x.toLowerCase() === v.toLowerCase());
+    if (!m) throw new Fail(`${what}: ${v} isn't simulated (${allowed.join(", ")}).`, line);
+    return m;
+  };
+  each("azurerm_cdn_frontdoor_profile", (r) => {
+    const name = nameOf(r);
+    const p: FrontDoorProfile = { id: `tf-afd-${slug(name)}`, name, sku: pick1(str(r.body, "sku_name", r.line), ["Standard_AzureFrontDoor", "Premium_AzureFrontDoor"] as const, "sku_name", r.line), endpoints: [], originGroups: [], routes: [] };
+    if (r.body.attrs.has("response_timeout_seconds")) notes.push(`${name}: response_timeout_seconds isn't simulated, so it was left off.`);
+    fds.push(p);
+    fdByKey.set(r.key, p);
+  });
+  each("azurerm_cdn_frontdoor_endpoint", (r) => {
+    const name = nameOf(r);
+    const p = idRef(r.body, "cdn_frontdoor_profile_id", ["azurerm_cdn_frontdoor_profile"], fdByKey, r.line);
+    if (bool(r.body, "enabled") === false) notes.push(`${p.name}/${name}: disabled endpoints aren't simulated; it was imported enabled.`);
+    p.endpoints.push({ name });
+    fdEpByKey.set(r.key, { profile: p, name });
+  });
+  each("azurerm_cdn_frontdoor_origin_group", (r) => {
+    const name = nameOf(r);
+    const p = idRef(r.body, "cdn_frontdoor_profile_id", ["azurerm_cdn_frontdoor_profile"], fdByKey, r.line);
+    const g: FdOriginGroup = { name, origins: [] };
+    const lbs = blocks(r.body, "load_balancing")[0];
+    if (!lbs) throw new Fail("load_balancing is missing (it's required).", r.line);
+    if (lbs.body.attrs.has("sample_size")) g.sampleSize = num(lbs.body, "sample_size", lbs.line);
+    if (lbs.body.attrs.has("successful_samples_required")) g.successfulSamplesRequired = num(lbs.body, "successful_samples_required", lbs.line);
+    const ms = lbs.body.attrs.has("additional_latency_in_milliseconds") ? num(lbs.body, "additional_latency_in_milliseconds", lbs.line) : 50;
+    if (ms) g.additionalLatencyMs = ms;
+    const hp = blocks(r.body, "health_probe")[0];
+    if (hp) g.probe = {
+      path: optStr(hp.body, "path", hp.line) ?? "/",
+      method: pick1(optStr(hp.body, "request_type", hp.line) ?? "HEAD", ["HEAD", "GET"] as const, "request_type", hp.line),
+      protocol: pick1(str(hp.body, "protocol", hp.line), ["Http", "Https"] as const, "protocol", hp.line),
+      intervalSeconds: num(hp.body, "interval_in_seconds", hp.line),
+    };
+    if (bool(r.body, "session_affinity_enabled") !== false) notes.push(`${p.name}/${name}: session affinity (session_affinity_enabled defaults to true) isn't simulated, so it was left off.`);
+    p.originGroups.push(g);
+    fdGroupByKey.set(r.key, { profile: p, group: g });
+  });
+  each("azurerm_cdn_frontdoor_origin", (r) => {
+    const name = nameOf(r);
+    const g = idRef(r.body, "cdn_frontdoor_origin_group_id", ["azurerm_cdn_frontdoor_origin_group"], fdGroupByKey, r.line);
+    /** A literal host or azurerm_public_ip.x.ip_address. */
+    const host = (a: string): string => {
+      const v = attr(r.body, a);
+      if (v?.k === "ref" && v.path.length === 3 && v.path[0] === "azurerm_public_ip" && v.path[2] === "ip_address") {
+        const key = refTo(v, ["azurerm_public_ip"], a, r.line).key;
+        const ip = pipIp.get(key);
+        if (!ip) throw new Fail(`${a} points at ${key}, which no load balancer, application gateway or firewall in this file uses.`, r.line);
+        return ip;
+      }
+      if (v?.k === "ref") throw new Fail(`${a}: ${show(v)} isn't simulated; use a host name, an IP address or azurerm_public_ip.<name>.ip_address.`, v.line);
+      return str(r.body, a, r.line);
+    };
+    const o: FdOrigin = { name, hostName: host("host_name") };
+    if (r.body.attrs.has("origin_host_header")) { const h = host("origin_host_header"); if (h !== o.hostName) o.originHostHeader = h; }
+    const n = (a: string) => (r.body.attrs.has(a) ? num(r.body, a, r.line) : undefined);
+    const hp = n("http_port"); if (hp !== undefined && hp !== 80) o.httpPort = hp;
+    const sp = n("https_port"); if (sp !== undefined && sp !== 443) o.httpsPort = sp;
+    const pr = n("priority"); if (pr !== undefined && pr !== FD_DEFAULT_PRIORITY) o.priority = pr;
+    const w = n("weight") ?? 500; if (w !== FD_DEFAULT_WEIGHT) o.weight = w;
+    if (bool(r.body, "enabled") === false) o.enabled = false;
+    if (blocks(r.body, "private_link").length) notes.push(`${g.profile.name}/${name}: Private Link origins aren't simulated yet, so it connects over the internet.`);
+    g.group.origins.push(o);
+    fdOriginByKey.set(r.key, { group: g.group, origin: o });
+  });
+  each("azurerm_cdn_frontdoor_route", (r) => {
+    const name = nameOf(r);
+    const ep = idRef(r.body, "cdn_frontdoor_endpoint_id", ["azurerm_cdn_frontdoor_endpoint"], fdEpByKey, r.line);
+    const g = idRef(r.body, "cdn_frontdoor_origin_group_id", ["azurerm_cdn_frontdoor_origin_group"], fdGroupByKey, r.line);
+    if (g.profile !== ep.profile) throw new Fail("the endpoint and origin group must be in the same profile.", r.line);
+    for (const v of list(r.body, "cdn_frontdoor_origin_ids", r.line)) {
+      const o = fdOriginByKey.get(refTo(v, ["azurerm_cdn_frontdoor_origin"], "cdn_frontdoor_origin_ids", r.line).key);
+      if (o && o.group !== g.group) throw new Fail(`cdn_frontdoor_origin_ids lists ${o.origin.name}, which isn't in origin group ${g.group.name}.`, r.line);
+    }
+    const route: FdRoute = {
+      name, endpoint: ep.name, originGroup: g.group.name,
+      patterns: strs(r.body, "patterns_to_match", r.line),
+      protocols: strs(r.body, "supported_protocols", r.line).map((x) => pick1(x, ["Http", "Https"] as const, "supported_protocols", r.line)),
+      forwardingProtocol: pick1(optStr(r.body, "forwarding_protocol", r.line) ?? "MatchRequest", ["HttpOnly", "HttpsOnly", "MatchRequest"] as const, "forwarding_protocol", r.line),
+    };
+    if (!route.patterns.length) throw new Fail("patterns_to_match is missing (it's required).", r.line);
+    if (!route.protocols.length) throw new Fail("supported_protocols is missing (it's required).", r.line);
+    if (bool(r.body, "enabled") === false) route.enabled = false;
+    if (bool(r.body, "link_to_default_domain") === false) notes.push(`${ep.profile.name}/${name}: link_to_default_domain is false, so in Azure it only serves custom domains; custom domains aren't simulated, so it was imported on the endpoint's own domain.`);
+    if (bool(r.body, "https_redirect_enabled") !== false && route.protocols.includes("Http")) notes.push(`${ep.profile.name}/${name}: HTTPS redirect (https_redirect_enabled defaults to true) isn't simulated, so HTTP requests are served instead of redirected.`);
+    const extras = ["cdn_frontdoor_custom_domain_ids", "cdn_frontdoor_rule_set_ids", "cdn_frontdoor_origin_path"].filter((k) => r.body.attrs.has(k));
+    if (blocks(r.body, "cache").length) extras.push("cache");
+    if (extras.length) notes.push(`${ep.profile.name}/${name}: ${extras.join(", ")} aren't simulated yet, so they were left off.`);
+    ep.profile.routes.push(route);
+  });
+  if (fds.length) t.frontDoors = fds;
+
   // ---- What wasn't imported
   const known = new Set([
     "azurerm_resource_group", "azurerm_network_security_group", "azurerm_network_security_rule", "azurerm_route_table", "azurerm_route", "azurerm_virtual_network", "azurerm_subnet",
@@ -1061,6 +1169,7 @@ export function parseTerraform(text: string): ImportResult {
     "azurerm_route_server", "azurerm_route_server_bgp_connection",
     "azurerm_virtual_network_gateway", "azurerm_local_network_gateway", "azurerm_virtual_network_gateway_connection",
     "azurerm_express_route_circuit", "azurerm_express_route_circuit_peering",
+    "azurerm_cdn_frontdoor_profile", "azurerm_cdn_frontdoor_endpoint", "azurerm_cdn_frontdoor_origin_group", "azurerm_cdn_frontdoor_origin", "azurerm_cdn_frontdoor_route",
   ]);
   const ras = ofType("azurerm_role_assignment").length;
   if (ras) notes.push(`${ras} role assignment(s) skipped: they name principals by object ID, so the lab tenant's own assignments are kept.`);

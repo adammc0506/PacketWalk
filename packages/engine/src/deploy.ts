@@ -80,6 +80,11 @@
 // "You will need to call the provider to complete the provisioning process before you can link the virtual
 // network to the circuit"), so its peering and connections are refused until the provider has provisioned it.
 //
+// Front Door: Microsoft.Cdn/profiles (sku) with children afdEndpoints, afdEndpoints/routes, originGroups and
+// originGroups/origins (Learn quickstart-create-front-door-bicep). deployment-complete-mode-deletion lists profiles and
+// profiles/afdendpoints as Yes and routes, origin groups and origins as No, so those only go with their parent
+// (an endpoint takes its routes with it). Incremental deployments keep the children a template doesn't name.
+//
 // Not modelled: guest settings (listening ports, ICMP blocking, DNS server roles, BGP routers) aren't ARM
 // properties, so deployments keep them; Azure assigns public IPs, so firewalls keep theirs.
 
@@ -93,7 +98,7 @@ import { nextRouteServerPublicIp } from "./routeServer";
 import { nextVpnPublicIp, vpnGatewayAsn } from "./vpnGateway";
 import { circuitServiceKey } from "./expressRoute";
 import { validate } from "./validate";
-import type { DnsForwardingRuleset, DnsResolver, Firewall, FirewallPolicy, LoadBalancer, PeeringLink, PrivateDnsZone, RouteServer, Topology, VpnConnection, VpnGateway, LocalNetworkGateway, ErConnection, ErGateway, ExpressRouteCircuit } from "./types";
+import type { DnsForwardingRuleset, DnsResolver, Firewall, FirewallPolicy, LoadBalancer, PeeringLink, PrivateDnsZone, RouteServer, Topology, VpnConnection, VpnGateway, LocalNetworkGateway, ErConnection, ErGateway, ExpressRouteCircuit, FrontDoorProfile } from "./types";
 
 export type DeploymentMode = "Incremental" | "Complete";
 
@@ -337,6 +342,25 @@ export function armResources(t: Topology): ArmResource[] {
     } });
     for (const l of rs.vnetLinks) add(`${NET}/dnsForwardingRulesets/${rs.name}/virtualNetworkLinks`, l.name, { properties: { virtualNetwork: ref(vnetName(l.vnetId) ?? l.vnetId) } });
   }
+  for (const p of t.frontDoors ?? []) {
+    const CDN = "Microsoft.Cdn/profiles";
+    add(CDN, p.name, { sku: { name: p.sku } });
+    for (const e of p.endpoints) add(`${CDN}/${p.name}/afdEndpoints`, e.name, { properties: { enabledState: "Enabled" } });
+    for (const g of p.originGroups) {
+      add(`${CDN}/${p.name}/originGroups`, g.name, { properties: {
+        loadBalancingSettings: { sampleSize: g.sampleSize ?? 4, successfulSamplesRequired: g.successfulSamplesRequired ?? 3, additionalLatencyInMilliseconds: g.additionalLatencyMs ?? 0 },
+        healthProbeSettings: g.probe ? { probePath: g.probe.path, probeRequestType: g.probe.method, probeProtocol: g.probe.protocol, probeIntervalInSeconds: g.probe.intervalSeconds } : undefined,
+      } });
+      for (const o of g.origins) add(`${CDN}/${p.name}/originGroups/${g.name}/origins`, o.name, { properties: {
+        hostName: o.hostName, httpPort: o.httpPort ?? 80, httpsPort: o.httpsPort ?? 443, originHostHeader: o.originHostHeader ?? o.hostName,
+        priority: o.priority ?? 1, weight: o.weight ?? 50, enabledState: o.enabled === false ? "Disabled" : "Enabled",
+      } });
+    }
+    for (const r of p.routes) add(`${CDN}/${p.name}/afdEndpoints/${r.endpoint}/routes`, r.name, { properties: {
+      originGroup: ref(`${p.name}/originGroups/${r.originGroup}`), supportedProtocols: r.protocols, patternsToMatch: r.patterns,
+      forwardingProtocol: r.forwardingProtocol, linkToDefaultDomain: "Enabled", enabledState: r.enabled === false ? "Disabled" : "Enabled",
+    } });
+  }
   return out;
 }
 
@@ -390,6 +414,7 @@ function matchIds(current: Topology, tpl: Topology): Map<string, string> {
   byName(current.erCircuits, tpl.erCircuits);
   byName(current.erGateways, tpl.erGateways);
   byName(current.erConnections, tpl.erConnections);
+  byName(current.frontDoors, tpl.frontDoors);
   for (const p of tpl.peerings) {
     const local = map.get(p.localVnetId) ?? p.localVnetId;
     const c = current.peerings.find((q) => q.localVnetId === local && same(q.name, p.name));
@@ -419,6 +444,7 @@ function allIds(t: Topology): string[] {
     ...(t.dnsForwardingRulesets ?? []).map((r) => r.id), ...(t.routeServers ?? []).map((r) => r.id),
     ...(t.vpnGateways ?? []).map((g) => g.id), ...(t.localNetworkGateways ?? []).map((g) => g.id), ...(t.vpnConnections ?? []).map((c) => c.id),
     ...(t.erCircuits ?? []).map((c) => c.id), ...(t.erGateways ?? []).map((g) => g.id), ...(t.erConnections ?? []).map((c) => c.id),
+    ...(t.frontDoors ?? []).map((p) => p.id),
   ];
 }
 
@@ -536,6 +562,15 @@ function merge(current: Topology, template: Topology, remove: (armId: string, in
       (c, x) => ({ ...x, serviceKey: c.serviceKey, providerState: c.providerState, privatePeering: x.privatePeering ?? c.privatePeering })) } : {}),
     ...(current.erGateways || tpl.erGateways?.length ? { erGateways: mergeById<ErGateway>(current.erGateways, tpl.erGateways) } : {}),
     ...(current.erConnections || tpl.erConnections?.length ? { erConnections: mergeById<ErConnection>(current.erConnections, tpl.erConnections) } : {}),
+    // Endpoints, origin groups, origins and routes are child resources: incremental keeps the ones the template doesn't name.
+    ...(current.frontDoors || tpl.frontDoors?.length ? { frontDoors: mergeById<FrontDoorProfile>(current.frontDoors, tpl.frontDoors, (c, x) => ({ ...x,
+      endpoints: mergeChildren(c.endpoints, x.endpoints, (e) => e.name),
+      originGroups: mergeChildren(c.originGroups, x.originGroups, (g) => g.name).map((g) => {
+        const cg = c.originGroups.find((y) => same(y.name, g.name));
+        const tg = x.originGroups.find((y) => same(y.name, g.name));
+        return cg && tg ? { ...tg, origins: mergeChildren(cg.origins, tg.origins, (o) => o.name) } : g;
+      }),
+      routes: mergeChildren(c.routes, x.routes, (r) => `${r.endpoint}/${r.name}`) })) } : {}),
   };
   const inTemplate = new Set(armIds(tpl));
   const drop = (id: string) => { const k = key(id); return remove(k, inTemplate.has(k)); };
@@ -615,6 +650,14 @@ function removeResources(t: Topology, drop: (armId: string) => boolean): Topolog
       peers: r.peers.filter((p) => !drop(idOf(`${NET}/virtualHubs/${r.name}/bgpConnections`, p.name))) })) } : {}),
     ...vpnLeft(t, (type, name) => drop(idOf(type, name))),
     ...erLeft(t, (type, name) => drop(idOf(type, name))),
+    ...(t.frontDoors ? { frontDoors: t.frontDoors.filter((p) => !drop(idOf("Microsoft.Cdn/profiles", p.name))).map((p) => {
+      const base = `Microsoft.Cdn/profiles/${p.name}`;
+      const endpoints = p.endpoints.filter((e) => !drop(idOf(`${base}/afdEndpoints`, e.name)));
+      return { ...p, endpoints,
+        originGroups: p.originGroups.filter((g) => !drop(idOf(`${base}/originGroups`, g.name)))
+          .map((g) => ({ ...g, origins: g.origins.filter((o) => !drop(idOf(`${base}/originGroups/${g.name}/origins`, o.name))) })),
+        routes: p.routes.filter((r) => endpoints.some((e) => e.name === r.endpoint) && !drop(idOf(`${base}/afdEndpoints/${r.endpoint}/routes`, r.name))) };
+    }) } : {}),
     ...(t.loadBalancers ? { loadBalancers: t.loadBalancers.filter((l) => !drop(idOf(`${NET}/loadBalancers`, l.name))).map((l) => ({ ...l, backendPools: l.backendPools.map((p) => ({ ...p, vmIds: p.vmIds.filter((id) => vmsLeft.has(id)) })) })) } : {}),
   };
 }
@@ -728,6 +771,7 @@ export function completeModeDeletes(armId: string): boolean {
   const seg = path.split("/");
   if (seg.length === 3) return true;
   if (seg.length === 5 && seg[1] === "dnsresolvers") return seg[3] === "inboundendpoints" || seg[3] === "outboundendpoints";
+  if (seg.length === 5 && seg[0] === "microsoft.cdn" && seg[1] === "profiles") return seg[3] === "afdendpoints";
   return seg.length === 5 && seg[1] === "privatednszones" && seg[3] === "virtualnetworklinks";
 }
 
@@ -794,6 +838,10 @@ export function formatWhatIf(changes: ResourceChange[]): string[] {
 export function azurermType(c: { type: string; props?: PropertyChange[] }): string {
   const base = c.type.toLowerCase();
   if (base.endsWith("/virtualnetworkpeerings")) return "azurerm_virtual_network_peering";
+  if (/^microsoft\.cdn\/profiles\/[^/]+\/afdendpoints\/[^/]+\/routes$/.test(base)) return "azurerm_cdn_frontdoor_route";
+  if (/^microsoft\.cdn\/profiles\/[^/]+\/afdendpoints$/.test(base)) return "azurerm_cdn_frontdoor_endpoint";
+  if (/^microsoft\.cdn\/profiles\/[^/]+\/origingroups\/[^/]+\/origins$/.test(base)) return "azurerm_cdn_frontdoor_origin";
+  if (/^microsoft\.cdn\/profiles\/[^/]+\/origingroups$/.test(base)) return "azurerm_cdn_frontdoor_origin_group";
   if (/expressroutecircuits\/[^/]+\/peerings$/.test(base)) return "azurerm_express_route_circuit_peering";
   if (base.endsWith("/rulecollectiongroups")) return "azurerm_firewall_policy_rule_collection_group";
   if (/virtualhubs\/[^/]+\/ipconfigurations$/.test(base)) return "azurerm_route_server (ip configuration)";
@@ -827,6 +875,7 @@ export function azurermType(c: { type: string; props?: PropertyChange[] }): stri
     "microsoft.network/dnsresolvers": "azurerm_private_dns_resolver",
     "microsoft.network/dnsforwardingrulesets": "azurerm_private_dns_resolver_dns_forwarding_ruleset",
     "microsoft.network/applicationgateways": "azurerm_application_gateway",
+    "microsoft.cdn/profiles": "azurerm_cdn_frontdoor_profile",
     "microsoft.network/applicationgatewaywebapplicationfirewallpolicies": "azurerm_web_application_firewall_policy",
   };
   return map[base] ?? c.type;

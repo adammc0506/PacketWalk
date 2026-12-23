@@ -17,7 +17,7 @@ import { DNS_RESOLVER_DELEGATION } from "./resolver";
 import { nextRouteServerPublicIp, ROUTE_SERVER_ASN } from "./routeServer";
 import { nextVpnPublicIp, VPN_GATEWAY_ASN, VPN_SKUS } from "./vpnGateway";
 import { circuitServiceKey, ER_GATEWAY_SKUS, ER_PROVIDERS } from "./expressRoute";
-import type { ErCircuitTier, ErGatewaySku, ExpressRouteCircuit } from "./types";
+import type { ErCircuitTier, ErGatewaySku, ExpressRouteCircuit, FdOrigin, FdOriginGroup, FdProtocol, FdRoute, FrontDoorProfile } from "./types";
 import type { BgpNetwork, DnsForwardingRule, DnsForwardingRuleset, DnsResolver, RouteServer, LocalNetworkGateway, VpnConnection, VpnGateway, VpnGatewaySku } from "./types";
 import type { AgwProtocol, AppGateway, NatGateway, LoadBalancer, Listener, LbProbeProtocol, NextHopType, NsgProtocol, NsgRule, PeeringLink, Route, Topology, Vm, WafExclusion, WafPolicy, WafRuleSet } from "./types";
 import { emptyTopology } from "./types";
@@ -58,6 +58,10 @@ export const QUICK_BUILD_SYNTAX: { syntax: string; example: string }[] = [
   { syntax: "erc <name> <peering location> [bw <mbps>] [tier local|standard|premium] [unlimited] [provisioned] [peering <asn>:<primary /30>,<secondary /30>] [vlan <id>] [peeringoff]", example: "erc er-london London provisioned peering 65020:172.16.0.0/30,172.16.0.4/30" },
   { syntax: "ergw <name> <vnet> [sku <sku>] (uses the vnet's GatewaySubnet)", example: "ergw ergw-hub hub" },
   { syntax: "erconn <name> <ergw> <circuit>", example: "erconn cn-hub-er ergw-hub er-london" },
+  { syntax: "afd <name> [premium] [endpoint <name>,…] (a Front Door profile; the endpoint defaults to the profile's name)", example: "afd afd-shop endpoint shop" },
+  { syntax: "afdgroup <profile>/<group> [probe http|https[/<path>]] [get] [interval <s>] [noprobe] [samples <n>/<required>] [latency <ms>]", example: "afdgroup afd-shop/og-web probe http/health interval 30" },
+  { syntax: "afdorigin <profile>/<group> <name> <host|ip> [priority 1-5] [weight 1-1000] [http <port>] [https <port>] [hostheader <host>] [disabled] (creates the group if needed)", example: "afdorigin afd-shop/og-web lb-uksouth 203.0.113.100 priority 1" },
+  { syntax: "afdroute <profile>/<route> <endpoint> <group> [patterns /*,/images/*] [protocols http,https] [forward http|https|match] [disabled]", example: "afdroute afd-shop/route-web shop og-web forward http" },
   { syntax: "lb <name> <vnet>/<subnet>|public [ip <ip>] backends <vm>,… probe <tcp|http|https>/<port>[/path] rule <tcp|udp>/<port>[:<backend port>]|haports …", example: "lb lb-web spoke1/snet-lb backends web01,web02 probe tcp/80 rule tcp/80" },
 ];
 
@@ -185,7 +189,7 @@ export function parseQuickBuild(text: string): QuickBuildResult {
   for (const s of stmts) {
     const w = s.words;
     switch (w[0].toLowerCase()) {
-      case "vnet": case "nsg": case "rt": case "routetable": case "route-table": case "subnet": case "lb": case "nat": case "agw": case "waf": case "resolver": case "ruleset": case "fwd": case "rs": case "bgp": case "vpngw": case "lgw": case "s2s": case "erc": case "ergw": case "erconn":
+      case "vnet": case "nsg": case "rt": case "routetable": case "route-table": case "subnet": case "lb": case "nat": case "agw": case "waf": case "resolver": case "ruleset": case "fwd": case "rs": case "bgp": case "vpngw": case "lgw": case "s2s": case "erc": case "ergw": case "erconn": case "afd": case "afdgroup": case "afdorigin": case "afdroute":
         break;
       case "vm": {
         const [, ref, name, ...opts] = w;
@@ -286,7 +290,7 @@ export function parseQuickBuild(text: string): QuickBuildResult {
         break;
       }
       default:
-        err(s, `Unknown statement "${w[0]}". Start with vnet, subnet, vm, peer, nsg, rule, rt, route, lb, nat, waf, agw, resolver, ruleset, fwd, rs, bgp, vpngw, lgw, s2s, erc, ergw or erconn.`);
+        err(s, `Unknown statement "${w[0]}". Start with vnet, subnet, vm, peer, nsg, rule, rt, route, lb, nat, waf, agw, resolver, ruleset, fwd, rs, bgp, vpngw, lgw, s2s, erc, ergw, erconn, afd, afdgroup, afdorigin or afdroute.`);
     }
   }
   // Route Servers: in the vnet's RouteServerSubnet; peers default to the name of the VM with that IP.
@@ -477,6 +481,133 @@ export function parseQuickBuild(text: string): QuickBuildResult {
     if (!c) { err(s, `No ExpressRoute circuit called "${cName ?? ""}".`); continue; }
     if (rest.length) { err(s, `Unexpected "${rest.join(" ")}": write connections as erconn <name> <ergw> <circuit>.`); continue; }
     (t.erConnections ??= []).push({ id: `qb-cn-${slug(name)}`, name, erGatewayId: gw.id, circuitId: c.id });
+  }
+  // Front Door: profiles (with endpoints), origin groups, origins (which create their group with the portal's default
+  // probe if it isn't declared), then routes.
+  const fdProfile = (s: Stmt, n: string) => {
+    const p = (t.frontDoors ?? []).find((x) => x.name.toLowerCase() === n.toLowerCase());
+    if (!p) err(s, `No Front Door profile called "${n}" (declare it with afd ${n}).`);
+    return p;
+  };
+  const fdSplit = (s: Stmt, ref: string | undefined, what: string) => {
+    const [pn, cn, extra] = (ref ?? "").split("/");
+    if (!pn || !cn || extra !== undefined) { err(s, `"${ref ?? ""}" should be <profile>/<${what}>.`); return undefined; }
+    if (!NAME_RE.test(cn)) { err(s, `"${cn}" isn't a valid ${what} name.`); return undefined; }
+    const p = fdProfile(s, pn);
+    return p ? { p, name: cn } : undefined;
+  };
+  for (const s of stmts) {
+    const [kw, name, ...opts] = s.words;
+    if (kw.toLowerCase() !== "afd") continue;
+    if (!okName(s, name, "Front Door profile")) continue;
+    if ((t.frontDoors ?? []).some((x) => x.name.toLowerCase() === name.toLowerCase())) { err(s, `Front Door profile "${name}" is defined twice.`); continue; }
+    const p: FrontDoorProfile = { id: `qb-afd-${slug(name)}`, name, sku: "Standard_AzureFrontDoor", endpoints: [], originGroups: [], routes: [] };
+    let bad = false;
+    for (let i = 0; i < opts.length && !bad; i++) {
+      const k = opts[i].toLowerCase();
+      if (k === "premium") p.sku = "Premium_AzureFrontDoor";
+      else if (k === "standard") p.sku = "Standard_AzureFrontDoor";
+      else if (k === "endpoint" || k === "endpoints") {
+        const eps = (opts[++i] ?? "").split(",").filter(Boolean);
+        if (!eps.length || eps.some((e) => !NAME_RE.test(e))) { err(s, `"endpoint" needs endpoint names, e.g. endpoint shop.`); bad = true; } else p.endpoints.push(...eps.map((e) => ({ name: e })));
+      } else { err(s, `Unknown Front Door option "${opts[i]}" (use premium or endpoint).`); bad = true; }
+    }
+    if (bad) continue;
+    if (!p.endpoints.length) p.endpoints.push({ name });
+    (t.frontDoors ??= []).push(p);
+  }
+  const DEFAULT_FD_PROBE = { path: "/", protocol: "Http" as const, method: "HEAD" as const, intervalSeconds: 100 };
+  for (const s of stmts) {
+    const [kw, ref, ...opts] = s.words;
+    if (kw.toLowerCase() !== "afdgroup") continue;
+    const r = fdSplit(s, ref, "group");
+    if (!r) continue;
+    if (r.p.originGroups.some((g) => g.name.toLowerCase() === r.name.toLowerCase())) { err(s, `Origin group "${r.name}" is defined twice.`); continue; }
+    const g: FdOriginGroup = { name: r.name, probe: { ...DEFAULT_FD_PROBE }, origins: [] };
+    let bad = false;
+    for (let i = 0; i < opts.length && !bad; i++) {
+      const k = opts[i].toLowerCase();
+      const v = opts[i + 1] ?? "";
+      if (k === "probe") {
+        const m = /^(https?)(\/.*)?$/i.exec(v);
+        if (!m) { err(s, `"probe" needs http or https and an optional path, e.g. probe http/health.`); bad = true; } else g.probe = { ...g.probe ?? DEFAULT_FD_PROBE, protocol: m[1].toLowerCase() === "https" ? "Https" : "Http", path: m[2] ?? "/" };
+        i++;
+      } else if (k === "get" || k === "head") { if (g.probe) g.probe.method = k === "get" ? "GET" : "HEAD"; }
+      else if (k === "interval") {
+        if (!/^\d+$/.test(v)) { err(s, `"interval" needs seconds, e.g. interval 30.`); bad = true; } else if (g.probe) g.probe.intervalSeconds = Number(v);
+        i++;
+      } else if (k === "noprobe") g.probe = undefined;
+      else if (k === "samples") {
+        const m = /^(\d+)\/(\d+)$/.exec(v);
+        if (!m) { err(s, `"samples" needs <sample size>/<successful samples required>, e.g. samples 4/3.`); bad = true; } else { g.sampleSize = Number(m[1]); g.successfulSamplesRequired = Number(m[2]); }
+        i++;
+      } else if (k === "latency") {
+        if (!/^\d+$/.test(v)) { err(s, `"latency" needs milliseconds, e.g. latency 50.`); bad = true; } else if (Number(v)) g.additionalLatencyMs = Number(v);
+        i++;
+      } else { err(s, `Unknown origin group option "${opts[i]}" (use probe, get, interval, noprobe, samples or latency).`); bad = true; }
+    }
+    if (bad) continue;
+    if (opts.some((o) => o.toLowerCase() === "noprobe") && opts.some((o) => ["probe", "get", "interval"].includes(o.toLowerCase()))) { err(s, `"noprobe" can't go with probe settings.`); continue; }
+    r.p.originGroups.push(g);
+  }
+  for (const s of stmts) {
+    const [kw, ref, name, host, ...opts] = s.words;
+    if (kw.toLowerCase() !== "afdorigin") continue;
+    const r = fdSplit(s, ref, "group");
+    if (!r || !okName(s, name, "origin")) continue;
+    if (!host) { err(s, "Write origins as: afdorigin <profile>/<group> <name> <host or IP> …"); continue; }
+    let g = r.p.originGroups.find((x) => x.name.toLowerCase() === r.name.toLowerCase());
+    if (!g) { g = { name: r.name, probe: { ...DEFAULT_FD_PROBE }, origins: [] }; r.p.originGroups.push(g); }
+    if (g.origins.some((o) => o.name.toLowerCase() === name.toLowerCase())) { err(s, `Origin "${name}" is defined twice in ${g.name}.`); continue; }
+    const o: FdOrigin = { name, hostName: host };
+    let bad = false;
+    for (let i = 0; i < opts.length && !bad; i++) {
+      const k = opts[i].toLowerCase();
+      const v = opts[i + 1] ?? "";
+      const n = () => { if (!/^\d+$/.test(v)) { err(s, `"${k}" needs a number.`); bad = true; return undefined; } i++; return Number(v); };
+      if (k === "priority") { const x = n(); if (x !== undefined && x !== 1) o.priority = x; }
+      else if (k === "weight") { const x = n(); if (x !== undefined && x !== 50) o.weight = x; }
+      else if (k === "http") { const x = n(); if (x !== undefined && x !== 80) o.httpPort = x; }
+      else if (k === "https") { const x = n(); if (x !== undefined && x !== 443) o.httpsPort = x; }
+      else if (k === "hostheader") { if (!v) { err(s, `"hostheader" needs a host name.`); bad = true; } else if (v !== host) o.originHostHeader = v; i++; }
+      else if (k === "disabled") o.enabled = false;
+      else { err(s, `Unknown origin option "${opts[i]}" (use priority, weight, http, https, hostheader or disabled).`); bad = true; }
+    }
+    if (bad) continue;
+    g.origins.push(o);
+  }
+  for (const s of stmts) {
+    const [kw, ref, epName, groupName, ...opts] = s.words;
+    if (kw.toLowerCase() !== "afdroute") continue;
+    const r = fdSplit(s, ref, "route");
+    if (!r) continue;
+    if (r.p.routes.some((x) => x.name.toLowerCase() === r.name.toLowerCase())) { err(s, `Route "${r.name}" is defined twice.`); continue; }
+    const ep = r.p.endpoints.find((e) => e.name.toLowerCase() === (epName ?? "").toLowerCase());
+    const g = r.p.originGroups.find((x) => x.name.toLowerCase() === (groupName ?? "").toLowerCase());
+    if (!ep) { err(s, `${r.p.name} has no endpoint called "${epName ?? ""}". Write routes as: afdroute <profile>/<route> <endpoint> <group> ….`); continue; }
+    if (!g) { err(s, `${r.p.name} has no origin group called "${groupName ?? ""}".`); continue; }
+    const route: FdRoute = { name: r.name, endpoint: ep.name, originGroup: g.name, patterns: ["/*"], protocols: ["Http", "Https"], forwardingProtocol: "MatchRequest" };
+    let bad = false;
+    for (let i = 0; i < opts.length && !bad; i++) {
+      const k = opts[i].toLowerCase();
+      const v = opts[i + 1] ?? "";
+      if (k === "patterns" || k === "pattern") {
+        const ps = v.split(",").filter(Boolean);
+        if (!ps.length) { err(s, `"patterns" needs paths, e.g. patterns /*,/images/*.`); bad = true; } else route.patterns = ps;
+        i++;
+      } else if (k === "protocols" || k === "protocol") {
+        const ps = v.split(",").filter(Boolean).map((x) => (x.toLowerCase() === "http" ? "Http" : x.toLowerCase() === "https" ? "Https" : undefined));
+        if (!ps.length || ps.some((x) => !x)) { err(s, `"protocols" needs http, https or http,https.`); bad = true; } else route.protocols = [...new Set(ps as FdProtocol[])];
+        i++;
+      } else if (k === "forward") {
+        const f = ({ http: "HttpOnly", https: "HttpsOnly", match: "MatchRequest" } as const)[v.toLowerCase() as "http"];
+        if (!f) { err(s, `"forward" needs http, https or match.`); bad = true; } else route.forwardingProtocol = f;
+        i++;
+      } else if (k === "disabled") route.enabled = false;
+      else { err(s, `Unknown route option "${opts[i]}" (use patterns, protocols, forward or disabled).`); bad = true; }
+    }
+    if (bad) continue;
+    r.p.routes.push(route);
   }
   // BGP routers on VMs (in-guest config, like FRR's router bgp / neighbor / network).
   for (const s of stmts) {
@@ -997,6 +1128,27 @@ export function toQuickBuild(t: Topology): string {
     if (!gw || !c || !NAME_RE.test(cn.name)) { skipped.push(`connection "${cn.name}" (missing gateway or circuit, or the name can't be written)`); continue; }
     lines.push(`erconn ${cn.name} ${gw.name} ${c.name}`);
   }
+  for (const p of t.frontDoors ?? []) {
+    const ok = (x: string) => /^[^\s#;,]+$/.test(x);
+    if (!NAME_RE.test(p.name) || p.endpoints.some((e) => !NAME_RE.test(e.name)) || p.originGroups.some((g) => !NAME_RE.test(g.name) || g.origins.some((o) => !NAME_RE.test(o.name) || !ok(o.hostName) || (o.originHostHeader !== undefined && !ok(o.originHostHeader))))
+      || p.routes.some((r) => !NAME_RE.test(r.name) || r.patterns.some((x) => !ok(x)) || !r.protocols.length)) { skipped.push(`Front Door profile "${p.name}" (a name, host or pattern can't be written)`); continue; }
+    lines.push(`afd ${p.name}${p.sku === "Premium_AzureFrontDoor" ? " premium" : ""} endpoint ${p.endpoints.map((e) => e.name).join(",")}`);
+    for (const g of p.originGroups) {
+      const o: string[] = [];
+      if (!g.probe) o.push("noprobe");
+      else o.push(`probe ${g.probe.protocol.toLowerCase()}${g.probe.path !== "/" ? g.probe.path : ""}`, ...(g.probe.method === "GET" ? ["get"] : []), `interval ${g.probe.intervalSeconds}`);
+      if ((g.sampleSize ?? 4) !== 4 || (g.successfulSamplesRequired ?? 3) !== 3) o.push(`samples ${g.sampleSize ?? 4}/${g.successfulSamplesRequired ?? 3}`);
+      if (g.additionalLatencyMs) o.push(`latency ${g.additionalLatencyMs}`);
+      lines.push(`afdgroup ${p.name}/${g.name} ${o.join(" ")}`);
+      for (const x of g.origins) {
+        lines.push(`afdorigin ${p.name}/${g.name} ${x.name} ${x.hostName}${x.priority && x.priority !== 1 ? ` priority ${x.priority}` : ""}${x.weight && x.weight !== 50 ? ` weight ${x.weight}` : ""}${x.httpPort && x.httpPort !== 80 ? ` http ${x.httpPort}` : ""}${x.httpsPort && x.httpsPort !== 443 ? ` https ${x.httpsPort}` : ""}${x.originHostHeader && x.originHostHeader !== x.hostName ? ` hostheader ${x.originHostHeader}` : ""}${x.enabled === false ? " disabled" : ""}`);
+      }
+    }
+    for (const r of p.routes) {
+      const fwd = r.forwardingProtocol === "HttpOnly" ? " forward http" : r.forwardingProtocol === "HttpsOnly" ? " forward https" : "";
+      lines.push(`afdroute ${p.name}/${r.name} ${r.endpoint} ${r.originGroup}${r.patterns.join(",") !== "/*" ? ` patterns ${r.patterns.join(",")}` : ""}${r.protocols.length === 2 ? "" : ` protocols ${r.protocols.map((x) => x.toLowerCase()).join(",")}`}${fwd}${r.enabled === false ? " disabled" : ""}`);
+    }
+  }
   for (const vm of t.vms) {
     if (!vm.bgp || !NAME_RE.test(vm.name)) continue;
     const b = vm.bgp;
@@ -1034,7 +1186,6 @@ export function toQuickBuild(t: Topology): string {
     ...count(t.privateDnsZones?.length ?? 0, "private DNS zone(s)"),
     ...count(t.storageAccounts?.length ?? 0, "storage account(s)"),
     ...count(t.privateEndpoints?.length ?? 0, "private endpoint(s)"),
-    ...count(t.frontDoors?.length ?? 0, "Front Door profile(s)"),
     ...count(t.vms.filter((v) => v.dnsServer || v.nicDnsServers?.length).length, "VM DNS setting(s)"),
     ...count(t.vnets.flatMap((v) => v.subnets).filter((s) => s.privateEndpointNetworkPolicies || s.defaultOutboundAccess !== undefined).length, "subnet policy setting(s)"),
   ];
