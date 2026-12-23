@@ -813,6 +813,14 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   resources (routes under `afdEndpoints/<ep>/routes`), incremental keeps unnamed children, complete mode per Learn's table (profiles
   and afdEndpoints Yes; origin groups, origins, routes No; an endpoint takes its routes), azurerm types. Role assignments on profiles
   export. Engine tests fdiac.test.ts.
+- Front Door slice 3 (Front Door is done): lab "Front Door says 504" (`frontDoorLab()`: vnet-web 10.70.0.0/16, public lb-web
+  203.0.113.100 HTTP 80 -> web01/web02; afd-shop endpoint shop, og-web (HEAD / Http 30 s) with origin lb-web, route-web /* forwarding
+  HttpOnly; nsg-snet-web only has Allow-Office-80 from 198.51.100.0/24). Steps: Test a request gives 504 (`http:504:internet:192.0.2.251`),
+  Internet client to 203.0.113.100 passes, open Origin groups (route mark), security question TCP 80 from 192.0.2.4 (DenyAllInBound),
+  allow AzureFrontDoor.Backend (checked: origin healthy, Front Door allowed, a random internet address 198.18.0.20 still denied, so
+  opening Internet doesn't count), 200 through Front Door, delete Allow-Office-80, direct test fails (`fail-at:*:internet:203.0.113.100`).
+  Gallery "Front Door in front of a public load balancer" (`frontDoorTemplate`: only AzureFrontDoor.Backend allowed). Engine tests
+  fdlab.test.ts.
 - Topology map zoom (user report: lab 1's map "didn't show machine A" on a phone; the SVG had min-width 560px and
   the unpeered vnet-a was sorted last, off the right edge). `layout` keeps the lab's VNet order apart from the hub;
   `ZoomBar` in topology.tsx: − / Fit / + (steps 25%-200% of natural size, starting from the fitted scale measured with
@@ -827,7 +835,7 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    then start the next. Load Balancer is done (parts 1-4).
    NAT Gateway is done (slices 1-3). Application Gateway/WAF is done (slices 1-6).
    Private Resolver is done (slices 1-3). Route Server is done (slices 1-3).
-   VPN gateway slices 1-3 (engine + UI, IaC, lab + gallery) are done. Route Server branch-to-branch with the VPN gateway is done (slices 1-2). ExpressRoute is done (slices 1-3). Front Door slices 1-2 (engine + UI, IaC) are done. Next: Front Door slice 3 = lab + gallery template (e.g. "Front Door says 504": origin NSG lets only the Internet client in / blocks AzureFrontDoor.Backend, or a priority-1 origin down; also show locking the origin to the AzureFrontDoor.Backend tag), optionally a map device; later: WAF policy on Front Door, rule sets, custom domains. Then governance/landing zone. Optional later for ExpressRoute: Route Server route exchange with the ER gateway, Microsoft peering, Global Reach, FastPath, authorizations. Optional later for Route Server: `vtysh -c "show ip bgp summary"`
+   VPN gateway slices 1-3 (engine + UI, IaC, lab + gallery) are done. Route Server branch-to-branch with the VPN gateway is done (slices 1-2). ExpressRoute is done (slices 1-3). Front Door is done (slices 1-3). Next: governance/landing zone (the last v2 item; read its part of the requirements doc and slice it like the others: engine + UI, IaC, lab + gallery). Optional later for Front Door: WAF policy on Front Door (Premium managed rules, custom rules), rule sets, custom domains and certificates, caching, HTTPS redirect, session affinity, Private Link origins, X-Azure-FDID header check, a map device. Optional later for ExpressRoute: Route Server route exchange with the ER gateway, Microsoft peering, Global Reach, FastPath, authorizations. Optional later for Route Server: `vtysh -c "show ip bgp summary"`
    in the terminal, an RS device on the map.
    Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
    rules, VM-to-public-frontend hairpin.

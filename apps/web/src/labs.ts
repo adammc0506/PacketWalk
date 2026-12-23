@@ -2093,7 +2093,7 @@ export const FRONT_DOOR_LAB: Lab = {
     {
       id: "see-504",
       title: "See the 504",
-      todo: "Open afd-shop, Test a request, and send GET / over HTTP.",
+      todo: "Open afd-shop, Test a request, and send GET / (HTTP or HTTPS: route-web accepts both).",
       why: "Front Door accepted the request at its edge and matched route-web, but got no answer from the origin in time, so it returns 504 Gateway Timeout.",
       link: href("frontdoors", "afd-shop", "test"),
       linkLabel: "Open afd-shop's Test a request",
