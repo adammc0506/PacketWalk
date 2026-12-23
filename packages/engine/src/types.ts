@@ -32,6 +32,9 @@ export interface Subnet {
 export type PrivateEndpointNetworkPolicies = "Disabled" | "Enabled" | "NetworkSecurityGroupEnabled" | "RouteTableEnabled";
 
 export interface VNet {
+  /** Azure tags and region (policy.ts). Absent = no tags, the lab region. */
+  tags?: Record<string, string>;
+  location?: string;
   id: string;
   name: string;
   addressSpaces: Cidr[];
@@ -112,6 +115,9 @@ export interface Listener {
 
 /** A lightweight test machine: one NIC, an IP and the ports it answers on. */
 export interface Vm {
+  /** Azure tags and region (policy.ts). Absent = no tags, the lab region. */
+  tags?: Record<string, string>;
+  location?: string;
   id: string;
   name: string;
   os?: "Windows" | "Linux";

@@ -14,6 +14,7 @@ import { newId } from "../templates";
 import { Blade, Cmd, Essentials, failTitle } from "../ui";
 import { CreatePanel } from "./create";
 import { IamPanel } from "./iam";
+import { ScopePolicies } from "./policy";
 
 /** Make sure the draft has a governance object to edit (older saves have none). */
 const gov = (x: Topology) => (x.governance ??= defaultGovernance());
@@ -138,7 +139,7 @@ export function ManagementGroupsPage() {
   );
 }
 
-const MG_MENU = [{ key: "overview", label: "Overview" }, { key: "iam", label: "Access control (IAM)" }, { key: "settings", label: "Settings" }];
+const MG_MENU = [{ key: "overview", label: "Overview" }, { key: "iam", label: "Access control (IAM)" }, { key: "policies", label: "Policies" }, { key: "settings", label: "Settings" }];
 
 export function ManagementGroupPage({ id: raw, tab = "overview" }: { id: string; tab?: string }) {
   const { topology: t, tryUpdate } = useStore();
@@ -193,6 +194,7 @@ export function ManagementGroupPage({ id: raw, tab = "overview" }: { id: string;
         {root && <p className="hint">The root group's ID is the tenant ID. It can't be moved or deleted, and no one has access to it until a Global Administrator elevates their access (Management groups blade).</p>}
       </>}
       {tab === "iam" && <IamPanel scope={scope} />}
+      {tab === "policies" && <ScopePolicies scope={scope} />}
       {tab === "settings" && <>
         <div className="panel">
           <h3>Display name</h3>

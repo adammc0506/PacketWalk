@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { readDeniedMessage, RESOURCE_TYPES, resourceScope, type ResourceKind } from "@packetwalk/engine";
 import { href, useStore } from "./store";
 import { IamPanel } from "./pages/iam";
+import { TagsPanel } from "./pages/policy";
 
 export interface Crumb { label: string; to?: string }
 
@@ -37,9 +38,11 @@ export function Blade(props: {
   // Every resource blade gets "Access control (IAM)" after Overview, as in the portal.
   const kind = props.base?.length === 2 && props.base[0] in RESOURCE_TYPES ? (props.base[0] as ResourceKind) : undefined;
   const scope = kind ? resourceScope(topology, kind, props.base![1]) : undefined;
-  const menu = scope && props.menu ? [props.menu[0], { key: "iam", label: "Access control (IAM)" }, ...props.menu.slice(1)] : props.menu;
+  // ... and "Tags" (tags and region; edits are evaluated by Azure Policy like any update).
+  const menu = scope && props.menu ? [props.menu[0], { key: "iam", label: "Access control (IAM)" }, { key: "tags", label: "Tags" }, ...props.menu.slice(1)] : props.menu;
   const iam = scope && props.active === "iam";
-  props = { ...props, menu, commands: iam ? undefined : props.commands, children: iam ? <IamPanel scope={scope} /> : props.children };
+  const tags = scope && props.active === "tags";
+  props = { ...props, menu, commands: iam || tags ? undefined : props.commands, children: iam ? <IamPanel scope={scope} /> : tags ? <TagsPanel kind={kind!} id={props.base![1]} /> : props.children };
   // Without read access ARM returns AuthorizationFailed, and the portal shows "No access".
   if (kind && scope && user && !canSee(kind, props.base![1])) {
     props = {
@@ -143,6 +146,7 @@ export function DeleteCmd({ what, blocker, onDelete, back }: { what: string; blo
 
 /** Banner title for refused edits: ARM checks authorization before it validates. */
 export function failTitle(errors: string[]): string {
+  if (errors.some((e) => e.startsWith("RequestDisallowedByPolicy"))) return "Disallowed by policy.";
   return errors.some((e) => e.startsWith("AuthorizationFailed") || e.startsWith("Authorization_RequestDenied") || e.startsWith("Removing self")) ? "Authorization failed." : "Validation failed.";
 }
 

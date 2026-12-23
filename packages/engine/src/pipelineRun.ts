@@ -28,6 +28,7 @@
 // pipeline to be denied access and the stage to fail." A waiting run keeps a copy of the repo at its
 // commit, so later commits don't change what it deploys; the network is read when it resumes.
 
+import { evaluateRequest, policyResources } from "./policy";
 import { armResources, deployTemplate, formatTerraformPlan, formatWhatIf, terraformPlan, armIds, type ResourceChange } from "./deploy";
 import { checkPipeline, projectEnvironments, repoFile, type DevOpsPipeline, type DevOpsProject, type RepoFile } from "./devops";
 import { parseBicep, type ImportResult } from "./iacImport";
@@ -194,6 +195,16 @@ function runCommand(ctx: Ctx, ws: JobWs, c: PipelineCommand, as: SignedIn | null
         deny(ctx, denied);
         const parts = denied.map((d) => { const seg = d.action.scope.split("/"); return `Authorization failed for template resource '${seg[seg.length - 1]}' of type '${readActionForId(d.action.scope).replace(/\/read$/, "")}'. The client '${as!.appId}' with object id '${as!.principalId}' does not have permission to perform action '${d.action.action}' at scope '${d.action.scope}'.`; });
         log.push(`ERROR: {"code":"InvalidTemplateDeployment","message":${JSON.stringify(parts.length === 1 ? `The template deployment failed with error: '${parts[0]}'` : `Deployment failed with multiple errors: '${parts.join(" ")}'`)}}`);
+        return false;
+      }
+    }
+    // Azure Policy evaluates every resource the template PUTs during validation (create validates first).
+    if (c.action !== "what-if" && !r.errors.length) {
+      const tplIds = new Set(armResources(tpl.topology).map((res) => res.id.toLowerCase()));
+      const pol = evaluateRequest(ctx.net, r.after, (res) => tplIds.has(res.id.toLowerCase()) || (!!res.owner && tplIds.has((policyResources(r.after).find((o) => o.key === res.owner)?.id ?? "").toLowerCase())));
+      if (pol.errors.length) {
+        for (const id of pol.deniedBy) if (!ctx.denied.includes(`RequestDisallowedByPolicy:${id}`)) ctx.denied.push(`RequestDisallowedByPolicy:${id}`);
+        log.push(`ERROR: {"code":"InvalidTemplateDeployment","message":"The template deployment failed because of policy violation. Please see details for more information.","details":${JSON.stringify(pol.errors.map((e) => ({ code: "RequestDisallowedByPolicy", message: e.replace(/^RequestDisallowedByPolicy: /, "") })))}}`);
         return false;
       }
     }

@@ -10,6 +10,7 @@ import type { Issue } from "./validate";
 import { defaultCompliancePolicies, defaultDevices, type CompliancePolicy, type Device, type NoPolicyMarking } from "./devices";
 import { defaultCaPolicies, defaultNamedLocations, type CaPolicy, type NamedLocation } from "./conditionalAccess";
 import { GLOBAL_ADMIN_ID, directoryRolesOf, type DirectoryRoleAssignment } from "./entraRoles";
+import { policyActions } from "./policy";
 import {
   governanceOf, hierarchyRows, isRootMg, mgDisplayName, mgIdOfScope, mgScope, ROOT_SCOPE, rootMgScope, scopeInherits, subscriptionParent,
   subscriptionScope, subscriptionsOf, TENANT_ID, type Governance,
@@ -134,6 +135,18 @@ export const BUILT_IN_ROLES: RoleDefinition[] = [
     actions: ["Microsoft.Management/managementGroups/read", "Microsoft.Management/managementGroups/subscriptions/read", "Microsoft.Authorization/*/read"], notActions: [],
   },
   {
+    // Learn built-in-roles/management-and-governance: assigns policies, which Contributor can't
+    // (Microsoft.Authorization/*/Write is one of Contributor's NotActions).
+    id: "36243c78-bf99-498c-9df9-86d9f8d28608", name: "Resource Policy Contributor",
+    description: "Users with rights to create/modify resource policy, create support ticket and read resources/hierarchy.",
+    actions: [
+      "*/read", "Microsoft.Authorization/policyassignments/*", "Microsoft.Authorization/policydefinitions/*", "Microsoft.Authorization/policyexemptions/*",
+      "Microsoft.Authorization/policyenrollments/*", "Microsoft.Authorization/policysetdefinitions/*", "Microsoft.PolicyInsights/*",
+      "Microsoft.Resources/deployments/*", "Microsoft.Support/*",
+    ],
+    notActions: [],
+  },
+  {
     id: "4d97b98b-1d4f-4787-a291-c67834d212e7", name: "Network Contributor",
     description: "Lets you manage networks, but not access to them.",
     actions: [
@@ -211,7 +224,7 @@ export const RESOURCE_TYPES = {
 } as const;
 export type ResourceKind = keyof typeof RESOURCE_TYPES;
 
-function collection(t: Topology, kind: ResourceKind): { id: string; name: string }[] {
+export function collection(t: Topology, kind: ResourceKind): { id: string; name: string }[] {
   switch (kind) {
     case "vnets": return t.vnets;
     case "vms": return t.vms;
@@ -484,7 +497,7 @@ export function requiredActions(before: Topology, after: Topology): RequiredActi
   for (const v of after.vms) {
     const o = before.vms.find((x) => x.id === v.id);
     if (!o) need("Microsoft.Compute/virtualMachines/write", resourceScopeByName("vms", v.name));
-    else if (v.os !== o.os) need("Microsoft.Compute/virtualMachines/write", resourceScopeByName("vms", v.name));
+    else if (v.os !== o.os || !same(o.tags, v.tags)) need("Microsoft.Compute/virtualMachines/write", resourceScopeByName("vms", v.name));
     if (!o || !same(nicFields(o), nicFields(v))) {
       need("Microsoft.Network/networkInterfaces/write", nicScope(v.name));
       if (!o || o.subnetId !== v.subnetId) joinSubnet(after, v.subnetId);
@@ -611,6 +624,7 @@ export function requiredActions(before: Topology, after: Topology): RequiredActi
 
   // Management groups and subscription placement.
   for (const r of governanceActions(before, after)) need(r.action, r.scope);
+  for (const r of policyActions(before, after)) need(r.action, r.scope);
 
   // Role assignments. Two are made by the platform rather than through roleAssignments/write: the
   // Owner assignment a management group's creator gets (Learn management-groups/create), and a Global

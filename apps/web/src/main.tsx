@@ -25,6 +25,7 @@ import { DnsResolverPage, DnsRulesetPage } from "./pages/dnsResolver";
 import { AccountSwitcher, DirectoryPage, ResourceGroupPage, SubscriptionPage } from "./pages/iam";
 import { DevOpsPage } from "./pages/devops";
 import { ManagementGroupPage, ManagementGroupsPage } from "./pages/governance";
+import { PolicyPage } from "./pages/policy";
 import { FIRST_VISIT, LandingPage } from "./pages/landing";
 import "./styles.css";
 
@@ -36,6 +37,7 @@ function Page({ route }: { route: string[] }) {
   if (kind === "export") return <ExportPage />;
   if (kind === "all") return <ListPage kind="all" />;
   if (kind === "managementgroups") return id ? <ManagementGroupPage key={id} id={id} tab={tab} /> : <ManagementGroupsPage />;
+  if (kind === "policy") return <PolicyPage tab={id} arg={tab} />;
   if (kind === "subscription") return <SubscriptionPage tab={id} />;
   if (kind === "resourcegroup") return <ResourceGroupPage tab={id} />;
   if (kind === "directory") return <DirectoryPage tab={id} />;
@@ -134,6 +136,7 @@ const NAV: { to: string; label: string; icon: string; key: string }[] = [
   { to: href("appgateways"), label: "Application gateways", icon: "i-agw", key: "appgateways" },
   { to: href("wafpolicies"), label: "WAF policies", icon: "i-waf", key: "wafpolicies" },
   { to: href("managementgroups"), label: "Management groups", icon: "i-mg", key: "managementgroups" },
+  { to: href("policy"), label: "Policy", icon: "i-policy", key: "policy" },
   { to: href("subscription"), label: "Subscription", icon: "i-sub", key: "subscription" },
   { to: href("resourcegroup"), label: "Resource group", icon: "i-rg", key: "resourcegroup" },
   { to: href("directory"), label: "Directory (users, devices)", icon: "i-dir", key: "directory" },
@@ -185,7 +188,9 @@ function Shell() {
           )}
           {authErrors.length > 0 && (
             <div className="banner bad auth-banner" role="alert">
-              <strong>Authorization failed.</strong> {user?.displayName} doesn't have a role that allows this, so nothing changed. <button type="button" className="link" onClick={clearAuthErrors}>Dismiss</button>
+              {authErrors.some((e) => e.startsWith("RequestDisallowedByPolicy"))
+                ? <><strong>Disallowed by policy.</strong> An Azure Policy assignment refused this change, so nothing changed. <a href={href("policy")}>Policy</a></>
+                : <><strong>Authorization failed.</strong> {user?.displayName} doesn't have a role that allows this, so nothing changed.</>} <button type="button" className="link" onClick={clearAuthErrors}>Dismiss</button>
               <ul>{authErrors.map((e) => <li key={e} className="mono">{e}</li>)}</ul>
             </div>
           )}

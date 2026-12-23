@@ -16,6 +16,7 @@ import { CreatePanel } from "./create";
 import { CompliancePolicies, Devices } from "./devices";
 import { CaPolicies, NamedLocations, WhatIf } from "./conditionalAccess";
 import { DirectoryRoles } from "./entraRoles";
+import { ScopePolicies } from "./policy";
 
 /** A few operations worth checking from the IAM blade, by the type of resource. */
 const PROBES: Record<string, string[]> = {
@@ -192,7 +193,7 @@ function Roles() {
 
 // ---- Subscription and resource group blades ----
 
-const SCOPE_MENU = [{ key: "overview", label: "Overview" }, { key: "iam", label: "Access control (IAM)" }];
+const SCOPE_MENU = [{ key: "overview", label: "Overview" }, { key: "iam", label: "Access control (IAM)" }, { key: "policies", label: "Policies" }];
 
 export function SubscriptionPage({ tab = "overview" }: { tab?: string }) {
   const { topology: t } = useStore();
@@ -206,6 +207,7 @@ export function SubscriptionPage({ tab = "overview" }: { tab?: string }) {
         <p className="hint">Role assignments made here are inherited by the resource group and every resource in it. Assignments on its management group and the groups above it are inherited too.</p>
       </>}
       {tab === "iam" && <IamPanel scope={SUBSCRIPTION_SCOPE} />}
+      {tab === "policies" && <ScopePolicies scope={SUBSCRIPTION_SCOPE} />}
     </Blade>
   );
 }
@@ -220,6 +222,7 @@ export function ResourceGroupPage({ tab = "overview" }: { tab?: string }) {
         <p className="hint">Every resource in this lab lives in this one resource group.</p>
       </>}
       {tab === "iam" && <IamPanel scope={RG_SCOPE} />}
+      {tab === "policies" && <ScopePolicies scope={RG_SCOPE} />}
     </Blade>
   );
 }

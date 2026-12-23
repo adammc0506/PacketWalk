@@ -57,6 +57,8 @@ export interface Governance {
   managementGroups: ManagementGroup[];
   /** Absent or empty = the lab's one subscription under the root group. */
   subscriptions?: Subscription[];
+  /** Azure Policy assignments (policy.ts). Absent = none. */
+  policyAssignments?: import("./policy").PolicyAssignment[];
 }
 
 export const mgScope = (id: string) => `/providers/Microsoft.Management/managementGroups/${id}`;

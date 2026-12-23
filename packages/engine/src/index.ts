@@ -22,6 +22,7 @@ export * from "./appGateway";
 export * from "./waf";
 export * from "./identity";
 export * from "./governance";
+export * from "./policy";
 export * from "./devices";
 export * from "./conditionalAccess";
 export * from "./entraRoles";

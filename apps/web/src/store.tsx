@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { armIds, assignIps, ensureConnectionIdentities, withDevOpsProject, runPipeline, decideApproval, type PipelineRun, parseNetworkText, authorizationErrors, compliancePoliciesOf, defaultDirectory, devicesOf, directoryChangeErrors, directoryOf, directoryRoleAssignmentsOf, evaluateSignIn, portalSignIn, validate, visibleResources, wafTestMarks, type DirectoryUser, type ResourceKind, type Topology, type Trace } from "@packetwalk/engine";
+import { armIds, assignIps, ensureConnectionIdentities, withDevOpsProject, runPipeline, decideApproval, type PipelineRun, parseNetworkText, authorizationErrors, compliancePoliciesOf, defaultDirectory, devicesOf, directoryChangeErrors, directoryOf, directoryRoleAssignmentsOf, evaluateRequest, evaluateSignIn, portalSignIn, validate, visibleResources, wafTestMarks, type DirectoryUser, type ResourceKind, type Topology, type Trace } from "@packetwalk/engine";
 import { galleryById } from "./gallery";
 import { labById } from "./labs";
 
@@ -228,6 +228,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (denied.length) mark(denied.map((e) => `denied:${/perform action '([^']+)'/.exec(e)?.[1] ?? /needs '([^']+)'/.exec(e)?.[1] ?? e.split(":")[0]}`));
     return denied;
   };
+  /**
+   * Azure Policy, after RBAC (like ARM): Modify adds tags to the request, then Deny refuses it with
+   * RequestDisallowedByPolicy. Returns the (possibly modified) topology, or the errors.
+   */
+  const applyPolicy = (after: Topology): { topology: Topology; errors: string[] } => {
+    const r = evaluateRequest(current.current, after);
+    if (r.errors.length) mark(r.deniedBy.map((id) => `policy-denied:${id}`));
+    return { topology: r.topology, errors: r.errors };
+  };
   /** Lab marks for what the signed-in user created (e.g. who made a peering). */
   const commitBy = (after: Topology) => {
     const before = current.current;
@@ -240,9 +249,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const update = (edit: (draft: Topology) => void) => {
     const draft = structuredClone(current.current);
     edit(draft);
-    const after = assignIps(draft);
-    const denied = authorize(after);
+    const requested = assignIps(draft);
+    const denied = authorize(requested);
     if (denied.length) { setAuthErrors(denied); return; }
+    const policy = applyPolicy(requested);
+    if (policy.errors.length) { setAuthErrors(policy.errors); return; }
+    const after = policy.topology;
     setAuthErrors([]);
     setLastTest(null); // the network changed, so the old result no longer applies
     commitBy(after);
@@ -251,9 +263,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const before = new Set(validate(current.current).filter((i) => i.severity === "error").map((i) => `${i.resource}: ${i.message}`));
     const draft = structuredClone(current.current);
     edit(draft);
-    const after = assignIps(draft);
-    const denied = authorize(after);
+    const requested = assignIps(draft);
+    const denied = authorize(requested);
     if (denied.length) return denied;
+    const policy = applyPolicy(requested);
+    if (policy.errors.length) return policy.errors;
+    const after = policy.topology;
     const added = validate(after).filter((i) => i.severity === "error").map((i) => `${i.resource}: ${i.message}`).filter((m) => !before.has(m));
     if (added.length) return added;
     setAuthErrors([]);

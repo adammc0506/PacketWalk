@@ -514,3 +514,12 @@ fieldset.device-state legend { font-weight: 600; width: 100%; margin-bottom: 4px
 .pipeline-stages > li { min-width: 0; }
 .run-step pre.code { max-width: 100%; }
 .essentials + .pipeline-stages { margin-top: 12px; }
+
+/* Azure Policy (pages/policy.tsx) */
+.i-policy { background: #2f6f4f; } .i-policy::before { content: "§"; }
+.inline-field { display: inline-flex; align-items: center; gap: 6px; margin: 0 0 10px; }
+.inline-field select { width: auto; }
+.inline-form { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; margin: 10px 0; }
+.inline-form label { flex: 1 1 160px; }
+label.check { display: flex; gap: 8px; align-items: center; grid-column: 1 / -1; }
+label.check input { width: auto; }

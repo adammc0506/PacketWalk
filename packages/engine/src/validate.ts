@@ -18,6 +18,7 @@ import { BLOB_PRIVATELINK_ZONE, privateEndpoints, storageAccounts } from "./priv
 import type { Topology } from "./types";
 import { directoryIssues } from "./identity";
 import { governanceIssues } from "./governance";
+import { policyIssues } from "./policy";
 import { directoryRoleIssues } from "./entraRoles";
 import { deviceIssues } from "./devices";
 import { caIssues } from "./conditionalAccess";
@@ -407,6 +408,7 @@ export function validate(t: Topology): Issue[] {
   issues.push(...wafIssues(t));
   issues.push(...directoryIssues(t));
   issues.push(...governanceIssues(t));
+  issues.push(...policyIssues(t));
   if (t.directory) issues.push(...deviceIssues(t.directory), ...caIssues(t.directory), ...directoryRoleIssues(t.directory));
   return issues;
 }
