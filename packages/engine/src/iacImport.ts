@@ -12,6 +12,7 @@ import { assignIps } from "./model";
 import { nextPublicIp, usedPublicIps } from "./loadBalancer";
 import { nextNatPublicIp } from "./natGateway";
 import { nextRouteServerPublicIp } from "./routeServer";
+import { nextVpnPublicIp, VPN_SKUS } from "./vpnGateway";
 import { parseQuickBuild } from "./quickbuild";
 import { parseTerraform } from "./terraformImport";
 import { ruleSetFromArm, WAF_MANDATORY_RULE } from "./waf";
@@ -19,7 +20,7 @@ import { WAF_ACTIONS, WAF_EXCLUSION_OPERATORS, WAF_EXCLUSION_VARIABLES, WAF_OPER
 import type {
   WafCustomRule, WafExclusion, WafMatchCondition, WafPolicy,
   AgwProtocol, AppGateway, DnsRecordSet, Firewall, LbProbeProtocol, LoadBalancer, NatGateway, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
-  DnsForwardingRuleset, DnsResolver, ResolverOutboundEndpoint, RouteServer,
+  DnsForwardingRuleset, DnsResolver, ResolverOutboundEndpoint, RouteServer, LocalNetworkGateway, VpnConnection, VpnGateway, VpnGatewaySku,
   NsgProtocol, NsgRule, PeeringLink, PrivateDnsZone, PrivateEndpoint, PrivateEndpointNetworkPolicies, RouteTable, StorageAccount, Subnet, Topology, Vm, VNet,
 } from "./types";
 import { emptyTopology } from "./types";
@@ -188,6 +189,9 @@ const TYPES = {
   rs: "microsoft.network/virtualhubs",
   rsIp: "microsoft.network/virtualhubs/ipconfigurations",
   rsBgp: "microsoft.network/virtualhubs/bgpconnections",
+  vgw: "microsoft.network/virtualnetworkgateways",
+  lgw: "microsoft.network/localnetworkgateways",
+  conn: "microsoft.network/connections",
   roleAssignment: "microsoft.authorization/roleassignments",
 } as const;
 
@@ -1121,6 +1125,93 @@ function mapBicep(file: BicepFile): ImportResult {
     keptRs.push(rs);
   }
   if (keptRs.length) t.routeServers = keptRs;
+
+  // VPN gateways (Learn azure/templates/microsoft.network/virtualnetworkgateways, localnetworkgateways,
+  // connections). Route-based Vpn gateways only; each ipConfiguration gets a simulated public IP, and a
+  // local network gateway whose gatewayIpAddress is `pip.properties.ipAddress` points at that address.
+  // Absent enableBgp / activeActive mean false; absent bgpSettings.asn means the default 65515.
+  const vgwBySym = new Map<string, VpnGateway>();
+  const vpnPip = new Map<string, string>();
+  const gws: VpnGateway[] = [];
+  each(TYPES.vgw, (r, body) => {
+    const name = nameOf(r, body);
+    const props = get(body, "properties") as Obj | undefined;
+    if (props?.k !== "obj") throw new Fail(`${name} has no properties.`, r.line);
+    const type = optStr(get(props, "gatewayType"), "gatewayType", r.line) ?? "Vpn";
+    if (type.toLowerCase() !== "vpn") throw new Fail(`${name}: ${type} gateways aren't simulated yet (only gatewayType 'Vpn').`, r.line);
+    const vpnType = optStr(get(props, "vpnType"), "vpnType", r.line) ?? "RouteBased";
+    if (vpnType.toLowerCase() !== "routebased") throw new Fail(`${name}: policy-based VPN gateways aren't simulated (use vpnType 'RouteBased').`, r.line);
+    const skuName = str(get(props, "sku", "name"), `${name} sku.name`, r.line);
+    const sku = (Object.keys(VPN_SKUS) as VpnGatewaySku[]).find((k) => k.toLowerCase() === skuName.toLowerCase());
+    if (!sku) throw new Fail(`${name}: sku ${skuName} isn't a VPN gateway SKU (${Object.keys(VPN_SKUS).join(", ")}).`, r.line);
+    const cfgs = objs(get(props, "ipConfigurations"), "ipConfigurations");
+    if (!cfgs.length) throw new Fail(`${name}: a VPN gateway needs an ipConfigurations entry in GatewaySubnet.`, r.line);
+    let vnetId = "";
+    const publicIps: string[] = [];
+    for (const c of cfgs) {
+      const loc = subnetRef(get(c, "properties", "subnet", "id"), `${name} ipConfigurations subnet`, c.line);
+      if (vnetId && loc.vnet.id !== vnetId) throw new Fail(`${name}: every IP configuration must be in the same GatewaySubnet.`, c.line);
+      vnetId = loc.vnet.id;
+      const ip = nextVpnPublicIp(new Set([...usedPublicIps({ ...t, vpnGateways: gws }), ...publicIps]));
+      publicIps.push(ip);
+      const pipRef = get(c, "properties", "publicIPAddress", "id");
+      if (pipRef) vpnPip.set(refTo(pipRef, TYPES.pip, `${name} publicIPAddress`, c.line).symbol, ip);
+    }
+    const gw: VpnGateway = { id: `bi-vgw-${slug(name)}`, name, vnetId, sku, publicIps };
+    if (bool(get(props, "activeActive"), "activeActive")) gw.activeActive = true;
+    if (bool(get(props, "enableBgp"), "enableBgp")) gw.enableBgp = true;
+    const asn = get(props, "bgpSettings", "asn");
+    if (asn) gw.asn = num(asn, `${name} bgpSettings.asn`, r.line);
+    if (get(props, "vpnClientConfiguration")) notes.push(`${name}: point-to-site (vpnClientConfiguration) isn't simulated, so it was left off.`);
+    if (get(props, "natRules")) notes.push(`${name}: NAT rules aren't simulated, so they were left off.`);
+    notes.push(`Azure assigns public IPs at deployment, so ${name} got simulated ones: ${publicIps.join(", ")}.`);
+    gws.push(gw);
+    vgwBySym.set(r.symbol, gw);
+  });
+  if (gws.length) t.vpnGateways = gws;
+  const lgwBySym = new Map<string, LocalNetworkGateway>();
+  const lgws: LocalNetworkGateway[] = [];
+  each(TYPES.lgw, (r, body) => {
+    const name = nameOf(r, body);
+    const props = get(body, "properties") as Obj | undefined;
+    if (props?.k !== "obj") throw new Fail(`${name} has no properties.`, r.line);
+    if (get(props, "fqdn") && !get(props, "gatewayIpAddress")) throw new Fail(`${name}: an FQDN instead of gatewayIpAddress isn't simulated.`, r.line);
+    const ipv = get(props, "gatewayIpAddress");
+    let gatewayIp: string;
+    if (ipv?.k === "ref" && ipv.path.length === 3 && String(ipv.path[1]).toLowerCase() === "properties" && String(ipv.path[2]).toLowerCase() === "ipaddress") {
+      const sym = refTo({ ...ipv, path: [ipv.path[0]] }, TYPES.pip, `${name} gatewayIpAddress`, r.line).symbol;
+      const ip = vpnPip.get(sym);
+      if (!ip) throw new Fail(`${name}: gatewayIpAddress points at public IP ${sym}, which no VPN gateway in this file uses.`, r.line);
+      gatewayIp = ip;
+    } else gatewayIp = str(ipv, `${name} gatewayIpAddress`, r.line);
+    const lng: LocalNetworkGateway = { id: `bi-lgw-${slug(name)}`, name, gatewayIp, addressPrefixes: strs(get(props, "localNetworkAddressSpace", "addressPrefixes"), `${name} addressPrefixes`, r.line) };
+    const bgp = get(props, "bgpSettings");
+    if (bgp?.k === "obj") lng.bgp = { asn: num(get(bgp, "asn"), `${name} bgpSettings.asn`, r.line), peerIp: str(get(bgp, "bgpPeeringAddress"), `${name} bgpSettings.bgpPeeringAddress`, r.line) };
+    lgws.push(lng);
+    lgwBySym.set(r.symbol, lng);
+  });
+  if (lgws.length) t.localNetworkGateways = lgws;
+  const conns: VpnConnection[] = [];
+  each(TYPES.conn, (r, body) => {
+    const name = nameOf(r, body);
+    const props = get(body, "properties") as Obj | undefined;
+    if (props?.k !== "obj") throw new Fail(`${name} has no properties.`, r.line);
+    const type = str(get(props, "connectionType"), `${name} connectionType`, r.line);
+    if (type.toLowerCase() !== "ipsec") throw new Fail(`${name}: ${type} connections aren't simulated yet (only site-to-site 'IPsec').`, r.line);
+    const gw = vgwBySym.get(refTo(get(props, "virtualNetworkGateway1", "id"), TYPES.vgw, `${name} virtualNetworkGateway1`, r.line).symbol);
+    const lng = lgwBySym.get(refTo(get(props, "localNetworkGateway2", "id"), TYPES.lgw, `${name} localNetworkGateway2`, r.line).symbol);
+    if (!gw || !lng) throw new Fail(`${name}: its gateway or local network gateway wasn't imported.`, r.line);
+    const kv = get(props, "sharedKey");
+    if (!kv) throw new Fail(`${name}: sharedKey is missing.`, r.line);
+    if (kv.k === "ref") throw new Fail(`${name}: sharedKey comes from parameter ${kv.path[0]}, which has no default value; give it one so the simulator knows the key.`, r.line);
+    const c: VpnConnection = { id: `bi-cn-${slug(name)}`, name, vpnGatewayId: gw.id, localNetworkGatewayId: lng.id, sharedKey: str(kv, `${name} sharedKey`, r.line) };
+    if (bool(get(props, "enableBgp"), "enableBgp")) c.enableBgp = true;
+    for (const k of ["ipsecPolicies", "usePolicyBasedTrafficSelectors", "trafficSelectorPolicies", "connectionProtocol", "dpdTimeoutSeconds", "connectionMode", "ingressNatRules", "egressNatRules"]) {
+      if (get(props, k)) notes.push(`${name}: ${k} isn't simulated, so it was left off.`);
+    }
+    conns.push(c);
+  });
+  if (conns.length) t.vpnConnections = conns;
 
   // What wasn't imported
   const known = new Set<string>(Object.values(TYPES));

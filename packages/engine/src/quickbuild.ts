@@ -15,7 +15,8 @@ import { nextPublicIp, usedPublicIps } from "./loadBalancer";
 import { nextNatPublicIp } from "./natGateway";
 import { DNS_RESOLVER_DELEGATION } from "./resolver";
 import { nextRouteServerPublicIp, ROUTE_SERVER_ASN } from "./routeServer";
-import type { BgpNetwork, DnsForwardingRule, DnsForwardingRuleset, DnsResolver, RouteServer } from "./types";
+import { nextVpnPublicIp, VPN_GATEWAY_ASN, VPN_SKUS } from "./vpnGateway";
+import type { BgpNetwork, DnsForwardingRule, DnsForwardingRuleset, DnsResolver, RouteServer, LocalNetworkGateway, VpnConnection, VpnGateway, VpnGatewaySku } from "./types";
 import type { AgwProtocol, AppGateway, NatGateway, LoadBalancer, Listener, LbProbeProtocol, NextHopType, NsgProtocol, NsgRule, PeeringLink, Route, Topology, Vm, WafExclusion, WafPolicy, WafRuleSet } from "./types";
 import { emptyTopology } from "./types";
 import { isCidr, isIp } from "./validate";
@@ -49,6 +50,9 @@ export const QUICK_BUILD_SYNTAX: { syntax: string; example: string }[] = [
   { syntax: "fwd <ruleset> <domain> <ip>[:<port>],… [name <rule>] [disabled]", example: "fwd frs-hub corp.contoso.com 10.100.1.4" },
   { syntax: "rs <name> <vnet> [ip <public ip>] [branchtobranch] [peer [<name>:]<ip>@<asn>,…] (uses the vnet's RouteServerSubnet)", example: "rs rs-hub hub peer nva01:10.0.2.4@65001" },
   { syntax: "bgp <vm> asn <asn> [neighbor <ip>[@<remote asn>],…] [network <prefix>[@<next hop>][:<asn>-<asn>…],…]", example: "bgp nva01 asn 65001 neighbor 10.0.1.4,10.0.1.5 network 10.1.0.0/16,10.2.0.0/16" },
+  { syntax: "vpngw <name> <vnet> [sku <sku>] [activeactive] [bgp] [asn <asn>] [ip <public ip>[,<ip>]] (uses the vnet's GatewaySubnet)", example: "vpngw vgw-hub hub bgp" },
+  { syntax: "lgw <name> <ip|vpngw> [prefixes <cidr>,…] [bgp <asn>@<peer ip>]", example: "lgw lgw-branch vgw-branch prefixes 192.168.0.0/16" },
+  { syntax: "s2s <name> <vpngw> <lgw> key <shared key> [bgp]", example: "s2s cn-hub-to-branch vgw-hub lgw-branch key PacketWalk123" },
   { syntax: "lb <name> <vnet>/<subnet>|public [ip <ip>] backends <vm>,… probe <tcp|http|https>/<port>[/path] rule <tcp|udp>/<port>[:<backend port>]|haports …", example: "lb lb-web spoke1/snet-lb backends web01,web02 probe tcp/80 rule tcp/80" },
 ];
 
@@ -176,7 +180,7 @@ export function parseQuickBuild(text: string): QuickBuildResult {
   for (const s of stmts) {
     const w = s.words;
     switch (w[0].toLowerCase()) {
-      case "vnet": case "nsg": case "rt": case "routetable": case "route-table": case "subnet": case "lb": case "nat": case "agw": case "waf": case "resolver": case "ruleset": case "fwd": case "rs": case "bgp":
+      case "vnet": case "nsg": case "rt": case "routetable": case "route-table": case "subnet": case "lb": case "nat": case "agw": case "waf": case "resolver": case "ruleset": case "fwd": case "rs": case "bgp": case "vpngw": case "lgw": case "s2s":
         break;
       case "vm": {
         const [, ref, name, ...opts] = w;
@@ -277,7 +281,7 @@ export function parseQuickBuild(text: string): QuickBuildResult {
         break;
       }
       default:
-        err(s, `Unknown statement "${w[0]}". Start with vnet, subnet, vm, peer, nsg, rule, rt, route, lb, nat, waf, agw, resolver, ruleset, fwd, rs or bgp.`);
+        err(s, `Unknown statement "${w[0]}". Start with vnet, subnet, vm, peer, nsg, rule, rt, route, lb, nat, waf, agw, resolver, ruleset, fwd, rs, bgp, vpngw, lgw or s2s.`);
     }
   }
   // Route Servers: in the vnet's RouteServerSubnet; peers default to the name of the VM with that IP.
@@ -313,6 +317,89 @@ export function parseQuickBuild(text: string): QuickBuildResult {
     if (bad) continue;
     if (!rs.publicIp) rs.publicIp = nextRouteServerPublicIp(usedPublicIps(t));
     (t.routeServers ??= []).push(rs);
+  }
+  // VPN gateways (in the vnet's GatewaySubnet), then local network gateways (an IP, or a VPN gateway's
+  // name for its first public IP), then site-to-site connections.
+  for (const s of stmts) {
+    const [kw, name, vn, ...opts] = s.words;
+    if (kw.toLowerCase() !== "vpngw") continue;
+    if (!okName(s, name, "VPN gateway")) continue;
+    if ((t.vpnGateways ?? []).some((g) => g.name.toLowerCase() === name.toLowerCase())) { err(s, `VPN gateway "${name}" is defined twice.`); continue; }
+    const vnet = t.vnets.find((v) => v.id === vnetByName.get((vn ?? "").toLowerCase()));
+    if (!vnet) { err(s, `Write VPN gateways as: vpngw <name> <vnet> …; "${vn ?? ""}" isn't a vnet.`); continue; }
+    if (!vnet.subnets.some((x) => x.name === "GatewaySubnet")) { err(s, `A VPN gateway needs a subnet named GatewaySubnet (/27 or larger): subnet ${vnet.name}/GatewaySubnet <cidr>.`); continue; }
+    const gw: VpnGateway = { id: `qb-vgw-${slug(name)}`, name, vnetId: vnet.id, sku: "VpnGw1AZ", publicIps: [] };
+    let bad = false;
+    for (let i = 0; i < opts.length && !bad; i++) {
+      const k = opts[i].toLowerCase();
+      const v = opts[i + 1];
+      if (k === "sku") {
+        const sku = (Object.keys(VPN_SKUS) as VpnGatewaySku[]).find((x) => x.toLowerCase() === (v ?? "").toLowerCase());
+        if (!sku) { err(s, `"sku" needs one of ${Object.keys(VPN_SKUS).join(", ")}.`); bad = true; } else gw.sku = sku;
+        i++;
+      } else if (k === "activeactive" || k === "active-active") gw.activeActive = true;
+      else if (k === "bgp") gw.enableBgp = true;
+      else if (k === "asn") {
+        if (!v || !/^\d+$/.test(v)) { err(s, `"asn" needs a number, e.g. asn 65010.`); bad = true; } else gw.asn = Number(v);
+        i++;
+      } else if (k === "ip" || k === "ips") {
+        const ips = (v ?? "").split(",").filter(Boolean);
+        if (!ips.length || ips.some((x) => !isIp(x))) { err(s, `"ip" needs public addresses, e.g. ip 203.0.113.220.`); bad = true; } else gw.publicIps = ips;
+        i++;
+      } else { err(s, `Unknown VPN gateway option "${opts[i]}" (use sku, activeactive, bgp, asn or ip).`); bad = true; }
+    }
+    if (bad) continue;
+    const want = gw.activeActive ? 2 : 1;
+    while (gw.publicIps.length < want) gw.publicIps.push(nextVpnPublicIp(new Set([...usedPublicIps(t), ...gw.publicIps])));
+    (t.vpnGateways ??= []).push(gw);
+  }
+  for (const s of stmts) {
+    const [kw, name, target, ...opts] = s.words;
+    if (kw.toLowerCase() !== "lgw") continue;
+    if (!okName(s, name, "local network gateway")) continue;
+    if ((t.localNetworkGateways ?? []).some((g) => g.name.toLowerCase() === name.toLowerCase())) { err(s, `Local network gateway "${name}" is defined twice.`); continue; }
+    const byGw = (t.vpnGateways ?? []).find((g) => g.name.toLowerCase() === (target ?? "").toLowerCase());
+    const gatewayIp = byGw ? byGw.publicIps[0] : target;
+    if (!gatewayIp || !isIp(gatewayIp)) { err(s, `Write local network gateways as: lgw <name> <ip|vpngw> …; "${target ?? ""}" is neither an IP nor a VPN gateway.`); continue; }
+    const lng: LocalNetworkGateway = { id: `qb-lgw-${slug(name)}`, name, gatewayIp, addressPrefixes: [] };
+    let bad = false;
+    for (let i = 0; i < opts.length && !bad; i++) {
+      const k = opts[i].toLowerCase();
+      const v = opts[i + 1] ?? "";
+      i++;
+      if (k === "prefixes" || k === "prefix") {
+        const ps = v.split(",").filter(Boolean);
+        if (!ps.length || ps.some((x) => !isCidr(x))) { err(s, `"prefixes" needs CIDRs, e.g. prefixes 192.168.0.0/16.`); bad = true; } else lng.addressPrefixes = ps;
+      } else if (k === "bgp") {
+        const m = /^(\d+)@(\d+\.\d+\.\d+\.\d+)$/.exec(v);
+        if (!m || !isIp(m[2])) { err(s, `"bgp" needs <asn>@<peer ip>, e.g. bgp 65020@192.168.255.30.`); bad = true; } else lng.bgp = { asn: Number(m[1]), peerIp: m[2] };
+      } else { err(s, `Unknown local network gateway option "${opts[i - 1]}" (use prefixes or bgp).`); bad = true; }
+    }
+    if (bad) continue;
+    (t.localNetworkGateways ??= []).push(lng);
+  }
+  for (const s of stmts) {
+    const [kw, name, gwName, lgwName, ...opts] = s.words;
+    if (kw.toLowerCase() !== "s2s") continue;
+    if (!okName(s, name, "connection")) continue;
+    if ((t.vpnConnections ?? []).some((c) => c.name.toLowerCase() === name.toLowerCase())) { err(s, `Connection "${name}" is defined twice.`); continue; }
+    const gw = (t.vpnGateways ?? []).find((g) => g.name.toLowerCase() === (gwName ?? "").toLowerCase());
+    const lng = (t.localNetworkGateways ?? []).find((g) => g.name.toLowerCase() === (lgwName ?? "").toLowerCase());
+    if (!gw) { err(s, `No VPN gateway called "${gwName ?? ""}". Write connections as: s2s <name> <vpngw> <lgw> key <shared key>.`); continue; }
+    if (!lng) { err(s, `No local network gateway called "${lgwName ?? ""}".`); continue; }
+    const c: VpnConnection = { id: `qb-cn-${slug(name)}`, name, vpnGatewayId: gw.id, localNetworkGatewayId: lng.id, sharedKey: "" };
+    let bad = false;
+    for (let i = 0; i < opts.length && !bad; i++) {
+      const k = opts[i].toLowerCase();
+      if (k === "key") {
+        if (!opts[i + 1]) { err(s, `"key" needs the pre-shared key, e.g. key PacketWalk123.`); bad = true; } else c.sharedKey = opts[i + 1];
+        i++;
+      } else if (k === "bgp") c.enableBgp = true;
+      else { err(s, `Unknown connection option "${opts[i]}" (use key or bgp).`); bad = true; }
+    }
+    if (bad) continue;
+    if (!c.sharedKey) { err(s, `A connection needs a pre-shared key: … key <shared key>.`); continue; }
+    (t.vpnConnections ??= []).push(c);
   }
   // BGP routers on VMs (in-guest config, like FRR's router bgp / neighbor / network).
   for (const s of stmts) {
@@ -802,6 +889,21 @@ export function toQuickBuild(t: Topology): string {
     if (!loc || loc.x.name !== "RouteServerSubnet" || !NAME_RE.test(rs.name) || rs.peers.some((p) => !NAME_RE.test(p.name))) { skipped.push(`Route Server "${rs.name}" (subnet or names can't be written)`); continue; }
     lines.push(`rs ${rs.name} ${loc.v.name} ip ${rs.publicIp}${rs.branchToBranch ? " branchtobranch" : ""}${rs.peers.length ? ` peer ${rs.peers.map((p) => `${p.name}:${p.peerIp}@${p.peerAsn}`).join(",")}` : ""}`);
   }
+  for (const gw of t.vpnGateways ?? []) {
+    const vnet = t.vnets.find((v) => v.id === gw.vnetId);
+    if (!vnet || !vnet.subnets.some((x) => x.name === "GatewaySubnet") || !NAME_RE.test(gw.name)) { skipped.push(`VPN gateway "${gw.name}" (no GatewaySubnet, or the name can't be written)`); continue; }
+    lines.push(`vpngw ${gw.name} ${vnet.name} sku ${gw.sku}${gw.activeActive ? " activeactive" : ""}${gw.enableBgp ? " bgp" : ""}${gw.asn !== undefined && gw.asn !== VPN_GATEWAY_ASN ? ` asn ${gw.asn}` : ""} ip ${gw.publicIps.join(",")}`);
+  }
+  for (const l of t.localNetworkGateways ?? []) {
+    if (!NAME_RE.test(l.name)) { skipped.push(`local network gateway "${l.name}" (name can't be written)`); continue; }
+    lines.push(`lgw ${l.name} ${l.gatewayIp}${l.addressPrefixes.length ? ` prefixes ${l.addressPrefixes.join(",")}` : ""}${l.bgp ? ` bgp ${l.bgp.asn}@${l.bgp.peerIp}` : ""}`);
+  }
+  for (const c of t.vpnConnections ?? []) {
+    const gw = (t.vpnGateways ?? []).find((g) => g.id === c.vpnGatewayId);
+    const l = (t.localNetworkGateways ?? []).find((g) => g.id === c.localNetworkGatewayId);
+    if (!gw || !l || !NAME_RE.test(c.name) || !/^\S+$/.test(c.sharedKey) || c.sharedKey.includes("#") || c.sharedKey.includes(";")) { skipped.push(`connection "${c.name}" (missing gateway, or its name or key can't be written)`); continue; }
+    lines.push(`s2s ${c.name} ${gw.name} ${l.name} key ${c.sharedKey}${c.enableBgp ? " bgp" : ""}`);
+  }
   for (const vm of t.vms) {
     if (!vm.bgp || !NAME_RE.test(vm.name)) continue;
     const b = vm.bgp;
@@ -839,9 +941,6 @@ export function toQuickBuild(t: Topology): string {
     ...count(t.privateDnsZones?.length ?? 0, "private DNS zone(s)"),
     ...count(t.storageAccounts?.length ?? 0, "storage account(s)"),
     ...count(t.privateEndpoints?.length ?? 0, "private endpoint(s)"),
-    ...count(t.vpnGateways?.length ?? 0, "VPN gateway(s)"),
-    ...count(t.localNetworkGateways?.length ?? 0, "local network gateway(s)"),
-    ...count(t.vpnConnections?.length ?? 0, "VPN connection(s)"),
     ...count(t.vms.filter((v) => v.dnsServer || v.nicDnsServers?.length).length, "VM DNS setting(s)"),
     ...count(t.vnets.flatMap((v) => v.subnets).filter((s) => s.privateEndpointNetworkPolicies || s.defaultOutboundAccess !== undefined).length, "subnet policy setting(s)"),
   ];

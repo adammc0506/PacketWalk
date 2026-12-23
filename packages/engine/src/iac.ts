@@ -11,7 +11,8 @@ import { NAT_IDLE_TIMEOUT_DEFAULT, natGateways } from "./natGateway";
 import { privateEndpoints, storageAccounts } from "./privatelink";
 import { dnsResolvers, forwardingRulesets, outboundEndpointById } from "./resolver";
 import { routeServerInVnet, routeServers } from "./routeServer";
-import type { AppGateway, FirewallRuleCollection, NsgRule, PeeringLink, Topology, Vm, WafExclusion } from "./types";
+import { gatewaySubnet, localNetworkGateways, VPN_GATEWAY_ASN, vpnConnections, vpnGatewayInVnet, vpnGateways } from "./vpnGateway";
+import type { AppGateway, FirewallRuleCollection, LocalNetworkGateway, NsgRule, PeeringLink, Topology, Vm, VpnGateway, WafExclusion } from "./types";
 import { WAF_ARM_RULE_SET, wafRuleGroupOverrides } from "./waf";
 
 /** Symbol for a resource: its name made safe, prefixed by type unless the name already starts with it. */
@@ -111,6 +112,7 @@ export function toBicep(t: Topology): string {
   }
 
   L.push(...bicepRouteServers(t, NET));
+  L.push(...bicepVpn(t, NET));
 
   for (const p of t.peerings) {
     const a = t.vnets.find((v) => v.id === p.localVnetId);
@@ -119,7 +121,7 @@ export function toBicep(t: Topology): string {
     L.push("", `resource ${ident("peer", p.name)} 'Microsoft.Network/virtualNetworks/virtualNetworkPeerings@${NET}' = {`);
     L.push(`  parent: ${ident("vnet", a.name)}`, `  name: ${q(p.name)}`);
     const waits = peeringWaits(t, p);
-    if (waits.length) L.push(`  dependsOn: [ ${waits.map((w) => (w.kind === "rs" ? rsIpSym(w.name) : ident("peer", w.name))).join(", ")} ]`);
+    if (waits.length) L.push(`  dependsOn: [ ${waits.map((w) => (w.kind === "rs" ? rsIpSym(w.name) : w.kind === "vgw" ? ident("vgw", w.name) : ident("peer", w.name))).join(", ")} ]`);
     L.push("  properties: {");
     L.push(`    remoteVirtualNetwork: { id: ${ident("vnet", b.name)}.id }`);
     L.push(`    allowVirtualNetworkAccess: ${p.allowVirtualNetworkAccess === false ? "false" : "true"}`);
@@ -135,7 +137,6 @@ export function toBicep(t: Topology): string {
   L.push(...bicepWafPolicies(t, NET));
   L.push(...bicepAppGateways(t, NET));
   L.push(...bicepResolvers(t));
-  L.push(...notExportedVpn(t, "//"));
   L.push(...bicepRoleAssignments(t));
   return L.join("\n") + "\n";
 }
@@ -322,6 +323,7 @@ export function toTerraform(t: Topology): string {
   }
 
   L.push(...terraformRouteServers(t, RGL));
+  L.push(...terraformVpn(t, RGL));
 
   for (const p of t.peerings) {
     const a = t.vnets.find((v) => v.id === p.localVnetId);
@@ -333,7 +335,7 @@ export function toTerraform(t: Topology): string {
     if (p.allowGatewayTransit) L.push("  allow_gateway_transit        = true");
     if (p.useRemoteGateways) L.push("  use_remote_gateways          = true");
     const waits = peeringWaits(t, p);
-    if (waits.length) L.push("", `  depends_on = [${waits.map((w) => (w.kind === "rs" ? `azurerm_route_server.${ident("rs", w.name)}` : `azurerm_virtual_network_peering.${ident("peer", w.name)}`)).join(", ")}]`);
+    if (waits.length) L.push("", `  depends_on = [${waits.map((w) => (w.kind === "rs" ? `azurerm_route_server.${ident("rs", w.name)}` : w.kind === "vgw" ? `azurerm_virtual_network_gateway.${ident("vgw", w.name)}` : `azurerm_virtual_network_peering.${ident("peer", w.name)}`)).join(", ")}]`);
     L.push("}");
   }
 
@@ -368,7 +370,6 @@ export function toTerraform(t: Topology): string {
   L.push(...terraformWafPolicies(t, RGL));
   L.push(...terraformAppGateways(t, RGL));
   L.push(...terraformResolvers(t, RGL));
-  L.push(...notExportedVpn(t, "#"));
   L.push(...terraformRoleAssignments(t));
   return L.join("\n") + "\n";
 }
@@ -1096,7 +1097,6 @@ export function exportedRoleAssignments(t: Topology): { assignments: ExportedAss
     if (!role) { skipped.push(`${what}: unknown role definition`); continue; }
     if (!p) { skipped.push(`${what}: Identity not found (the user or group was deleted)`); continue; }
     if (!scope) { skipped.push(`${what}: the scope no longer exists`); continue; }
-    if (scope.level === "Resource" && (scope.kind === "vpngateways" || scope.kind === "localgateways" || scope.kind === "connections")) { skipped.push(`${what}: VPN gateways aren't exported yet`); continue; }
     const label = p.kind === "User" ? `${p.user.displayName} (${p.user.userPrincipalName})` : p.kind === "Group" ? `${p.group.displayName} (group)` : `${p.sp.displayName} (service principal)`;
     const nameForParam = p.kind === "User" ? p.user.userPrincipalName.split("@")[0] : p.kind === "Group" ? p.group.displayName : p.sp.displayName;
     assignments.push({ roleName: role.name, roleId: role.id, principalLabel: label, principalType: p.kind, param: ident("principalId", nameForParam), scope });
@@ -1182,12 +1182,17 @@ export const rsPipName = (rs: string) => `${rs}-pip`;
 const rsIpSym = (rs: string) => ident("rsip", rs);
 
 /** What a peering must wait for: the Route Server(s) its transit options use and the link that allows transit. */
-function peeringWaits(t: Topology, p: PeeringLink): { kind: "rs" | "peer"; name: string }[] {
-  const out: { kind: "rs" | "peer"; name: string }[] = [];
-  if (p.allowGatewayTransit) { const rs = routeServerInVnet(t, p.localVnetId); if (rs) out.push({ kind: "rs", name: rs.name }); }
-  if (p.useRemoteGateways) {
-    const rs = routeServerInVnet(t, p.remoteVnetId);
+function peeringWaits(t: Topology, p: PeeringLink): { kind: "rs" | "vgw" | "peer"; name: string }[] {
+  const out: { kind: "rs" | "vgw" | "peer"; name: string }[] = [];
+  const gateways = (vnetId: string) => {
+    const rs = routeServerInVnet(t, vnetId);
     if (rs) out.push({ kind: "rs", name: rs.name });
+    const gw = vpnGatewayInVnet(t, vnetId);
+    if (gw) out.push({ kind: "vgw", name: gw.name });
+  };
+  if (p.allowGatewayTransit) gateways(p.localVnetId);
+  if (p.useRemoteGateways) {
+    gateways(p.remoteVnetId);
     const back = t.peerings.find((x) => x.localVnetId === p.remoteVnetId && x.remoteVnetId === p.localVnetId && x.allowGatewayTransit);
     if (back) out.push({ kind: "peer", name: back.name });
   }
@@ -1245,9 +1250,144 @@ function terraformRouteServers(t: Topology, RGL: string[]): string[] {
   return L;
 }
 
-/** VPN gateways, local network gateways and connections aren't exported yet (VPN slice 2). */
-function notExportedVpn(t: Topology, c: string): string[] {
-  const all = [...(t.vpnGateways ?? []), ...(t.localNetworkGateways ?? []), ...(t.vpnConnections ?? [])];
-  if (!all.length) return [];
-  return ["", `${c} Not exported yet: VPN gateway resources ${all.map((x) => x.name).join(", ")}.`];
+// ---------------------------------------------------------------- VPN Gateway
+// Learn (azure/templates/microsoft.network/virtualnetworkgateways, /localnetworkgateways, /connections;
+// vpn-gateway quickstart-create-vpn-gateway-bicep / create-site-to-site templates): a VPN gateway is a
+// virtualNetworkGateways resource (gatewayType 'Vpn', vpnType 'RouteBased', sku name + tier, activeActive,
+// enableBgp, bgpSettings.asn) with one ipConfigurations entry per instance (subnet = GatewaySubnet,
+// privateIPAllocationMethod Dynamic, publicIPAddress = a Standard static public IP; two when active-active).
+// about-zone-redundant-vnet-gateways: AZ SKUs use zone-redundant Standard public IPs (zones 1, 2, 3).
+// about-gateway-skus: VpnGw4 and VpnGw5 are Generation2 SKUs (vpnGatewayGeneration).
+// A local network gateway has gatewayIpAddress, localNetworkAddressSpace.addressPrefixes and bgpSettings
+// (asn, bgpPeeringAddress); a site-to-site connection is a connections resource with connectionType 'IPsec',
+// virtualNetworkGateway1, localNetworkGateway2, sharedKey and enableBgp. When a local network gateway
+// stands for another gateway in the same file (PacketWalk's simulated on-premises site), its address is
+// that gateway's public IP (`pip.properties.ipAddress`), so the template works in a real subscription too.
+// azurerm 4: azurerm_virtual_network_gateway (type, vpn_type, sku, generation, active_active, bgp_enabled,
+// bgp_settings { asn }, ip_configuration blocks), azurerm_local_network_gateway (gateway_address,
+// address_space, bgp_settings { asn, bgp_peering_address }) and azurerm_virtual_network_gateway_connection
+// (type "IPsec", virtual_network_gateway_id, local_network_gateway_id, shared_key, bgp_enabled; enable_bgp
+// is the deprecated spelling). Pre-shared keys become secure parameters / sensitive variables, one per key.
+
+export const vpnPipName = (gw: string, i: number) => `${gw}-pip${i + 1}`;
+export const vpnIpConfigName = (i: number) => `vnetGatewayConfig${i + 1}`;
+const isAzSku = (gw: VpnGateway) => gw.sku.endsWith("AZ");
+const isGen2Sku = (gw: VpnGateway) => /^VpnGw[45]/.test(gw.sku);
+/** Write bgpSettings only when BGP is on or the ASN isn't the default. */
+const needsBgpSettings = (gw: VpnGateway) => !!gw.enableBgp || (gw.asn !== undefined && gw.asn !== VPN_GATEWAY_ASN);
+
+/** One parameter per distinct pre-shared key (both ends of a tunnel share one). */
+function sharedKeyParams(t: Topology): { key: string; bicep: string; tf: string; conns: string[] }[] {
+  const out: { key: string; bicep: string; tf: string; conns: string[] }[] = [];
+  for (const c of vpnConnections(t)) {
+    let p = out.find((x) => x.key === c.sharedKey);
+    if (!p) { const n = out.length + 1; p = { key: c.sharedKey, bicep: n === 1 ? "vpnSharedKey" : `vpnSharedKey${n}`, tf: n === 1 ? "vpn_shared_key" : `vpn_shared_key_${n}`, conns: [] }; out.push(p); }
+    p.conns.push(c.name);
+  }
+  return out;
+}
+
+/** The gateway public IP a local network gateway's address points at (in this file), if any. */
+function lngTarget(t: Topology, lng: LocalNetworkGateway): { gw: VpnGateway; i: number } | undefined {
+  for (const gw of vpnGateways(t)) { const i = gw.publicIps.indexOf(lng.gatewayIp); if (i >= 0) return { gw, i }; }
+  return undefined;
+}
+
+function bicepVpn(t: Topology, NET: string): string[] {
+  const L: string[] = [];
+  const gws = vpnGateways(t).filter((g) => gatewaySubnet(t, g.vnetId));
+  if (!gws.length && !localNetworkGateways(t).length && !vpnConnections(t).length) return L;
+  for (const gw of gws) {
+    const vnet = t.vnets.find((v) => v.id === gw.vnetId)!;
+    const sym = ident("vgw", gw.name);
+    L.push("", `// Azure assigns the public addresses at deployment; the simulator's ${gw.publicIps.join(", ")} ${gw.publicIps.length > 1 ? "are" : "is"} only for the lab.`);
+    gw.publicIps.forEach((_ip, i) => {
+      L.push(`resource ${ident("pip", vpnPipName(gw.name, i))} 'Microsoft.Network/publicIPAddresses@${NET}' = {`, `  name: ${q(vpnPipName(gw.name, i))}`, "  location: location", "  sku: { name: 'Standard' }");
+      if (isAzSku(gw)) L.push("  zones: [ '1', '2', '3' ]");
+      L.push("  properties: { publicIPAllocationMethod: 'Static' }", "}");
+    });
+    L.push("", `resource ${sym} 'Microsoft.Network/virtualNetworkGateways@${NET}' = {`, `  name: ${q(gw.name)}`, "  location: location", "  properties: {", "    gatewayType: 'Vpn'", "    vpnType: 'RouteBased'");
+    if (isGen2Sku(gw)) L.push("    vpnGatewayGeneration: 'Generation2'");
+    L.push(`    sku: { name: ${q(gw.sku)}, tier: ${q(gw.sku)} }`, `    activeActive: ${gw.activeActive ? "true" : "false"}`, `    enableBgp: ${gw.enableBgp ? "true" : "false"}`);
+    if (needsBgpSettings(gw)) L.push(`    bgpSettings: { asn: ${gw.asn ?? VPN_GATEWAY_ASN} }`);
+    L.push("    ipConfigurations: [");
+    gw.publicIps.forEach((_ip, i) => {
+      L.push("      {", `        name: ${q(vpnIpConfigName(i))}`, "        properties: {", "          privateIPAllocationMethod: 'Dynamic'");
+      L.push(`          subnet: { id: resourceId('Microsoft.Network/virtualNetworks/subnets', ${ident("vnet", vnet.name)}.name, 'GatewaySubnet') }`, `          publicIPAddress: { id: ${ident("pip", vpnPipName(gw.name, i))}.id }`, "        }", "      }");
+    });
+    L.push("    ]", "  }", "}");
+  }
+  for (const lng of localNetworkGateways(t)) {
+    const target = lngTarget(t, lng);
+    const exported = target && gws.includes(target.gw);
+    L.push("");
+    if (exported) L.push(`// ${lng.name} stands for ${target!.gw.name}: its address is that gateway's public IP.`);
+    L.push(`resource ${ident("lgw", lng.name)} 'Microsoft.Network/localNetworkGateways@${NET}' = {`, `  name: ${q(lng.name)}`, "  location: location", "  properties: {");
+    L.push(`    gatewayIpAddress: ${exported ? `${ident("pip", vpnPipName(target!.gw.name, target!.i))}.properties.ipAddress` : q(lng.gatewayIp)}`);
+    if (lng.addressPrefixes.length) L.push(`    localNetworkAddressSpace: { addressPrefixes: [ ${lng.addressPrefixes.map(q).join(", ")} ] }`);
+    if (lng.bgp) L.push(`    bgpSettings: { asn: ${lng.bgp.asn}, bgpPeeringAddress: ${q(lng.bgp.peerIp)} }`);
+    L.push("  }", "}");
+  }
+  const keys = sharedKeyParams(t);
+  for (const k of keys) {
+    L.push("", `@secure()`, `@description(${q(`Pre-shared key for ${k.conns.join(", ")} (the lab's key: pass your own at deployment)`)})`, `param ${k.bicep} string = ${q(k.key).replace(/\$\{/g, "\\${")}`);
+  }
+  for (const c of vpnConnections(t)) {
+    const gw = gws.find((g) => g.id === c.vpnGatewayId);
+    const lng = localNetworkGateways(t).find((l) => l.id === c.localNetworkGatewayId);
+    if (!gw || !lng) { L.push("", `// Not exported: connection ${c.name} (its gateway or local network gateway is missing).`); continue; }
+    L.push("", `resource ${ident("cn", c.name)} 'Microsoft.Network/connections@${NET}' = {`, `  name: ${q(c.name)}`, "  location: location", "  properties: {", "    connectionType: 'IPsec'");
+    L.push(`    virtualNetworkGateway1: { id: ${ident("vgw", gw.name)}.id, properties: {} }`, `    localNetworkGateway2: { id: ${ident("lgw", lng.name)}.id, properties: {} }`);
+    L.push(`    sharedKey: ${keys.find((k) => k.key === c.sharedKey)!.bicep}`, `    enableBgp: ${c.enableBgp ? "true" : "false"}`, "  }", "}");
+  }
+  return L;
+}
+
+function terraformVpn(t: Topology, RGL: string[]): string[] {
+  const L: string[] = [];
+  const gws = vpnGateways(t).filter((g) => gatewaySubnet(t, g.vnetId));
+  const pad = (n: number) => RGL.map((x) => x.replace(/^  (\S+) +=/, (_m, k: string) => `  ${k.padEnd(n)} =`));
+  for (const gw of gws) {
+    const vnet = t.vnets.find((v) => v.id === gw.vnetId)!;
+    L.push("", `# Azure assigns the public addresses at deployment; the simulator's ${gw.publicIps.join(", ")} ${gw.publicIps.length > 1 ? "are" : "is"} only for the lab.`);
+    gw.publicIps.forEach((_ip, i) => {
+      if (i) L.push("");
+      L.push(`resource "azurerm_public_ip" "${ident("pip", vpnPipName(gw.name, i))}" {`, `  name                = ${tq(vpnPipName(gw.name, i))}`, ...RGL, '  allocation_method   = "Static"', '  sku                 = "Standard"');
+      if (isAzSku(gw)) L.push('  zones               = ["1", "2", "3"]');
+      L.push("}");
+    });
+    L.push("", `resource "azurerm_virtual_network_gateway" "${ident("vgw", gw.name)}" {`, `  name                = ${tq(gw.name)}`, ...RGL, '  type                = "Vpn"', '  vpn_type            = "RouteBased"', `  sku                 = ${tq(gw.sku)}`);
+    if (isGen2Sku(gw)) L.push('  generation          = "Generation2"');
+    L.push(`  active_active       = ${gw.activeActive ? "true" : "false"}`, `  bgp_enabled         = ${gw.enableBgp ? "true" : "false"}`);
+    if (needsBgpSettings(gw)) L.push("", "  bgp_settings {", `    asn = ${gw.asn ?? VPN_GATEWAY_ASN}`, "  }");
+    gw.publicIps.forEach((_ip, i) => {
+      L.push("", "  ip_configuration {", `    name                          = ${tq(vpnIpConfigName(i))}`, `    public_ip_address_id          = azurerm_public_ip.${ident("pip", vpnPipName(gw.name, i))}.id`);
+      L.push('    private_ip_address_allocation = "Dynamic"', `    subnet_id                     = azurerm_subnet.${ident("snet", `${vnet.name}_GatewaySubnet`)}.id`, "  }");
+    });
+    L.push("}");
+  }
+  for (const lng of localNetworkGateways(t)) {
+    const target = lngTarget(t, lng);
+    const exported = target && gws.includes(target.gw);
+    L.push("");
+    if (exported) L.push(`# ${lng.name} stands for ${target!.gw.name}: its address is that gateway's public IP.`);
+    L.push(`resource "azurerm_local_network_gateway" "${ident("lgw", lng.name)}" {`, `  name                = ${tq(lng.name)}`, ...RGL);
+    L.push(`  gateway_address     = ${exported ? `azurerm_public_ip.${ident("pip", vpnPipName(target!.gw.name, target!.i))}.ip_address` : tq(lng.gatewayIp)}`);
+    if (lng.addressPrefixes.length) L.push(`  address_space       = [${lng.addressPrefixes.map(tq).join(", ")}]`);
+    if (lng.bgp) L.push("", "  bgp_settings {", `    asn                 = ${lng.bgp.asn}`, `    bgp_peering_address = ${tq(lng.bgp.peerIp)}`, "  }");
+    L.push("}");
+  }
+  const keys = sharedKeyParams(t);
+  for (const k of keys) {
+    L.push("", `variable "${k.tf}" {`, `  description = ${tq(`Pre-shared key for ${k.conns.join(", ")} (the lab's key: pass your own at deployment)`)}`, "  type        = string", "  sensitive   = true", `  default     = ${tq(k.key).replace(/\$\{/g, "$${").replace(/%\{/g, "%%{")}`, "}");
+  }
+  for (const c of vpnConnections(t)) {
+    const gw = gws.find((g) => g.id === c.vpnGatewayId);
+    const lng = localNetworkGateways(t).find((l) => l.id === c.localNetworkGatewayId);
+    if (!gw || !lng) { L.push("", `# Not exported: connection ${c.name} (its gateway or local network gateway is missing).`); continue; }
+    L.push("", `resource "azurerm_virtual_network_gateway_connection" "${ident("cn", c.name)}" {`, `  name                       = ${tq(c.name)}`, ...pad(26), '  type                       = "IPsec"');
+    L.push(`  virtual_network_gateway_id = azurerm_virtual_network_gateway.${ident("vgw", gw.name)}.id`, `  local_network_gateway_id   = azurerm_local_network_gateway.${ident("lgw", lng.name)}.id`);
+    L.push(`  shared_key                 = var.${keys.find((k) => k.key === c.sharedKey)!.tf}`, `  bgp_enabled                = ${c.enableBgp ? "true" : "false"}`, "}");
+  }
+  return L;
 }

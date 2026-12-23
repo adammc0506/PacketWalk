@@ -17,12 +17,13 @@ import { assignIps } from "./model";
 import { nextPublicIp, usedPublicIps } from "./loadBalancer";
 import { nextNatPublicIp } from "./natGateway";
 import { nextRouteServerPublicIp } from "./routeServer";
+import { nextVpnPublicIp, VPN_SKUS } from "./vpnGateway";
 import { ruleSetFromArm, WAF_MANDATORY_RULE } from "./waf";
 import { WAF_ACTIONS, WAF_EXCLUSION_OPERATORS, WAF_EXCLUSION_VARIABLES, WAF_OPERATORS, WAF_TRANSFORMS, WAF_VARIABLES } from "./wafNames";
 import type {
   WafCustomRule, WafExclusion, WafMatchCondition, WafPolicy,
   AgwProtocol, AppGateway, DnsRecordSet, Firewall, LbBackendPool, LbProbeProtocol, LoadBalancer, NatGateway, Vm, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
-  DnsForwardingRuleset, DnsResolver, ResolverOutboundEndpoint, RouteServer,
+  DnsForwardingRuleset, DnsResolver, ResolverOutboundEndpoint, RouteServer, LocalNetworkGateway, VpnConnection, VpnGateway, VpnGatewaySku,
   NsgProtocol, NsgRule, PeeringLink, PrivateDnsZone, PrivateEndpoint, PrivateEndpointNetworkPolicies, Route, RouteTable, StorageAccount, Subnet, Topology, VNet,
 } from "./types";
 import { emptyTopology } from "./types";
@@ -896,6 +897,86 @@ export function parseTerraform(text: string): ImportResult {
   });
   if (rsList.length) t.routeServers = rsList;
 
+  // ---- VPN gateways (azurerm 4: azurerm_virtual_network_gateway type "Vpn", vpn_type defaults to
+  // "RouteBased", active_active and bgp_enabled default to false (enable_bgp is the deprecated
+  // spelling), bgp_settings { asn } defaults to 65515; azurerm_local_network_gateway gateway_address,
+  // address_space, bgp_settings { asn, bgp_peering_address }; azurerm_virtual_network_gateway_connection
+  // type "IPsec", shared_key, bgp_enabled). Each ip_configuration gets a simulated public IP, and a
+  // gateway_address of azurerm_public_ip.<x>.ip_address points at it.
+  const vgwByKey = new Map<string, VpnGateway>();
+  const vpnPip = new Map<string, string>();
+  const gws: VpnGateway[] = [];
+  const bgpFlag = (b: HclBody) => bool(b, "bgp_enabled") ?? bool(b, "enable_bgp");
+  each("azurerm_virtual_network_gateway", (r) => {
+    const name = nameOf(r);
+    const type = str(r.body, "type", r.line);
+    if (type.toLowerCase() !== "vpn") throw new Fail(`${type} gateways aren't simulated yet (only type "Vpn").`, r.line);
+    const vpnType = optStr(r.body, "vpn_type", r.line) ?? "RouteBased";
+    if (vpnType.toLowerCase() !== "routebased") throw new Fail(`policy-based VPN gateways aren't simulated (use vpn_type "RouteBased").`, r.line);
+    const skuName = str(r.body, "sku", r.line);
+    const sku = (Object.keys(VPN_SKUS) as VpnGatewaySku[]).find((k) => k.toLowerCase() === skuName.toLowerCase());
+    if (!sku) throw new Fail(`sku ${skuName} isn't a VPN gateway SKU (${Object.keys(VPN_SKUS).join(", ")}).`, r.line);
+    const cfgs = blocks(r.body, "ip_configuration");
+    if (!cfgs.length) throw new Fail("a VPN gateway needs an ip_configuration block in GatewaySubnet.", r.line);
+    let vnetId = "";
+    const publicIps: string[] = [];
+    for (const c of cfgs) {
+      const sn = subnetRef(c.body, "subnet_id", c.line);
+      const vnet = t.vnets.find((v) => v.subnets.includes(sn))!;
+      if (vnetId && vnet.id !== vnetId) throw new Fail("every ip_configuration must be in the same GatewaySubnet.", c.line);
+      vnetId = vnet.id;
+      const ip = nextVpnPublicIp(new Set([...usedPublicIps({ ...t, vpnGateways: gws }), ...publicIps]));
+      publicIps.push(ip);
+      if (c.body.attrs.has("public_ip_address_id")) vpnPip.set(refTo(attr(c.body, "public_ip_address_id"), ["azurerm_public_ip"], "public_ip_address_id", c.line).key, ip);
+    }
+    const gw: VpnGateway = { id: `tf-vgw-${slug(name)}`, name, vnetId, sku, publicIps };
+    if (bool(r.body, "active_active")) gw.activeActive = true;
+    if (bgpFlag(r.body)) gw.enableBgp = true;
+    const bs = blocks(r.body, "bgp_settings")[0];
+    if (bs?.body.attrs.has("asn")) gw.asn = num(bs.body, "asn", bs.line);
+    if (blocks(r.body, "vpn_client_configuration").length) notes.push(`${name}: point-to-site (vpn_client_configuration) isn't simulated, so it was left off.`);
+    notes.push(`Azure assigns public IPs at deployment, so ${name} got simulated ones: ${publicIps.join(", ")}.`);
+    gws.push(gw);
+    vgwByKey.set(r.key, gw);
+  });
+  if (gws.length) t.vpnGateways = gws;
+  const lgwByKey = new Map<string, LocalNetworkGateway>();
+  const lgws: LocalNetworkGateway[] = [];
+  each("azurerm_local_network_gateway", (r) => {
+    const name = nameOf(r);
+    const v = attr(r.body, "gateway_address");
+    if (!v && r.body.attrs.has("gateway_fqdn")) throw new Fail("gateway_fqdn instead of gateway_address isn't simulated.", r.line);
+    let gatewayIp: string;
+    if (v?.k === "ref" && v.path.length === 3 && v.path[0] === "azurerm_public_ip" && v.path[2] === "ip_address") {
+      const key = refTo(v, ["azurerm_public_ip"], "gateway_address", r.line).key;
+      const ip = vpnPip.get(key);
+      if (!ip) throw new Fail(`gateway_address points at ${key}, which no VPN gateway in this file uses.`, r.line);
+      gatewayIp = ip;
+    } else gatewayIp = str(r.body, "gateway_address", r.line);
+    const lng: LocalNetworkGateway = { id: `tf-lgw-${slug(name)}`, name, gatewayIp, addressPrefixes: strs(r.body, "address_space", r.line) };
+    const bs = blocks(r.body, "bgp_settings")[0];
+    if (bs) lng.bgp = { asn: num(bs.body, "asn", bs.line), peerIp: str(bs.body, "bgp_peering_address", bs.line) };
+    lgws.push(lng);
+    lgwByKey.set(r.key, lng);
+  });
+  if (lgws.length) t.localNetworkGateways = lgws;
+  const conns: VpnConnection[] = [];
+  each("azurerm_virtual_network_gateway_connection", (r) => {
+    const name = nameOf(r);
+    const type = str(r.body, "type", r.line);
+    if (type.toLowerCase() !== "ipsec") throw new Fail(`${type} connections aren't simulated yet (only site-to-site "IPsec").`, r.line);
+    const gw = idRef(r.body, "virtual_network_gateway_id", ["azurerm_virtual_network_gateway"], vgwByKey, r.line);
+    const lng = idRef(r.body, "local_network_gateway_id", ["azurerm_local_network_gateway"], lgwByKey, r.line);
+    const kv = attr(r.body, "shared_key");
+    if (kv?.k === "ref" && kv.path[0] === "var") throw new Fail(`shared_key comes from var.${kv.path[1]}, which has no default; give it one so the simulator knows the key.`, r.line);
+    const c: VpnConnection = { id: `tf-cn-${slug(name)}`, name, vpnGatewayId: gw.id, localNetworkGatewayId: lng.id, sharedKey: str(r.body, "shared_key", r.line) };
+    if (bgpFlag(r.body)) c.enableBgp = true;
+    for (const k of ["ipsec_policy", "traffic_selector_policy", "custom_bgp_addresses"]) if (blocks(r.body, k).length) notes.push(`${name}: ${k} isn't simulated, so it was left off.`);
+    for (const k of ["use_policy_based_traffic_selectors", "connection_protocol", "dpd_timeout_seconds", "connection_mode", "ingress_nat_rule_ids", "egress_nat_rule_ids"]) if (r.body.attrs.has(k)) notes.push(`${name}: ${k} isn't simulated, so it was left off.`);
+    conns.push(c);
+  });
+  if (conns.length) t.vpnConnections = conns;
+
   // ---- What wasn't imported
   const known = new Set([
     "azurerm_resource_group", "azurerm_network_security_group", "azurerm_network_security_rule", "azurerm_route_table", "azurerm_route", "azurerm_virtual_network", "azurerm_subnet",
@@ -910,6 +991,7 @@ export function parseTerraform(text: string): ImportResult {
     "azurerm_private_dns_resolver", "azurerm_private_dns_resolver_inbound_endpoint", "azurerm_private_dns_resolver_outbound_endpoint",
     "azurerm_private_dns_resolver_dns_forwarding_ruleset", "azurerm_private_dns_resolver_forwarding_rule", "azurerm_private_dns_resolver_virtual_network_link",
     "azurerm_route_server", "azurerm_route_server_bgp_connection",
+    "azurerm_virtual_network_gateway", "azurerm_local_network_gateway", "azurerm_virtual_network_gateway_connection",
   ]);
   const ras = ofType("azurerm_role_assignment").length;
   if (ras) notes.push(`${ras} role assignment(s) skipped: they name principals by object ID, so the lab tenant's own assignments are kept.`);
