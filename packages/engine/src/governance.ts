@@ -30,7 +30,7 @@ export const TENANT_ID = "6d1f3c2a-8b4e-4f7a-9c5d-2e8b1a7f4c30";
 export const ROOT_MG_DEFAULT_NAME = "Tenant Root Group";
 /** Root scope ("/"), where a Global Administrator's elevated User Access Administrator assignment lives (Learn elevate-access-global-admin). */
 export const ROOT_SCOPE = "/";
-const LAB_SUBSCRIPTION_ID = "00000000-0000-0000-0000-000000000000";
+export const LAB_SUBSCRIPTION_ID = "00000000-0000-0000-0000-000000000000";
 const LAB_SUBSCRIPTION_NAME = "PacketWalk Lab";
 /** The resource group every resource is in unless it says otherwise. */
 export const LAB_RESOURCE_GROUP = "rg-packetwalk";

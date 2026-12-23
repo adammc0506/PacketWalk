@@ -30,7 +30,10 @@ import type {
 import { emptyTopology } from "./types";
 import { applyImportedMeta, kindOfArmType } from "./armMeta";
 import { definitionFromArmId, importedGovernance, parametersFromArm } from "./governanceIac";
-import { mgScope } from "./governance";
+import { LAB_RESOURCE_GROUP, LAB_SUBSCRIPTION_ID, mgScope, placementOf } from "./governance";
+import type { PlacementRef } from "./placementIac";
+
+const samePlacement = (a: PlacementRef, b: PlacementRef) => a.subscriptionId.toLowerCase() === b.subscriptionId.toLowerCase() && a.resourceGroup.toLowerCase() === b.resourceGroup.toLowerCase();
 import type { PolicyAssignment } from "./policy";
 
 export interface ImportIssue {
@@ -80,6 +83,15 @@ let consts = new Map<string, BicepValue>();
 
 function deref(v: BicepValue | undefined, seen = 0): BicepValue | undefined {
   if (!v || seen > 20) return v;
+  // resourceId('<subscription>', '<resource group>', '<type>', ...) names a resource in another group (the
+  // export writes it for resources referenced with `existing`): the importer matches by type and names.
+  if (v.k === "call" && v.fn === "resourceId" && v.args.length >= 4) {
+    const a0 = deref(v.args[0], seen + 1);
+    const a2 = deref(v.args[2], seen + 1);
+    const a1 = deref(v.args[1], seen + 1);
+    if (a0?.k === "str" && !a0.v.includes("/") && a2?.k === "str" && a2.v.includes("/")) return { ...v, args: v.args.slice(2) };
+    if (a0?.k === "str" && !a0.v.includes("/") && a1?.k === "str" && a1.v.includes("/")) return { ...v, args: v.args.slice(1) };
+  }
   if (v.k === "ref" && v.path.length === 1 && consts.has(String(v.path[0]))) return deref(consts.get(String(v.path[0])), seen + 1);
   if (v.k === "str" && v.interpolated) {
     let ok = true;
@@ -152,7 +164,12 @@ const firstItem = (v: BicepValue | undefined) => (v?.k === "arr" ? (v.items.leng
 // ---- The import
 
 /** Read Bicep into a Topology. */
-export function parseBicep(text: string): ImportResult {
+/**
+ * `context` is the network the template will be deployed into: `existing` resources (with an optional
+ * `scope: resourceGroup(...)`) are looked up there, so the file can refer to resources in other resource
+ * groups (governance slice 4c). They're used for references only and aren't part of the result.
+ */
+export function parseBicep(text: string, opts: { context?: Topology } = {}): ImportResult {
   let file: BicepFile;
   try {
     file = parseBicepFile(text);
@@ -160,7 +177,7 @@ export function parseBicep(text: string): ImportResult {
     if (e instanceof BicepSyntaxError) return { topology: emptyTopology(), errors: [{ line: e.line, message: e.message }], notes: [] };
     throw e;
   }
-  return mapBicep(file);
+  return mapBicep(file, opts.context);
 }
 
 const TYPES = {
@@ -220,7 +237,7 @@ const PE_POLICIES: PrivateEndpointNetworkPolicies[] = ["Disabled", "Enabled", "N
 const isLiteral = (v: BicepValue): boolean =>
   v.k === "str" || v.k === "num" || v.k === "bool" || (v.k === "arr" && v.items.every(isLiteral)) || (v.k === "ref" && v.path.length === 1);
 
-function mapBicep(file: BicepFile): ImportResult {
+function mapBicep(file: BicepFile, ctx?: Topology): ImportResult {
   const t = emptyTopology();
   const errors: ImportIssue[] = [];
   const notes: string[] = [];
@@ -268,6 +285,41 @@ function mapBicep(file: BicepFile): ImportResult {
     return { parent: found, name: p.name };
   };
 
+  // `existing` resources, looked up in the network the file is deployed into (Learn bicep/existing-resource:
+  // "To reference a resource that's outside the current scope, use the scope property").
+  const adopted = new Set<string>();
+  const adoptedSyms = new Set<string>();
+  const scopeOf = (r: BicepResource): PlacementRef | undefined => {
+    const v = deref(get(r.body, "scope"));
+    if (!v) return { subscriptionId: LAB_SUBSCRIPTION_ID, resourceGroup: LAB_RESOURCE_GROUP };
+    if (v.k !== "call" || v.fn !== "resourceGroup" || !v.args.length || v.args.length > 2) return undefined;
+    const a = v.args.map((x) => deref(x));
+    if (!a.every((x) => x?.k === "str" && !x.interpolated)) return undefined;
+    const vals = a.map((x) => (x as { v: string }).v);
+    return vals.length === 1 ? { subscriptionId: LAB_SUBSCRIPTION_ID, resourceGroup: vals[0] } : { subscriptionId: vals[0], resourceGroup: vals[1] };
+  };
+  const adopt = <T extends { id: string; name: string }>(ty: string, list: () => T[], from: (c: Topology) => T[] | undefined, map: Map<string, T>) => {
+    if (!ctx) return;
+    for (const r of file.resources) {
+      if (!r.existing || typeOf(r) !== ty || !r.body) continue;
+      adoptedSyms.add(r.symbol);
+      try {
+        const name = nameOf(r, r.body);
+        const sc = scopeOf(r);
+        if (!sc) throw new Fail("scope must be resourceGroup('<name>') or resourceGroup('<subscription id>', '<name>') with literal values.", r.line);
+        const found = (from(ctx) ?? []).find((x) => x.name.toLowerCase() === name.toLowerCase() && samePlacement(placementOf(x), sc));
+        if (!found) throw new Fail(`ResourceNotFound: The Resource '${r.type}/${name}' under resource group '${sc.resourceGroup}' was not found.`, r.line);
+        const c = structuredClone(found);
+        list().push(c);
+        map.set(r.symbol, c);
+        adopted.add(c.id);
+      } catch (e) {
+        if (e instanceof Fail) errors.push({ line: e.line, message: `${r.symbol}: ${e.message}` });
+        else throw e;
+      }
+    }
+  };
+
   // NSGs
   const nsgBySym = new Map<string, Nsg>();
   const nsgRule = (o: Obj, name: string, line: number): NsgRule => {
@@ -301,6 +353,7 @@ function mapBicep(file: BicepFile): ImportResult {
     t.nsgs.push(nsg);
     nsgBySym.set(r.symbol, nsg);
   });
+  adopt(TYPES.nsg, () => t.nsgs, (c) => c.nsgs, nsgBySym);
   each(TYPES.nsgRule, (r, body) => {
     const { parent, name } = resolveParent(r, body, TYPES.nsg, t.nsgs, nsgBySym, "NSG");
     parent.rules.push(nsgRule(body, name, r.line));
@@ -326,6 +379,7 @@ function mapBicep(file: BicepFile): ImportResult {
     t.routeTables.push(rt);
     rtBySym.set(r.symbol, rt);
   });
+  adopt(TYPES.rt, () => t.routeTables, (c) => c.routeTables, rtBySym);
   each(TYPES.route, (r, body) => {
     const { parent, name } = resolveParent(r, body, TYPES.rt, t.routeTables, rtBySym, "route table");
     parent.routes.push(route(body, name, r.line));
@@ -371,6 +425,7 @@ function mapBicep(file: BicepFile): ImportResult {
     t.vnets.push(v);
     vnetBySym.set(r.symbol, v);
   });
+  adopt(TYPES.vnet, () => t.vnets, (c) => c.vnets, vnetBySym);
   each(TYPES.subnet, (r, body) => {
     const { parent, name } = resolveParent(r, body, TYPES.vnet, t.vnets, vnetBySym, "virtual network");
     const s = subnet(parent, name, get(body, "properties"), r.line);
@@ -499,6 +554,7 @@ function mapBicep(file: BicepFile): ImportResult {
     t.firewallPolicies!.push(p);
     policyBySym.set(r.symbol, p);
   });
+  adopt(TYPES.policy, () => (t.firewallPolicies ??= []), (c) => c.firewallPolicies, policyBySym);
   const protos = <T extends string>(v: BicepValue | undefined, allowed: T[], what: string, line: number): T[] =>
     strs(v, what, line).map((x) => {
       const m = allowed.find((a) => a.toLowerCase() === x.toLowerCase());
@@ -603,6 +659,7 @@ function mapBicep(file: BicepFile): ImportResult {
     t.privateDnsZones!.push(z);
     zoneBySym.set(r.symbol, z);
   });
+  adopt(TYPES.zone, () => (t.privateDnsZones ??= []), (c) => c.privateDnsZones, zoneBySym);
   // A and CNAME record sets in file order.
   const record = (r: BicepResource, body: Obj) => {
     const type = typeOf(r) === TYPES.zoneA ? "A" : "CNAME";
@@ -638,6 +695,7 @@ function mapBicep(file: BicepFile): ImportResult {
     t.storageAccounts!.push(sa);
     stBySym.set(r.symbol, sa);
   });
+  adopt(TYPES.storage, () => (t.storageAccounts ??= []), (c) => c.storageAccounts, stBySym);
   const peBySym = new Map<string, PrivateEndpoint>();
   each(TYPES.pe, (r, body) => {
     const name = nameOf(r, body);
@@ -848,6 +906,7 @@ function mapBicep(file: BicepFile): ImportResult {
     (t.wafPolicies ??= []).push(pol);
     wafBySym.set(r.symbol, pol);
   });
+  adopt(TYPES.waf, () => (t.wafPolicies ??= []), (c) => c.wafPolicies, wafBySym);
   const wafRef = (v: BicepValue | undefined, what: string, line: number) => {
     const target = refTo(v, TYPES.waf, what, line);
     const pol = wafBySym.get(target.symbol);
@@ -1031,6 +1090,7 @@ function mapBicep(file: BicepFile): ImportResult {
     if (ng.publicIps.length) notes.push(`Azure assigns public IPs at deployment, so ${name} got simulated ones: ${ng.publicIps.join(", ")}.`);
     ngBySym.set(r.symbol, ng);
   });
+  adopt(TYPES.ng, () => (t.natGateways ??= []), (c) => c.natGateways, ngBySym);
   for (const p of natPending) {
     const ng = ngBySym.get(p.symbol);
     if (ng) p.subnet.natGatewayId = ng.id;
@@ -1081,6 +1141,7 @@ function mapBicep(file: BicepFile): ImportResult {
     rulesets.push(rs);
     rulesetBySym.set(r.symbol, rs);
   });
+  adopt(TYPES.ruleset, () => (t.dnsForwardingRulesets ??= []), (c) => c.dnsForwardingRulesets, rulesetBySym);
   each(TYPES.rulesetRule, (r, body) => {
     const { parent, name } = resolveParent(r, body, TYPES.ruleset, rulesets, rulesetBySym, "forwarding ruleset");
     const props = get(body, "properties");
@@ -1192,6 +1253,7 @@ function mapBicep(file: BicepFile): ImportResult {
     circuits.push(c);
     ercBySym.set(r.symbol, c);
   });
+  adopt(TYPES.erc, () => (t.erCircuits ??= []), (c) => c.erCircuits, ercBySym);
   each(TYPES.ercPeering, (r, body) => {
     const { parent, name } = resolveParent(r, body, TYPES.erc, circuits, ercBySym, "ExpressRoute circuit");
     erPeering(parent, body, name, r.line);
@@ -1274,6 +1336,7 @@ function mapBicep(file: BicepFile): ImportResult {
     lgws.push(lng);
     lgwBySym.set(r.symbol, lng);
   });
+  adopt(TYPES.lgw, () => (t.localNetworkGateways ??= []), (c) => c.localNetworkGateways, lgwBySym);
   if (lgws.length) t.localNetworkGateways = lgws;
   const conns: VpnConnection[] = [];
   const erConns: ErConnection[] = [];
@@ -1508,12 +1571,19 @@ function mapBicep(file: BicepFile): ImportResult {
   for (const r of file.resources) {
     if (r.loop) errors.push({ line: r.line, message: `${r.symbol}: loops ([for ...]) aren't supported by the importer.` });
     else if (r.existing && typeOf(r) === TYPES.mg) continue;
-    else if (r.existing) notes.push(`${r.symbol}: "existing" resources aren't imported (only resources this file deploys).`);
+    else if (r.existing && adoptedSyms.has(r.symbol)) continue;
+    else if (r.existing && ctx) errors.push({ line: r.line, message: `${r.symbol}: referring to an existing ${r.type} isn't simulated yet; declare it in the file instead.` });
+    else if (r.existing) notes.push(`${r.symbol}: "existing" resources aren't imported (only resources this file deploys); references to them work when the file is deployed by a pipeline.`);
     else if (!known.has(typeOf(r))) notes.push(`${r.symbol} (${r.type}) isn't simulated, so it wasn't imported.`);
     else if (r.condition && typeOf(r) !== TYPES.roleAssignment) notes.push(`${r.symbol} is deployed only if (${r.condition}); it was imported as if the condition were true.`);
   }
   if (t.vms.length) notes.push("VM listening ports, ICMP blocking, DNS server roles and BGP routers are guest settings, not template properties: set them on each VM's blade.");
   for (const x of file.other.filter((o) => o.kind === "module")) notes.push(`Module ${x.name} (line ${x.line}) isn't followed: paste its resources in directly.`);
 
+  // Existing resources were only there to resolve references: the deployment doesn't touch them.
+  if (adopted.size) {
+    const rec = t as unknown as Record<string, unknown>;
+    for (const [k, v] of Object.entries(rec)) if (Array.isArray(v)) rec[k] = v.filter((x: { id?: string }) => !(x && typeof x === "object" && x.id && adopted.has(x.id)));
+  }
   return { topology: assignIps(t), errors: errors.sort((a, b) => a.line - b.line), notes };
 }

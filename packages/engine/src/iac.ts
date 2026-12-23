@@ -3,6 +3,7 @@
 
 import { dnsZones } from "./dns";
 import { bicepWithMeta, terraformWithMeta } from "./armMeta";
+import { bicepWithPlacement, outsidePlacements, terraformWithPlacement } from "./placementIac";
 import { firewalls, policies } from "./firewall";
 import { directoryOf, findPrincipal, resourceIdOf, roleById, RESOURCE_TYPES, RG_SCOPE, SUBSCRIPTION_SCOPE, type ResourceKind } from "./identity";
 import { agwInstanceCount, appGateways } from "./appGateway";
@@ -143,7 +144,7 @@ export function toBicep(t: Topology): string {
   L.push(...bicepResolvers(t));
   L.push(...bicepFrontDoors(t));
   L.push(...bicepRoleAssignments(t));
-  return bicepWithMeta(L.join("\n") + "\n", t);
+  return bicepWithPlacement(bicepWithMeta(L.join("\n") + "\n", t), t);
 }
 
 const ipProto = (p: string) => (p === "Any" ? "Any" : p.toUpperCase());
@@ -378,7 +379,7 @@ export function toTerraform(t: Topology): string {
   L.push(...terraformResolvers(t, RGL));
   L.push(...terraformFrontDoors(t));
   L.push(...terraformRoleAssignments(t));
-  return terraformWithMeta(L.join("\n") + "\n", t);
+  return terraformWithPlacement(terraformWithMeta(L.join("\n") + "\n", t), t);
 }
 
 function terraformFirewalls(t: Topology, RGL: string[]): string[] {
@@ -1092,7 +1093,7 @@ interface ExportedAssignment {
 }
 
 /** Role assignments that can be exported, plus a note for each one that can't. */
-export function exportedRoleAssignments(t: Topology): { assignments: ExportedAssignment[]; skipped: string[] } {
+export function exportedRoleAssignments(t: Topology, format: "bicep" | "terraform" = "terraform"): { assignments: ExportedAssignment[]; skipped: string[] } {
   const d = directoryOf(t);
   const assignments: ExportedAssignment[] = [];
   const skipped: string[] = [];
@@ -1104,7 +1105,13 @@ export function exportedRoleAssignments(t: Topology): { assignments: ExportedAss
     if (!role) { skipped.push(`${what}: unknown role definition`); continue; }
     if (!p) { skipped.push(`${what}: Identity not found (the user or group was deleted)`); continue; }
     if (!scope && (a.scope === "/" || /^\/providers\/microsoft\.management\/managementgroups\//i.test(a.scope))) { skipped.push(`${what}: management group and root scope assignments aren't exported yet (a resource group deployment can't make them)`); continue; }
+    const rg = /^\/subscriptions\/[^/]+\/resourceGroups\/([^/]+)$/i.exec(a.scope);
+    if (!scope && rg) { skipped.push(`${what}: it is on resource group ${rg[1]}; only the file's own resource group's assignments are exported`); continue; }
     if (!scope) { skipped.push(`${what}: the scope no longer exists`); continue; }
+    // A resource group deployment can only put role assignments on resources in its own group (Learn bicep/scope-extension-resources).
+    if (format === "bicep" && scope.level === "Resource" && outsidePlacements(t).has(`${RESOURCE_TYPES[scope.kind].toLowerCase()}|${scope.name.toLowerCase()}`)) {
+      skipped.push(`${what}: ${scope.name} is in another resource group, and a resource group deployment can only assign roles on its own resources`); continue;
+    }
     const label = p.kind === "User" ? `${p.user.displayName} (${p.user.userPrincipalName})` : p.kind === "Group" ? `${p.group.displayName} (group)` : `${p.sp.displayName} (service principal)`;
     const nameForParam = p.kind === "User" ? p.user.userPrincipalName.split("@")[0] : p.kind === "Group" ? p.group.displayName : p.sp.displayName;
     assignments.push({ roleName: role.name, roleId: role.id, principalLabel: label, principalType: p.kind, param: ident("principalId", nameForParam), scope });
@@ -1119,7 +1126,7 @@ function principals(xs: ExportedAssignment[]) {
 }
 
 function bicepRoleAssignments(t: Topology): string[] {
-  const { assignments, skipped } = exportedRoleAssignments(t);
+  const { assignments, skipped } = exportedRoleAssignments(t, "bicep");
   if (!assignments.length && !skipped.length) return [];
   const L: string[] = ["", "// ---- Role assignments (Azure RBAC)", "// The lab's users and groups aren't in your tenant: pass their Microsoft Entra object IDs.", "// An empty ID skips that principal's role assignments."];
   for (const s of skipped) L.push(`// Not exported: ${s}.`);

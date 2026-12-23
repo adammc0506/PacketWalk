@@ -1,4 +1,4 @@
-import { toBicep, toGovernanceBicep, toGovernanceTerraform, toTerraform } from "@packetwalk/engine";
+import { outsidePlacements, toBicep, toGovernanceBicep, toGovernanceTerraform, toTerraform } from "@packetwalk/engine";
 import { useState } from "react";
 import { href } from "../nav";
 import { useStore } from "../store";
@@ -15,6 +15,7 @@ export function ExportPage() {
   const gov = part === "governance";
   const code = gov ? (format === "bicep" ? toGovernanceBicep(t) : toGovernanceTerraform(t)) : format === "bicep" ? toBicep(t) : toTerraform(t);
   const file = `${gov ? "governance" : "main"}.${format === "bicep" ? "bicep" : "tf"}`;
+  const elsewhere = gov ? 0 : outsidePlacements(t).size;
 
   const copy = async () => {
     try {
@@ -57,6 +58,11 @@ export function ExportPage() {
         groups aren't in your tenant, so each one becomes a <code>principalId_…</code> parameter for a real Microsoft Entra object ID, and an empty
         ID skips its assignments. Subscription-level assignments are given as an <code>az role assignment create</code> command in Bicep,
         because a resource group deployment can't create them. Deploying to real Azure costs money, so delete the resource group afterwards. Tags and regions are written on each resource.
+      </p>}
+      {elsewhere > 0 && <p className="hint">
+        Some resources are in other <a href={href("resourcegroup")}>resource groups</a>. {format === "bicep"
+          ? <>main.bicep is a resource group deployment into rg-packetwalk, so it deploys only that group's resources and declares the others it refers to as <code>existing</code> with <code>scope: resourceGroup(…)</code>. A pipeline deploying it finds them in the lab; the sandbox's Build from text can't, so build a sandbox from the Terraform instead.</>
+          : <>Terraform isn't tied to one group: those resources name their own <code>resource_group_name</code> (the group must already exist), and ones in other subscriptions use an aliased azurerm provider.</>}
       </p>}
       <p className="hint">To load {format === "bicep" ? "Bicep" : "Terraform"} back in, paste it into the Sandbox card's "Build from text" on <a href={href()}>Home</a> (switch to Sandbox).</p>
       <pre className="code" tabIndex={0} aria-label={`${file} contents`}><code>{code}</code></pre>

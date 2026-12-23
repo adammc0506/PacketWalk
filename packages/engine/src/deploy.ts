@@ -89,7 +89,7 @@
 // properties, so deployments keep them; Azure assigns public IPs, so firewalls keep theirs.
 
 import { collection, RESOURCE_GROUP, RESOURCE_TYPES, RG_SCOPE, type ResourceKind } from "./identity";
-import { inLabResourceGroup } from "./governance";
+import { inLabResourceGroup, placementOf } from "./governance";
 import { policyResources } from "./policy";
 import { WAF_ARM_RULE_SET, wafRuleGroupOverrides } from "./waf";
 import { assignIps } from "./model";
@@ -386,15 +386,40 @@ export function armIds(t: Topology): string[] {
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
-/** Template id -> current id for resources that already exist (same type and name). */
+/** Same subscription and resource group (absent = rg-packetwalk). */
+function samePlace(a: unknown, b: unknown): boolean {
+  const x = placementOf(a);
+  const y = placementOf(b);
+  return same(x.subscriptionId, y.subscriptionId) && same(x.resourceGroup, y.resourceGroup);
+}
+
+/**
+ * A template resource with the name of one in another resource group. In Azure the deployment would
+ * create a second resource with that name in its own group; PacketWalk keeps names unique, so it's
+ * refused with the way to refer to the other one instead (Learn bicep/existing-resource).
+ */
+function placementClashes(current: Topology, template: Topology): string[] {
+  const errors: string[] = [];
+  for (const kind of Object.keys(RESOURCE_TYPES) as ResourceKind[]) {
+    for (const x of collection(template, kind)) {
+      const c = collection(current, kind).find((y) => same(y.name, x.name));
+      if (!c || samePlace(c, x)) continue;
+      const p = placementOf(c);
+      errors.push(`${x.name} already exists in resource group ${p.resourceGroup}: this deployment would create another ${RESOURCE_TYPES[kind]} called ${x.name} in ${placementOf(x).resourceGroup}, and PacketWalk keeps resource names unique. To use the one in ${p.resourceGroup}, declare it with "existing" and scope: resourceGroup('${p.resourceGroup}').`);
+    }
+  }
+  return errors;
+}
+
+/** Template id -> current id for resources that already exist (same type, name and resource group). */
 function matchIds(current: Topology, tpl: Topology): Map<string, string> {
   const map = new Map<string, string>();
   const byName = <T extends { id: string; name: string }>(cur: T[] = [], tp: T[] = []) => {
-    for (const x of tp) { const c = cur.find((y) => same(y.name, x.name)); if (c) map.set(x.id, c.id); }
+    for (const x of tp) { const c = cur.find((y) => same(y.name, x.name) && samePlace(y, x)); if (c) map.set(x.id, c.id); }
   };
   byName(current.vnets, tpl.vnets);
   for (const tv of tpl.vnets) {
-    const cv = current.vnets.find((v) => same(v.name, tv.name));
+    const cv = current.vnets.find((v) => same(v.name, tv.name) && samePlace(v, tv));
     if (cv) for (const s of tv.subnets) { const cs = cv.subnets.find((x) => same(x.name, s.name)); if (cs) map.set(s.id, cs.id); }
   }
   byName(current.nsgs, tpl.nsgs);
@@ -778,6 +803,8 @@ export function deployTemplate(current: Topology, template: Topology, opts: { mo
   const elsewhere = outsideLabGroup(current);
   const top = (id: string) => (id.toLowerCase().split("/providers/")[1] ?? "").split("/").slice(0, 3).join("/");
   const remove = (id: string, inTemplate: boolean) => !inTemplate && !elsewhere.has(top(id)) && ((opts.mode === "Complete" && completeModeDeletes(id)) || del.has(id));
+  const clashes = placementClashes(current, template);
+  if (clashes.length) return { after: current, changes: [], errors: clashes };
   const after = merge(current, template, remove);
   const errors = deploymentErrors(current, after);
   const tplIds = new Set(armIds(template));

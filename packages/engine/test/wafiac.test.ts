@@ -147,7 +147,7 @@ resource wafp 'Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicie
     const tf = toTerraform(agwNet()) + `
 resource "azurerm_web_application_firewall_policy" "p" {
   name                = "wafp"
-  resource_group_name = "rg"
+  resource_group_name = azurerm_resource_group.lab.name
   location            = "uksouth"
   managed_rules {
     managed_rule_set {

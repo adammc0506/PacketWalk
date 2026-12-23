@@ -33,7 +33,8 @@ import type {
 import { emptyTopology } from "./types";
 import { applyImportedMeta, AZURERM_ARM_TYPES, kindOfArmType } from "./armMeta";
 import { definitionFromArmId, importedGovernance, parametersFromArm } from "./governanceIac";
-import { mgScope } from "./governance";
+import { defaultGovernance, LAB_RESOURCE_GROUP, LAB_SUBSCRIPTION_ID, mgScope, resourceGroupsOf, subscriptionsOf } from "./governance";
+import { collection } from "./identity";
 import type { PolicyAssignment } from "./policy";
 import type { ImportIssue, ImportResult } from "./iacImport";
 
@@ -1224,6 +1225,64 @@ export function parseTerraform(text: string): ImportResult {
   });
   const gov = importedGovernance(groups, subParents, pas);
   if (gov) t.governance = gov;
+
+  // Placement (governance slice 4c). The configuration's own resource group (an azurerm_resource_group it
+  // declares, or else the group most resources name) stands for rg-packetwalk; a resource naming another
+  // group with a literal resource_group_name is placed there, and `provider = azurerm.<alias>` puts it in
+  // that aliased provider's subscription_id.
+  const providerSubs = new Map<string, string>();
+  for (const b of root.blocks) {
+    if (b.type !== "provider" || b.labels[0] !== "azurerm") continue;
+    const al = deref(b.body.attrs.get("alias"));
+    const sid = deref(b.body.attrs.get("subscription_id"));
+    if (al?.k === "str" && !al.interpolated && sid?.k === "str" && !sid.interpolated) providerSubs.set(al.v, sid.v);
+  }
+  const litRg = (r: Res) => { const v = attr(r.body, "resource_group_name"); return v?.k === "str" && !v.interpolated ? v.v : undefined; };
+  const ownGroups = new Set(ofType("azurerm_resource_group").map((r) => { const n = attr(r.body, "name"); return n?.k === "str" && !n.interpolated ? n.v.toLowerCase() : ""; }).filter(Boolean));
+  if (!ownGroups.size) {
+    const counts = new Map<string, number>();
+    for (const r of resources) { const g = litRg(r)?.toLowerCase(); if (g) counts.set(g, (counts.get(g) ?? 0) + 1); }
+    const top = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
+    if (top) ownGroups.add(top[0]);
+  }
+  const extraGroups: { subscriptionId: string; name: string }[] = [];
+  for (const r of resources) {
+    const armType = AZURERM_ARM_TYPES[r.type];
+    const kind = armType ? kindOfArmType(armType) : undefined;
+    if (!kind) continue;
+    const nv = attr(r.body, "name");
+    if (nv?.k !== "str" || nv.interpolated) continue;
+    const pv = r.body.attrs.get("provider");
+    let sub: string | undefined;
+    if (pv?.k === "ref" && pv.path[0] === "azurerm" && pv.path.length === 2) {
+      sub = providerSubs.get(String(pv.path[1]));
+      if (!sub) { notes.push(`${r.key}: provider azurerm.${pv.path[1]} has no literal subscription_id, so it was placed in the lab subscription.`); }
+    }
+    const g = litRg(r);
+    const otherGroup = g && !ownGroups.has(g.toLowerCase()) ? g : undefined;
+    if (!otherGroup && !sub) continue;
+    const o = collection(t, kind).find((x) => x.name.toLowerCase() === nv.v.toLowerCase()) as { subscriptionId?: string; resourceGroup?: string } | undefined;
+    if (!o) continue;
+    if (sub && sub.toLowerCase() !== LAB_SUBSCRIPTION_ID) o.subscriptionId = sub;
+    o.resourceGroup = otherGroup ?? LAB_RESOURCE_GROUP;
+    const sid = o.subscriptionId ?? LAB_SUBSCRIPTION_ID;
+    if (!extraGroups.some((x) => x.subscriptionId.toLowerCase() === sid.toLowerCase() && x.name.toLowerCase() === o.resourceGroup!.toLowerCase())) extraGroups.push({ subscriptionId: sid, name: o.resourceGroup });
+  }
+  // The groups aren't in the configuration: a sandbox built from it gets them (a pipeline deploy needs them to exist).
+  if (extraGroups.length) {
+    const g = t.governance ?? defaultGovernance();
+    const groups = resourceGroupsOf({ ...t, governance: g });
+    const subs = subscriptionsOf({ ...t, governance: g });
+    for (const x of extraGroups) {
+      if (!subs.some((s) => s.id.toLowerCase() === x.subscriptionId.toLowerCase())) {
+        const alias = [...providerSubs.entries()].find(([, v]) => v.toLowerCase() === x.subscriptionId.toLowerCase())?.[0];
+        subs.push({ id: x.subscriptionId, name: alias ? alias.replace(/^sub_/, "") : `Subscription ${x.subscriptionId.slice(0, 8)}` });
+      }
+      if (!groups.some((y) => y.subscriptionId.toLowerCase() === x.subscriptionId.toLowerCase() && y.name.toLowerCase() === x.name.toLowerCase())) groups.push(x);
+    }
+    t.governance = { ...g, subscriptions: subs, resourceGroups: groups };
+    notes.push(`Placed in other resource groups: ${extraGroups.map((x) => x.name).join(", ")} (for a sandbox, the groups are created; a pipeline deploy needs them to exist).`);
+  }
 
   // Regions and tags (governance slice 4): literal values only; azurerm_resource_group.lab.location means the lab region.
   for (const r of resources) {

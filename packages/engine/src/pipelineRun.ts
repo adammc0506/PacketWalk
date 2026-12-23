@@ -122,7 +122,7 @@ function readTemplate(ctx: Ctx, file: string, log: string[], notes = false): Imp
   const f = repoFile(ctx.project, file);
   if (!f) { log.push(`ERROR: Could not find file '${AGENT_DIR}/${file}'.`); return undefined; }
   if (!file.endsWith(".bicep")) { log.push(`ERROR: PacketWalk deploys Bicep files; ${file} isn't one.`); return undefined; }
-  const r = parseBicep(f.content);
+  const r = parseBicep(f.content, { context: ctx.net });
   if (r.errors.length) {
     for (const e of r.errors) log.push(`ERROR: ${AGENT_DIR}/${file}(${e.line},1) : Error: ${e.message}`);
     return undefined;
