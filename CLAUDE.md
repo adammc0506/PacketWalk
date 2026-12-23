@@ -865,6 +865,25 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   uksouth, `LOCATIONS`); every resource blade gets a "Tags" tab (Blade in ui.tsx); VNet/VM create have Region + Tags; scope blades
   (subscription, RG, management group) have a "Policies" tab. Not yet: tags/location in IaC export/import (and pipeline deploys drop
   tags), exemptions, initiatives, remediation tasks, custom definitions. Engine tests policy.test.ts.
+- Governance slice 3: more than one subscription and resource group. `Placement` { subscriptionId?, resourceGroup? } is
+  optional on any resource object (typed on VNet, Vm, Nsg, RouteTable; absent = lab subscription / rg-packetwalk) and
+  `Governance.resourceGroups` (absent = rg-packetwalk only; `resourceGroupsOf`, `findResourceGroup`, `rgScope`,
+  `placementOf`, `inLabResourceGroup`, `rgNameProblem` (Learn resource-name-rules), `newSubscriptionId`, `subscriptionName`
+  in governance.ts). identity.ts: `resourceScopeByName(kind, name, placed?)`, `resourceIdOf`, `nicIdOf`, `armIdIn`,
+  `resourcesInGroup`; requiredActions/policy/IAM/vnetByResourceId use each resource's own ARM id, so cross-subscription
+  peering needs peer/action on the remote VNet in its subscription (already modelled, now real). RG create/delete need
+  Microsoft.Resources/subscriptions/resourceGroups/write|delete; a new subscription's creator gets Owner (platform-made,
+  Learn create-subscription-request; billing roles not simulated). `placementIssues` (validate): SubscriptionNotFound,
+  ResourceGroupNotFound, VM NIC and private endpoint in the same subscription and region as their VNet (Learn
+  network-overview, virtual-network-network-interface, private-endpoint-overview); `governanceIssues`: RG names, unique
+  per subscription, missing subscription. deploy.ts: complete mode leaves resources outside rg-packetwalk alone. UI:
+  `#/subscription` list (+ Add, simulated) and `#/subscription/<id>/<tab>`, `#/resourcegroup` list (+ Create) and
+  `#/resourcegroup/<encoded sub/rg>/<tab>` (resources, delete only when empty); older `#/subscription/<tab>` and
+  `#/resourcegroup/<tab>` links still mean the lab ones. Placement picker on VNet, VM (region follows the subnet's VNet),
+  NSG and route table create; "Resource group" column in lists once there are several; Tags tab shows subscription and
+  resource group. Engine tests placement.test.ts. Not yet: moving resources between groups/subscriptions (Learn
+  move-limitations), deleting a non-empty group, placement pickers on the other create forms, IaC/deploy awareness of
+  placement (export writes everything into one RG file; a pipeline deploy matches resources by type+name in any group).
 
 ## Next, in order
 
@@ -874,7 +893,7 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    then start the next. Load Balancer is done (parts 1-4).
    NAT Gateway is done (slices 1-3). Application Gateway/WAF is done (slices 1-6).
    Private Resolver is done (slices 1-3). Route Server is done (slices 1-3).
-   VPN gateway slices 1-3 (engine + UI, IaC, lab + gallery) are done. Route Server branch-to-branch with the VPN gateway is done (slices 1-2). ExpressRoute is done (slices 1-3). Front Door is done (slices 1-3). Now: governance/landing zone (the last v2 item; requirements doc section "Governance: management groups, subscriptions and landing zones"). Slices 1 (hierarchy + RBAC inheritance) and 2 (Azure Policy) are done. Remaining slices, in order: 3) more than one subscription and resource group (resources placed in a subscription/RG, ARM ids from that, cross-subscription peering needing rights on both sides); 4) IaC for groups/policies (and resource tags/location in Bicep/Terraform export, import and pipeline deploys; Terraform apply policy check); 5) landing zone starter template (Platform: Connectivity/Identity/Management; Landing zones: Corp/Online; Sandbox) + lab "build in a governed landing zone" + gallery. Optional later for Front Door: WAF policy on Front Door (Premium managed rules, custom rules), rule sets, custom domains and certificates, caching, HTTPS redirect, session affinity, Private Link origins, X-Azure-FDID header check, a map device. Optional later for ExpressRoute: Route Server route exchange with the ER gateway, Microsoft peering, Global Reach, FastPath, authorizations. Optional later for Route Server: `vtysh -c "show ip bgp summary"`
+   VPN gateway slices 1-3 (engine + UI, IaC, lab + gallery) are done. Route Server branch-to-branch with the VPN gateway is done (slices 1-2). ExpressRoute is done (slices 1-3). Front Door is done (slices 1-3). Now: governance/landing zone (the last v2 item; requirements doc section "Governance: management groups, subscriptions and landing zones"). Slices 1 (hierarchy + RBAC inheritance), 2 (Azure Policy) and 3 (several subscriptions and resource groups) are done. Remaining slices, in order: 4) IaC for groups/policies (and resource tags/location in Bicep/Terraform export, import and pipeline deploys; Terraform apply policy check; placement: export only rg-packetwalk's resources into main.bicep or list the others, and make pipeline deploys match by ARM id in rg-packetwalk); 5) landing zone starter template (Platform: Connectivity/Identity/Management; Landing zones: Corp/Online; Sandbox) + lab "build in a governed landing zone" + gallery. Optional later for Front Door: WAF policy on Front Door (Premium managed rules, custom rules), rule sets, custom domains and certificates, caching, HTTPS redirect, session affinity, Private Link origins, X-Azure-FDID header check, a map device. Optional later for ExpressRoute: Route Server route exchange with the ER gateway, Microsoft peering, Global Reach, FastPath, authorizations. Optional later for Route Server: `vtysh -c "show ip bgp summary"`
    in the terminal, an RS device on the map.
    Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
    rules, VM-to-public-frontend hairpin.
