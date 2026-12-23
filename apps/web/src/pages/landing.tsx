@@ -7,7 +7,6 @@ import { LABS } from "../labs";
 import { useReducedMotion } from "../ui";
 
 const WELCOMED_KEY = "packetwalk.welcomed.v1";
-const REPO = "https://github.com/adammc0506/PacketWalk";
 
 /**
  * True for someone who hasn't been here before: no welcome flag and no saved lab or sandbox
@@ -117,14 +116,13 @@ export function LandingPage({ onEnter }: { onEnter: () => void }) {
         <nav aria-label="Welcome page">
           <a href="#lp-features" onClick={(e) => { e.preventDefault(); document.getElementById("lp-features")?.scrollIntoView({ behavior: "smooth" }); }}>Features</a>
           <a href="#lp-labs" onClick={(e) => { e.preventDefault(); document.getElementById("lp-labs")?.scrollIntoView({ behavior: "smooth" }); }}>Labs</a>
-          <a href={REPO} target="_blank" rel="noreferrer">GitHub</a>
           <button type="button" className="lp-btn lp-btn-small" onClick={() => go(href())}>Open the portal</button>
         </nav>
       </header>
 
       <section className="lp-hero">
         <div className="lp-hero-text">
-          <p className="lp-eyebrow"><span className="lp-dot" aria-hidden />Free and open source · runs in your browser</p>
+          <p className="lp-eyebrow"><span className="lp-dot" aria-hidden />Free · runs in your browser</p>
           <h1>Learn Azure networking <span className="lp-grad">by breaking it.</span></h1>
           <p className="lp-lede">
             PacketWalk is a hands-on simulator for Azure virtual networks. Build hub-and-spoke designs, peer VNets,
@@ -201,12 +199,11 @@ export function LandingPage({ onEnter }: { onEnter: () => void }) {
         <h2>Ready to walk your first packet?</h2>
         <div className="lp-cta">
           <button type="button" className="lp-btn" onClick={startFirstLab}>Start the first lab <span aria-hidden>→</span></button>
-          <a className="lp-btn lp-btn-ghost" href={REPO} target="_blank" rel="noreferrer">Star it on GitHub</a>
         </div>
       </section>
 
       <footer className="lp-footer">
-        <p>PacketWalk is an independent, open-source learning tool. Everything is simulated in your browser. Not affiliated with or endorsed by Microsoft; Azure is a trademark of Microsoft.</p>
+        <p>PacketWalk is an independent learning tool. Everything is simulated in your browser. Not affiliated with or endorsed by Microsoft; Azure is a trademark of Microsoft.</p>
       </footer>
     </div>
   );
