@@ -770,6 +770,33 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   advertising 10.1.0.0/16), ping spoke passes. Gallery "ExpressRoute to an office, with a spoke" (`erTemplate`). Engine tests
   erlab.test.ts.
 
+- Front Door slice 1: engine + UI (`frontDoor.ts`, `fdNames.ts`, `pages/frontDoor.tsx`, `#/frontdoors`). `Topology.frontDoors`
+  (optional; `FrontDoorProfile` { sku Standard/Premium_AzureFrontDoor, endpoints [{ name }], originGroups [{ name, probe? (path,
+  Http/Https, HEAD/GET, interval; absent = disabled), sampleSize/successfulSamplesRequired/additionalLatencyMs, origins [{ name,
+  hostName, httpPort/httpsPort, originHostHeader, priority 1-5, weight 1-1000 (default 50), enabled }] }], routes [{ name, endpoint,
+  originGroup, patterns, protocols, forwardingProtocol HttpOnly/HttpsOnly/MatchRequest, enabled }] }). `fdEndpointHost(name)` =
+  `<name>-<16-char hash of the name>.z01.azurefd.net` (TenantReuse), `publicDns` answers it with the simulated anycast
+  `FRONT_DOOR_IP` 192.0.2.251. `matchFdRoute` (Learn route matching: exact host else 404, protocol, exact path then longest
+  wildcard, case-insensitive), `selectFdOrigin` (enabled + healthy, top priority, weights; latency not simulated; all probes failing
+  = round robin across all enabled), `resolveOriginHost` (IP or storage blob host; azurefd.net origins refused). walk.ts:
+  `walkFrontDoor` for the Internet client (dst FRONT_DOOR_IP, Host = endpoint) and for VMs that reach the internet (after their
+  egress); only TCP 80/443; Front Door connects from `FRONT_DOOR_BACKEND_IP` 192.0.2.4 (tag `AzureFrontDoor.Backend` =
+  192.0.2.0/29 in nsg.ts; it is Internet too) by re-walking as an internet client to the origin (public LB, AGW public frontend,
+  firewall DNAT, storage public endpoint; the Internet client can now reach storage public endpoints); no answer = 504
+  (troubleshoot-issues), origin 403/404/502 pass through; result in `Trace.gateway` (`status` now includes 504, `frontDoor`
+  { endpoint, route, origin }). `frontDoorOriginHealth(t, group)`: probe = same walk with the probe method/path on the origin's
+  port for the probe protocol, healthy only on 200; no probe = healthy. `frontDoorIssues` (validate): SKU, duplicate names,
+  endpoint name as DNS label, endpoint host unique across profiles, probes off with >1 enabled origin, probe path, samples,
+  priority/weight/ports, private origin IPs (Private Link not simulated), refs, patterns (wildcard only at the end after /,
+  duplicates), same pattern+protocol on two routes of one endpoint, warnings: endpoint without route, unresolvable origin. RBAC kind
+  `frontdoors` = Microsoft.Cdn/profiles (children are writes on the profile). IaC: "Not exported yet" comment, role assignments on
+  profiles "Not exported", quick-build counts them, deploy.ts keeps them as they are (`...current`). UI: list/create (quick create:
+  endpoint, default-origin-group with HEAD / HTTP 30 s probe, default-route /*), blade Overview / Endpoints / Origin groups (origin
+  health with reasons, enable/disable, add/delete, probe settings) / Routes (add, enable, delete) / Test a request; troubleshoot
+  accepts endpoint host names (datalist) with an HTTP path; NSG effective rules expand the tag. Not modelled: custom domains,
+  certificates, caching, rule sets, WAF, Private Link origins, session affinity, HTTPS redirect, origin path, map device.
+  Engine tests frontdoor.test.ts (`fdNet()` in fixtures).
+
 ## Next, in order
 
 1. (next) v2 items from the requirements doc, in this order, each with one guided lab once it works: NAT
@@ -778,7 +805,7 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    then start the next. Load Balancer is done (parts 1-4).
    NAT Gateway is done (slices 1-3). Application Gateway/WAF is done (slices 1-6).
    Private Resolver is done (slices 1-3). Route Server is done (slices 1-3).
-   VPN gateway slices 1-3 (engine + UI, IaC, lab + gallery) are done. Route Server branch-to-branch with the VPN gateway is done (slices 1-2). ExpressRoute is done (slices 1-3). Next: Front Door (slice 1: engine + UI; start by reading Learn's Front Door Standard/Premium docs: profiles, endpoints, origin groups with health probes, origins, routes with patterns, rules engine later, WAF later; model the Internet client reaching an endpoint hostname and Front Door picking a healthy origin, e.g. a public LB / application gateway / storage), then governance/landing zone. Optional later for ExpressRoute: Route Server route exchange with the ER gateway, Microsoft peering, Global Reach, FastPath, authorizations. Optional later for Route Server: `vtysh -c "show ip bgp summary"`
+   VPN gateway slices 1-3 (engine + UI, IaC, lab + gallery) are done. Route Server branch-to-branch with the VPN gateway is done (slices 1-2). ExpressRoute is done (slices 1-3). Front Door slice 1 (engine + UI) is done. Next: Front Door slice 2 = IaC (Bicep Microsoft.Cdn/profiles + afdEndpoints + originGroups + origins + routes from Learn's quickstart template; Terraform azurerm_cdn_frontdoor_profile / _endpoint / _origin_group / _origin / _route; both importers, quick-build `afd ...`, deploy.ts resources incl. complete mode, role assignments), then slice 3 = lab + gallery template (e.g. "Front Door says 504": origin NSG lets only the Internet client in / blocks AzureFrontDoor.Backend, or a priority-1 origin down; also show locking the origin to the AzureFrontDoor.Backend tag), optionally a map device; later: WAF policy on Front Door, rule sets, custom domains. Then governance/landing zone. Optional later for ExpressRoute: Route Server route exchange with the ER gateway, Microsoft peering, Global Reach, FastPath, authorizations. Optional later for Route Server: `vtysh -c "show ip bgp summary"`
    in the terminal, an RS device on the map.
    Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
    rules, VM-to-public-frontend hairpin.
