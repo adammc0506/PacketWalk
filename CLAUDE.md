@@ -651,6 +651,34 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   transit on the hub links + use remote gateways on both spokes (checked with `lookupRoute` both ways), ping passes
   (`pass-via:vm-nva01:...`; trace hops are VM ids). Gallery "Route Server with a BGP appliance" (`routeServerTemplate`).
   Engine tests routeserverlab.test.ts. Not done (optional later): terminal `vtysh` BGP commands, an RS device on the map.
+- VPN gateway slice 1: engine + UI (`vpnGateway.ts`, `pages/vpnGateway.tsx`, `#/vpngateways`, `#/localgateways`,
+  `#/connections`). `Topology.vpnGateways` (route-based; `vnetId` + the VNet's GatewaySubnet, `sku` (AZ SKUs offered; VpnGw1-5
+  "slated for migration" and Basic are warnings), `activeActive`, `enableBgp`, `asn` (default 65515), `publicIps` simulated from
+  203.0.113.220 up, two when active-active), `localNetworkGateways` (gatewayIp, addressPrefixes, bgp { asn, peerIp }),
+  `vpnConnections` (IPsec: gateway, LNG, sharedKey, enableBgp). A simulated on-premises site is another VNet with a VPN gateway:
+  `connectionStatus` = Connected when the LNG IP is another gateway's public IP, that gateway has a connection whose LNG IP is one
+  of ours, and the shared keys match (else the reason); BGP session needs BGP on both gateways + both connections, LNG bgp =
+  remote ASN + remote BGP IP, different ASNs, non-Basic. BGP IPs (`vpnGatewayBgpIps`): last usable GatewaySubnet address
+  (Learn configure-bgp 10.12.255.30 in /27), active-active .4/.5. `advertisedRoutes` (FAQ: VNet prefixes incl. transit spokes,
+  connected LNG prefixes, learned routes except 0.0.0.0/0 and VNet overlaps; depth-limited), `vpnLearnedRoutes` (own ASN in path or
+  identical to a VNet prefix = rejected; >4000 = dropped), `tunnelRoutes` (static LNG prefixes + BGP peer /32 + best BGP, static
+  first), `selectTunnel`. `vpnRoutesForSubnet` (routes.ts): source/next hop VirtualNetworkGateway, next hop IP = gateway public IP
+  (udr-overview example), `EffectiveRoute.gatewayId` (so `isBgpRoute` ignores them), for the gateway's VNet and spokes using it
+  (`usesRemoteVpnGateway`), removed by disableBgpRoutePropagation. Walk: `throughTunnel` (gateway node in GatewaySubnet, step kind
+  "vpn"), continues from the remote GatewaySubnet (its UDRs apply), hops include both gateway ids, returnHops does the same;
+  UDR next hop VirtualNetworkGateway uses the VNet's (or transit) VPN gateway, none = drop; gateway transit traffic into a spoke
+  needs no "allow forwarded traffic". `vpnGatewayIssues`: GatewaySubnet name, /27+ (Basic /29), no NSG, no 0.0.0.0/0 UDR, no
+  propagation off, no GatewaySubnet route to None/NVA, one per VNet, SKU features (BGP/active-active), public IP count/uniqueness,
+  tunnel limits, reserved ASNs (32-bit allowed), LNG IP/prefixes/BGP, address space required without BGP, redundant /32 warning,
+  shared key (printable ASCII, no space/-/~), duplicate connection, LNG prefix overlapping the gateway's VNets, warnings when not
+  connected / BGP down. Peering validation: transit allowed with a VPN gateway too; use-remote is an error if the VNet has its own
+  VPN gateway. RBAC kinds `vpngateways` (virtualNetworkGateways, joins GatewaySubnet), `localgateways`, `connections`. UI: three
+  lists/creates, gateway blade (Overview, Configuration: SKU/active-active/BGP/ASN, Connections + add, Gateway routes, BGP peers
+  learned/advertised), LNG blade (edit), connection blade (status + reason, shared key, BGP toggle); map "VPN" device in
+  GatewaySubnet (id = gateway id, so tested paths draw through both gateways). Not yet: IaC (Bicep/Terraform print "Not exported
+  yet: VPN gateway resources ..."; role assignments on them are "Not exported"; importers/quick-build/deploy.ts don't know them;
+  pipelines leave them alone), Route Server branch-to-branch with the VPN gateway, VNet-to-VNet connection type, ExpressRoute,
+  P2S, policy-based, custom IPsec policies, NAT rules. Engine tests vpngateway.test.ts (`vpnNet()` in fixtures).
 
 ## Next, in order
 
@@ -660,12 +688,15 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    then start the next. Load Balancer is done (parts 1-4).
    NAT Gateway is done (slices 1-3). Application Gateway/WAF is done (slices 1-6).
    Private Resolver is done (slices 1-3). Route Server is done (slices 1-3).
-   Next: VPN/ExpressRoute, slice 1: start with a VPN gateway (GatewaySubnet, SKU, active/
-   standby, BGP ASN 65515 default) + local network gateway + site-to-site connection to a simulated on-premises VNet/site,
-   gateway transit for spokes (reuse `allowGatewayTransit`/`useRemoteGateways` and `usesRemoteRouteServer`-style logic),
-   routes from the local network gateway's address space (source VirtualNetworkGateway), Route Server branch-to-branch.
-   Check Learn (vpn-gateway-about-vpngateways, about-gateway-skus, vpn-gateway-bgp-overview) for SKUs and rules first. Plan the
-   slices like Route Server's: engine + UI, IaC, lab + gallery. Optional later for Route Server: `vtysh -c "show ip bgp summary"`
+   VPN gateway slice 1 (engine + UI) is done. Next: VPN slice 2, IaC: Bicep `virtualNetworkGateways` (gatewayType Vpn, vpnType
+   RouteBased, sku name/tier, activeActive, enableBgp, bgpSettings.asn, ipConfigurations with GatewaySubnet + Standard static
+   public IPs `<gw>-pip1/2`), `localNetworkGateways` (gatewayIpAddress, localNetworkAddressSpace, bgpSettings asn/bgpPeeringAddress),
+   `connections` (connectionType IPsec, virtualNetworkGateway1, localNetworkGateway2, sharedKey as a @secure() param, enableBgp);
+   Terraform azurerm_virtual_network_gateway / azurerm_local_network_gateway / azurerm_virtual_network_gateway_connection; both
+   importers, quick-build (`vpngw`, `lgw`, `s2s` statements), deploy.ts (ARM resources, GatewaySubnet InUse, public IPs kept,
+   complete-mode table), role assignments. Check the ARM template reference on Learn for property names. Then slice 3: lab +
+   gallery (e.g. "The branch office can't reach the spoke": static LNG missing the spoke prefix / no gateway transit; fix with
+   transit + BGP). Then Route Server branch-to-branch with the VPN gateway, then ExpressRoute (decide scope from Learn). Optional later for Route Server: `vtysh -c "show ip bgp summary"`
    in the terminal, an RS device on the map.
    Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
    rules, VM-to-public-frontend hairpin.
