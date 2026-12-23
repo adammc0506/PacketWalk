@@ -21,6 +21,7 @@ export * from "./frontDoor";
 export * from "./appGateway";
 export * from "./waf";
 export * from "./identity";
+export * from "./governance";
 export * from "./devices";
 export * from "./conditionalAccess";
 export * from "./entraRoles";

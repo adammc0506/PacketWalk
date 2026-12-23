@@ -1102,6 +1102,7 @@ export function exportedRoleAssignments(t: Topology): { assignments: ExportedAss
     const what = `${role?.name ?? a.roleDefinitionId} at ${a.scope}`;
     if (!role) { skipped.push(`${what}: unknown role definition`); continue; }
     if (!p) { skipped.push(`${what}: Identity not found (the user or group was deleted)`); continue; }
+    if (!scope && (a.scope === "/" || /^\/providers\/microsoft\.management\/managementgroups\//i.test(a.scope))) { skipped.push(`${what}: management group and root scope assignments aren't exported yet (a resource group deployment can't make them)`); continue; }
     if (!scope) { skipped.push(`${what}: the scope no longer exists`); continue; }
     const label = p.kind === "User" ? `${p.user.displayName} (${p.user.userPrincipalName})` : p.kind === "Group" ? `${p.group.displayName} (group)` : `${p.sp.displayName} (service principal)`;
     const nameForParam = p.kind === "User" ? p.user.userPrincipalName.split("@")[0] : p.kind === "Group" ? p.group.displayName : p.sp.displayName;

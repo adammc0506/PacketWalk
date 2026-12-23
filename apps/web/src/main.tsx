@@ -24,6 +24,7 @@ import { WafPolicyPage } from "./pages/wafPolicy";
 import { DnsResolverPage, DnsRulesetPage } from "./pages/dnsResolver";
 import { AccountSwitcher, DirectoryPage, ResourceGroupPage, SubscriptionPage } from "./pages/iam";
 import { DevOpsPage } from "./pages/devops";
+import { ManagementGroupPage, ManagementGroupsPage } from "./pages/governance";
 import { FIRST_VISIT, LandingPage } from "./pages/landing";
 import "./styles.css";
 
@@ -34,6 +35,7 @@ function Page({ route }: { route: string[] }) {
   if (kind === "topology") return <TopologyPage />;
   if (kind === "export") return <ExportPage />;
   if (kind === "all") return <ListPage kind="all" />;
+  if (kind === "managementgroups") return id ? <ManagementGroupPage key={id} id={id} tab={tab} /> : <ManagementGroupsPage />;
   if (kind === "subscription") return <SubscriptionPage tab={id} />;
   if (kind === "resourcegroup") return <ResourceGroupPage tab={id} />;
   if (kind === "directory") return <DirectoryPage tab={id} />;
@@ -131,6 +133,7 @@ const NAV: { to: string; label: string; icon: string; key: string }[] = [
   { to: href("frontdoors"), label: "Front Door profiles", icon: "i-afd", key: "frontdoors" },
   { to: href("appgateways"), label: "Application gateways", icon: "i-agw", key: "appgateways" },
   { to: href("wafpolicies"), label: "WAF policies", icon: "i-waf", key: "wafpolicies" },
+  { to: href("managementgroups"), label: "Management groups", icon: "i-mg", key: "managementgroups" },
   { to: href("subscription"), label: "Subscription", icon: "i-sub", key: "subscription" },
   { to: href("resourcegroup"), label: "Resource group", icon: "i-rg", key: "resourcegroup" },
   { to: href("directory"), label: "Directory (users, devices)", icon: "i-dir", key: "directory" },

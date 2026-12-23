@@ -559,6 +559,8 @@ export interface Topology {
   frontDoors?: FrontDoorProfile[];
   /** The lab tenant: users, groups and Azure RBAC role assignments. Absent means the default tenant. */
   directory?: Directory;
+  /** Management groups and subscriptions (governance.ts). Absent = the lab subscription under the tenant root group. */
+  governance?: import("./governance").Governance;
   /** The simulated Azure DevOps project (repo + pipelines) that deploys this network. Absent = created on load. */
   devops?: import("./devops").DevOpsProject;
 }

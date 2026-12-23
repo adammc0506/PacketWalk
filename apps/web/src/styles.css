@@ -349,6 +349,7 @@ fieldset.plain { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wra
 
 /* Identity: subscription, resource group, directory, account menu */
 .i-sub { background: #a77a00; } .i-sub::before { content: "🔑"; font-size: 0.95em; }
+.i-mg { background: #5c4a9e; } .i-mg::before { content: "⌂"; }
 .i-rg { background: #3a6ea5; } .i-rg::before { content: "[ ]"; }
 .i-dir { background: #1f6f43; } .i-dir::before { content: "👤"; font-size: 0.95em; }
 .segmented button.active { background: var(--accent); color: #fff; }

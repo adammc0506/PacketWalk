@@ -9,7 +9,11 @@ import type { Topology } from "./types";
 import type { Issue } from "./validate";
 import { defaultCompliancePolicies, defaultDevices, type CompliancePolicy, type Device, type NoPolicyMarking } from "./devices";
 import { defaultCaPolicies, defaultNamedLocations, type CaPolicy, type NamedLocation } from "./conditionalAccess";
-import { GLOBAL_ADMIN_ID, type DirectoryRoleAssignment } from "./entraRoles";
+import { GLOBAL_ADMIN_ID, directoryRolesOf, type DirectoryRoleAssignment } from "./entraRoles";
+import {
+  governanceOf, hierarchyRows, isRootMg, mgDisplayName, mgIdOfScope, mgScope, ROOT_SCOPE, rootMgScope, scopeInherits, subscriptionParent,
+  subscriptionScope, subscriptionsOf, TENANT_ID, type Governance,
+} from "./governance";
 
 export interface DirectoryUser {
   id: string;
@@ -113,6 +117,21 @@ export const BUILT_IN_ROLES: RoleDefinition[] = [
     id: "f58310d9-a9f6-439a-9e8d-f62e7b41a168", name: "Role Based Access Control Administrator",
     description: "Manage access to Azure resources by assigning roles using Azure RBAC. This role does not allow you to manage access using other ways, such as Azure Policy.",
     actions: ["Microsoft.Authorization/roleAssignments/write", "Microsoft.Authorization/roleAssignments/delete", "*/read", "Microsoft.Support/*"], notActions: [],
+  },
+  // Learn built-in-roles/management-and-governance. "These roles allow users to perform the specified
+  // actions only on the management group scope" (management-groups/overview).
+  {
+    id: "5d58bcaf-24a5-4b20-bdb6-eed9f69fbe4c", name: "Management Group Contributor", description: "Management Group Contributor Role",
+    actions: [
+      "Microsoft.Management/managementGroups/delete", "Microsoft.Management/managementGroups/read", "Microsoft.Management/managementGroups/subscriptions/delete",
+      "Microsoft.Management/managementGroups/subscriptions/write", "Microsoft.Management/managementGroups/write", "Microsoft.Management/managementGroups/subscriptions/read",
+      "Microsoft.Authorization/*/read",
+    ],
+    notActions: [],
+  },
+  {
+    id: "ac63b705-f282-497d-ac71-919bf39d939d", name: "Management Group Reader", description: "Management Group Reader Role",
+    actions: ["Microsoft.Management/managementGroups/read", "Microsoft.Management/managementGroups/subscriptions/read", "Microsoft.Authorization/*/read"], notActions: [],
   },
   {
     id: "4d97b98b-1d4f-4787-a291-c67834d212e7", name: "Network Contributor",
@@ -229,10 +248,13 @@ export function resourceScope(t: Topology, kind: ResourceKind, id: string): stri
 
 /** Every scope that exists in the lab, broadest first. */
 export function allScopes(t: Topology): { scope: string; label: string; kind?: ResourceKind; id?: string }[] {
-  const out: { scope: string; label: string; kind?: ResourceKind; id?: string }[] = [
-    { scope: SUBSCRIPTION_SCOPE, label: `Subscription: ${SUBSCRIPTION_NAME}` },
-    { scope: RG_SCOPE, label: `Resource group: ${RESOURCE_GROUP}` },
-  ];
+  const out: { scope: string; label: string; kind?: ResourceKind; id?: string }[] = [];
+  for (const r of hierarchyRows(t)) {
+    out.push(r.kind === "mg"
+      ? { scope: mgScope(r.id), label: `Management group: ${r.name}` }
+      : { scope: subscriptionScope(r.id), label: `Subscription: ${r.name}` });
+  }
+  out.push({ scope: RG_SCOPE, label: `Resource group: ${RESOURCE_GROUP}` });
   for (const kind of Object.keys(RESOURCE_TYPES) as ResourceKind[]) {
     for (const r of collection(t, kind)) out.push({ scope: resourceScopeByName(kind, r.name), label: `${RESOURCE_TYPES[kind].split("/")[1]}: ${r.name}`, kind, id: r.id });
   }
@@ -246,16 +268,24 @@ export function scopeContains(outer: string, inner: string): boolean {
   return i === o || i.startsWith(`${o}/`);
 }
 
-export function scopeLevel(scope: string): "Subscription" | "Resource group" | "Resource" {
-  const s = scope.toLowerCase();
-  if (s === SUBSCRIPTION_SCOPE.toLowerCase()) return "Subscription";
+export function scopeLevel(scope: string): "Root" | "Management group" | "Subscription" | "Resource group" | "Resource" {
+  const s = scope.toLowerCase().replace(/\/$/, "");
+  if (s === "") return "Root";
+  if (/^\/providers\/microsoft\.management\/managementgroups\/[^/]+$/.test(s)) return "Management group";
+  if (/^\/subscriptions\/[^/]+$/.test(s)) return "Subscription";
   if (!s.includes("/providers/")) return "Resource group";
   return "Resource";
 }
 
 /** Short display name for a scope: the last segment of the id, as the portal shows it. */
-export function scopeName(scope: string): string {
-  if (scopeLevel(scope) === "Subscription") return SUBSCRIPTION_NAME;
+export function scopeName(scope: string, t?: Topology): string {
+  const level = scopeLevel(scope);
+  if (level === "Root") return "Root (/)";
+  if (level === "Management group") return t ? mgDisplayName(t, mgIdOfScope(scope)!) : (isRootMg(mgIdOfScope(scope)!) ? "Tenant Root Group" : mgIdOfScope(scope)!);
+  if (level === "Subscription") {
+    const id = scope.split("/").filter(Boolean)[1];
+    return (t ? subscriptionsOf(t).find((x) => x.id.toLowerCase() === id.toLowerCase())?.name : undefined) ?? (id.toLowerCase() === SUBSCRIPTION_ID ? SUBSCRIPTION_NAME : id);
+  }
   return scope.split("/").filter(Boolean).pop() ?? scope;
 }
 
@@ -349,14 +379,14 @@ export function effectiveAssignments(t: Topology, principalId: string, scope: st
   const d = directoryOf(t);
   const ids = principalIds(d, principalId);
   return d.roleAssignments
-    .filter((a) => ids.includes(a.principalId) && scopeContains(a.scope, scope))
+    .filter((a) => ids.includes(a.principalId) && scopeInherits(t, a.scope, scope))
     .map((a) => ({ assignment: a, role: roleById(a.roleDefinitionId), viaGroupId: a.principalId === principalId ? undefined : a.principalId, inherited: a.scope.toLowerCase() !== scope.toLowerCase() }));
 }
 
 /** All role assignments at a scope or inherited from its parents (the IAM blade's list). */
 export function assignmentsAtScope(t: Topology, scope: string): (RoleAssignment & { inherited: boolean })[] {
   return directoryOf(t).roleAssignments
-    .filter((a) => scopeContains(a.scope, scope))
+    .filter((a) => scopeInherits(t, a.scope, scope))
     .map((a) => ({ ...a, inherited: a.scope.toLowerCase() !== scope.toLowerCase() }));
 }
 
@@ -579,10 +609,17 @@ export function requiredActions(before: Topology, after: Topology): RequiredActi
     }
   }
 
-  // Role assignments.
-  const da = directoryOf(before).roleAssignments;
-  const db = directoryOf(after).roleAssignments;
-  for (const a of da) if (!db.some((x) => x.id === a.id)) need("Microsoft.Authorization/roleAssignments/delete", `${a.scope}/providers/Microsoft.Authorization/roleAssignments/${a.id}`);
+  // Management groups and subscription placement.
+  for (const r of governanceActions(before, after)) need(r.action, r.scope);
+
+  // Role assignments. Two are made by the platform rather than through roleAssignments/write: the
+  // Owner assignment a management group's creator gets (Learn management-groups/create), and a Global
+  // Administrator's elevated access at root scope (checked in authorizationErrors).
+  const newMgs = new Set(governanceOf(after).managementGroups.filter((g) => !governanceOf(before).managementGroups.some((x) => x.id.toLowerCase() === g.id.toLowerCase())).map((g) => mgScope(g.id).toLowerCase()));
+  const platformMade = (a: RoleAssignment) => a.scope === ROOT_SCOPE || (newMgs.has(a.scope.toLowerCase()) && a.roleDefinitionId === roleByName("Owner").id);
+  const da = directoryOf(before).roleAssignments.filter((a) => a.scope !== ROOT_SCOPE);
+  const db = directoryOf(after).roleAssignments.filter((a) => !platformMade(a));
+  for (const a of da) if (!db.some((x) => x.id === a.id) && !directoryOf(after).roleAssignments.some((x) => x.id === a.id)) need("Microsoft.Authorization/roleAssignments/delete", `${a.scope}/providers/Microsoft.Authorization/roleAssignments/${a.id}`);
   for (const a of db) {
     const o = da.find((x) => x.id === a.id);
     if (!o || !same(o, a)) need("Microsoft.Authorization/roleAssignments/write", `${a.scope}/providers/Microsoft.Authorization/roleAssignments/${a.id}`);
@@ -599,9 +636,75 @@ export function authorizationErrors(before: Topology, after: Topology, userId: s
   const d = directoryOf(before);
   const user = d.users.find((u) => u.id === userId);
   if (!user) return [];
-  return requiredActions(before, after)
-    .filter((r) => !checkAccess(before, userId, r.action, r.scope).allowed)
-    .map((r) => `AuthorizationFailed: The client '${user.userPrincipalName}' with object id '${user.id}' does not have authorization to perform action '${r.action}' over scope '${r.scope}' or the scope is invalid.`);
+  const failed = (r: RequiredAction) => `AuthorizationFailed: The client '${user.userPrincipalName}' with object id '${user.id}' does not have authorization to perform action '${r.action}' over scope '${r.scope}' or the scope is invalid.`;
+  const out = requiredActions(before, after).filter((r) => !checkAccess(before, userId, r.action, r.scope).allowed).map(failed);
+  // Learn (management-groups/manage): "If the Owner role on the subscription is inherited from the current
+  // management group ... You can move the subscription only to another management group where you have the
+  // Owner role ... because you would lose ownership of the subscription." So the child's permissions must
+  // still hold after the move.
+  if (!out.length) {
+    for (const r of moveChildActions(before, after)) if (!checkAccess(after, userId, r.action, r.scope).allowed) out.push(`${failed(r)} (after the move you would no longer hold it, so the move is refused)`);
+  }
+  // Elevated access (Learn elevate-access-global-admin): only a Global Administrator can give themselves
+  // User Access Administrator at root scope (/), and only for themselves.
+  const rootBefore = directoryOf(before).roleAssignments.filter((a) => a.scope === ROOT_SCOPE);
+  const rootAfter = directoryOf(after).roleAssignments.filter((a) => a.scope === ROOT_SCOPE);
+  const changed = [...rootAfter.filter((a) => !rootBefore.some((x) => same(x, a))), ...rootBefore.filter((a) => !rootAfter.some((x) => same(x, a)))];
+  if (changed.length) {
+    const isGa = directoryRolesOf(d, userId).some((r) => r.role.id === GLOBAL_ADMIN_ID);
+    if (!isGa) out.push("Only a Global Administrator can turn on 'Access management for Azure resources' (elevate access).");
+    else if (changed.some((a) => a.principalId !== userId || a.roleDefinitionId !== roleByName("User Access Administrator").id)) out.push("Elevating access only gives the signed-in Global Administrator User Access Administrator at root scope (/); assign other roles from there.");
+  }
+  return out;
+}
+
+/** Is elevated access (User Access Administrator at root scope) on for this user? */
+export const hasElevatedAccess = (t: Topology, userId: string) => directoryOf(t).roleAssignments.some((a) => a.scope === ROOT_SCOPE && a.principalId === userId);
+
+/**
+ * The ARM operations a change to the hierarchy needs. Learn (management-groups/manage), to move a child:
+ * on the child, Microsoft.management/managementgroups/write (subscriptions: managementgroups/subscriptions/write),
+ * roleAssignments/write and roleAssignments/delete; on the target parent and on the current parent,
+ * managementgroups/write; "if the target or the existing parent management group is the root management
+ * group, the permission requirements don't apply". Creating a group needs nothing (hierarchy protection
+ * off); renaming needs managementGroups/write on it; deleting, managementGroups/delete on it.
+ */
+export function governanceActions(before: Topology, after: Topology): RequiredAction[] {
+  const out: RequiredAction[] = [...moveChildActions(before, after)];
+  const need = (action: string, scope: string) => { if (!out.some((x) => x.action === action && x.scope === scope)) out.push({ action, scope }); };
+  const gb = governanceOf(before), ga = governanceOf(after);
+  const parentWrite = (id: string | undefined) => { if (id && !isRootMg(id)) need("Microsoft.Management/managementGroups/write", mgScope(id)); };
+  const find = (g: Governance, id: string) => g.managementGroups.find((x) => x.id.toLowerCase() === id.toLowerCase());
+  for (const m of gb.managementGroups) {
+    const n = find(ga, m.id);
+    if (!n) { need("Microsoft.Management/managementGroups/delete", mgScope(m.id)); continue; }
+    if ((n.displayName ?? "") !== (m.displayName ?? "")) need("Microsoft.Management/managementGroups/write", mgScope(m.id));
+    if ((n.parentId ?? TENANT_ID).toLowerCase() !== (m.parentId ?? TENANT_ID).toLowerCase()) { parentWrite(n.parentId); parentWrite(m.parentId); }
+  }
+  if ((gb.rootDisplayName ?? "") !== (ga.rootDisplayName ?? "")) need("Microsoft.Management/managementGroups/write", rootMgScope());
+  for (const s of subscriptionsOf(before)) {
+    const n = subscriptionsOf(after).find((x) => x.id === s.id);
+    if (n && subscriptionParent(after, n.id).toLowerCase() !== subscriptionParent(before, s.id).toLowerCase()) { parentWrite(subscriptionParent(after, n.id)); parentWrite(subscriptionParent(before, s.id)); }
+  }
+  return out;
+}
+
+/** The operations needed on each moved child (management group or subscription). */
+function moveChildActions(before: Topology, after: Topology): RequiredAction[] {
+  const out: RequiredAction[] = [];
+  const child = (scope: string, sub: boolean) => {
+    out.push({ action: sub ? "Microsoft.Management/managementGroups/subscriptions/write" : "Microsoft.Management/managementGroups/write", scope });
+    out.push({ action: "Microsoft.Authorization/roleAssignments/write", scope }, { action: "Microsoft.Authorization/roleAssignments/delete", scope });
+  };
+  const ga = governanceOf(after);
+  for (const m of governanceOf(before).managementGroups) {
+    const n = ga.managementGroups.find((x) => x.id.toLowerCase() === m.id.toLowerCase());
+    if (n && (n.parentId ?? TENANT_ID).toLowerCase() !== (m.parentId ?? TENANT_ID).toLowerCase()) child(mgScope(m.id), false);
+  }
+  for (const s of subscriptionsOf(before)) {
+    if (subscriptionsOf(after).some((x) => x.id === s.id) && subscriptionParent(after, s.id).toLowerCase() !== subscriptionParent(before, s.id).toLowerCase()) child(subscriptionScope(s.id), true);
+  }
+  return out;
 }
 
 /** The ARM operation needed to read the resource with this id: <namespace>/<type>[/<child type>...]/read. */
@@ -660,7 +763,7 @@ export function directoryIssues(t: Topology): Issue[] {
     const key = `${a.principalId}|${a.roleDefinitionId}|${a.scope.toLowerCase()}`;
     if (keys.has(key)) err(label, `RoleAssignmentExists: the role assignment already exists at ${scopeName(a.scope)}.`);
     keys.add(key);
-    if (!scopes.has(a.scope.toLowerCase())) warn(label, `Its scope ${a.scope} no longer exists, so it grants nothing.`);
+    if (a.scope !== ROOT_SCOPE && !scopes.has(a.scope.toLowerCase())) warn(label, `Its scope ${a.scope} no longer exists, so it grants nothing.`);
     if (!findPrincipal(d, a.principalId)) warn(label, "Identity not found: the user or group was deleted. Remove the assignment.");
   }
   return issues;

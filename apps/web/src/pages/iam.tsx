@@ -5,8 +5,9 @@
 import {
   allScopes, assignmentsAtScope, BUILT_IN_ROLES, checkAccess, directoryOf, effectiveAssignments, devicesOf, findPrincipal, principalName, RESOURCE_GROUP, RG_SCOPE,
   roleById, scopeLevel, scopeName, SUBSCRIPTION_ID, SUBSCRIPTION_NAME, SUBSCRIPTION_SCOPE, type Directory,
-  directoryRolesOf,
+  directoryRolesOf, mgDisplayName, subscriptionParent,
 } from "@packetwalk/engine";
+import { MoveSubscription } from "./governance";
 import { useState } from "react";
 import { href, useStore } from "../store";
 import { newId } from "../templates";
@@ -38,10 +39,10 @@ const principalLabel = (d: Directory, id: string) => {
   return !p ? "Unknown" : p.kind === "User" ? "User" : p.kind === "Group" ? "Group" : "Service principal";
 };
 
-function scopeCell(scope: string, at: string) {
+function scopeCell(scope: string, at: string, t?: Parameters<typeof scopeName>[1]) {
   const level = scopeLevel(scope);
-  if (scope.toLowerCase() === at.toLowerCase()) return "This resource";
-  return `${level === "Resource" ? scopeName(scope) : level === "Subscription" ? "Subscription" : `Resource group (${scopeName(scope)})`} (Inherited)`;
+  if (scope.toLowerCase() === at.toLowerCase()) return level === "Resource" ? "This resource" : "This scope";
+  return `${level === "Resource" ? scopeName(scope) : level === "Subscription" ? "Subscription" : level === "Root" ? "Root (/)" : level === "Management group" ? `Management group (${scopeName(scope, t)})` : `Resource group (${scopeName(scope)})`} (Inherited)`;
 }
 
 /** The "Access control (IAM)" tab: role assignments here and inherited, check access, roles. */
@@ -79,7 +80,7 @@ export function IamPanel({ scope }: { scope: string }) {
                   <td>{findPrincipal(d, a.principalId) ? <a href={principalLabel(d, a.principalId) === "Service principal" ? href("devops", "connections") : href("directory", principalLabel(d, a.principalId) === "User" ? "users" : "groups")}>{principalName(d, a.principalId)}</a> : <em>Identity not found</em>}</td>
                   <td>{principalLabel(d, a.principalId)}</td>
                   <td>{roleById(a.roleDefinitionId)?.name ?? a.roleDefinitionId}</td>
-                  <td>{scopeCell(a.scope, scope)}</td>
+                  <td>{scopeCell(a.scope, scope, t)}</td>
                   <td>{a.inherited ? <span className="hint">Remove at its scope</span> : <button type="button" className="link" onClick={() => { if (confirm("Remove this role assignment?")) remove(a.id); }}>Remove</button>}</td>
                 </tr>
               ))}
@@ -116,7 +117,7 @@ function AddAssignment({ scope, onClose }: { scope: string; onClose: () => void 
           {(d.servicePrincipals ?? []).length > 0 && <optgroup label="Service principals">{d.servicePrincipals!.map((x) => <option key={x.id} value={x.id}>{x.displayName}</option>)}</optgroup>}
         </select>
       </label>
-      <p className="hint">{role?.description} Assigned at <strong>{scopeName(scope)}</strong> ({scopeLevel(scope).toLowerCase()}), so it's inherited by everything below it.</p>
+      <p className="hint">{role?.description} Assigned at <strong>{scopeName(scope, t)}</strong> ({scopeLevel(scope).toLowerCase()}), so it's inherited by everything below it.</p>
     </CreatePanel>
   );
 }
@@ -140,7 +141,7 @@ function CheckAccess({ scope }: { scope: string }) {
         <ul className="plain">
           {eff.map((e) => (
             <li key={e.assignment.id}>
-              <strong>{e.role?.name ?? e.assignment.roleDefinitionId}</strong> at {scopeName(e.assignment.scope)}
+              <strong>{e.role?.name ?? e.assignment.roleDefinitionId}</strong> at {scopeName(e.assignment.scope, t)}
               {e.inherited ? " (inherited)" : ""}{e.viaGroupId ? `, through group ${principalName(d, e.viaGroupId)}` : ""}
             </li>
           ))}
@@ -194,11 +195,15 @@ function Roles() {
 const SCOPE_MENU = [{ key: "overview", label: "Overview" }, { key: "iam", label: "Access control (IAM)" }];
 
 export function SubscriptionPage({ tab = "overview" }: { tab?: string }) {
+  const { topology: t } = useStore();
+  const [moving, setMoving] = useState(false);
+  const parent = subscriptionParent(t, SUBSCRIPTION_ID);
   return (
     <Blade crumbs={[{ label: "Subscriptions" }, { label: SUBSCRIPTION_NAME }]} title={SUBSCRIPTION_NAME} type="Subscription (simulated)" icon="i-sub" menu={SCOPE_MENU} active={tab} base={["subscription"]}>
       {tab === "overview" && <>
-        <Essentials rows={[["Subscription ID", <span className="mono">{SUBSCRIPTION_ID}</span>], ["Resource groups", <a href={href("resourcegroup")}>{RESOURCE_GROUP}</a>], ["Your role", <YourRoles scope={SUBSCRIPTION_SCOPE} />]]} />
-        <p className="hint">Role assignments made here are inherited by the resource group and every resource in it.</p>
+        {moving && <MoveSubscription id={SUBSCRIPTION_ID} onClose={() => setMoving(false)} />}
+        <Essentials rows={[["Subscription ID", <span className="mono">{SUBSCRIPTION_ID}</span>], ["Management group", <><a href={href("managementgroups", encodeURIComponent(parent))}>{mgDisplayName(t, parent)}</a> <button type="button" className="link" onClick={() => setMoving(true)}>Move</button></>], ["Resource groups", <a href={href("resourcegroup")}>{RESOURCE_GROUP}</a>], ["Your role", <YourRoles scope={SUBSCRIPTION_SCOPE} />]]} />
+        <p className="hint">Role assignments made here are inherited by the resource group and every resource in it. Assignments on its management group and the groups above it are inherited too.</p>
       </>}
       {tab === "iam" && <IamPanel scope={SUBSCRIPTION_SCOPE} />}
     </Blade>
@@ -271,7 +276,7 @@ function Users() {
   const [errors, setErrors] = useState<string[]>([]);
   const groupsOf = (id: string) => d.groups.filter((g) => g.members.includes(id)).map((g) => g.displayName);
   const entraRolesOf = (id: string) => [...new Set(directoryRolesOf(d, id).map((r) => r.role.name))];
-  const rolesOf = (id: string) => d.roleAssignments.filter((a) => a.principalId === id).map((a) => `${roleById(a.roleDefinitionId)?.name} at ${scopeName(a.scope)}`);
+  const rolesOf = (id: string) => d.roleAssignments.filter((a) => a.principalId === id).map((a) => `${roleById(a.roleDefinitionId)?.name} at ${scopeName(a.scope, t)}`);
   return (
     <>
       <div className="commandbar"><Cmd onClick={() => setAdding(true)}>+ New user</Cmd></div>
