@@ -555,6 +555,8 @@ export interface Topology {
   erCircuits?: ExpressRouteCircuit[];
   erGateways?: ErGateway[];
   erConnections?: ErConnection[];
+  /** Optional so topologies saved before Front Door existed still load (see frontDoor.ts). */
+  frontDoors?: FrontDoorProfile[];
   /** The lab tenant: users, groups and Azure RBAC role assignments. Absent means the default tenant. */
   directory?: Directory;
   /** The simulated Azure DevOps project (repo + pipelines) that deploys this network. Absent = created on load. */
@@ -743,4 +745,76 @@ export interface ErConnection {
   name: string;
   erGatewayId: string;
   circuitId: string;
+}
+
+// ---- Azure Front Door Standard/Premium (see frontDoor.ts) ----
+
+export type FdSku = "Standard_AzureFrontDoor" | "Premium_AzureFrontDoor";
+export type FdProtocol = "Http" | "Https";
+
+/** An endpoint: Front Door gives it the host name <name>-<hash>.z01.azurefd.net. */
+export interface FdEndpoint {
+  name: string;
+}
+
+/** An origin: the public host name or IP address Front Door connects to. */
+export interface FdOrigin {
+  name: string;
+  /** A public IP in the lab (load balancer, application gateway, firewall) or a storage blob host name. */
+  hostName: string;
+  /** Default 80. */
+  httpPort?: number;
+  /** Default 443. */
+  httpsPort?: number;
+  /** Host header sent to the origin. Absent = the origin's host name. */
+  originHostHeader?: string;
+  /** 1 (highest) to 5. Default 1. */
+  priority?: number;
+  /** 1 to 1000. Default 50. */
+  weight?: number;
+  /** Default true. */
+  enabled?: boolean;
+}
+
+export interface FdHealthProbe {
+  path: string;
+  protocol: FdProtocol;
+  /** New profiles default to HEAD. */
+  method: "HEAD" | "GET";
+  intervalSeconds: number;
+}
+
+export interface FdOriginGroup {
+  name: string;
+  /** Absent = health probes disabled (only allowed with a single enabled origin). */
+  probe?: FdHealthProbe;
+  /** Load-balancing settings: last n probes (default 4), at least x healthy (default 3), latency sensitivity (default 0 ms). */
+  sampleSize?: number;
+  successfulSamplesRequired?: number;
+  additionalLatencyMs?: number;
+  origins: FdOrigin[];
+}
+
+export interface FdRoute {
+  name: string;
+  /** Endpoint name. */
+  endpoint: string;
+  /** Origin group name. */
+  originGroup: string;
+  /** Patterns to match, e.g. /* or /images/*. */
+  patterns: string[];
+  /** Accepted protocols. */
+  protocols: FdProtocol[];
+  forwardingProtocol: "HttpOnly" | "HttpsOnly" | "MatchRequest";
+  /** Default true. */
+  enabled?: boolean;
+}
+
+export interface FrontDoorProfile {
+  id: string;
+  name: string;
+  sku: FdSku;
+  endpoints: FdEndpoint[];
+  originGroups: FdOriginGroup[];
+  routes: FdRoute[];
 }

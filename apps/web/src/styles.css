@@ -327,6 +327,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 .i-lgw { background: #5a5a5a; } .i-lgw::before { content: "⌂"; font-size: 1.05em; }
 .i-cn { background: #8a3a62; } .i-cn::before { content: "⚿"; font-size: 1em; }
 .i-erc { background: #6b3fa0; } .i-erc::before { content: "⟿"; font-size: 1em; }
+.i-afd { background: #0f6cbd; } .i-afd::before { content: "⇶"; font-size: 1em; }
 .i-nat { background: #5c2d91; } .i-nat::before { content: "⇱"; font-size: 1.05em; }
 .i-agw { background: #1f6f8b; } .i-agw::before { content: "⇆"; font-size: 1.05em; }
 .i-waf { background: #a4262c; } .i-waf::before { content: "⛨"; font-size: 1.05em; }

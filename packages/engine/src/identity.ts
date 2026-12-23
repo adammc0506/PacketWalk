@@ -187,6 +187,8 @@ export const RESOURCE_TYPES = {
   localgateways: "Microsoft.Network/localNetworkGateways",
   connections: "Microsoft.Network/connections",
   ercircuits: "Microsoft.Network/expressRouteCircuits",
+  // Front Door Standard/Premium profiles are Microsoft.Cdn/profiles (Network Contributor doesn't cover them).
+  frontdoors: "Microsoft.Cdn/profiles",
 } as const;
 export type ResourceKind = keyof typeof RESOURCE_TYPES;
 
@@ -213,6 +215,7 @@ function collection(t: Topology, kind: ResourceKind): { id: string; name: string
     case "localgateways": return t.localNetworkGateways ?? [];
     case "connections": return [...(t.vpnConnections ?? []), ...(t.erConnections ?? [])];
     case "ercircuits": return t.erCircuits ?? [];
+    case "frontdoors": return t.frontDoors ?? [];
   }
 }
 
@@ -545,6 +548,8 @@ export function requiredActions(before: Topology, after: Topology): RequiredActi
     if (s && o?.vnetId !== gw.vnetId) joinSubnet(after, s.id);
   }
   diff("connections", before.erConnections ?? [], after.erConnections ?? []);
+  // Front Door: endpoints, origin groups, origins and routes are child resources, counted as writes on the profile.
+  diff("frontdoors", before.frontDoors ?? [], after.frontDoors ?? []);
   for (const gw of after.appGateways ?? []) {
     const o = (before.appGateways ?? []).find((x) => x.id === gw.id);
     if (o?.subnetId !== gw.subnetId) joinSubnet(after, gw.subnetId);

@@ -419,3 +419,37 @@ export function erNet(): Topology {
     erConnections: [{ id: "cn-er", name: "cn-hub-er-london", erGatewayId: "ergw-hub", circuitId: "er-london" }],
   });
 }
+
+/**
+ * Front Door: publicLbLab (lb-pub 203.0.113.100 in front of web1/web2, nsg-web allows Internet 80) is the
+ * primary origin, agwNet's agw-web (public 203.0.113.60) the priority-2 backup, and storage account
+ * stfdassets serves /assets/*. Profile afd-shop (Standard), endpoint "shop", routes route-web (/*) and
+ * route-assets (/assets/*), both HTTP and HTTPS, forwarding MatchRequest / HttpsOnly.
+ */
+export function fdNet(): Topology {
+  const a = publicLbLab();
+  // agwNet with its own names, so it can sit beside publicLbLab's vnet-web/snet-web.
+  const b: Topology = JSON.parse(JSON.stringify(agwNet()).replace(/"snet-(agw|web|client)"/g, '"w-$1"').replace(/"vnet-web"/g, '"vnet-ukwest"'));
+  return {
+    ...a,
+    vnets: [...a.vnets, ...b.vnets],
+    vms: [...a.vms, ...b.vms],
+    appGateways: b.appGateways,
+    storageAccounts: [{ id: "st", name: "stfdassets" }],
+    frontDoors: [{
+      id: "afd", name: "afd-shop", sku: "Standard_AzureFrontDoor",
+      endpoints: [{ name: "shop" }],
+      originGroups: [
+        { name: "og-web", probe: { path: "/", protocol: "Http", method: "HEAD", intervalSeconds: 30 }, origins: [
+          { name: "lb-uksouth", hostName: "203.0.113.100", priority: 1 },
+          { name: "agw-ukwest", hostName: "203.0.113.60", priority: 2 },
+        ] },
+        { name: "og-assets", origins: [{ name: "blob", hostName: "stfdassets.blob.core.windows.net", originHostHeader: "stfdassets.blob.core.windows.net" }] },
+      ],
+      routes: [
+        { name: "route-web", endpoint: "shop", originGroup: "og-web", patterns: ["/*"], protocols: ["Http", "Https"], forwardingProtocol: "HttpOnly" },
+        { name: "route-assets", endpoint: "shop", originGroup: "og-assets", patterns: ["/assets/*"], protocols: ["Https"], forwardingProtocol: "HttpsOnly" },
+      ],
+    }],
+  };
+}

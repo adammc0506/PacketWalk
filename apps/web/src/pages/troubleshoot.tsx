@@ -1,4 +1,4 @@
-import { agwFrontendAt, defaultRequest, DEFAULT_INTERNET_IP, INTERNET_SOURCE, walk, type Protocol, type Trace } from "@packetwalk/engine";
+import { agwFrontendAt, defaultRequest, DEFAULT_INTERNET_IP, fdEndpointHost, FRONT_DOOR_IP, frontDoorEndpointByHost, INTERNET_SOURCE, walk, type Protocol, type Trace } from "@packetwalk/engine";
 import { useState } from "react";
 import { useStore } from "../store";
 import { Blade } from "../ui";
@@ -26,10 +26,13 @@ export function Troubleshoot({ fixedSource }: { fixedSource?: string }) {
     ...(t.appGateways ?? []).filter((g) => g.publicIp && canSee("appgateways", g.id)).map((g) => ({ ip: g.publicIp!, name: `${g.name} (application gateway)` })),
   ];
   const run = () => {
-    const d = dst.trim();
-    // An application gateway frontend gets an HTTP GET for the path, so a WAF policy can inspect it.
-    const http = protocol === "Tcp" && agwFrontendAt(t, d) ? defaultRequest(fqdn.trim() || d, (path.trim() || "/").replace(/ /g, "%20")) : undefined;
-    const result = walk(t, { sourceVmId: src, destinationIp: d, protocol, port: protocol === "Icmp" ? undefined : port, fqdn: fqdn.trim() || undefined, http });
+    let d = dst.trim();
+    let host = fqdn.trim();
+    // A Front Door endpoint host name resolves to the anycast address and becomes the request's host.
+    if (frontDoorEndpointByHost(t, d)) { host = d; d = FRONT_DOOR_IP; }
+    // An application gateway or Front Door gets an HTTP GET for the path, so routes and WAF policies can inspect it.
+    const http = protocol === "Tcp" && (agwFrontendAt(t, d) || d === FRONT_DOOR_IP) ? defaultRequest(host || d, (path.trim() || "/").replace(/ /g, "%20")) : undefined;
+    const result = walk(t, { sourceVmId: src, destinationIp: d, protocol, port: protocol === "Icmp" ? undefined : port, fqdn: host || undefined, http });
     setTrace(result);
     const name = fromInternet ? "Internet" : t.vms.find((v) => v.id === src)?.name ?? src;
     recordTest(src, d, `${name} → ${d} ${protocol === "Icmp" ? "ICMP" : `${protocol.toUpperCase()} ${port}`}`, result);
@@ -49,11 +52,12 @@ export function Troubleshoot({ fixedSource }: { fixedSource?: string }) {
               </select>
             </label>
           )}
-          <label>Destination (IP address)
+          <label>Destination (IP address or Front Door host name)
             <input className="mono" list="vm-ips" value={dst} onChange={(e) => setDst(e.target.value)} required />
             <datalist id="vm-ips">
               {t.vms.filter((v) => canSee("vms", v.id)).map((v) => <option key={v.id} value={v.privateIp}>{v.name}</option>)}
               {pips.map((p) => <option key={p.ip} value={p.ip}>{p.name} public IP</option>)}
+              {(t.frontDoors ?? []).filter((f) => canSee("frontdoors", f.id)).flatMap((f) => f.endpoints.map((e) => <option key={`${f.id}-${e.name}`} value={fdEndpointHost(e.name)}>{f.name} endpoint {e.name} (Front Door)</option>))}
               {(t.privateEndpoints ?? []).filter((p) => p.privateIp).map((p) => <option key={p.id} value={p.privateIp}>{p.name} (private endpoint)</option>)}
               {(t.loadBalancers ?? []).filter((l) => canSee("loadbalancers", l.id)).flatMap((l) => l.frontends.filter((f) => f.privateIp).map((f) => <option key={`${l.id}-${f.name}`} value={f.privateIp}>{l.name} frontend {f.name} (load balancer)</option>))}
               {(t.appGateways ?? []).filter((g) => g.privateIp && canSee("appgateways", g.id)).map((g) => <option key={g.id} value={g.privateIp}>{g.name} private frontend (application gateway)</option>)}
@@ -63,11 +67,11 @@ export function Troubleshoot({ fixedSource }: { fixedSource?: string }) {
             <select value={protocol} onChange={(e) => setProtocol(e.target.value as Protocol)}><option value="Tcp">TCP</option><option value="Udp">UDP</option><option value="Icmp">ICMP</option></select>
           </label>
           {protocol !== "Icmp" && <label>Destination port<input type="number" min={1} max={65535} value={port} onChange={(e) => setPort(Number(e.target.value))} /></label>}
-          {protocol === "Tcp" && (port === 80 || port === 443) && (
+          {protocol === "Tcp" && (port === 80 || port === 443) && !frontDoorEndpointByHost(t, dst.trim()) && (
             <label>Host name (optional)<input className="mono" value={fqdn} onChange={(e) => setFqdn(e.target.value)} placeholder="www.example.com" /></label>
           )}
-          {protocol === "Tcp" && agwFrontendAt(t, dst.trim()) && (
-            <label>HTTP path and query (application gateway)<input className="mono" value={path} onChange={(e) => setPath(e.target.value)} placeholder="/products?id=42" /></label>
+          {protocol === "Tcp" && (agwFrontendAt(t, dst.trim()) || frontDoorEndpointByHost(t, dst.trim())) && (
+            <label>HTTP path and query<input className="mono" value={path} onChange={(e) => setPath(e.target.value)} placeholder="/products?id=42" /></label>
           )}
         </div>
         <div className="actions"><button className="cmd primary" type="submit">Run diagnostic test</button></div>

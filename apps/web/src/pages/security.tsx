@@ -28,7 +28,7 @@ export function EffectiveSecurity({ vm }: { vm: Vm }) {
 }
 
 const show = (v: string) => (v === "*" ? "Any" : v);
-const TAGS = new Set(["VirtualNetwork", "AzureLoadBalancer", "AzurePlatformDNS"]);
+const TAGS = new Set(["VirtualNetwork", "AzureLoadBalancer", "AzurePlatformDNS", "AzureFrontDoor.Backend"]);
 /** Service tags show what they expand to on this NIC, like the portal's "Expanded" view. */
 const addr = (field: string, expanded: string[]) =>
   TAGS.has(field.trim()) && expanded.length ? <>{field} <span className="hint-inline">({expanded.join(", ")})</span></> : show(field);

@@ -28,6 +28,7 @@ export const TYPES = {
   localgateways: { title: "Local network gateways", type: "Local network gateway", icon: "i-lgw" },
   connections: { title: "Connections", type: "Connection", icon: "i-cn" },
   ercircuits: { title: "ExpressRoute circuits", type: "ExpressRoute circuit", icon: "i-erc" },
+  frontdoors: { title: "Front Door profiles", type: "Front Door profile", icon: "i-afd" },
 } as const;
 export type TypeKey = keyof typeof TYPES;
 
@@ -55,6 +56,7 @@ export function ListPage({ kind }: { kind: TypeKey | "all" }) {
     ...(t.erGateways ?? []).map((g) => ({ kind: "vpngateways" as const, id: g.id, name: g.name, detail: `ExpressRoute · ${g.sku} · ${t.vnets.find((v) => v.id === g.vnetId)?.name ?? "?"}` })),
     ...(t.erConnections ?? []).map((c) => ({ kind: "connections" as const, id: c.id, name: c.name, detail: `ExpressRoute · ${erConnectionStatus(t, c).state === "Connected" ? "Connected" : "Not connected"}` })),
     ...(t.erCircuits ?? []).map((c) => ({ kind: "ercircuits" as const, id: c.id, name: c.name, detail: `${c.peeringLocation} · ${c.bandwidthMbps >= 1000 ? `${c.bandwidthMbps / 1000} Gbps` : `${c.bandwidthMbps} Mbps`} · ${c.tier} · provider ${c.providerState === "Provisioned" ? "Provisioned" : "Not provisioned"} · private peering ${c.privatePeering ? "configured" : "not configured"}` })),
+    ...(t.frontDoors ?? []).map((p) => ({ kind: "frontdoors" as const, id: p.id, name: p.name, detail: `${p.sku === "Premium_AzureFrontDoor" ? "Premium" : "Standard"} · ${p.endpoints.length} endpoint(s) · ${p.originGroups.reduce((n, g) => n + g.origins.length, 0)} origin(s) · ${p.routes.length} route(s)` })),
     ...(t.wafPolicies ?? []).map((p) => ({ kind: "wafpolicies" as const, id: p.id, name: p.name, detail: `${p.mode} · ${p.ruleSet} · ${p.customRules.length} custom rule(s) · ${wafAssociations(t, p.id).length} association(s)` })),
   ];
   // ARM lists only the resources the caller can read.
@@ -94,7 +96,7 @@ export function HomePage() {
   const { topology: t, reset, canSee, mode } = useStore();
   const issues = validate(t);
   const n = (k: TypeKey, xs: { id: string }[] | undefined) => (xs ?? []).filter((x) => canSee(k, x.id)).length;
-  const counts: Record<TypeKey, number> = { vnets: n("vnets", t.vnets), vms: n("vms", t.vms), nsgs: n("nsgs", t.nsgs), routetables: n("routetables", t.routeTables), firewalls: n("firewalls", t.firewalls), fwpolicies: n("fwpolicies", t.firewallPolicies), dnszones: n("dnszones", t.privateDnsZones), storage: n("storage", t.storageAccounts), privateendpoints: n("privateendpoints", t.privateEndpoints), loadbalancers: n("loadbalancers", t.loadBalancers), natgateways: n("natgateways", t.natGateways), appgateways: n("appgateways", t.appGateways), wafpolicies: n("wafpolicies", t.wafPolicies), dnsresolvers: n("dnsresolvers", t.dnsResolvers), dnsrulesets: n("dnsrulesets", t.dnsForwardingRulesets), routeservers: n("routeservers", t.routeServers), vpngateways: n("vpngateways", [...(t.vpnGateways ?? []), ...(t.erGateways ?? [])]), localgateways: n("localgateways", t.localNetworkGateways), connections: n("connections", [...(t.vpnConnections ?? []), ...(t.erConnections ?? [])]), ercircuits: n("ercircuits", t.erCircuits) };
+  const counts: Record<TypeKey, number> = { vnets: n("vnets", t.vnets), vms: n("vms", t.vms), nsgs: n("nsgs", t.nsgs), routetables: n("routetables", t.routeTables), firewalls: n("firewalls", t.firewalls), fwpolicies: n("fwpolicies", t.firewallPolicies), dnszones: n("dnszones", t.privateDnsZones), storage: n("storage", t.storageAccounts), privateendpoints: n("privateendpoints", t.privateEndpoints), loadbalancers: n("loadbalancers", t.loadBalancers), natgateways: n("natgateways", t.natGateways), appgateways: n("appgateways", t.appGateways), wafpolicies: n("wafpolicies", t.wafPolicies), dnsresolvers: n("dnsresolvers", t.dnsResolvers), dnsrulesets: n("dnsrulesets", t.dnsForwardingRulesets), routeservers: n("routeservers", t.routeServers), vpngateways: n("vpngateways", [...(t.vpnGateways ?? []), ...(t.erGateways ?? [])]), localgateways: n("localgateways", t.localNetworkGateways), connections: n("connections", [...(t.vpnConnections ?? []), ...(t.erConnections ?? [])]), ercircuits: n("ercircuits", t.erCircuits), frontdoors: n("frontdoors", t.frontDoors) };
   const pairs = t.peerings.filter((p) => p.localVnetId < p.remoteVnetId && canSee("vnets", p.localVnetId) && canSee("vnets", p.remoteVnetId));
   return (
     <Blade crumbs={[]} title="PacketWalk labs" type="Your lab: everything runs in this browser and is saved here" icon="i-all">

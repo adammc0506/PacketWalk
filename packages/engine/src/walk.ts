@@ -14,14 +14,15 @@ import { endpointByIp, endpointPolicies, storageAccounts, storageByPublicIp } fr
 import { isBgpRoute, lookupRoute } from "./routes";
 import { gatewaySubnet, selectTunnel, vpnGatewayBgpIps, vpnGatewayForVnet, vpnGateways } from "./vpnGateway";
 import { edgeRouteFor, erGatewayForVnet, erGatewayIp, erGateways, erPathFor } from "./expressRoute";
-import type { AppGateway, Direction, ErGateway, Protocol, Topology, Vm, VpnGateway } from "./types";
+import { FRONT_DOOR_BACKEND_IP, FRONT_DOOR_IP, frontDoorEndpointByHost, fdOriginEnabled, matchFdRoute, originConnection, resolveOriginHost, selectFdOrigin } from "./frontDoor";
+import type { AppGateway, Direction, ErGateway, FdOrigin, FdOriginGroup, FdProtocol, Protocol, Topology, Vm, VpnGateway } from "./types";
 import type { EffectiveRoute } from "./routes";
 
 export type Verdict = "pass" | "fail" | "info";
 export type Symptom = "reply" | "timeout" | "refused";
 
 export interface TraceStep {
-  kind: "nsg" | "route" | "peering" | "appliance" | "firewall" | "host" | "listener" | "return" | "internet" | "service" | "loadbalancer" | "appgateway" | "vpn" | "expressroute";
+  kind: "nsg" | "route" | "peering" | "appliance" | "firewall" | "host" | "listener" | "return" | "internet" | "service" | "loadbalancer" | "appgateway" | "vpn" | "expressroute" | "frontdoor";
   resource: string;
   detail: string;
   verdict: Verdict;
@@ -70,7 +71,9 @@ export interface Trace {
  */
 export interface GatewayHit {
   name: string;
-  status: 200 | 403 | 404 | 502;
+  status: 200 | 403 | 404 | 502 | 504;
+  /** Set when the answer came from Azure Front Door (name = profile). */
+  frontDoor?: { endpoint: string; route?: string; origin?: string };
   /** The request path (no query string), e.g. /search. */
   path?: string;
   /** What the gateway's WAF policy made of the request (WAF_v2 with a policy). */
@@ -213,8 +216,24 @@ export function walk(t: Topology, req: WalkRequest): Trace {
 
   if (req.sourceVmId === INTERNET_SOURCE) {
     flow = { srcIp: req.sourceIp || DEFAULT_INTERNET_IP, dstIp: req.destinationIp, protocol: req.protocol, port: req.port, fqdn: req.fqdn, ...(req.http ? { http: req.http } : {}) };
+    if (flow.dstIp === FRONT_DOOR_IP) {
+      steps.push({ kind: "internet", resource: `Internet client ${flow.srcIp}`, detail: `Arrives at the nearest Front Door edge (anycast ${FRONT_DOOR_IP}).`, verdict: "pass" });
+      return walkFrontDoor(t, flow, steps, []);
+    }
     const ag = agwFrontendAt(t, flow.dstIp);
     if (ag?.frontend === "Public") return walkGatewayPublic(t, flow, ag.gw);
+    const psa = storageByPublicIp(t, flow.dstIp);
+    if (psa) {
+      steps.push({ kind: "internet", resource: `Internet client ${flow.srcIp}`, detail: `Arrives at ${psa.name}'s public endpoint ${flow.dstIp}.`, verdict: "pass" });
+      if (flow.protocol !== "Tcp" || (flow.port !== 443 && flow.port !== 80)) {
+        steps.push({ kind: "service", resource: psa.name, detail: "Azure Storage's public endpoint only answers HTTPS 443 (and HTTP 80).", verdict: "fail" });
+        return end(false, "timeout", `${psa.name}'s public endpoint only answers TCP 443 and 80.`, steps, []);
+      }
+      // Learn (storage-private-endpoints): with public network access disabled only private endpoints get in.
+      const denied = psa.publicNetworkAccess === "Disabled" ? "Public network access is disabled on this storage account, so requests to its public endpoint get 403 AuthorizationFailure." : undefined;
+      steps.push({ kind: "service", resource: psa.name, detail: denied ?? `Reached ${psa.name}'s public endpoint (public network access is enabled).`, verdict: denied ? "fail" : "pass" });
+      return { ...end(true, "reply", `TCP connection to ${psa.name}'s public endpoint (${flow.dstIp}) on port ${flow.port} succeeded.`, steps, []), service: { account: psa.name, via: "public", denied } };
+    }
     const pfe = lbPublicFrontendAt(t, flow.dstIp);
     if (pfe) return walkPublicLb(t, flow, pfe.lb.name, () => balance(t, pfe.lb, pfe.frontend.name, flow));
     const fw = firewallByPublicIp(t, flow.dstIp);
@@ -238,6 +257,12 @@ export function walk(t: Topology, req: WalkRequest): Trace {
     fwd = forward(t, src, flow, steps, [], nats);
   }
   if (!fwd.ok) return end(false, fwd.symptom, fwd.summary, steps, fwd.hops);
+  if (fwd.internet && flow.dstIp === FRONT_DOOR_IP) {
+    // Out to the internet, then into Front Door: the edge sees the egress IP as the client.
+    steps.push({ kind: "internet", resource: `Front Door edge ${FRONT_DOOR_IP}`, detail: `${fwd.summary} Arrives at the nearest Front Door edge.`, verdict: "pass" });
+    const fd = walkFrontDoor(t, { ...flow, srcIp: fwd.egressIp ?? fwd.flow.srcIp }, steps, fwd.hops);
+    return { ...fd, egressIp: fwd.egressIp };
+  }
   if (fwd.internet) return { ...end(true, "reply", fwd.summary, steps, fwd.hops), service: fwd.service, egressIp: fwd.egressIp };
 
   const back = checkReturn(t, fwd, nats, steps);
@@ -709,7 +734,7 @@ function end(ok: boolean, symptom: Symptom, summary: string, steps: TraceStep[],
 
 // ---- Application Gateway (reverse proxy) ----
 
-export const statusText = (code: number) => code === 200 ? "200 OK" : code === 403 ? "403 Forbidden" : code === 404 ? "404 Not Found" : "502 Bad Gateway";
+export const statusText = (code: number) => code === 200 ? "200 OK" : code === 403 ? "403 Forbidden" : code === 404 ? "404 Not Found" : code === 504 ? "504 Gateway Timeout" : "502 Bad Gateway";
 
 function agwNode(gw: AppGateway, ip: string): Node {
   return { id: gw.id, name: gw.name, subnetId: gw.subnetId, privateIp: ip };
@@ -846,4 +871,122 @@ function walkGatewayPublic(t: Topology, flow: Flow, gw: AppGateway): Trace {
   const h = g.hit;
   const http = h.status === 200 ? `HTTP requests are proxied to ${h.backend} (${h.backendFlow?.dstIp}:${h.backendFlow?.port}).` : `But HTTP requests get ${statusText(h.status)}: ${h.detail}`;
   return { ...end(true, "reply", `TCP connection to ${gw.name} (${flow.dstIp}) on port ${flow.port} succeeded. ${http}`, steps, []), delivered: h.backendFlow, gateway: h };
+}
+
+// ---- Azure Front Door (global reverse proxy, see frontDoor.ts) ----
+
+export interface FdOriginHealth {
+  name: string;
+  hostName: string;
+  ip?: string;
+  enabled: boolean;
+  healthy: boolean;
+  reason: string;
+}
+
+/** Front Door's connection to an origin from the AzureFrontDoor.Backend range, as an internet client of the lab. */
+function originLeg(t: Topology, origin: FdOrigin, port: number, http: import("./types").HttpRequest): { trace?: Trace; ip?: string; error?: string } {
+  const r = resolveOriginHost(t, origin.hostName);
+  if (!r.ip) return { error: r.error };
+  if (r.ip === FRONT_DOOR_IP) return { ip: r.ip, error: "Using another Front Door endpoint as an origin isn't simulated." };
+  const host = origin.originHostHeader?.trim() || origin.hostName.trim();
+  const tr = walk(t, { sourceVmId: INTERNET_SOURCE, sourceIp: FRONT_DOOR_BACKEND_IP, destinationIp: r.ip, protocol: "Tcp", port, fqdn: host, http: { ...http, headers: { ...http.headers, host } } });
+  for (const s of tr.steps) s.resource = s.resource.replace(`Internet client ${FRONT_DOOR_BACKEND_IP}`, `Front Door (AzureFrontDoor.Backend ${FRONT_DOOR_BACKEND_IP})`);
+  return { trace: tr, ip: r.ip };
+}
+
+/** The HTTP status an origin's answer gives, or why it failed. */
+function originStatus(tr: Trace): { status: 200 | 403 | 404 | 502 | 504; detail: string } {
+  if (!tr.ok) return { status: 504, detail: tr.summary };
+  if (tr.gateway) return { status: tr.gateway.status, detail: tr.gateway.detail };
+  if (tr.service?.denied) return { status: 403, detail: tr.service.denied };
+  return { status: 200, detail: tr.summary };
+}
+
+/**
+ * Health of each origin in a group, as the origin group's health view shows it. Learn (health-probes): a
+ * probe is healthy only on 200 OK, it uses the origin's port for the probe protocol, and disabled origins
+ * are excluded. With probes disabled (single origin), the origin is taken as healthy.
+ */
+export function frontDoorOriginHealth(t: Topology, group: FdOriginGroup): FdOriginHealth[] {
+  return group.origins.map((o) => {
+    const base = { name: o.name, hostName: o.hostName, enabled: fdOriginEnabled(o) };
+    if (!base.enabled) return { ...base, healthy: false, reason: "Disabled: Front Door doesn't send it requests or probes." };
+    const p = group.probe;
+    if (!p) return { ...base, ip: resolveOriginHost(t, o.hostName).ip, healthy: true, reason: "Health probes are disabled, so Front Door treats the origin as healthy." };
+    const port = p.protocol === "Http" ? o.httpPort ?? 80 : o.httpsPort ?? 443;
+    const leg = originLeg(t, o, port, { method: p.method, uri: p.path, headers: { host: o.hostName, "user-agent": "Edge Health Probe" } });
+    const what = `${p.protocol.toUpperCase()} ${p.method} ${p.path} on port ${port}`;
+    if (!leg.trace) return { ...base, ip: leg.ip, healthy: false, reason: `${what}: ${leg.error}` };
+    const st = originStatus(leg.trace);
+    return st.status === 200
+      ? { ...base, ip: leg.ip, healthy: true, reason: `${what} answers 200 OK.` }
+      : { ...base, ip: leg.ip, healthy: false, reason: `${what} ${st.status === 504 ? "gets no answer" : `answers ${statusText(st.status)}`}: ${st.detail}` };
+  });
+}
+
+/**
+ * A client's TCP connection at a Front Door edge: Front Door ends it, matches the host to an endpoint and the
+ * request to a route, picks an origin from the route's origin group, and opens its own connection to it.
+ */
+function walkFrontDoor(t: Topology, flow: Flow, steps: TraceStep[], hops: string[]): Trace {
+  const edge = `Front Door edge (${FRONT_DOOR_IP})`;
+  if (flow.protocol !== "Tcp" || (flow.port !== 80 && flow.port !== 443)) {
+    steps.push({ kind: "frontdoor", resource: edge, detail: "Front Door only accepts HTTP on TCP 80 and HTTPS on TCP 443; it doesn't answer ping or other ports.", verdict: "fail" });
+    return end(false, "timeout", "Front Door only answers HTTP on port 80 and HTTPS on port 443.", steps, hops);
+  }
+  const protocol: FdProtocol = flow.port === 443 ? "Https" : "Http";
+  const http = flow.http ?? defaultRequest(flow.fqdn ?? flow.dstIp);
+  const path = splitUri(http.uri).path || "/";
+  const answer = (hit: GatewayHit, tr?: Trace): Trace => {
+    const text = hit.status === 200 ? `HTTP requests are served by origin ${hit.frontDoor?.origin} through Front Door.` : `But HTTP requests get ${statusText(hit.status)}: ${hit.detail}`;
+    return { ...end(true, "reply", `TCP connection to Front Door (${flow.fqdn ?? FRONT_DOOR_IP}) on port ${flow.port} succeeded. ${text}`, steps, [...hops, ...(tr?.hops ?? [])]), delivered: tr?.delivered, gateway: { ...hit, path } };
+  };
+  const ep = frontDoorEndpointByHost(t, flow.fqdn);
+  if (!ep) {
+    const detail = flow.fqdn
+      ? `Host ${flow.fqdn} isn't the domain of any Front Door endpoint, so Front Door rejects the request with 404 (route matching: no exact frontend host match).`
+      : "A request by IP address has no host name, so it matches no Front Door endpoint and gets 404. Use the endpoint's host name.";
+    steps.push({ kind: "frontdoor", resource: edge, detail, verdict: "fail" });
+    return answer({ name: "Front Door", status: 404, detail, frontDoor: { endpoint: "" } });
+  }
+  const res = `${ep.profile.name}/${ep.endpoint}`;
+  const m = matchFdRoute(ep.profile, ep.endpoint, protocol, http.uri);
+  if (m.kind === "no-route") {
+    steps.push({ kind: "frontdoor", resource: res, detail: m.detail, verdict: "fail" });
+    return answer({ name: ep.profile.name, status: 404, detail: m.detail, frontDoor: { endpoint: ep.endpoint } });
+  }
+  const route = m.route;
+  steps.push({ kind: "frontdoor", resource: res, detail: `${protocol.toUpperCase()} ${http.method} ${path} matches route ${route.name} (pattern ${m.pattern}), which sends it to origin group ${route.originGroup}.`, verdict: "pass" });
+  const group = ep.profile.originGroups.find((g) => g.name === route.originGroup);
+  if (!group) {
+    const detail = `Route ${route.name}'s origin group ${route.originGroup} doesn't exist.`;
+    steps.push({ kind: "frontdoor", resource: res, detail, verdict: "fail" });
+    return answer({ name: ep.profile.name, status: 504, detail, rule: route.name, frontDoor: { endpoint: ep.endpoint, route: route.name } });
+  }
+  const health = frontDoorOriginHealth(t, group);
+  const pick = selectFdOrigin(group, (o) => health.find((h) => h.name === o.name)?.healthy ?? false, `${flow.srcIp}|${flow.fqdn}|${http.uri}`);
+  if (!pick.origin) {
+    steps.push({ kind: "frontdoor", resource: `${ep.profile.name}/${group.name}`, detail: pick.detail, verdict: "fail" });
+    return answer({ name: ep.profile.name, status: 504, detail: pick.detail, rule: route.name, frontDoor: { endpoint: ep.endpoint, route: route.name } });
+  }
+  const origin = pick.origin;
+  const conn = originConnection(route, origin, protocol);
+  steps.push({ kind: "frontdoor", resource: `${ep.profile.name}/${group.name}`, detail: `${pick.detail} Sends it to ${origin.name} (${origin.hostName}) over ${conn.protocol.toUpperCase()} port ${conn.port} (forwarding protocol ${route.forwardingProtocol}), from the AzureFrontDoor.Backend range. The origin sees Front Door's address as the source; the client's IP is in X-Forwarded-For.`, verdict: pick.allDown ? "info" : "pass" });
+  const leg = originLeg(t, origin, conn.port, http);
+  const fd = { endpoint: ep.endpoint, route: route.name, origin: origin.name };
+  if (!leg.trace) {
+    steps.push({ kind: "frontdoor", resource: origin.name, detail: leg.error ?? "The origin can't be reached.", verdict: "fail" });
+    return answer({ name: ep.profile.name, status: 504, detail: `${origin.name}: ${leg.error}`, rule: route.name, frontDoor: fd });
+  }
+  steps.push(...leg.trace.steps);
+  const st = originStatus(leg.trace);
+  const backend = leg.trace.gateway?.backend ?? (leg.trace.delivered ? nodeByIp(t, leg.trace.delivered.dstIp)?.name : undefined) ?? leg.trace.service?.account;
+  if (st.status === 504) {
+    const detail = `Origin ${origin.name} (${origin.hostName}) didn't answer: ${st.detail}`;
+    steps.push({ kind: "frontdoor", resource: ep.profile.name, detail: `HTTP 504 Gateway Timeout: ${detail}`, verdict: "fail" });
+    return answer({ name: ep.profile.name, status: 504, detail, rule: route.name, frontDoor: fd }, leg.trace);
+  }
+  if (st.status !== 200) return answer({ name: ep.profile.name, status: st.status, detail: `Origin ${origin.name} answered ${statusText(st.status)}: ${st.detail}`, rule: route.name, frontDoor: fd, waf: leg.trace.gateway?.waf }, leg.trace);
+  return answer({ name: ep.profile.name, status: 200, detail: `Served by ${origin.name}${backend ? ` (${backend})` : ""}.`, rule: route.name, backend: backend ?? origin.name, backendFlow: leg.trace.delivered, frontDoor: fd, waf: leg.trace.gateway?.waf }, leg.trace);
 }

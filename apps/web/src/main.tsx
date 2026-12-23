@@ -19,6 +19,7 @@ import { RouteServerPage } from "./pages/routeServer";
 import { ConnectionPage, LocalGatewayPage, VpnGatewayPage } from "./pages/vpnGateway";
 import { AppGatewayPage } from "./pages/appGateway";
 import { ErCircuitPage } from "./pages/expressRoute";
+import { FrontDoorPage } from "./pages/frontDoor";
 import { WafPolicyPage } from "./pages/wafPolicy";
 import { DnsResolverPage, DnsRulesetPage } from "./pages/dnsResolver";
 import { AccountSwitcher, DirectoryPage, ResourceGroupPage, SubscriptionPage } from "./pages/iam";
@@ -58,6 +59,7 @@ function Page({ route }: { route: string[] }) {
   if (kind === "localgateways") return <LocalGatewayPage id={id} tab={tab} />;
   if (kind === "connections") return <ConnectionPage id={id} tab={tab} />;
   if (kind === "ercircuits") return <ErCircuitPage id={id} tab={tab} />;
+  if (kind === "frontdoors") return <FrontDoorPage id={id} tab={tab} />;
   return <RouteTablePage id={id} tab={tab} />;
 }
 
@@ -87,6 +89,7 @@ function Search() {
     ...(t.erGateways ?? []).map((v) => ({ to: href("vpngateways", v.id), name: v.name, type: "Virtual network gateway" })),
     ...(t.erConnections ?? []).map((v) => ({ to: href("connections", v.id), name: v.name, type: "Connection" })),
     ...(t.erCircuits ?? []).map((v) => ({ to: href("ercircuits", v.id), name: v.name, type: "ExpressRoute circuit" })),
+    ...(t.frontDoors ?? []).map((v) => ({ to: href("frontdoors", v.id), name: v.name, type: "Front Door profile" })),
   ];
   // Search only finds what the signed-in user can read.
   const all = every.filter((r) => { const [, kind, id] = r.to.split("/"); return canSee(kind as TypeKey, id); });
@@ -125,6 +128,7 @@ const NAV: { to: string; label: string; icon: string; key: string }[] = [
   { to: href("localgateways"), label: "Local network gateways", icon: "i-lgw", key: "localgateways" },
   { to: href("connections"), label: "Connections", icon: "i-cn", key: "connections" },
   { to: href("ercircuits"), label: "ExpressRoute circuits", icon: "i-erc", key: "ercircuits" },
+  { to: href("frontdoors"), label: "Front Door profiles", icon: "i-afd", key: "frontdoors" },
   { to: href("appgateways"), label: "Application gateways", icon: "i-agw", key: "appgateways" },
   { to: href("wafpolicies"), label: "WAF policies", icon: "i-waf", key: "wafpolicies" },
   { to: href("subscription"), label: "Subscription", icon: "i-sub", key: "subscription" },

@@ -1,5 +1,6 @@
 // NSG evaluation: Azure's default rules, service tags, port ranges and priority order.
 
+import { FRONT_DOOR_BACKEND_PREFIX } from "./fdNames";
 import { cidrContains } from "./ip";
 import { findSubnet, peeredVnets, vnetOfIp } from "./model";
 import type { Direction, Nsg, NsgRule, Protocol, Topology } from "./types";
@@ -50,6 +51,10 @@ export function addressMatches(t: Topology, field: string, ip: string, contextSu
   if (f === "AzureLoadBalancer") return ip === "168.63.129.16";
   // GatewayManager (Application Gateway / VPN gateway control plane) never sends the flows the lab simulates.
   if (f === "GatewayManager") return false;
+  // Learn (frontdoor/origin-security): Front Door's probes and requests to origins come from the
+  // AzureFrontDoor.Backend tag (simulated as FRONT_DOOR_BACKEND_PREFIX). Frontend/FirstParty never send lab flows.
+  if (f === "AzureFrontDoor.Backend") return cidrContains(FRONT_DOOR_BACKEND_PREFIX, ip);
+  if (f === "AzureFrontDoor.Frontend" || f === "AzureFrontDoor.FirstParty") return false;
   // Learn (service-tags-overview): AzurePlatformDNS is the default DNS service at 168.63.129.16.
   if (f === "AzurePlatformDNS") return ip === "168.63.129.16";
   return f.split(",").some((part) => {
@@ -151,7 +156,8 @@ export function expandAddress(t: Topology, field: string, subnetId: string): str
     return [...new Set([...spaces, ...(table?.routes.map((r) => r.prefix) ?? [])])];
   }
   if (f === "AzureLoadBalancer" || f === "AzurePlatformDNS") return ["168.63.129.16/32"];
-  if (f === "Internet" || f === "GatewayManager") return [];
+  if (f === "AzureFrontDoor.Backend") return [FRONT_DOOR_BACKEND_PREFIX];
+  if (f === "Internet" || f === "GatewayManager" || f === "AzureFrontDoor.Frontend" || f === "AzureFrontDoor.FirstParty") return [];
   return f.split(",").map((p) => p.trim()).filter(Boolean).map((p) => (p.includes("/") ? p : `${p}/32`));
 }
 

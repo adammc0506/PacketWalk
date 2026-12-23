@@ -8,6 +8,7 @@
 // disabling public network access does, while traffic through private endpoints is still allowed.
 // Learn (private-link-faq): only TCP and UDP are supported for a private endpoint (no ping).
 
+import { fdEndpointHost, FRONT_DOOR_IP } from "./fdNames";
 import type { PrivateEndpoint, PrivateEndpointNetworkPolicies, StorageAccount, Subnet, Topology } from "./types";
 
 export const BLOB_SUFFIX = "blob.core.windows.net";
@@ -66,6 +67,8 @@ export type PublicAnswer = { type: "A"; ip: string; account?: StorageAccount } |
 export function publicDns(t: Topology, name: string): PublicAnswer | undefined {
   const n = name.trim().toLowerCase().replace(/\.$/, "");
   if (n === WHATS_MY_IP.name) return { type: "A", ip: WHATS_MY_IP.ip };
+  // Front Door endpoints all answer on the simulated anycast address.
+  for (const p of t.frontDoors ?? []) for (const ep of p.endpoints) if (n === fdEndpointHost(ep.name)) return { type: "A", ip: FRONT_DOOR_IP };
   for (const sa of storageAccounts(t)) {
     if (n === blobHost(sa)) {
       return endpointsFor(t, sa).length
