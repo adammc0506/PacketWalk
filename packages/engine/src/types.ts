@@ -551,6 +551,10 @@ export interface Topology {
   vpnGateways?: VpnGateway[];
   localNetworkGateways?: LocalNetworkGateway[];
   vpnConnections?: VpnConnection[];
+  /** Optional so topologies saved before ExpressRoute existed still load (see expressRoute.ts). */
+  erCircuits?: ExpressRouteCircuit[];
+  erGateways?: ErGateway[];
+  erConnections?: ErConnection[];
   /** The lab tenant: users, groups and Azure RBAC role assignments. Absent means the default tenant. */
   directory?: Directory;
   /** The simulated Azure DevOps project (repo + pipelines) that deploys this network. Absent = created on load. */
@@ -683,4 +687,60 @@ export interface VpnConnection {
   /** The pre-shared key; both ends must use the same one. */
   sharedKey: string;
   enableBgp?: boolean;
+}
+
+// ---- ExpressRoute (see expressRoute.ts) ----
+
+/** Learn (expressroute-faq / plan-manage-cost): circuit SKU tier. */
+export type ErCircuitTier = "Local" | "Standard" | "Premium";
+/** Learn (plan-manage-cost): billing model. */
+export type ErCircuitFamily = "MeteredData" | "UnlimitedData";
+
+/** Azure private peering on a circuit (ARM: expressRouteCircuits/peerings, peeringType AzurePrivatePeering). */
+export interface ErPrivatePeering {
+  /** peerASN: the customer edge router's ASN. */
+  peerAsn: number;
+  /** primaryPeerAddressPrefix: a /30; Learn expressroute-routing: first usable IP for your router, second for Microsoft's. */
+  primaryPrefix: Cidr;
+  secondaryPrefix: Cidr;
+  vlanId: number;
+  /** Default Enabled. */
+  state?: "Enabled" | "Disabled";
+}
+
+/** An ExpressRoute circuit (ARM: Microsoft.Network/expressRouteCircuits). */
+export interface ExpressRouteCircuit {
+  id: string;
+  name: string;
+  /** Connectivity provider (simulated). */
+  serviceProvider: string;
+  peeringLocation: string;
+  bandwidthMbps: number;
+  tier: ErCircuitTier;
+  family: ErCircuitFamily;
+  /** The service key you hand to the provider (simulated). */
+  serviceKey: string;
+  /** serviceProviderProvisioningState: set by the (simulated) provider. */
+  providerState: "NotProvisioned" | "Provisioned";
+  privatePeering?: ErPrivatePeering;
+}
+
+/** Learn (expressroute-about-virtual-network-gateways): ExpressRoute gateway SKUs (ErGwScale isn't simulated). */
+export type ErGatewaySku = "Standard" | "HighPerformance" | "UltraPerformance" | "ErGw1AZ" | "ErGw2AZ" | "ErGw3AZ";
+
+/** An ExpressRoute virtual network gateway (ARM: Microsoft.Network/virtualNetworkGateways, gatewayType ExpressRoute). */
+export interface ErGateway {
+  id: string;
+  name: string;
+  /** The VNet; the gateway lives in its subnet named GatewaySubnet. */
+  vnetId: string;
+  sku: ErGatewaySku;
+}
+
+/** A connection from an ExpressRoute gateway to a circuit (ARM: Microsoft.Network/connections, connectionType ExpressRoute). */
+export interface ErConnection {
+  id: string;
+  name: string;
+  erGatewayId: string;
+  circuitId: string;
 }

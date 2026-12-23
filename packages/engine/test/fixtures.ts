@@ -377,3 +377,45 @@ export function b2bNet(): Topology {
     ],
   });
 }
+
+/**
+ * ExpressRoute: vnet-hub with ergw-hub (ErGw1AZ) linked to circuit er-london; vnet-spoke1 uses the hub's gateway
+ * through gateway transit. vnet-onprem stands in for on-premises: ce01 (AS 65020, IP forwarding) is the customer
+ * edge router, peering with the MSEEs 172.16.0.2 and 172.16.0.6 and advertising 192.168.0.0/16; srv01's subnet
+ * sends 10.0.0.0/8 to ce01.
+ */
+export function erNet(): Topology {
+  return assignIps({
+    vnets: [
+      { id: "hub", name: "vnet-hub", addressSpaces: ["10.0.0.0/16"], subnets: [
+        { id: "hub-gw", name: "GatewaySubnet", prefix: "10.0.255.0/27" },
+        { id: "hub-app", name: "snet-app", prefix: "10.0.1.0/24" },
+      ] },
+      { id: "spoke1", name: "vnet-spoke1", addressSpaces: ["10.1.0.0/16"], subnets: [{ id: "s1-app", name: "snet-app", prefix: "10.1.1.0/24" }] },
+      { id: "onprem", name: "vnet-onprem", addressSpaces: ["192.168.0.0/16"], subnets: [
+        { id: "op-edge", name: "snet-edge", prefix: "192.168.0.0/24" },
+        { id: "op-srv", name: "snet-servers", prefix: "192.168.1.0/24", routeTableId: "rt-onprem" },
+      ] },
+    ],
+    peerings: [
+      { id: "hub-spoke1", name: "hub-to-spoke1", localVnetId: "hub", remoteVnetId: "spoke1", allowGatewayTransit: true },
+      { id: "spoke1-hub", name: "spoke1-to-hub", localVnetId: "spoke1", remoteVnetId: "hub", useRemoteGateways: true },
+    ],
+    nsgs: [],
+    routeTables: [{ id: "rt-onprem", name: "rt-onprem", routes: [{ name: "to-azure", prefix: "10.0.0.0/8", nextHopType: "VirtualAppliance", nextHopIp: "192.168.0.4" }] }],
+    vms: [
+      { id: "hub01", name: "vm-hub01", os: "Linux", subnetId: "hub-app", privateIp: "10.0.1.4", listeners: [{ protocol: "Tcp", port: 22 }] },
+      { id: "vm1", name: "vm-spoke1", os: "Linux", subnetId: "s1-app", privateIp: "10.1.1.4", listeners: [{ protocol: "Tcp", port: 22 }] },
+      { id: "ce01", name: "ce01", os: "Linux", subnetId: "op-edge", privateIp: "192.168.0.4", ipForwarding: true,
+        bgp: { asn: 65020, neighbors: [{ ip: "172.16.0.2", remoteAsn: 12076 }, { ip: "172.16.0.6", remoteAsn: 12076 }], networks: [{ prefix: "192.168.0.0/16" }] } },
+      { id: "srv01", name: "srv01", os: "Linux", subnetId: "op-srv", privateIp: "192.168.1.4", listeners: [{ protocol: "Tcp", port: 22 }] },
+    ],
+    erCircuits: [{
+      id: "er-london", name: "er-london", serviceProvider: "Simulated Carrier", peeringLocation: "London", bandwidthMbps: 1000, tier: "Standard", family: "MeteredData",
+      serviceKey: "00000000-0000-0000-0000-000000000001", providerState: "Provisioned",
+      privatePeering: { peerAsn: 65020, primaryPrefix: "172.16.0.0/30", secondaryPrefix: "172.16.0.4/30", vlanId: 100 },
+    }],
+    erGateways: [{ id: "ergw-hub", name: "ergw-hub", vnetId: "hub", sku: "ErGw1AZ" }],
+    erConnections: [{ id: "cn-er", name: "cn-hub-er-london", erGatewayId: "ergw-hub", circuitId: "er-london" }],
+  });
+}

@@ -6,6 +6,7 @@ import { findSubnet, peeredVnets } from "./model";
 import { endpointPolicies, privateEndpoints } from "./privatelink";
 import { bgpRoutesForSubnet } from "./routeServer";
 import { vpnRoutesForSubnet } from "./vpnGateway";
+import { erRoutesForSubnet } from "./expressRoute";
 import type { Cidr, NextHopType, Topology } from "./types";
 
 /** Default = system route, User = UDR, VirtualNetworkGateway = from a gateway: BGP via Route Server, or a VPN gateway (static or BGP). */
@@ -26,6 +27,8 @@ export interface EffectiveRoute {
   ecmp?: number;
   /** VPN gateway routes (local network gateway prefixes or BGP over a connection): the gateway that carries them. */
   gatewayId?: string;
+  /** Learned over ExpressRoute (gatewayId is then the ExpressRoute gateway). */
+  expressRoute?: boolean;
 }
 
 /** A BGP route from Route Server (not a VPN gateway route): the next hop is an NVA (or what it named), so traffic goes there like a virtual appliance hop. */
@@ -65,7 +68,7 @@ export function effectiveRoutes(t: Topology, subnetId: string, opts: { bgp?: boo
   // virtual network peerings, or virtual network service endpoints are preferred routes ... even if BGP
   // routes are more specific" (lookupRoute handles the more-specific case).
   if (opts.bgp !== false) {
-    for (const b of [...bgpRoutesForSubnet(t, subnetId), ...vpnRoutesForSubnet(t, subnetId)]) {
+    for (const b of [...bgpRoutesForSubnet(t, subnetId), ...vpnRoutesForSubnet(t, subnetId), ...erRoutesForSubnet(t, subnetId)]) {
       const vnetRoute = routes.some((sys) => sys.prefix === b.prefix && (sys.nextHopType === "VnetLocal" || sys.nextHopType === "VNetPeering"));
       if (vnetRoute) b.state = "Invalid";
       else for (const sys of routes) if (sys.source === "Default" && sys.prefix === b.prefix && sys.nextHopType !== "InterfaceEndpoint") sys.state = "Invalid";
@@ -125,7 +128,10 @@ export function lookupRoute(t: Topology, subnetId: string, dstIp: string): Effec
     if (vnetCovered && r.source === "VirtualNetworkGateway") continue;
     const len = parseCidr(r.prefix).prefix;
     const bestLen = best ? parseCidr(best.prefix).prefix : -1;
-    if (len > bestLen || (len === bestLen && RANK[r.source] > RANK[best!.source])) best = r;
+    // Learn (expressroute-howto-coexist-resource-manager): "While the ExpressRoute circuit path is preferred over
+    // the site-to-site VPN when both routes are the same, Azure uses the longest prefix match".
+    const erOverVpn = len === bestLen && r.expressRoute && best?.source === "VirtualNetworkGateway" && best.gatewayId && !best.expressRoute;
+    if (len > bestLen || (len === bestLen && RANK[r.source] > RANK[best!.source]) || erOverVpn) best = r;
   }
   return best;
 }

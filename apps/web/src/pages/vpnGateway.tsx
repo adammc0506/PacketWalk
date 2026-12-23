@@ -8,6 +8,7 @@ import { href, useStore } from "../store";
 import { newId } from "../templates";
 import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, Toggle, failTitle } from "../ui";
 import { CreatePanel } from "./create";
+import { CreateErConnection, CreateErGateway, ErConnectionPage, ErGatewayPage } from "./expressRoute";
 
 const Banner = ({ errors }: { errors: string[] }) => errors.length > 0 ? <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong><ul>{errors.map((e) => <li key={e}>{e}</li>)}</ul></div> : null;
 const splitList = (s: string) => s.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
@@ -56,6 +57,7 @@ export function VpnGatewayPage({ id, tab = "overview" }: { id: string; tab?: str
   const gw = (t.vpnGateways ?? []).find((x) => x.id === id);
   const [errors, setErrors] = useState<string[]>([]);
   const [adding, setAdding] = useState(false);
+  if (!gw && (t.erGateways ?? []).some((x) => x.id === id)) return <ErGatewayPage id={id} tab={tab} />;
   if (!gw) return <Empty>VPN gateway not found.</Empty>;
   const edit = (fn: (x: VpnGateway, d: Topology) => void) => {
     const errs = tryUpdate((d) => fn(d.vpnGateways!.find((x) => x.id === id)!, d));
@@ -239,6 +241,7 @@ export function ConnectionPage({ id, tab = "overview" }: { id: string; tab?: str
   const c = vpnConnections(t).find((x) => x.id === id);
   const [errors, setErrors] = useState<string[]>([]);
   const [key, setKey] = useState(c?.sharedKey ?? "");
+  if (!c && (t.erConnections ?? []).some((x) => x.id === id)) return <ErConnectionPage id={id} tab={tab} />;
   if (!c) return <Empty>Connection not found.</Empty>;
   const st = connectionStatus(t, c);
   const edit = (fn: (x: VpnConnection) => void) => { const e = tryUpdate((d) => fn(d.vpnConnections!.find((x) => x.id === id)!)); setErrors(e); return e; };
@@ -287,8 +290,11 @@ export function CreateVpnGateway({ onClose }: { onClose: () => void }) {
   const [activeActive, setActiveActive] = useState(false);
   const [bgp, setBgp] = useState(false);
   const [asn, setAsn] = useState(String(VPN_GATEWAY_ASN));
+  const [type, setType] = useState<"Vpn" | "ExpressRoute">("Vpn");
   const vnet = t.vnets.find((v) => v.id === vnetId);
   const existing = vnet?.subnets.find((s) => s.name === "GatewaySubnet");
+  const picker = <label>Gateway type<select value={type} onChange={(e) => setType(e.target.value as "Vpn" | "ExpressRoute")}><option value="Vpn">VPN</option><option value="ExpressRoute">ExpressRoute</option></select></label>;
+  if (type === "ExpressRoute") return <CreateErGateway onClose={onClose} typePicker={picker} />;
   return (
     <CreatePanel title="Create virtual network gateway" onClose={onClose} apply={() => tryUpdate((d) => {
       const v = d.vnets.find((x) => x.id === vnetId);
@@ -301,7 +307,7 @@ export function CreateVpnGateway({ onClose }: { onClose: () => void }) {
       (d.vpnGateways ??= []).push({ id: newId("vgw"), name: name.trim(), vnetId, sku, publicIps: activeActive ? [ip1, nextVpnPublicIp(used)] : [ip1], ...(activeActive ? { activeActive } : {}), ...(bgp ? { enableBgp: true } : {}), ...(n !== VPN_GATEWAY_ASN ? { asn: n } : {}) });
     })}>
       <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
-      <label>Gateway type<select disabled><option>VPN</option></select></label>
+      {picker}
       <label>SKU<select value={sku} onChange={(e) => setSku(e.target.value as VpnGatewaySku)}>{NEW_VPN_SKUS.map((s) => <option key={s} value={s}>{s} ({VPN_SKUS[s].tunnels} tunnels, {VPN_SKUS[s].throughput})</option>)}</select></label>
       <label>Virtual network
         <select value={vnetId} onChange={(e) => setVnetId(e.target.value)}>{free.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select>
@@ -349,13 +355,16 @@ export function CreateConnection({ onClose, gatewayId }: { onClose: () => void; 
   const [lng, setLng] = useState(lngs[0]?.id ?? "");
   const [key, setKey] = useState("");
   const [bgp, setBgp] = useState(false);
+  const [type, setType] = useState<"IPsec" | "ExpressRoute">("IPsec");
   const keyProblem = key ? sharedKeyProblem(key) : undefined;
+  const picker = <label>Connection type<select value={type} onChange={(e) => setType(e.target.value as "IPsec" | "ExpressRoute")} disabled={!!gatewayId}><option value="IPsec">Site-to-site (IPsec)</option><option value="ExpressRoute">ExpressRoute</option></select></label>;
+  if (type === "ExpressRoute") return <CreateErConnection onClose={onClose} typePicker={picker} />;
   return (
     <CreatePanel title="Create connection" onClose={onClose} apply={() => tryUpdate((d) => {
       (d.vpnConnections ??= []).push({ id: newId("cn"), name: name.trim(), vpnGatewayId: gw, localNetworkGatewayId: lng, sharedKey: key, ...(bgp ? { enableBgp: true } : {}) });
     })}>
       <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
-      <label>Connection type<select disabled><option>Site-to-site (IPsec)</option></select></label>
+      {picker}
       <label>Virtual network gateway<select value={gw} onChange={(e) => setGw(e.target.value)} disabled={!!gatewayId}>{gws.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}</select></label>
       <label>Local network gateway<select value={lng} onChange={(e) => setLng(e.target.value)}>{lngs.map((l) => <option key={l.id} value={l.id}>{l.name} ({l.gatewayIp})</option>)}</select></label>
       <label>Shared key (PSK)<input className="mono" value={key} onChange={(e) => setKey(e.target.value)} required /></label>

@@ -186,6 +186,7 @@ export const RESOURCE_TYPES = {
   vpngateways: "Microsoft.Network/virtualNetworkGateways",
   localgateways: "Microsoft.Network/localNetworkGateways",
   connections: "Microsoft.Network/connections",
+  ercircuits: "Microsoft.Network/expressRouteCircuits",
 } as const;
 export type ResourceKind = keyof typeof RESOURCE_TYPES;
 
@@ -207,9 +208,11 @@ function collection(t: Topology, kind: ResourceKind): { id: string; name: string
     case "dnsresolvers": return t.dnsResolvers ?? [];
     case "dnsrulesets": return t.dnsForwardingRulesets ?? [];
     case "routeservers": return t.routeServers ?? [];
-    case "vpngateways": return t.vpnGateways ?? [];
+    // ExpressRoute gateways and connections share the ARM types (virtualNetworkGateways, connections).
+    case "vpngateways": return [...(t.vpnGateways ?? []), ...(t.erGateways ?? [])];
     case "localgateways": return t.localNetworkGateways ?? [];
-    case "connections": return t.vpnConnections ?? [];
+    case "connections": return [...(t.vpnConnections ?? []), ...(t.erConnections ?? [])];
+    case "ercircuits": return t.erCircuits ?? [];
   }
 }
 
@@ -533,6 +536,15 @@ export function requiredActions(before: Topology, after: Topology): RequiredActi
   }
   diff("localgateways", before.localNetworkGateways ?? [], after.localNetworkGateways ?? []);
   diff("connections", before.vpnConnections ?? [], after.vpnConnections ?? []);
+  // ExpressRoute: the gateway joins GatewaySubnet like a VPN gateway; circuits and connections are writes on their own resources.
+  diff("ercircuits", before.erCircuits ?? [], after.erCircuits ?? []);
+  diff("vpngateways", before.erGateways ?? [], after.erGateways ?? []);
+  for (const gw of after.erGateways ?? []) {
+    const o = (before.erGateways ?? []).find((x) => x.id === gw.id);
+    const s = after.vnets.find((v) => v.id === gw.vnetId)?.subnets.find((x) => x.name === "GatewaySubnet");
+    if (s && o?.vnetId !== gw.vnetId) joinSubnet(after, s.id);
+  }
+  diff("connections", before.erConnections ?? [], after.erConnections ?? []);
   for (const gw of after.appGateways ?? []) {
     const o = (before.appGateways ?? []).find((x) => x.id === gw.id);
     if (o?.subnetId !== gw.subnetId) joinSubnet(after, gw.subnetId);

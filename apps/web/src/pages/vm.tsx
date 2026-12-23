@@ -249,7 +249,7 @@ function BgpRouter({ t, vm, tryUpdate }: { t: Topology; vm: Vm; tryUpdate: TryEd
       {errors.length > 0 && <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong><ul>{errors.map((x) => <li key={x}>{x}</li>)}</ul></div>}
       {saved && <div className="banner ok" role="status">Saved.{rs ? <> Check the sessions on <a href={href("routeservers", rs.id, "peers")}>{rs.name}</a>.</> : null}</div>}
       <label className="inline-check"><input type="checkbox" checked={on} onChange={(e) => { setOn(e.target.checked); dirty(); }} /> This machine runs a BGP router (for example FRR on an NVA)</label>
-      <p className="hint">To peer with Azure Route Server, add both of its IPs as neighbors with remote AS {ROUTE_SERVER_ASN}, use a different ASN here, and add this VM ({vm.privateIp}) as a peer on the Route Server with the same ASN. Turn on IP forwarding if it advertises routes through itself.</p>
+      <p className="hint">To peer with Azure Route Server, add both of its IPs as neighbors with remote AS {ROUTE_SERVER_ASN}, use a different ASN here, and add this VM ({vm.privateIp}) as a peer on the Route Server with the same ASN. Turn on IP forwarding if it advertises routes through itself. To make this VM the on-premises edge router of an ExpressRoute circuit, add the circuit's two Microsoft (MSEE) peering addresses as neighbors with remote AS 12076 and use the private peering's peer ASN here.</p>
       {on && (
         <>
           <label>Router ASN (router bgp)<input type="number" value={asn} onChange={(e) => { setAsn(e.target.value); dirty(); }} /></label>

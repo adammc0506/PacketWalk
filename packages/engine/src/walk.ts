@@ -13,13 +13,15 @@ import { evaluateNsg, type Flow } from "./nsg";
 import { endpointByIp, endpointPolicies, storageAccounts, storageByPublicIp } from "./privatelink";
 import { isBgpRoute, lookupRoute } from "./routes";
 import { gatewaySubnet, selectTunnel, vpnGatewayBgpIps, vpnGatewayForVnet, vpnGateways } from "./vpnGateway";
-import type { AppGateway, Direction, Protocol, Topology, Vm, VpnGateway } from "./types";
+import { edgeRouteFor, erGatewayForVnet, erGatewayIp, erGateways, erPathFor } from "./expressRoute";
+import type { AppGateway, Direction, ErGateway, Protocol, Topology, Vm, VpnGateway } from "./types";
+import type { EffectiveRoute } from "./routes";
 
 export type Verdict = "pass" | "fail" | "info";
 export type Symptom = "reply" | "timeout" | "refused";
 
 export interface TraceStep {
-  kind: "nsg" | "route" | "peering" | "appliance" | "firewall" | "host" | "listener" | "return" | "internet" | "service" | "loadbalancer" | "appgateway" | "vpn";
+  kind: "nsg" | "route" | "peering" | "appliance" | "firewall" | "host" | "listener" | "return" | "internet" | "service" | "loadbalancer" | "appgateway" | "vpn" | "expressroute";
   resource: string;
   detail: string;
   verdict: Verdict;
@@ -97,8 +99,61 @@ interface Node extends Vm {
   endpoint?: string;
   /** A DNS private resolver inbound endpoint: answers DNS on TCP and UDP 53 only. */
   resolverEndpoint?: boolean;
-  /** A VPN gateway instance in GatewaySubnet. */
+  /** A VPN or ExpressRoute gateway instance in GatewaySubnet. */
   vpnGateway?: boolean;
+}
+
+function erNode(t: Topology, gw: ErGateway): Node {
+  return { id: gw.id, name: gw.name, subnetId: gatewaySubnet(t, gw.vnetId)?.id ?? "", privateIp: erGatewayIp(t, gw), ipForwarding: true, vpnGateway: true };
+}
+
+interface GatewayLeg {
+  kind: "vpn" | "expressroute";
+  /** Who to blame when it fails. */
+  resource: string;
+  node?: Node;
+  remote?: Node;
+  detail: string;
+  /** Step text when the traffic arrives at the far side. */
+  arrive?: string;
+  error?: string;
+}
+
+/** Through a VPN tunnel or an ExpressRoute circuit, for a route with next hop Virtual network gateway. */
+function throughGateway(t: Topology, vnetId: string, vnetName: string, route: EffectiveRoute, dstIp: string): GatewayLeg {
+  if (route.expressRoute) {
+    const gw = erGateways(t).find((g) => g.id === route.gatewayId);
+    if (!gw) return { kind: "expressroute", resource: vnetName, detail: "", error: "The ExpressRoute gateway behind this route no longer exists." };
+    const p = erPathFor(t, gw, dstIp);
+    if (!p) return { kind: "expressroute", resource: gw.name, detail: "", error: `${gw.name} has no route to ${dstIp} learned from a connected circuit, so it drops the traffic.` };
+    const edge = p.edge as Node;
+    if (edge.privateIp !== dstIp && !edge.ipForwarding) return { kind: "expressroute", resource: edge.name, detail: "", error: `${edge.name} (the circuit's edge router) has IP forwarding off on its NIC, so it can't forward traffic into the on-premises network.` };
+    return {
+      kind: "expressroute", resource: gw.name, node: erNode(t, gw), remote: edge,
+      detail: `${gw.name} sends it over ${p.route.connection.name} into circuit ${p.route.circuit.name} (private peering route ${p.route.prefix}, AS path ${p.route.asPath.join(" ")}).`,
+      arrive: `The MSEEs hand it to ${edge.name}, the customer edge router on the provider link; it continues from ${edge.name}'s subnet.`,
+    };
+  }
+  const x = throughTunnel(t, vnetId, route.gatewayId, dstIp);
+  if (!x.gw && !route.gatewayId && erGatewayForVnet(t, vnetId)) {
+    // udr-overview: "You can't create UDRs to force traffic to the ExpressRoute virtual network gateway".
+    return { kind: "vpn", resource: vnetName, detail: "", error: `This VNet only has an ExpressRoute gateway, and a user-defined route can't send traffic to an ExpressRoute gateway: "with ExpressRoute, you must use BGP" (Learn udr-overview). The route drops the traffic.` };
+  }
+  if (x.error || !x.node || !x.remote) return { kind: "vpn", resource: x.gw?.name ?? `${vnetName} (no VPN gateway)`, detail: "", error: x.error };
+  return { kind: "vpn", resource: x.gw!.name, node: x.node, remote: x.remote, detail: x.detail, arrive: `Arrives through the tunnel at ${x.remote.name} and continues from its GatewaySubnet.` };
+}
+
+/**
+ * A customer edge router sending a destination it learned from a circuit into Azure: the MSEEs pass it to
+ * the ExpressRoute gateway of the VNet that owns the prefix, and it continues from that GatewaySubnet.
+ */
+function fromEdge(t: Topology, node: Node, dstIp: string): { gw: ErGateway; node: Node; detail: string } | undefined {
+  if (!node.bgp || node.firewall || node.vpnGateway) return undefined;
+  const own = findSubnet(t, node.subnetId)?.vnet;
+  if (own?.addressSpaces.some((a) => cidrContains(a, dstIp))) return undefined;
+  const r = edgeRouteFor(t, node, dstIp);
+  if (!r) return undefined;
+  return { gw: r.gateway, node: erNode(t, r.gateway), detail: `${node.name} routes ${r.prefix} (learned from Microsoft over ${r.circuit.name}, next hop ${r.nextHop}) into the circuit; the MSEEs pass it to ${r.gateway.name}, which continues from its GatewaySubnet.` };
 }
 
 function vpnNode(t: Topology, gw: VpnGateway): Node {
@@ -302,6 +357,20 @@ function forward(t: Topology, src: Node, startFlow: Flow, steps: TraceStep[], st
     const loc = findSubnet(t, from.subnetId);
     if (!loc) return fail("timeout", `${from.name} is not in a subnet.`);
 
+    // A customer edge router sends Azure-bound traffic into its circuit (the provider link isn't its NIC, so no NSG).
+    const edge = fromEdge(t, from, flow.dstIp);
+    if (edge) {
+      if (from.id !== src.id && !hops.includes(from.id)) hops.push(from.id);
+      if (hops.includes(edge.node.id)) {
+        steps.push({ kind: "expressroute", resource: edge.node.name, detail: "Traffic came back to a gateway it already passed: routing loop.", verdict: "fail" });
+        return fail("timeout", "Routing loop.");
+      }
+      steps.push({ kind: "expressroute", resource: from.name, detail: edge.detail, verdict: "pass" });
+      hops.push(edge.node.id);
+      from = edge.node;
+      continue;
+    }
+
     if (!checkNsgs(t, from, flow, "Outbound", steps)) return fail("timeout", lastFail(steps));
 
     const route = lookupRoute(t, loc.subnet.id, flow.dstIp);
@@ -315,25 +384,30 @@ function forward(t: Topology, src: Node, startFlow: Flow, steps: TraceStep[], st
       case "None":
         return fail("timeout", `Route ${route.prefix} has next hop None, so the traffic is dropped.`);
       case "VirtualNetworkGateway": {
-        const x = throughTunnel(t, loc.vnet.id, route.gatewayId, flow.dstIp);
+        const x = throughGateway(t, loc.vnet.id, loc.vnet.name, route, flow.dstIp);
         if (x.error || !x.node || !x.remote) {
-          steps.push({ kind: "vpn", resource: x.gw?.name ?? `${loc.vnet.name} (no VPN gateway)`, detail: x.error!, verdict: "fail" });
+          steps.push({ kind: x.kind, resource: x.resource, detail: x.error!, verdict: "fail" });
           return fail("timeout", x.error!);
         }
         if (from.id !== x.node.id) {
           if (hops.includes(x.node.id)) {
-            steps.push({ kind: "vpn", resource: x.node.name, detail: "Traffic came back to a gateway it already passed: routing loop.", verdict: "fail" });
+            steps.push({ kind: x.kind, resource: x.node.name, detail: "Traffic came back to a gateway it already passed: routing loop.", verdict: "fail" });
             return fail("timeout", "Routing loop.");
           }
           hops.push(x.node.id);
         }
-        steps.push({ kind: "vpn", resource: x.node.name, detail: x.detail, verdict: "pass" });
+        steps.push({ kind: x.kind, resource: x.node.name, detail: x.detail, verdict: "pass" });
         if (hops.includes(x.remote.id)) {
-          steps.push({ kind: "vpn", resource: x.remote.name, detail: "Traffic came back to a gateway it already passed: routing loop.", verdict: "fail" });
+          steps.push({ kind: x.kind, resource: x.remote.name, detail: "Traffic came back to a hop it already passed: routing loop.", verdict: "fail" });
           return fail("timeout", "Routing loop.");
         }
+        // The edge router is the destination itself: it answers without forwarding.
+        if (x.kind === "expressroute" && x.remote.privateIp === flow.dstIp) {
+          steps.push({ kind: x.kind, resource: x.remote.name, detail: `The MSEEs hand it to ${x.remote.name}, the customer edge router on the provider link.`, verdict: "pass" });
+          return deliver(x.remote, flow, steps, hops);
+        }
         hops.push(x.remote.id);
-        steps.push({ kind: "vpn", resource: x.remote.name, detail: `Arrives through the tunnel at ${x.remote.name} and continues from its GatewaySubnet.`, verdict: "pass" });
+        steps.push({ kind: x.kind, resource: x.remote.name, detail: x.arrive!, verdict: "pass" });
         from = x.remote;
         continue;
       }
@@ -586,6 +660,14 @@ function returnHops(t: Topology, from: Node, dstIp: string): { hops: string[]; e
   }
   let at: Node = from;
   for (let i = 0; i < MAX_HOPS; i++) {
+    const edge = fromEdge(t, at, dstIp);
+    if (edge) {
+      if (at.id !== from.id && !hops.includes(at.id)) hops.push(at.id);
+      if (hops.includes(edge.node.id)) return { hops, error: "routing loop on the way back" };
+      hops.push(edge.node.id);
+      at = edge.node;
+      continue;
+    }
     const route = lookupRoute(t, at.subnetId, dstIp);
     if (!route || route.nextHopType === "None") return { hops, error: `no route from ${at.name} back to ${dstIp}` };
     if (route.nextHopType === "VnetLocal" || route.nextHopType === "VNetPeering") {
@@ -594,10 +676,12 @@ function returnHops(t: Topology, from: Node, dstIp: string): { hops: string[]; e
       return err ? { hops, error: err } : { hops };
     }
     if (route.nextHopType === "VirtualNetworkGateway" && !isBgpRoute(route)) {
-      const x = throughTunnel(t, findSubnet(t, at.subnetId)!.vnet.id, route.gatewayId, dstIp);
+      const v = findSubnet(t, at.subnetId)!.vnet;
+      const x = throughGateway(t, v.id, v.name, route, dstIp);
       if (x.error || !x.node || !x.remote) return { hops, error: `reply from ${at.name}: ${x.error}` };
       if (at.id !== x.node.id) hops.push(x.node.id);
       if (hops.includes(x.remote.id)) return { hops, error: "routing loop on the way back" };
+      if (x.kind === "expressroute" && x.remote.privateIp === dstIp) return { hops };
       hops.push(x.remote.id);
       at = x.remote;
       continue;

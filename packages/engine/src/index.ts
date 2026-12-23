@@ -16,6 +16,7 @@ export * from "./natGateway";
 export * from "./resolver";
 export * from "./routeServer";
 export * from "./vpnGateway";
+export * from "./expressRoute";
 export * from "./appGateway";
 export * from "./waf";
 export * from "./identity";

@@ -391,7 +391,7 @@ export function routeServerIssues(t: Topology) {
   }
 
   // Gateway transit options on peerings (Learn virtual-network-manage-peering).
-  const hasGateway = (vnetId: string) => !!routeServerInVnet(t, vnetId) || !!vpnGatewayInVnet(t, vnetId);
+  const hasGateway = (vnetId: string) => !!routeServerInVnet(t, vnetId) || !!vpnGatewayInVnet(t, vnetId) || (t.erGateways ?? []).some((g) => g.vnetId === vnetId);
   for (const v of t.vnets) {
     const using = t.peerings.filter((p) => p.localVnetId === v.id && p.useRemoteGateways);
     if (using.length > 1) err(v.name, `"Use the remote virtual network's gateway or Route Server" can be enabled in only one of ${v.name}'s peerings (${using.map((p) => p.name).join(", ")}).`);
@@ -406,7 +406,7 @@ export function routeServerIssues(t: Topology) {
       else if (!link(t, remote.id, local.id)?.allowGatewayTransit) err(p.name, `${remote.name}'s peering to ${local.name} must allow gateway transit ("Allow gateway or route server in ${remote.name} to forward traffic") before ${local.name} can use its remote gateway or Route Server.`);
       // Learn (route-injection-in-spokes): "where each spoke hosts its own Route Server, disable this setting".
       // Learn (virtual-network-manage-peering): the remote-gateway option can't be used when the VNet has its own gateway.
-      if (vpnGatewayInVnet(t, local.id)) err(p.name, `${local.name} has its own VPN gateway, so it can't use ${remote.name}'s remote gateway.`);
+      if (vpnGatewayInVnet(t, local.id) || (t.erGateways ?? []).some((g) => g.vnetId === local.id)) err(p.name, `${local.name} has its own ${vpnGatewayInVnet(t, local.id) ? "VPN" : "ExpressRoute"} gateway, so it can't use ${remote.name}'s remote gateway.`);
       else if (hasGateway(local.id)) warn(p.name, `${local.name} has its own Route Server, which its VMs keep using; Learn says to disable "Use the remote virtual network's gateway or Route Server" when a VNet hosts its own.`);
     }
   }

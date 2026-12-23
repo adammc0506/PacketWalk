@@ -6,6 +6,7 @@ import { natGatewayIssues } from "./natGateway";
 import { resolverIssues } from "./resolver";
 import { routeServerIssues } from "./routeServer";
 import { vpnGatewayIssues } from "./vpnGateway";
+import { expressRouteIssues } from "./expressRoute";
 import { appGatewayIssues } from "./appGateway";
 import { wafIssues } from "./waf";
 import { cidrContains, cidrsOverlap, intToIp, parseCidr } from "./ip";
@@ -399,6 +400,7 @@ export function validate(t: Topology): Issue[] {
   issues.push(...resolverIssues(t));
   issues.push(...routeServerIssues(t));
   issues.push(...vpnGatewayIssues(t));
+  issues.push(...expressRouteIssues(t));
   issues.push(...wafIssues(t));
   issues.push(...directoryIssues(t));
   if (t.directory) issues.push(...deviceIssues(t.directory), ...caIssues(t.directory), ...directoryRoleIssues(t.directory));

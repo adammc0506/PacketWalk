@@ -1,4 +1,5 @@
 import { useState, type FormEvent, type ReactNode } from "react";
+import { CreateErCircuit } from "./expressRoute";
 import { BLOB_PRIVATELINK_ZONE, SPECIAL_SUBNETS } from "@packetwalk/engine";
 import { useStore } from "../store";
 import { defaultGroups, newId } from "../templates";
@@ -54,6 +55,7 @@ export function CreateForm({ kind, onClose }: { kind: TypeKey; onClose: () => vo
   if (kind === "vpngateways") return <CreateVpnGateway onClose={onClose} />;
   if (kind === "localgateways") return <CreateLocalGateway onClose={onClose} />;
   if (kind === "connections") return <CreateConnection onClose={onClose} />;
+  if (kind === "ercircuits") return <CreateErCircuit onClose={onClose} />;
   return <CreateNamed onClose={onClose} kind="routetables" />;
 }
 
