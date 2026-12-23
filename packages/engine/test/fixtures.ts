@@ -284,3 +284,43 @@ export function rsNet(): Topology {
     routeServers: [{ id: "rs", name: "rs-hub", subnetId: "hub-rs", publicIp: "203.0.113.200", peers: [{ name: "nva01", peerIp: "10.0.2.4", peerAsn: 65001 }] }],
   });
 }
+
+/** Hub + spoke (gateway transit) connected over site-to-site VPN to a simulated on-premises VNet. */
+export function vpnNet(): Topology {
+  return assignIps({
+    vnets: [
+      { id: "hub", name: "vnet-hub", addressSpaces: ["10.0.0.0/16"], subnets: [
+        { id: "hub-gw", name: "GatewaySubnet", prefix: "10.0.255.0/27" },
+        { id: "hub-app", name: "snet-app", prefix: "10.0.1.0/24" },
+      ] },
+      { id: "spoke1", name: "vnet-spoke1", addressSpaces: ["10.1.0.0/16"], subnets: [{ id: "s1-app", name: "snet-app", prefix: "10.1.1.0/24" }] },
+      { id: "onprem", name: "vnet-onprem", addressSpaces: ["192.168.0.0/16"], subnets: [
+        { id: "op-gw", name: "GatewaySubnet", prefix: "192.168.255.0/27" },
+        { id: "op-srv", name: "snet-servers", prefix: "192.168.1.0/24" },
+      ] },
+    ],
+    peerings: [
+      { id: "hub-spoke1", name: "hub-to-spoke1", localVnetId: "hub", remoteVnetId: "spoke1", allowGatewayTransit: true },
+      { id: "spoke1-hub", name: "spoke1-to-hub", localVnetId: "spoke1", remoteVnetId: "hub", useRemoteGateways: true },
+    ],
+    nsgs: [],
+    routeTables: [],
+    vms: [
+      { id: "hub01", name: "vm-hub01", os: "Linux", subnetId: "hub-app", privateIp: "10.0.1.4", listeners: [{ protocol: "Tcp", port: 22 }] },
+      { id: "vm1", name: "vm-spoke1", os: "Linux", subnetId: "s1-app", privateIp: "10.1.1.4", listeners: [{ protocol: "Tcp", port: 22 }] },
+      { id: "srv01", name: "srv01", os: "Linux", subnetId: "op-srv", privateIp: "192.168.1.4", listeners: [{ protocol: "Tcp", port: 22 }] },
+    ],
+    vpnGateways: [
+      { id: "vgw-hub", name: "vgw-hub", vnetId: "hub", sku: "VpnGw1AZ", publicIps: ["203.0.113.220"] },
+      { id: "vgw-onprem", name: "vgw-onprem", vnetId: "onprem", sku: "VpnGw1AZ", publicIps: ["203.0.113.221"] },
+    ],
+    localNetworkGateways: [
+      { id: "lgw-onprem", name: "lgw-onprem", gatewayIp: "203.0.113.221", addressPrefixes: ["192.168.0.0/16"] },
+      { id: "lgw-azure", name: "lgw-azure", gatewayIp: "203.0.113.220", addressPrefixes: ["10.0.0.0/16", "10.1.0.0/16"] },
+    ],
+    vpnConnections: [
+      { id: "cn-hub", name: "cn-hub-to-onprem", vpnGatewayId: "vgw-hub", localNetworkGatewayId: "lgw-onprem", sharedKey: "PacketWalk123" },
+      { id: "cn-onprem", name: "cn-onprem-to-hub", vpnGatewayId: "vgw-onprem", localNetworkGatewayId: "lgw-azure", sharedKey: "PacketWalk123" },
+    ],
+  });
+}

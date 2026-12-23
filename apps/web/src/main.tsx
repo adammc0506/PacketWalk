@@ -16,6 +16,7 @@ import { GuideBar } from "./guide";
 import { LoadBalancerPage } from "./pages/loadBalancer";
 import { NatGatewayPage } from "./pages/natGateway";
 import { RouteServerPage } from "./pages/routeServer";
+import { ConnectionPage, LocalGatewayPage, VpnGatewayPage } from "./pages/vpnGateway";
 import { AppGatewayPage } from "./pages/appGateway";
 import { WafPolicyPage } from "./pages/wafPolicy";
 import { DnsResolverPage, DnsRulesetPage } from "./pages/dnsResolver";
@@ -52,6 +53,9 @@ function Page({ route }: { route: string[] }) {
   if (kind === "dnsresolvers") return <DnsResolverPage id={id} tab={tab} />;
   if (kind === "dnsrulesets") return <DnsRulesetPage id={id} tab={tab} />;
   if (kind === "routeservers") return <RouteServerPage id={id} tab={tab} />;
+  if (kind === "vpngateways") return <VpnGatewayPage id={id} tab={tab} />;
+  if (kind === "localgateways") return <LocalGatewayPage id={id} tab={tab} />;
+  if (kind === "connections") return <ConnectionPage id={id} tab={tab} />;
   return <RouteTablePage id={id} tab={tab} />;
 }
 
@@ -75,6 +79,9 @@ function Search() {
     ...(t.dnsResolvers ?? []).map((v) => ({ to: href("dnsresolvers", v.id), name: v.name, type: "DNS private resolver" })),
     ...(t.dnsForwardingRulesets ?? []).map((v) => ({ to: href("dnsrulesets", v.id), name: v.name, type: "DNS forwarding ruleset" })),
     ...(t.routeServers ?? []).map((v) => ({ to: href("routeservers", v.id), name: v.name, type: "Route Server" })),
+    ...(t.vpnGateways ?? []).map((v) => ({ to: href("vpngateways", v.id), name: v.name, type: "Virtual network gateway" })),
+    ...(t.localNetworkGateways ?? []).map((v) => ({ to: href("localgateways", v.id), name: v.name, type: "Local network gateway" })),
+    ...(t.vpnConnections ?? []).map((v) => ({ to: href("connections", v.id), name: v.name, type: "Connection" })),
   ];
   // Search only finds what the signed-in user can read.
   const all = every.filter((r) => { const [, kind, id] = r.to.split("/"); return canSee(kind as TypeKey, id); });
@@ -109,6 +116,9 @@ const NAV: { to: string; label: string; icon: string; key: string }[] = [
   { to: href("loadbalancers"), label: "Load balancers", icon: "i-lb", key: "loadbalancers" },
   { to: href("natgateways"), label: "NAT gateways", icon: "i-nat", key: "natgateways" },
   { to: href("routeservers"), label: "Route Servers", icon: "i-rs", key: "routeservers" },
+  { to: href("vpngateways"), label: "Virtual network gateways", icon: "i-vgw", key: "vpngateways" },
+  { to: href("localgateways"), label: "Local network gateways", icon: "i-lgw", key: "localgateways" },
+  { to: href("connections"), label: "Connections", icon: "i-cn", key: "connections" },
   { to: href("appgateways"), label: "Application gateways", icon: "i-agw", key: "appgateways" },
   { to: href("wafpolicies"), label: "WAF policies", icon: "i-waf", key: "wafpolicies" },
   { to: href("subscription"), label: "Subscription", icon: "i-sub", key: "subscription" },

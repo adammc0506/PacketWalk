@@ -11,6 +11,7 @@ import { cidrContains, ipToInt, parseCidr } from "./ip";
 import { findSubnet, link, peeredVnets, vmByIp } from "./model";
 import { securityVerdict } from "./nsg";
 import { effectiveRoutes, type EffectiveRoute } from "./routes";
+import { vpnGatewayInVnet } from "./vpnGateway";
 import type { BgpNetwork, RouteServer, RouteServerPeer, Topology, Vm, VNet } from "./types";
 
 /** FAQ: "Azure Route Server uses ASN 65515 by default." */
@@ -330,7 +331,7 @@ export function routeServerIssues(t: Topology) {
   }
 
   // Gateway transit options on peerings (Learn virtual-network-manage-peering).
-  const hasGateway = (vnetId: string) => !!routeServerInVnet(t, vnetId);
+  const hasGateway = (vnetId: string) => !!routeServerInVnet(t, vnetId) || !!vpnGatewayInVnet(t, vnetId);
   for (const v of t.vnets) {
     const using = t.peerings.filter((p) => p.localVnetId === v.id && p.useRemoteGateways);
     if (using.length > 1) err(v.name, `"Use the remote virtual network's gateway or Route Server" can be enabled in only one of ${v.name}'s peerings (${using.map((p) => p.name).join(", ")}).`);
@@ -344,7 +345,9 @@ export function routeServerIssues(t: Topology) {
       if (!hasGateway(remote.id)) err(p.name, `${remote.name} has no gateway or route server to use.`);
       else if (!link(t, remote.id, local.id)?.allowGatewayTransit) err(p.name, `${remote.name}'s peering to ${local.name} must allow gateway transit ("Allow gateway or route server in ${remote.name} to forward traffic") before ${local.name} can use its remote gateway or Route Server.`);
       // Learn (route-injection-in-spokes): "where each spoke hosts its own Route Server, disable this setting".
-      if (hasGateway(local.id)) warn(p.name, `${local.name} has its own Route Server, which its VMs keep using; Learn says to disable "Use the remote virtual network's gateway or Route Server" when a VNet hosts its own.`);
+      // Learn (virtual-network-manage-peering): the remote-gateway option can't be used when the VNet has its own gateway.
+      if (vpnGatewayInVnet(t, local.id)) err(p.name, `${local.name} has its own VPN gateway, so it can't use ${remote.name}'s remote gateway.`);
+      else if (hasGateway(local.id)) warn(p.name, `${local.name} has its own Route Server, which its VMs keep using; Learn says to disable "Use the remote virtual network's gateway or Route Server" when a VNet hosts its own.`);
     }
   }
   return out;

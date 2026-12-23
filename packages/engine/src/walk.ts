@@ -12,13 +12,14 @@ import { firewallEgress, natEgressIp, natGatewayForSubnet } from "./natGateway";
 import { evaluateNsg, type Flow } from "./nsg";
 import { endpointByIp, endpointPolicies, storageAccounts, storageByPublicIp } from "./privatelink";
 import { isBgpRoute, lookupRoute } from "./routes";
-import type { AppGateway, Direction, Protocol, Topology, Vm } from "./types";
+import { gatewaySubnet, selectTunnel, vpnGatewayBgpIps, vpnGatewayForVnet, vpnGateways } from "./vpnGateway";
+import type { AppGateway, Direction, Protocol, Topology, Vm, VpnGateway } from "./types";
 
 export type Verdict = "pass" | "fail" | "info";
 export type Symptom = "reply" | "timeout" | "refused";
 
 export interface TraceStep {
-  kind: "nsg" | "route" | "peering" | "appliance" | "firewall" | "host" | "listener" | "return" | "internet" | "service" | "loadbalancer" | "appgateway";
+  kind: "nsg" | "route" | "peering" | "appliance" | "firewall" | "host" | "listener" | "return" | "internet" | "service" | "loadbalancer" | "appgateway" | "vpn";
   resource: string;
   detail: string;
   verdict: Verdict;
@@ -96,6 +97,26 @@ interface Node extends Vm {
   endpoint?: string;
   /** A DNS private resolver inbound endpoint: answers DNS on TCP and UDP 53 only. */
   resolverEndpoint?: boolean;
+  /** A VPN gateway instance in GatewaySubnet. */
+  vpnGateway?: boolean;
+}
+
+function vpnNode(t: Topology, gw: VpnGateway): Node {
+  return { id: gw.id, name: gw.name, subnetId: gatewaySubnet(t, gw.vnetId)?.id ?? "", privateIp: vpnGatewayBgpIps(t, gw)[0], ipForwarding: true, vpnGateway: true };
+}
+
+/**
+ * Into a VPN gateway and through one of its tunnels. Returns the remote gateway's node (the traffic
+ * continues from the remote GatewaySubnet), or an error. udr-overview: a user route with next hop
+ * Virtual network gateway is "supported only when the Virtual Network's gateway is a VPN gateway".
+ */
+function throughTunnel(t: Topology, vnetId: string, gatewayId: string | undefined, dstIp: string): { gw?: VpnGateway; node?: Node; remote?: Node; detail: string; error?: string } {
+  const gw = gatewayId ? vpnGateways(t).find((g) => g.id === gatewayId) : vpnGatewayForVnet(t, vnetId);
+  if (!gw) return { detail: "", error: "There's no VPN gateway in this VNet (or one used through gateway transit), so traffic sent to the virtual network gateway is dropped." };
+  const tun = selectTunnel(t, gw, dstIp);
+  if (!tun) return { gw, detail: "", error: `${gw.name} has no connected tunnel with a route to ${dstIp} (no local network gateway prefix or BGP route covers it), so it drops the traffic.` };
+  const via = tun.source === "BGP" ? `BGP route ${tun.prefix} (AS path ${tun.asPath!.join(" ")})` : `${tun.prefix} from the local network gateway`;
+  return { gw, node: vpnNode(t, gw), remote: vpnNode(t, tun.remoteGateway), detail: `${gw.name} sends it into the IPsec tunnel of ${tun.connection.name} (${via}) to ${tun.remoteGateway.name}.` };
 }
 
 function nodeByIp(t: Topology, ip: string): Node | undefined {
@@ -244,7 +265,7 @@ function checkReturn(t: Topology, fwd: ForwardResult, nats: Nat[], steps: TraceS
   const fwdSet = [...new Set(fwd.hops)].sort().join(",");
   const backSet = [...new Set(backHops)].sort().join(",");
   if (fwdSet !== backSet) {
-    const name = (id: string) => t.vms.find((v) => v.id === id)?.name ?? firewalls(t).find((f) => f.id === id)?.name ?? id;
+    const name = (id: string) => t.vms.find((v) => v.id === id)?.name ?? firewalls(t).find((f) => f.id === id)?.name ?? vpnGateways(t).find((g) => g.id === id)?.name ?? id;
     const uniq = (h: string[]) => [...new Set(h)].map(name).join(", ") || "no appliance";
     const pe = target.endpoint
       ? " Private endpoints reply straight to the source address and ignore route tables, so an appliance in front of one must SNAT (Azure Firewall application rules always do)."
@@ -286,16 +307,36 @@ function forward(t: Topology, src: Node, startFlow: Flow, steps: TraceStep[], st
     const route = lookupRoute(t, loc.subnet.id, flow.dstIp);
     if (!route) return fail("timeout", "No route matches the destination.");
     const via = route.nextHopIp ? ` ${route.nextHopIp}` : "";
-    const label = route.source === "User" ? route.name : route.source === "VirtualNetworkGateway" ? `BGP route from ${route.name}${route.ecmp && route.ecmp > 1 ? `; ${route.ecmp} equal-cost next hops, Azure spreads flows across them` : ""}` : "system route";
+    const label = route.source === "User" ? route.name : route.gatewayId ? `gateway route from ${route.name}` : route.source === "VirtualNetworkGateway" ? `BGP route from ${route.name}${route.ecmp && route.ecmp > 1 ? `; ${route.ecmp} equal-cost next hops, Azure spreads flows across them` : ""}` : "system route";
     steps.push({ kind: "route", resource: `${loc.vnet.name}/${loc.subnet.name}`, detail: `${route.prefix} → ${route.nextHopType}${via} (${label})`, verdict: route.nextHopType === "None" ? "fail" : "pass" });
 
     // Route Server is control plane only: a BGP route's next hop is the NVA itself, reached like an appliance.
     switch (isBgpRoute(route) ? "VirtualAppliance" : route.nextHopType) {
       case "None":
         return fail("timeout", `Route ${route.prefix} has next hop None, so the traffic is dropped.`);
-      case "VirtualNetworkGateway":
-        steps.push({ kind: "route", resource: route.name, detail: "Gateways are not simulated yet.", verdict: "fail" });
-        return fail("timeout", "Next hop is a gateway, which isn't simulated yet.");
+      case "VirtualNetworkGateway": {
+        const x = throughTunnel(t, loc.vnet.id, route.gatewayId, flow.dstIp);
+        if (x.error || !x.node || !x.remote) {
+          steps.push({ kind: "vpn", resource: x.gw?.name ?? `${loc.vnet.name} (no VPN gateway)`, detail: x.error!, verdict: "fail" });
+          return fail("timeout", x.error!);
+        }
+        if (from.id !== x.node.id) {
+          if (hops.includes(x.node.id)) {
+            steps.push({ kind: "vpn", resource: x.node.name, detail: "Traffic came back to a gateway it already passed: routing loop.", verdict: "fail" });
+            return fail("timeout", "Routing loop.");
+          }
+          hops.push(x.node.id);
+        }
+        steps.push({ kind: "vpn", resource: x.node.name, detail: x.detail, verdict: "pass" });
+        if (hops.includes(x.remote.id)) {
+          steps.push({ kind: "vpn", resource: x.remote.name, detail: "Traffic came back to a gateway it already passed: routing loop.", verdict: "fail" });
+          return fail("timeout", "Routing loop.");
+        }
+        hops.push(x.remote.id);
+        steps.push({ kind: "vpn", resource: x.remote.name, detail: `Arrives through the tunnel at ${x.remote.name} and continues from its GatewaySubnet.`, verdict: "pass" });
+        from = x.remote;
+        continue;
+      }
       case "Internet": {
         const pag = agwFrontendAt(t, flow.dstIp);
         if (pag) {
@@ -478,8 +519,9 @@ function deliver(target: Node, flow: Flow, steps: TraceStep[], hops: string[]): 
 
 /** Outbound: NIC NSG then subnet NSG. Inbound: subnet NSG then NIC NSG. */
 function checkNsgs(t: Topology, vm: Node, flow: Flow, direction: Direction, steps: TraceStep[]): boolean {
-  // NSGs are disabled on AzureFirewallSubnet (the platform protects the firewall itself).
-  if (vm.firewall) return true;
+  // NSGs are disabled on AzureFirewallSubnet (the platform protects the firewall itself), and aren't
+  // supported on GatewaySubnet (validation refuses one there).
+  if (vm.firewall || vm.vpnGateway) return true;
   const loc = findSubnet(t, vm.subnetId)!;
   let subnetNsg = loc.subnet.nsgId ? t.nsgs.find((n) => n.id === loc.subnet.nsgId) : undefined;
   if (vm.endpoint && subnetNsg && !endpointPolicies(loc.subnet).nsg) {
@@ -504,6 +546,12 @@ function peeringAllows(t: Topology, from: Vm, to: Vm, flow: Flow, steps: TraceSt
   const b = findSubnet(t, to.subnetId)!.vnet;
   if (a.id === b.id) return true;
   const forwarded = !a.addressSpaces.some((c) => cidrContains(c, flow.srcIp));
+  // Gateway transit: a spoke that uses the hub's gateway gets traffic from the gateway without "allow
+  // forwarded traffic" (virtual-network-manage-peering: the spoke uses the remote gateway).
+  if ((from as Node).vpnGateway && link(t, b.id, a.id)?.useRemoteGateways && link(t, a.id, b.id)?.allowGatewayTransit) {
+    steps.push({ kind: "peering", resource: `${a.name} → ${b.name}`, detail: `From ${from.name} over gateway transit (${b.name} uses ${a.name}'s gateway).`, verdict: "pass" });
+    return true;
+  }
   if (!forwarded) {
     steps.push({ kind: "peering", resource: `${a.name} → ${b.name}`, detail: "Crosses the peering.", verdict: "pass" });
     return true;
@@ -544,6 +592,15 @@ function returnHops(t: Topology, from: Node, dstIp: string): { hops: string[]; e
       const origin = nodeByIp(t, dstIp);
       const err = origin ? crossing(at, origin) : undefined;
       return err ? { hops, error: err } : { hops };
+    }
+    if (route.nextHopType === "VirtualNetworkGateway" && !isBgpRoute(route)) {
+      const x = throughTunnel(t, findSubnet(t, at.subnetId)!.vnet.id, route.gatewayId, dstIp);
+      if (x.error || !x.node || !x.remote) return { hops, error: `reply from ${at.name}: ${x.error}` };
+      if (at.id !== x.node.id) hops.push(x.node.id);
+      if (hops.includes(x.remote.id)) return { hops, error: "routing loop on the way back" };
+      hops.push(x.remote.id);
+      at = x.remote;
+      continue;
     }
     if (route.nextHopType !== "VirtualAppliance" && !isBgpRoute(route)) return { hops, error: `reply route from ${at.name} points to ${route.nextHopType}` };
     const app = nodeByIp(t, route.nextHopIp ?? "");

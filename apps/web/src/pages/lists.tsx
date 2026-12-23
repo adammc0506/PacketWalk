@@ -1,4 +1,4 @@
-import { inboundEndpointIp, natGatewaySubnets, peerStatuses, routeServerIps, peeringState, validate, wafAssociations } from "@packetwalk/engine";
+import { connectionStatus, inboundEndpointIp, natGatewaySubnets, peerStatuses, routeServerIps, peeringState, validate, wafAssociations } from "@packetwalk/engine";
 import { useEffect, useState } from "react";
 import { CreateForm } from "./create";
 import { href, useStore } from "../store";
@@ -24,6 +24,9 @@ export const TYPES = {
   dnsresolvers: { title: "DNS private resolvers", type: "DNS private resolver", icon: "i-dnspr" },
   dnsrulesets: { title: "DNS forwarding rulesets", type: "DNS forwarding ruleset", icon: "i-dnsfrs" },
   routeservers: { title: "Route Servers", type: "Route Server", icon: "i-rs" },
+  vpngateways: { title: "Virtual network gateways", type: "Virtual network gateway", icon: "i-vgw" },
+  localgateways: { title: "Local network gateways", type: "Local network gateway", icon: "i-lgw" },
+  connections: { title: "Connections", type: "Connection", icon: "i-cn" },
 } as const;
 export type TypeKey = keyof typeof TYPES;
 
@@ -45,6 +48,9 @@ export function ListPage({ kind }: { kind: TypeKey | "all" }) {
     ...(t.dnsResolvers ?? []).map((r) => ({ kind: "dnsresolvers" as const, id: r.id, name: r.name, detail: `${t.vnets.find((v) => v.id === r.vnetId)?.name ?? "?"} · inbound ${r.inboundEndpoints.map((e) => inboundEndpointIp(t, e)).join(", ") || "none"} · ${r.outboundEndpoints.length} outbound` })),
     ...(t.dnsForwardingRulesets ?? []).map((r) => ({ kind: "dnsrulesets" as const, id: r.id, name: r.name, detail: `${r.rules.length} rule(s) · ${r.vnetLinks.length} link(s)` })),
     ...(t.routeServers ?? []).map((r) => ({ kind: "routeservers" as const, id: r.id, name: r.name, detail: `ASN 65515 · peer IPs ${routeServerIps(t, r).join(", ") || "?"} · ${peerStatuses(t, r).filter((p) => p.up).length}/${r.peers.length} BGP peer(s) up` })),
+    ...(t.vpnGateways ?? []).map((g) => ({ kind: "vpngateways" as const, id: g.id, name: g.name, detail: `VPN · ${g.sku}${g.activeActive ? " · active-active" : ""} · ${g.publicIps.join(", ")}${g.enableBgp ? ` · BGP AS ${g.asn ?? 65515}` : ""}` })),
+    ...(t.localNetworkGateways ?? []).map((l) => ({ kind: "localgateways" as const, id: l.id, name: l.name, detail: `${l.gatewayIp} · ${l.addressPrefixes.join(", ") || "no address space"}${l.bgp ? ` · BGP AS ${l.bgp.asn}` : ""}` })),
+    ...(t.vpnConnections ?? []).map((c) => ({ kind: "connections" as const, id: c.id, name: c.name, detail: `Site-to-site (IPsec) · ${connectionStatus(t, c).state === "Connected" ? "Connected" : "Not connected"}` })),
     ...(t.wafPolicies ?? []).map((p) => ({ kind: "wafpolicies" as const, id: p.id, name: p.name, detail: `${p.mode} · ${p.ruleSet} · ${p.customRules.length} custom rule(s) · ${wafAssociations(t, p.id).length} association(s)` })),
   ];
   // ARM lists only the resources the caller can read.
@@ -84,7 +90,7 @@ export function HomePage() {
   const { topology: t, reset, canSee, mode } = useStore();
   const issues = validate(t);
   const n = (k: TypeKey, xs: { id: string }[] | undefined) => (xs ?? []).filter((x) => canSee(k, x.id)).length;
-  const counts: Record<TypeKey, number> = { vnets: n("vnets", t.vnets), vms: n("vms", t.vms), nsgs: n("nsgs", t.nsgs), routetables: n("routetables", t.routeTables), firewalls: n("firewalls", t.firewalls), fwpolicies: n("fwpolicies", t.firewallPolicies), dnszones: n("dnszones", t.privateDnsZones), storage: n("storage", t.storageAccounts), privateendpoints: n("privateendpoints", t.privateEndpoints), loadbalancers: n("loadbalancers", t.loadBalancers), natgateways: n("natgateways", t.natGateways), appgateways: n("appgateways", t.appGateways), wafpolicies: n("wafpolicies", t.wafPolicies), dnsresolvers: n("dnsresolvers", t.dnsResolvers), dnsrulesets: n("dnsrulesets", t.dnsForwardingRulesets), routeservers: n("routeservers", t.routeServers) };
+  const counts: Record<TypeKey, number> = { vnets: n("vnets", t.vnets), vms: n("vms", t.vms), nsgs: n("nsgs", t.nsgs), routetables: n("routetables", t.routeTables), firewalls: n("firewalls", t.firewalls), fwpolicies: n("fwpolicies", t.firewallPolicies), dnszones: n("dnszones", t.privateDnsZones), storage: n("storage", t.storageAccounts), privateendpoints: n("privateendpoints", t.privateEndpoints), loadbalancers: n("loadbalancers", t.loadBalancers), natgateways: n("natgateways", t.natGateways), appgateways: n("appgateways", t.appGateways), wafpolicies: n("wafpolicies", t.wafPolicies), dnsresolvers: n("dnsresolvers", t.dnsResolvers), dnsrulesets: n("dnsrulesets", t.dnsForwardingRulesets), routeservers: n("routeservers", t.routeServers), vpngateways: n("vpngateways", t.vpnGateways), localgateways: n("localgateways", t.localNetworkGateways), connections: n("connections", t.vpnConnections) };
   const pairs = t.peerings.filter((p) => p.localVnetId < p.remoteVnetId && canSee("vnets", p.localVnetId) && canSee("vnets", p.remoteVnetId));
   return (
     <Blade crumbs={[]} title="PacketWalk labs" type="Your lab: everything runs in this browser and is saved here" icon="i-all">

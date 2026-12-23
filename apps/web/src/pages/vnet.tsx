@@ -82,7 +82,7 @@ export function VnetPage({ id, tab = "overview" }: { id: string; tab?: string })
             </table>
           </div>
           {links.length === 0 && <Empty>No peerings.</Empty>}
-          {links.length > 0 && <p className="hint">Gateway transit lets the peered VNet use this VNet's gateway or Route Server (this VNet must have one). "Use remote gateway or Route Server" makes this VNet learn the remote Route Server's BGP routes; the remote side must allow transit first, and only one of a VNet's peerings can use it.</p>}
+          {links.length > 0 && <p className="hint">Gateway transit lets the peered VNet use this VNet's gateway or Route Server (this VNet must have one). "Use remote gateway or Route Server" makes this VNet learn the remote VPN gateway's and Route Server's routes; the remote side must allow transit first, and only one of a VNet's peerings can use it.</p>}
         </>
       )}
       {tab === "devices" && (

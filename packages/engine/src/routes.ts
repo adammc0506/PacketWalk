@@ -5,9 +5,10 @@ import { cidrContains, parseCidr } from "./ip";
 import { findSubnet, peeredVnets } from "./model";
 import { endpointPolicies, privateEndpoints } from "./privatelink";
 import { bgpRoutesForSubnet } from "./routeServer";
+import { vpnRoutesForSubnet } from "./vpnGateway";
 import type { Cidr, NextHopType, Topology } from "./types";
 
-/** Default = system route, User = UDR, VirtualNetworkGateway = learned over BGP (here: from Route Server). */
+/** Default = system route, User = UDR, VirtualNetworkGateway = from a gateway: BGP via Route Server, or a VPN gateway (static or BGP). */
 export type RouteSource = "Default" | "User" | "VirtualNetworkGateway";
 export type EffectiveNextHop = NextHopType | "VNetPeering" | "InterfaceEndpoint";
 
@@ -23,10 +24,12 @@ export interface EffectiveRoute {
   vnetId?: string;
   /** BGP routes: how many equal-cost next hops share this prefix (ECMP). */
   ecmp?: number;
+  /** VPN gateway routes (local network gateway prefixes or BGP over a connection): the gateway that carries them. */
+  gatewayId?: string;
 }
 
-/** A BGP route from Route Server: the next hop is an NVA (or what it named), so traffic goes there like a virtual appliance hop. */
-export const isBgpRoute = (r: EffectiveRoute | undefined): boolean => r?.source === "VirtualNetworkGateway" && !!r.nextHopIp;
+/** A BGP route from Route Server (not a VPN gateway route): the next hop is an NVA (or what it named), so traffic goes there like a virtual appliance hop. */
+export const isBgpRoute = (r: EffectiveRoute | undefined): boolean => r?.source === "VirtualNetworkGateway" && !!r.nextHopIp && !r.gatewayId;
 
 const NONE_SYSTEM_ROUTES = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"];
 
@@ -62,7 +65,7 @@ export function effectiveRoutes(t: Topology, subnetId: string, opts: { bgp?: boo
   // virtual network peerings, or virtual network service endpoints are preferred routes ... even if BGP
   // routes are more specific" (lookupRoute handles the more-specific case).
   if (opts.bgp !== false) {
-    for (const b of bgpRoutesForSubnet(t, subnetId)) {
+    for (const b of [...bgpRoutesForSubnet(t, subnetId), ...vpnRoutesForSubnet(t, subnetId)]) {
       const vnetRoute = routes.some((sys) => sys.prefix === b.prefix && (sys.nextHopType === "VnetLocal" || sys.nextHopType === "VNetPeering"));
       if (vnetRoute) b.state = "Invalid";
       else for (const sys of routes) if (sys.source === "Default" && sys.prefix === b.prefix && sys.nextHopType !== "InterfaceEndpoint") sys.state = "Invalid";

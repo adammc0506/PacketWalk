@@ -547,6 +547,10 @@ export interface Topology {
   dnsForwardingRulesets?: DnsForwardingRuleset[];
   /** Optional so topologies saved before Route Server existed still load. */
   routeServers?: RouteServer[];
+  /** Optional so topologies saved before VPN gateways existed still load (see vpnGateway.ts). */
+  vpnGateways?: VpnGateway[];
+  localNetworkGateways?: LocalNetworkGateway[];
+  vpnConnections?: VpnConnection[];
   /** The lab tenant: users, groups and Azure RBAC role assignments. Absent means the default tenant. */
   directory?: Directory;
   /** The simulated Azure DevOps project (repo + pipelines) that deploys this network. Absent = created on load. */
@@ -632,4 +636,51 @@ export interface RouteServerPeer {
   /** The NVA's private IP. */
   peerIp: string;
   peerAsn: number;
+}
+
+// ---- VPN Gateway (see vpnGateway.ts) ----
+
+/**
+ * Learn (about-gateway-skus): AZ SKUs (and Basic) for new gateways; "VpnGw1~5 are slated for migration
+ * and should not be used to create new VPN gateways" (kept so older templates still load).
+ */
+export type VpnGatewaySku = "Basic" | "VpnGw1AZ" | "VpnGw2AZ" | "VpnGw3AZ" | "VpnGw4AZ" | "VpnGw5AZ" | "VpnGw1" | "VpnGw2" | "VpnGw3" | "VpnGw4" | "VpnGw5";
+
+/** A route-based VPN gateway (ARM: Microsoft.Network/virtualNetworkGateways, gatewayType Vpn). */
+export interface VpnGateway {
+  id: string;
+  name: string;
+  /** The VNet; the gateway lives in its subnet named GatewaySubnet. */
+  vnetId: string;
+  sku: VpnGatewaySku;
+  /** Active-active: two instances, each with its own public IP and tunnel. Default active-standby. */
+  activeActive?: boolean;
+  enableBgp?: boolean;
+  /** BGP ASN. Default 65515 (Learn vpn-gateway-vpn-faq). */
+  asn?: number;
+  /** Simulated Standard public IPs (203.0.113.220 up): one, or two when active-active. */
+  publicIps: string[];
+}
+
+/** The on-premises side as Azure sees it (ARM: Microsoft.Network/localNetworkGateways). */
+export interface LocalNetworkGateway {
+  id: string;
+  name: string;
+  /** gatewayIpAddress: the public IP of the on-premises VPN device. */
+  gatewayIp: string;
+  /** localNetworkAddressSpace.addressPrefixes: what's behind the device (static routes). */
+  addressPrefixes: Cidr[];
+  /** bgpSettings: the device's ASN and BGP peer IP. */
+  bgp?: { asn: number; peerIp: string };
+}
+
+/** A site-to-site IPsec connection (ARM: Microsoft.Network/connections, connectionType IPsec). */
+export interface VpnConnection {
+  id: string;
+  name: string;
+  vpnGatewayId: string;
+  localNetworkGatewayId: string;
+  /** The pre-shared key; both ends must use the same one. */
+  sharedKey: string;
+  enableBgp?: boolean;
 }

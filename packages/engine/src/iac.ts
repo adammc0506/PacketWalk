@@ -135,6 +135,7 @@ export function toBicep(t: Topology): string {
   L.push(...bicepWafPolicies(t, NET));
   L.push(...bicepAppGateways(t, NET));
   L.push(...bicepResolvers(t));
+  L.push(...notExportedVpn(t, "//"));
   L.push(...bicepRoleAssignments(t));
   return L.join("\n") + "\n";
 }
@@ -367,6 +368,7 @@ export function toTerraform(t: Topology): string {
   L.push(...terraformWafPolicies(t, RGL));
   L.push(...terraformAppGateways(t, RGL));
   L.push(...terraformResolvers(t, RGL));
+  L.push(...notExportedVpn(t, "#"));
   L.push(...terraformRoleAssignments(t));
   return L.join("\n") + "\n";
 }
@@ -1047,12 +1049,13 @@ function terraformResolvers(t: Topology, RGL: string[]): string[] {
 // deployment can fail intermittently. API Microsoft.Authorization/roleAssignments@2022-04-01.
 
 const KIND_SYMBOL: Record<ResourceKind, string> = {
-  vnets: "vnet", vms: "vm", nsgs: "nsg", routetables: "rt", firewalls: "afw", fwpolicies: "afwp", dnszones: "pdz", storage: "st", privateendpoints: "pe", loadbalancers: "lb", natgateways: "ng", appgateways: "agw", wafpolicies: "waf", dnsresolvers: "dnspr", dnsrulesets: "dnsfrs", routeservers: "rs",
+  vnets: "vnet", vms: "vm", nsgs: "nsg", routetables: "rt", firewalls: "afw", fwpolicies: "afwp", dnszones: "pdz", storage: "st", privateendpoints: "pe", loadbalancers: "lb", natgateways: "ng", appgateways: "agw", wafpolicies: "waf", dnsresolvers: "dnspr", dnsrulesets: "dnsfrs", routeservers: "rs", vpngateways: "vgw", localgateways: "lgw", connections: "cn",
 };
 const TF_TYPE: Record<ResourceKind, string> = {
   vnets: "azurerm_virtual_network", vms: "", nsgs: "azurerm_network_security_group", routetables: "azurerm_route_table", firewalls: "azurerm_firewall",
   fwpolicies: "azurerm_firewall_policy", dnszones: "azurerm_private_dns_zone", storage: "azurerm_storage_account", privateendpoints: "azurerm_private_endpoint", loadbalancers: "azurerm_lb", natgateways: "azurerm_nat_gateway", appgateways: "azurerm_application_gateway", wafpolicies: "azurerm_web_application_firewall_policy",
   dnsresolvers: "azurerm_private_dns_resolver", dnsrulesets: "azurerm_private_dns_resolver_dns_forwarding_ruleset", routeservers: "azurerm_route_server",
+  vpngateways: "azurerm_virtual_network_gateway", localgateways: "azurerm_local_network_gateway", connections: "azurerm_virtual_network_gateway_connection",
 };
 
 type ExportScope = { level: "Subscription" } | { level: "Resource group" } | { level: "Resource"; kind: ResourceKind; name: string; os?: string };
@@ -1064,7 +1067,7 @@ function exportScope(t: Topology, scope: string): ExportScope | undefined {
   if (s === RG_SCOPE.toLowerCase()) return { level: "Resource group" };
   for (const kind of Object.keys(RESOURCE_TYPES) as ResourceKind[]) {
     const list: { id: string; name: string; os?: string }[] = kind === "vnets" ? t.vnets : kind === "vms" ? t.vms : kind === "nsgs" ? t.nsgs : kind === "routetables" ? t.routeTables
-      : kind === "firewalls" ? firewalls(t) : kind === "fwpolicies" ? policies(t) : kind === "dnszones" ? dnsZones(t) : kind === "storage" ? storageAccounts(t) : kind === "loadbalancers" ? loadBalancers(t) : kind === "natgateways" ? natGateways(t) : kind === "appgateways" ? appGateways(t) : kind === "wafpolicies" ? (t.wafPolicies ?? []) : kind === "dnsresolvers" ? dnsResolvers(t) : kind === "dnsrulesets" ? forwardingRulesets(t) : kind === "routeservers" ? (t.routeServers ?? []) : privateEndpoints(t);
+      : kind === "firewalls" ? firewalls(t) : kind === "fwpolicies" ? policies(t) : kind === "dnszones" ? dnsZones(t) : kind === "storage" ? storageAccounts(t) : kind === "loadbalancers" ? loadBalancers(t) : kind === "natgateways" ? natGateways(t) : kind === "appgateways" ? appGateways(t) : kind === "wafpolicies" ? (t.wafPolicies ?? []) : kind === "dnsresolvers" ? dnsResolvers(t) : kind === "dnsrulesets" ? forwardingRulesets(t) : kind === "routeservers" ? (t.routeServers ?? []) : kind === "vpngateways" ? (t.vpnGateways ?? []) : kind === "localgateways" ? (t.localNetworkGateways ?? []) : kind === "connections" ? (t.vpnConnections ?? []) : privateEndpoints(t);
     const r = list.find((x) => resourceScopeByName(kind, x.name).toLowerCase() === s);
     if (r) return { level: "Resource", kind, name: r.name, os: r.os };
   }
@@ -1093,6 +1096,7 @@ export function exportedRoleAssignments(t: Topology): { assignments: ExportedAss
     if (!role) { skipped.push(`${what}: unknown role definition`); continue; }
     if (!p) { skipped.push(`${what}: Identity not found (the user or group was deleted)`); continue; }
     if (!scope) { skipped.push(`${what}: the scope no longer exists`); continue; }
+    if (scope.level === "Resource" && (scope.kind === "vpngateways" || scope.kind === "localgateways" || scope.kind === "connections")) { skipped.push(`${what}: VPN gateways aren't exported yet`); continue; }
     const label = p.kind === "User" ? `${p.user.displayName} (${p.user.userPrincipalName})` : p.kind === "Group" ? `${p.group.displayName} (group)` : `${p.sp.displayName} (service principal)`;
     const nameForParam = p.kind === "User" ? p.user.userPrincipalName.split("@")[0] : p.kind === "Group" ? p.group.displayName : p.sp.displayName;
     assignments.push({ roleName: role.name, roleId: role.id, principalLabel: label, principalType: p.kind, param: ident("principalId", nameForParam), scope });
@@ -1239,4 +1243,11 @@ function terraformRouteServers(t: Topology, RGL: string[]): string[] {
     }
   }
   return L;
+}
+
+/** VPN gateways, local network gateways and connections aren't exported yet (VPN slice 2). */
+function notExportedVpn(t: Topology, c: string): string[] {
+  const all = [...(t.vpnGateways ?? []), ...(t.localNetworkGateways ?? []), ...(t.vpnConnections ?? [])];
+  if (!all.length) return [];
+  return ["", `${c} Not exported yet: VPN gateway resources ${all.map((x) => x.name).join(", ")}.`];
 }

@@ -183,6 +183,9 @@ export const RESOURCE_TYPES = {
   dnsrulesets: "Microsoft.Network/dnsForwardingRulesets",
   // A Route Server is a virtualHubs resource in ARM (Learn route-server quickstart templates).
   routeservers: "Microsoft.Network/virtualHubs",
+  vpngateways: "Microsoft.Network/virtualNetworkGateways",
+  localgateways: "Microsoft.Network/localNetworkGateways",
+  connections: "Microsoft.Network/connections",
 } as const;
 export type ResourceKind = keyof typeof RESOURCE_TYPES;
 
@@ -204,6 +207,9 @@ function collection(t: Topology, kind: ResourceKind): { id: string; name: string
     case "dnsresolvers": return t.dnsResolvers ?? [];
     case "dnsrulesets": return t.dnsForwardingRulesets ?? [];
     case "routeservers": return t.routeServers ?? [];
+    case "vpngateways": return t.vpnGateways ?? [];
+    case "localgateways": return t.localNetworkGateways ?? [];
+    case "connections": return t.vpnConnections ?? [];
   }
 }
 
@@ -517,6 +523,16 @@ export function requiredActions(before: Topology, after: Topology): RequiredActi
     const o = (before.routeServers ?? []).find((x) => x.id === rs.id);
     if (o?.subnetId !== rs.subnetId) joinSubnet(after, rs.subnetId);
   }
+  // VPN gateway: its ip configuration joins GatewaySubnet. Connections and local network gateways are
+  // checked as writes on their own resources.
+  diff("vpngateways", before.vpnGateways ?? [], after.vpnGateways ?? []);
+  for (const gw of after.vpnGateways ?? []) {
+    const o = (before.vpnGateways ?? []).find((x) => x.id === gw.id);
+    const s = after.vnets.find((v) => v.id === gw.vnetId)?.subnets.find((x) => x.name === "GatewaySubnet");
+    if (s && o?.vnetId !== gw.vnetId) joinSubnet(after, s.id);
+  }
+  diff("localgateways", before.localNetworkGateways ?? [], after.localNetworkGateways ?? []);
+  diff("connections", before.vpnConnections ?? [], after.vpnConnections ?? []);
   for (const gw of after.appGateways ?? []) {
     const o = (before.appGateways ?? []).find((x) => x.id === gw.id);
     if (o?.subnetId !== gw.subnetId) joinSubnet(after, gw.subnetId);

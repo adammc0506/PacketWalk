@@ -45,7 +45,7 @@ export const frontendIp = (f: LbFrontend) => f.publicIp ?? f.privateIp;
 
 /** Public IPs already used by firewalls, public load balancer frontends, NAT gateways and application gateways. */
 export function usedPublicIps(t: Topology): Set<string> {
-  return new Set([...(t.firewalls ?? []).map((f) => f.publicIp), ...loadBalancers(t).flatMap((l) => l.frontends.map((f) => f.publicIp).filter((x): x is string => !!x)), ...(t.natGateways ?? []).flatMap((n) => n.publicIps), ...(t.appGateways ?? []).map((g) => g.publicIp).filter((x): x is string => !!x), ...(t.routeServers ?? []).map((r) => r.publicIp)]);
+  return new Set([...(t.firewalls ?? []).map((f) => f.publicIp), ...loadBalancers(t).flatMap((l) => l.frontends.map((f) => f.publicIp).filter((x): x is string => !!x)), ...(t.natGateways ?? []).flatMap((n) => n.publicIps), ...(t.appGateways ?? []).map((g) => g.publicIp).filter((x): x is string => !!x), ...(t.routeServers ?? []).map((r) => r.publicIp), ...(t.vpnGateways ?? []).flatMap((g) => g.publicIps)]);
 }
 
 /** The next free simulated public IP in 203.0.113.0/24 (TEST-NET-3), from .100 up for load balancers. */

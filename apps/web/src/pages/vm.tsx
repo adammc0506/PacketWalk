@@ -73,7 +73,7 @@ export function VmPage({ id, tab = "overview" }: { id: string; tab?: string }) {
       {tab === "routes" && (
         <>
           <RouteQuestion vmId={vm.id} subnetId={vm.subnetId} />
-          <p className="hint">Routes in effect for this VM's network interface. Longest prefix wins; on the same prefix a user route beats a BGP route (source Virtual network gateway, learned from Route Server), which beats a system route. VNet and peering routes beat BGP routes even when those are more specific.</p>
+          <p className="hint">Routes in effect for this VM's network interface. Longest prefix wins; on the same prefix a user route beats a gateway route (source Virtual network gateway: learned from Route Server over BGP, or a VPN gateway's local network gateway prefixes and BGP routes), which beats a system route. VNet and peering routes beat gateway routes even when those are more specific.</p>
           <div className="grid-wrap">
             <table className="grid">
               <thead><tr><th>Source</th><th>State</th><th>Address prefixes</th><th>Next hop type</th><th>Next hop IP address</th></tr></thead>

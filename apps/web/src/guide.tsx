@@ -87,6 +87,7 @@ function QuickBuild() {
         ...count(t.appGateways?.length ?? 0, "application gateway(s)"), ...count(t.wafPolicies?.length ?? 0, "WAF policy(ies)"),
         ...count(t.dnsResolvers?.length ?? 0, "DNS private resolver(s)"), ...count(t.dnsForwardingRulesets?.length ?? 0, "forwarding ruleset(s)"),
         ...count(t.routeServers?.length ?? 0, "Route Server(s)"),
+        ...count(t.vpnGateways?.length ?? 0, "VPN gateway(s)"), ...count(t.vpnConnections?.length ?? 0, "VPN connection(s)"),
       ].join(", "),
     };
     setChecked(result);
