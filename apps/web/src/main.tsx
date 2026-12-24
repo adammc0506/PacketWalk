@@ -29,6 +29,8 @@ import { LabsPage } from "./pages/labs";
 import { LandingZonesPage } from "./pages/landingZones";
 import { PolicyPage } from "./pages/policy";
 import { FIRST_VISIT, LandingPage } from "./pages/landing";
+import { AZURE_MENU } from "./menu";
+import { SideMenu } from "./sideMenu";
 import "./styles.css";
 
 function Page({ route }: { route: string[] }) {
@@ -114,43 +116,6 @@ function Search() {
   );
 }
 
-const NAV: { to: string; label: string; icon: string; key: string }[] = [
-  { to: href(), label: "Home", icon: "i-home", key: "" },
-  { to: href("labs"), label: "Labs", icon: "i-lab", key: "labs" },
-  { to: href("landingzones"), label: "Landing zones explained", icon: "i-lz", key: "landingzones" },
-  { to: href("topology"), label: "Topology", icon: "i-map", key: "topology" },
-  { to: href("all"), label: "All resources", icon: "i-all", key: "all" },
-  { to: href("vnets"), label: "Virtual networks", icon: "i-vnet", key: "vnets" },
-  { to: href("vms"), label: "Virtual machines", icon: "i-vm", key: "vms" },
-  { to: href("nsgs"), label: "Network security groups", icon: "i-nsg", key: "nsgs" },
-  { to: href("routetables"), label: "Route tables", icon: "i-rt", key: "routetables" },
-  { to: href("firewalls"), label: "Firewalls", icon: "i-fw", key: "firewalls" },
-  { to: href("fwpolicies"), label: "Firewall policies", icon: "i-fwp", key: "fwpolicies" },
-  { to: href("dnszones"), label: "Private DNS zones", icon: "i-dns", key: "dnszones" },
-  { to: href("dnsresolvers"), label: "DNS private resolvers", icon: "i-dnspr", key: "dnsresolvers" },
-  { to: href("dnsrulesets"), label: "DNS forwarding rulesets", icon: "i-dnsfrs", key: "dnsrulesets" },
-  { to: href("storage"), label: "Storage accounts", icon: "i-st", key: "storage" },
-  { to: href("privateendpoints"), label: "Private endpoints", icon: "i-pe", key: "privateendpoints" },
-  { to: href("loadbalancers"), label: "Load balancers", icon: "i-lb", key: "loadbalancers" },
-  { to: href("natgateways"), label: "NAT gateways", icon: "i-nat", key: "natgateways" },
-  { to: href("routeservers"), label: "Route Servers", icon: "i-rs", key: "routeservers" },
-  { to: href("vpngateways"), label: "Virtual network gateways", icon: "i-vgw", key: "vpngateways" },
-  { to: href("localgateways"), label: "Local network gateways", icon: "i-lgw", key: "localgateways" },
-  { to: href("connections"), label: "Connections", icon: "i-cn", key: "connections" },
-  { to: href("ercircuits"), label: "ExpressRoute circuits", icon: "i-erc", key: "ercircuits" },
-  { to: href("frontdoors"), label: "Front Door profiles", icon: "i-afd", key: "frontdoors" },
-  { to: href("appgateways"), label: "Application gateways", icon: "i-agw", key: "appgateways" },
-  { to: href("wafpolicies"), label: "WAF policies", icon: "i-waf", key: "wafpolicies" },
-  { to: href("managementgroups"), label: "Management groups", icon: "i-mg", key: "managementgroups" },
-  { to: href("policy"), label: "Policy", icon: "i-policy", key: "policy" },
-  { to: href("subscription"), label: "Subscriptions", icon: "i-sub", key: "subscription" },
-  { to: href("resourcegroup"), label: "Resource groups", icon: "i-rg", key: "resourcegroup" },
-  { to: href("directory"), label: "Directory (users, devices)", icon: "i-dir", key: "directory" },
-  { to: href("troubleshoot"), label: "Connection troubleshoot", icon: "i-watch", key: "troubleshoot" },
-  { to: href("export"), label: "Export template", icon: "i-code", key: "export" },
-  { to: href("devops"), label: "DevOps (repo, pipelines)", icon: "i-devops", key: "devops" },
-];
-
 function App() {
   const route = useRoute();
   const [entered, setEntered] = useState(!FIRST_VISIT);
@@ -181,9 +146,7 @@ function Shell() {
       </header>
       <div className="frame">
         <nav className={open ? "sidenav open" : "sidenav"} aria-label="Main">
-          {NAV.map((n) => (
-            <a key={n.to} href={n.to} className={(route[0] ?? "") === n.key ? "active" : ""}><span className={`res-icon small ${n.icon}`} aria-hidden />{n.label}</a>
-          ))}
+          <SideMenu menu={AZURE_MENU} current={route[0] ?? ""} storageKey="packetwalk.menu.v1" />
           <a href={href("welcome")} className={route[0] === "welcome" ? "active" : ""}><span className="res-icon small i-home" aria-hidden />About PacketWalk</a>
           <p className="nav-note">Simulated in your browser. Not affiliated with Microsoft.</p>
         </nav>

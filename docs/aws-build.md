@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 0.1 by 10e6b1 at 2026-12-24T21:12:46Z
+Claim: none
 
 ## Claiming a step
 
@@ -101,7 +101,7 @@ Vendor docs, for every step:
   console errors, completes "Peer two VNets" end to end, and loads fixture saves captured from today's site (lab half done, sandbox).
   Store the fixtures in `scripts/fixtures/`.
   Done when: it passes on the live site as it is today. AWS pages and labs are added to it as they ship.
-- [ ] **0.1 Grouped Azure menu.** Turn the flat `NAV` list in `main.tsx` into collapsible groups: Start, Networking, Security, DNS,
+- [x] **0.1 Grouped Azure menu.** Turn the flat `NAV` list in `main.tsx` into collapsible groups: Start, Networking, Security, DNS,
   Hybrid, Delivery, Governance, Identity, Code. The current page's group opens; opened groups are remembered (try/catch storage).
   Buttons with `aria-expanded`. Addresses don't change.
   Done when: all of today's links are still reachable by keyboard and on a phone; smoke check covers opening a group.
@@ -225,3 +225,10 @@ lab started, "Peer two VNets" played in full, and two saves loaded. No app or en
 - Only one `vite preview` runs per project (Vite's lock); serve a second build with `python3 -m http.server --directory <dir>`.
 - Found, not fixed (Azure must not change here): an ExpressRoute connection's "Access control (IAM)" and "Tags" links do nothing, because
   `ErConnectionPage` in `expressRoute.tsx` ignores `tab`. Listed under `knownIssues` in expected.json; remove both entries when it's fixed.
+
+**0.1 Grouped Azure menu (2026-12-24).** `apps/web/src/menu.ts` holds `AZURE_MENU` and the pure functions `groupOf`, `parseOpenGroups`, `withGroup`
+(tests: `packages/engine/test/menu.test.ts`); `sideMenu.tsx` is the component, ready to take an AWS menu and its own storage key in 0.4.
+- The nine groups start closed except the current page's. Groups the user opens are saved in `packetwalk.menu.v1`; one opened only because its
+  page was visited stays open until a reload, and isn't saved. "About PacketWalk" stays below the groups, always visible.
+- Smoke check covers opening, remembering, and reaching all 35 links with Tab and Enter. No addresses changed. No vendor rules in this step.
+- For 0.2: menu links are built when `menu.ts` loads, through `href()` in `nav.ts`; the menu test already accepts `#/azure/`.

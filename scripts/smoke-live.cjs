@@ -27,6 +27,21 @@ async function open(browser, opts, hash) {
 /** The side menu must scroll by itself so its last link ("About PacketWalk") can be reached. */
 async function menuScrolls(page, label) {
   const nav = page.locator("nav.sidenav");
+  // A group opens and closes, and is remembered after a reload (Hybrid: not the current page's group).
+  const group = nav.getByRole("button", { name: "Hybrid", exact: true });
+  const inside = nav.getByRole("link", { name: "ExpressRoute circuits", exact: true });
+  check((await group.getAttribute("aria-expanded")) === "false" && (await inside.count()) === 0, `${label}: a menu group starts closed`);
+  await group.click();
+  check((await group.getAttribute("aria-expanded")) === "true" && (await inside.isVisible()), `${label}: opening a menu group shows its links`);
+  await page.reload();
+  await page.locator("main h1").first().waitFor({ timeout: 10000 }).catch(() => {});
+  if (await page.locator(".menu-btn").isVisible()) { await page.locator(".menu-btn").click(); await page.waitForTimeout(300); }
+  check((await group.getAttribute("aria-expanded")) === "true", `${label}: an opened menu group is remembered`);
+  check(await nav.getByRole("link", { name: "Virtual networks", exact: true }).isVisible(), `${label}: the current page's menu group is open`);
+  // The longest the menu gets: every group open.
+  const closed = nav.locator('[aria-expanded="false"]');
+  for (let i = 0; i < 20 && (await closed.count()) > 0; i++) await closed.first().click();
+  check((await closed.count()) === 0, `${label}: every menu group opens`);
   const m = await nav.evaluate((n) => ({ scroll: n.scrollHeight, client: n.clientHeight, overflow: getComputedStyle(n).overflowY, view: window.innerHeight }));
   check(m.client <= m.view, `${label}: menu fits the screen (${m.client}px of ${m.view}px)`);
   check(m.scroll <= m.client || m.overflow === "auto" || m.overflow === "scroll", `${label}: menu scrolls (overflow-y ${m.overflow})`);
@@ -61,11 +76,33 @@ async function menuScrolls(page, label) {
   check((await desk.page.locator("main h1").count()) > 0, "desktop: page renders");
   await menuScrolls(desk.page, "desktop");
   // Keyboard: the first Tab stop is the skip link, and it moves focus to <main>.
+  // Freshly loaded: the menu clicks above moved the place Tab starts from.
+  await desk.page.reload();
+  await desk.page.locator("main h1").first().waitFor({ timeout: 10000 }).catch(() => {});
   await desk.page.evaluate(() => document.activeElement?.blur());
   await desk.page.keyboard.press("Tab");
   check((await desk.page.evaluate(() => document.activeElement?.textContent)) === "Skip to main content", "desktop: first Tab stop is the skip link");
   await desk.page.keyboard.press("Enter");
   check((await desk.page.evaluate(() => document.activeElement?.id)) === "main", "desktop: skip link focuses the main content");
+  // Keyboard only: every menu link can be reached with Tab, opening each closed group with Enter.
+  await desk.page.evaluate(() => localStorage.removeItem("packetwalk.menu.v1"));
+  await desk.page.reload();
+  await desk.page.locator("main h1").first().waitFor({ timeout: 10000 }).catch(() => {});
+  const all = await desk.page.locator("nav.sidenav a").evaluateAll((as) => as.map((a) => a.textContent));
+  const tabbed = new Set();
+  await desk.page.locator("nav.sidenav button").first().focus();
+  for (let i = 0; i < 80; i++) {
+    const at = await desk.page.evaluate(() => {
+      const e = document.activeElement;
+      return e?.closest("nav.sidenav") ? { link: e.tagName === "A", text: e.textContent, closed: e.getAttribute("aria-expanded") === "false" } : null;
+    });
+    if (!at) break;
+    if (at.link) tabbed.add(at.text);
+    if (at.closed) await desk.page.keyboard.press("Enter");
+    await desk.page.keyboard.press("Tab");
+  }
+  const missed = all.filter((x) => !tabbed.has(x));
+  check(all.length > 0 && missed.length === 0, `desktop: every menu link reachable by keyboard (${tabbed.size} of ${all.length}) ${missed.join(", ")}`);
   // Terminal output is a live log for screen readers, and focus stays in the input after a command.
   await desk.page.goto(base + "#/vms/vm-a01/terminal");
   await desk.page.waitForTimeout(400);

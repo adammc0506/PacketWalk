@@ -68,6 +68,15 @@ h1, h2, h3 { font-weight: 600; margin: 0; }
 .sidenav a { display: flex; align-items: center; gap: 10px; padding: 8px 14px; color: var(--text); border-left: 3px solid transparent; }
 .sidenav a:hover { background: var(--accent-soft); text-decoration: none; }
 .sidenav a.active { background: var(--accent-soft); border-left-color: var(--accent); font-weight: 600; }
+.nav-group { border-bottom: 1px solid var(--line); }
+.nav-group ul { list-style: none; margin: 0; padding: 0 0 6px; }
+.nav-group-btn { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 38px; padding: 8px 14px; border: 0; border-left: 3px solid transparent; background: none; color: var(--text); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.nav-group-btn:hover { background: var(--accent-soft); }
+.nav-group-btn.here { border-left-color: var(--accent); } /* closed, but the current page is inside */
+.sidenav a:focus-visible, .nav-group-btn:focus-visible { outline-offset: -2px; } /* the menu clips an outer ring */
+.nav-chevron { width: 18px; flex: none; display: grid; place-items: center; }
+.nav-chevron::before { content: ""; width: 6px; height: 6px; border: solid var(--text-2); border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+.nav-group-btn[aria-expanded="true"] .nav-chevron::before { transform: translateY(-2px) rotate(45deg); }
 .nav-note { margin: auto 14px 8px; font-size: 11px; color: var(--text-2); }
 .main { flex: 1; min-width: 0; }
 
