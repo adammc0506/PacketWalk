@@ -1066,9 +1066,16 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   frontend port/range overlapping an LB rule or another NAT rule on the same frontend+protocol (HA ports not checked), range
   smaller than the pool = error (Learn: scaling up is blocked), V1 target in the LB's VNet, public target without NSG warning.
   RBAC: a V1 target needs inboundNatRules/join/action + NIC write. UI: LB blade "Inbound NAT rules" tab (add Azure virtual
-  machine / Backend pool, delete, Port mapping table), overview row. Not in IaC yet: Bicep/Terraform print "Not exported yet:
-  <lb>'s inbound NAT rules", quick-build skips such LBs, and `mergeLoadBalancers` keeps the current rules when a template's LB
-  has none (shim to remove in slice 2). Engine tests lbnat.test.ts.
+  machine / Backend pool, delete, Port mapping table), overview row. Engine tests lbnat.test.ts.
+- Load Balancer extra: inbound NAT rules, slice 2 (inbound NAT rules are done): IaC. Bicep `inboundNatRules` (frontendIPConfiguration,
+  protocol, V1 frontendPort, V2 backendAddressPool + frontendPortRangeStart/End, backendPort, idleTimeoutInMinutes, enableTcpReset)
+  and NIC ipconfig `loadBalancerInboundNatRules` (+ dependsOn the LB); Terraform `azurerm_lb_nat_rule` (resource_group_name is
+  required there; frontend_port or frontend_port_start/end + backend_address_pool_id) + `azurerm_network_interface_nat_rule_association`.
+  Importers read them back (V1 target from the NIC / association; a V1 rule no NIC uses is dropped with a note in a sandbox; inbound
+  NAT pools and floating IP are notes). Quick-build `lb ... natrule tcp|udp/<port>[:<backend>]@<vm>` (name `nat-<vm>-<port>`) and
+  `natpool tcp|udp/<start>-<end>:<backend>` (name `natpool-<start>`, on "pool"). deploy.ts: LB `inboundNatRules` and NIC
+  `loadBalancerInboundNatRules` props; `mergeLoadBalancers` lets the NIC decide a V1 rule's target like pool membership (keep-current
+  shim removed); deleted VMs drop their V1 rules. Tests in lbnat.test.ts.
 
 ## Next, in order
 
@@ -1076,11 +1083,8 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    Resolver, Route Server, VPN/ExpressRoute, Front Door, governance/landing zone, each with a lab and gallery template).
    Don't invent large new scope: do polish, accessibility and mobile checks (polish 1 and 2 done: axe clean, no phone
    sideways scroll, keyboard walk, terminal/map screen-reader support). Optional later, smallest first:
-   - Load Balancer: inbound NAT rules IaC (slice 2: Bicep `inboundNatRules` (V1 frontendPort + NIC ipconfig
-     `loadBalancerInboundNatRules`, V2 frontendPortRangeStart/End + backendAddressPool), Terraform `azurerm_lb_nat_rule` +
-     `azurerm_network_interface_nat_rule_association`, both importers, quick-build, deploy.ts props; remove the keep-current
-     shim in `mergeLoadBalancers` and the "Not exported yet" comments), then VM-to-public-frontend hairpin (source = the VM's egress
-     IP from `lbOutboundFor`/NAT/firewall; outbound rules are done).
+   - Load Balancer: VM-to-public-frontend hairpin (source = the VM's egress IP from `lbOutboundFor`/NAT/firewall; outbound
+     rules and inbound NAT rules are done).
    Adam's decision (2026-12-24): stop after the Load Balancer item. ExpressRoute and Front Door extras are out of
    scope. Governance is done (2026-12-24). When the Load Balancer item above is done (Route Server extras are done), the build is finished:
    remove this list, say so here, and future runs only check that main builds and the live site passes smoke-live.cjs.
