@@ -10,6 +10,7 @@ import { statusText, walk, type Trace } from "./walk";
 import type { HttpRequest } from "./types";
 import type { WafVerdict } from "./waf";
 import { isIp } from "./validate";
+import { runVtysh } from "./vtysh";
 
 export interface CommandResult {
   lines: string[];
@@ -102,6 +103,7 @@ export const COMMANDS: { name: string; usage: string; os?: "Windows" | "Linux" }
   { name: "ip", usage: "ip addr", os: "Linux" },
   { name: "hostname", usage: "hostname" },
   { name: "cat", usage: "cat /etc/resolv.conf", os: "Linux" },
+  { name: "vtysh", usage: "vtysh -c \"show ip bgp summary\" (machines running a BGP router)", os: "Linux" },
   { name: "clear", usage: "clear (or cls)" },
   { name: "help", usage: "help" },
 ];
@@ -124,10 +126,13 @@ export function runCommand(t: Topology, vmId: string, line: string): CommandResu
 
   switch (cmd) {
     case "help":
-      return { lines: ["Commands on this simulated machine:", ...COMMANDS.filter((c) => !c.os || c.os === (win ? "Windows" : "Linux")).map((c) => `  ${c.usage}`), vmUsesCustomDns(t, vm)
+      return { lines: ["Commands on this simulated machine:", ...COMMANDS.filter((c) => (!c.os || c.os === (win ? "Windows" : "Linux")) && (c.name !== "vtysh" || vm.bgp)).map((c) => `  ${c.usage}`), vmUsesCustomDns(t, vm)
         ? `Names resolve through ${vmDnsSource(t, vm) === "nic" ? "this network interface's" : "this virtual network's"} custom DNS servers (${vmDnsServers(t, vm).join(", ")}).`
         : "Names resolve through private DNS zones linked to this virtual network, then Azure-provided DNS (VM names in this virtual network only).",
         `curl ${WHATS_MY_IP.name} shows the public IP your internet traffic leaves from.`] };
+    case "vtysh":
+      if (win) return { lines: [`'vtysh' is not recognized as an internal or external command. Type help.`] };
+      return { lines: runVtysh(t, vm, args) };
     case "clear":
     case "cls":
       return { lines: [], clear: true };

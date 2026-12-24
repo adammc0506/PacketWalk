@@ -41,7 +41,9 @@ export function Terminal({ vmId }: { vmId: string }) {
   const name = peer?.name ?? "app02";
   const examples = win
     ? ["ipconfig", `ping ${ip}`, `Test-NetConnection ${ip} -Port ${port}`, `tracert ${ip}`, `nslookup ${name}`]
-    : ["ip addr", `ping ${ip}`, `nc -zv ${ip} ${port}`, port === 443 || port === 22 ? `curl -v https://${ip}/` : `curl -v http://${ip}:${port}/`, `traceroute ${ip}`];
+    : vm.bgp
+      ? ['vtysh -c "show ip bgp summary"', 'vtysh -c "show ip bgp"', "ip addr", `ping ${ip}`, `traceroute ${ip}`]
+      : ["ip addr", `ping ${ip}`, `nc -zv ${ip} ${port}`, port === 443 || port === 22 ? `curl -v https://${ip}/` : `curl -v http://${ip}:${port}/`, `traceroute ${ip}`];
   return (
     <div className="stack">
       <p className="hint">A simulated {win ? "PowerShell" : "bash"} session on {vm.name}. Results come from the same engine as Connection troubleshoot, and each test is drawn on the map. Type <code>help</code> for commands. Output stays here while you switch pages or VMs.{entries.length > 0 && <> <button type="button" className="link" onClick={() => setTerminal(vmId, (s) => ({ ...s, entries: [] }))}>Clear screen</button></>}</p>

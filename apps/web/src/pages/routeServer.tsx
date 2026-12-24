@@ -49,7 +49,7 @@ export function RouteServerPage({ id, tab = "overview" }: { id: string; tab?: st
             ["Provisioning state", <Status value="Succeeded" />],
           ]} />
           <p className="hint">Route Server learns routes from network virtual appliances over BGP and programs them into every VM in {loc?.vnet.name ?? "its virtual network"}, and in peered VNets that use it as their remote gateway ("Use the remote virtual network's gateway or Route Server" on the spoke's peering, with gateway transit allowed on the hub's side). It's control plane only: traffic goes straight to the NVA. A route table with "Propagate gateway routes" off keeps the routes out of its subnets.</p>
-          <p className="hint">On the NVA, peer with <strong>both</strong> IPs ({ips.join(" and ")}) using remote AS {ROUTE_SERVER_ASN}. Set that up on the VM's Networking tab, under "BGP router".</p>
+          <p className="hint">On the NVA, peer with <strong>both</strong> IPs ({ips.join(" and ")}) using remote AS {ROUTE_SERVER_ASN}. Set that up on the VM's Networking tab, under "BGP router". The NVA's Terminal tab shows its side: <code>vtysh -c "show ip bgp summary"</code>.</p>
         </>
       )}
       {tab === "peers" && (
