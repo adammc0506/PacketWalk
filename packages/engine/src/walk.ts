@@ -31,6 +31,11 @@ export interface TraceStep {
 /** Use as sourceVmId to send from a simulated client on the internet. */
 export const INTERNET_SOURCE = "internet";
 export const DEFAULT_INTERNET_IP = "198.51.100.10";
+/**
+ * Default outbound access gives a VM "an Azure-chosen public IP that can change"; when that address matters (a VM
+ * reaching a public load balancer frontend sees it as the client) the simulator shows this documentation address.
+ */
+export const DEFAULT_OUTBOUND_IP = "192.0.2.252";
 
 export interface WalkRequest {
   sourceVmId: string;
@@ -263,6 +268,18 @@ export function walk(t: Topology, req: WalkRequest): Trace {
     const fd = walkFrontDoor(t, { ...flow, srcIp: fwd.egressIp ?? fwd.flow.srcIp }, steps, fwd.hops);
     return { ...fd, egressIp: fwd.egressIp };
   }
+  const hpfe = fwd.internet ? lbPublicFrontendAt(t, flow.dstIp) : undefined;
+  if (hpfe) {
+    // A VM reaching a public load balancer frontend leaves Azure through its own outbound method (firewall, NAT gateway,
+    // a load balancer's outbound SNAT or default outbound access: Learn load-balancer-outbound-connections) and comes back
+    // in like any internet client, so the backend sees that public IP. Only an internal frontend is off limits to its own
+    // backends (Learn load-balancer components, limitations).
+    const src = fwd.egressIp ?? DEFAULT_OUTBOUND_IP;
+    const how = fwd.egressIp ? `from ${src}` : `from an Azure-chosen default outbound IP (simulated as ${src})`;
+    const arrive = `Comes back in from the internet ${how} to ${hpfe.lb.name}'s public frontend ${flow.dstIp}.`;
+    const inner = walkPublicLb(t, { ...flow, srcIp: src }, hpfe.lb.name, () => balance(t, hpfe.lb, hpfe.frontend.name, { ...flow, srcIp: src }), { steps, hops: fwd.hops, arrive });
+    return { ...inner, egressIp: fwd.egressIp };
+  }
   if (fwd.internet) return { ...end(true, "reply", fwd.summary, steps, fwd.hops), service: fwd.service, egressIp: fwd.egressIp };
 
   const back = checkReturn(t, fwd, nats, steps);
@@ -290,23 +307,24 @@ export function walk(t: Topology, req: WalkRequest): Trace {
  * subnet straight to the internet. A 0.0.0.0/0 UDR to a firewall sends the reply there instead:
  * "asymmetric routing ... the firewall drops the return packet" (Learn azure/firewall/integrate-lb).
  */
-function walkPublicLb(t: Topology, flow: Flow, lbName: string, decide: () => ReturnType<typeof balance>): Trace {
-  const steps: TraceStep[] = [];
-  steps.push({ kind: "internet", resource: `Internet client ${flow.srcIp}`, detail: `Arrives at ${lbName}'s public frontend ${flow.dstIp}.`, verdict: "pass" });
+function walkPublicLb(t: Topology, flow: Flow, lbName: string, decide: () => ReturnType<typeof balance>, prior?: { steps: TraceStep[]; hops: string[]; arrive: string }): Trace {
+  const steps: TraceStep[] = prior?.steps ?? [];
+  const hops = prior?.hops ?? [];
+  steps.push({ kind: "internet", resource: prior ? `${lbName} (${flow.dstIp})` : `Internet client ${flow.srcIp}`, detail: prior?.arrive ?? `Arrives at ${lbName}'s public frontend ${flow.dstIp}.`, verdict: "pass" });
   const d = decide();
   steps.push({ kind: "loadbalancer", resource: `${lbName} (${flow.dstIp})`, detail: d.detail, verdict: d.ok ? "pass" : "fail" });
-  if (d.answeredByLb) return end(true, "reply", `Echo reply from ${flow.dstIp} (${lbName} answers ping itself).`, steps, []);
-  if (d.unreachable) return end(false, "timeout", `Reply from ${flow.dstIp}: Destination host unreachable. ${d.detail}`, steps, []);
-  if (!d.ok || !d.backend || !d.flow) return end(false, "timeout", `${lbName}: ${d.detail}`, steps, []);
+  if (d.answeredByLb) return end(true, "reply", `Echo reply from ${flow.dstIp} (${lbName} answers ping itself).`, steps, hops);
+  if (d.unreachable) return end(false, "timeout", `Reply from ${flow.dstIp}: Destination host unreachable. ${d.detail}`, steps, hops);
+  if (!d.ok || !d.backend || !d.flow) return end(false, "timeout", `${lbName}: ${d.detail}`, steps, hops);
   const backend = d.backend;
   const final = d.flow;
   if (!hasAnyNsg(t, backend)) {
     steps.push({ kind: "nsg", resource: backend.name, detail: "No NSG on the subnet or network interface. A Standard load balancer is closed to inbound traffic unless an NSG allows it, so the flow is dropped. Add an NSG with an inbound allow rule.", verdict: "fail" });
-    return end(false, "timeout", `${backend.name} has no NSG, and a Standard public load balancer only lets in traffic an NSG allows.`, steps, []);
+    return end(false, "timeout", `${backend.name} has no NSG, and a Standard public load balancer only lets in traffic an NSG allows.`, steps, hops);
   }
-  if (!checkNsgs(t, backend, final, "Inbound", steps)) return end(false, "timeout", lastFail(steps), steps, []);
-  const got = deliver(backend, final, steps, []);
-  if (!got.ok) return end(false, got.symptom, got.summary, steps, []);
+  if (!checkNsgs(t, backend, final, "Inbound", steps)) return end(false, "timeout", lastFail(steps), steps, hops);
+  const got = deliver(backend, final, steps, hops);
+  if (!got.ok) return end(false, got.symptom, got.summary, steps, hops);
   const route = lookupRoute(t, backend.subnetId, flow.srcIp);
   if (!route || route.nextHopType !== "Internet") {
     const where = !route ? "no route" : `route ${route.prefix} → ${route.nextHopType}${route.nextHopIp ? ` ${route.nextHopIp}` : ""} (${route.source === "User" ? route.name : "system route"})`;
@@ -315,10 +333,10 @@ function walkPublicLb(t: Topology, flow: Flow, lbName: string, decide: () => Ret
       ? `The reply to ${flow.srcIp} follows ${where} to ${app.name}, not back through ${lbName}. ${app.name} never saw the request, so it drops the reply (asymmetric routing). Send the client's traffic in through the firewall (DNAT) instead, or add a route for the client's range with next hop Internet.`
       : `The reply to ${flow.srcIp} can't go back to the internet: ${where}.`;
     steps.push({ kind: "return", resource: backend.name, detail, verdict: "fail" });
-    return end(false, "timeout", app ? "Asymmetric routing: the reply goes to an appliance instead of back through the load balancer." : `The reply can't get back: ${where}.`, steps, []);
+    return end(false, "timeout", app ? "Asymmetric routing: the reply goes to an appliance instead of back through the load balancer." : `The reply can't get back: ${where}.`, steps, hops);
   }
   steps.push({ kind: "return", resource: backend.name, detail: `Reply goes back through ${lbName} to the client (route ${route.prefix} → Internet).`, verdict: "pass" });
-  return { ...end(true, "reply", `${flow.protocol.toUpperCase()} connection to ${flow.dstIp} (${lbName} → ${backend.name}, ${final.dstIp}:${final.port}) on port ${flow.port} succeeded.`, steps, []), delivered: final };
+  return { ...end(true, "reply", `${flow.protocol.toUpperCase()} connection to ${flow.dstIp} (${lbName} → ${backend.name}, ${final.dstIp}:${final.port}) on port ${flow.port} succeeded.`, steps, hops), delivered: final };
 }
 
 /**
@@ -441,11 +459,6 @@ function forward(t: Topology, src: Node, startFlow: Flow, steps: TraceStep[], st
         if (pag) {
           steps.push({ kind: "appgateway", resource: `${pag.gw.name} (public ${flow.dstIp})`, detail: "Reaching an application gateway's public frontend from inside Azure isn't simulated yet. Test it from the Internet client source, or use its private frontend IP.", verdict: "fail" });
           return fail("timeout", `Testing ${pag.gw.name}'s public frontend from a VM isn't simulated yet; use the Internet client.`);
-        }
-        const pfe = lbPublicFrontendAt(t, flow.dstIp);
-        if (pfe) {
-          steps.push({ kind: "loadbalancer", resource: `${pfe.lb.name} (${pfe.frontend.name} ${flow.dstIp})`, detail: "Reaching a public load balancer frontend from inside Azure (out through an outbound public IP and back in) isn't simulated yet. Test it from the Internet client source.", verdict: "fail" });
-          return fail("timeout", `Testing ${pfe.lb.name}'s public frontend from a VM isn't simulated yet; use the Internet client.`);
         }
         const sa = storageByPublicIp(t, flow.dstIp);
         if (sa && flow.protocol === "Icmp") {
