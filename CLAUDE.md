@@ -1026,6 +1026,10 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   `routeServerAdvertised`, path 65515...; no peer entry for the VM's IP = down) and ExpressRoute MSEE addresses (received =
   `edgeRoutes`, path "12076 65515"); anything else = nothing answers. Help and example chips offer it on BGP routers only.
   Engine tests vtysh.test.ts.
+- Route Server extra (Route Server extras are done): map device (topology.tsx kind "rs", badge RS, id `rs:<rs id>`, in
+  RouteServerSubnet at its first peer IP; control plane only, so no tested path runs through it). Tooltip and "Map as a list"
+  carry AS 65515, peer IPs and each peer's session state from `peerStatuses`; a status dot is green when every peer is up,
+  orange otherwise; legend entry only when a Route Server exists. Colour `--dev-rs` #44692a (white text >= 4.5:1).
 
 ## Next, in order
 
@@ -1033,10 +1037,9 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    Resolver, Route Server, VPN/ExpressRoute, Front Door, governance/landing zone, each with a lab and gallery template).
    Don't invent large new scope: do polish, accessibility and mobile checks (polish 1 and 2 done: axe clean, no phone
    sideways scroll, keyboard walk, terminal/map screen-reader support). Optional later, smallest first:
-   - Route Server: an RS device on the map (vtysh is done).
    - Load Balancer: public frontends on the map, outbound rules, inbound NAT rules, VM-to-public-frontend hairpin.
    Adam's decision (2026-12-24): stop after the Load Balancer item. ExpressRoute and Front Door extras are out of
-   scope. Governance is done (2026-12-24). When the Route Server and Load Balancer items above are done, the build is finished:
+   scope. Governance is done (2026-12-24). When the Load Balancer item above is done (Route Server extras are done), the build is finished:
    remove this list, say so here, and future runs only check that main builds and the live site passes smoke-live.cjs.
 
 ## Needs a human
