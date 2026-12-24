@@ -972,15 +972,27 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   `agwChild` looks the gateway up like `lbChild` does, `existingPoolJoins` entries carry `agwId`,
   `mergeAppGateways` adds them; `existing` applicationGateways are adopted). Tests in existingiac.test.ts.
 
+- Governance: moving resources (`move.ts`, Learn move-resource-group-and-subscription, move-support-resources,
+  move-limitations/networking-move-limitations). `MOVE_SUPPORT` per kind from Learn's table (VNets, VMs, NSGs, route
+  tables, private DNS zones, storage, LNGs, connections, Front Door: RG + subscription; Standard LB: RG only; firewall,
+  policies, NAT/AGW/WAF, gateways, Route Server, circuits, blob private endpoints: no; resolvers/rulesets aren't in the
+  table, so no). `moveProblems` / `moveResources(t, refs, target)`: one source group, destination exists and differs,
+  <=800, peered VNet refused (disable peering first), cross-subscription: VM needs its VNet in the move, VNet needs all
+  its VMs and refuses non-movable dependents (firewall, gateways, LB frontends...), VM in a LB/AGW pool refused; region
+  kept; role assignments on moved resources (and a VM's NIC) are removed as orphaned. `movedResources` feeds
+  `requiredActions`: moveResources/action on the source group + resourceGroups/write on the destination, no resource
+  write, no roleAssignments/delete for orphans. `placementIssues` now also checks a subnet's NSG, route table and NAT
+  gateway are in the VNet's subscription and region (Learn manage-subnet). UI: resource group blade checkboxes, "Can
+  move to" column, Move panel (moveResources, then tryUpdate). Not modelled: locks, policy evaluation on move. Engine
+  tests move.test.ts.
 ## Next, in order
 
 1. The v2 roadmap from the requirements doc is complete (Load Balancer, NAT Gateway, Application Gateway/WAF, Private
    Resolver, Route Server, VPN/ExpressRoute, Front Door, governance/landing zone, each with a lab and gallery template).
    Don't invent large new scope: do polish, accessibility and mobile checks (polish 1 and 2 done: axe clean, no phone
    sideways scroll, keyboard walk, terminal/map screen-reader support). Optional later, smallest first:
-   - Governance: moving
-     resources between groups/subscriptions (Learn move-limitations); placement pickers on the remaining create forms;
-     the sandbox Enforce-ALZ-Sandbox initiative (initiatives aren't simulated).
+   - Governance: placement pickers on the remaining create forms; the sandbox Enforce-ALZ-Sandbox initiative
+     (initiatives aren't simulated).
    - Route Server: `vtysh -c "show ip bgp summary"` in the terminal, an RS device on the map.
    - Load Balancer: public frontends on the map, outbound rules, inbound NAT rules, VM-to-public-frontend hairpin.
    - ExpressRoute: Route Server route exchange with the ER gateway, Microsoft peering, Global Reach, FastPath, authorizations.
