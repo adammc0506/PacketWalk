@@ -1,4 +1,4 @@
-import { assignIps, commitFiles, defaultDirectory, directoryRoleByName, LAB_SUBSCRIPTION_ID, mgScope, repoFile, resourceScopeByName, roleByName, withDevOpsProject, type PeeringLink, type PolicyAssignment, type PolicyParameters, type Topology } from "@packetwalk/engine";
+import { ALZ_SANDBOX_NOT_ALLOWED, assignIps, commitFiles, defaultDirectory, directoryRoleByName, LAB_SUBSCRIPTION_ID, mgScope, repoFile, resourceScopeByName, roleByName, withDevOpsProject, type PeeringLink, type PolicyAssignment, type PolicyParameters, type Topology } from "@packetwalk/engine";
 
 function peer(a: string, an: string, b: string, bn: string): PeeringLink[] {
   return [
@@ -1066,7 +1066,9 @@ export const LZ_SUBS = {
  * - corp: Deny-HybridNetworking (Not allowed resource types: ExpressRoute, Virtual WAN, VPN and virtual
  *   network gateways), so Corp workloads reach on-premises through the hub;
  * - online and connectivity: nothing PacketWalk evaluates (connectivity's Enable-DDoS-VNET isn't simulated);
- * - sandbox: Enforce-ALZ-Sandbox is an initiative, which isn't simulated.
+ * - sandbox: Enforce-ALZ-Sandbox, an initiative (Not allowed resource types with the same hybrid networking
+ *   list, and Deny-VNET-Peer-Cross-Sub), so sandbox subscriptions can't connect to on-premises or other
+ *   subscriptions.
  * Networking: the hub (Connectivity, rg-packetwalk) holds afw-hub; the Identity and Corp spokes are peered to it
  * across subscriptions and default-route through the firewall, which allows ICMP, SSH, DNS and LDAP from Corp
  * to Identity. The Online landing zone isn't peered: web01 is published by a public load balancer.
@@ -1163,6 +1165,9 @@ export function landingZoneTemplate(): Topology {
       assignment("Deny-HybridNetworking", "Deny the deployment of vWAN/ER/VPN gateway resources", NOT_ALLOWED_TYPES, "corp",
         { effect: "Deny", listOfResourceTypesNotAllowed: ["microsoft.network/expressroutecircuits", "microsoft.network/expressroutegateways", "microsoft.network/expressrouteports", "microsoft.network/virtualwans", "microsoft.network/virtualhubs", "microsoft.network/vpngateways", "microsoft.network/p2svpngateways", "microsoft.network/vpnsites", "microsoft.network/virtualnetworkgateways"] },
         "Denies deployment of vWAN/ER/VPN gateway resources in the Corp landing zone."),
+      assignment("Enforce-ALZ-Sandbox", "Enforce ALZ Sandbox Guardrails", "Enforce-ALZ-Sandbox", "sandbox",
+        { listOfResourceTypesNotAllowed: [...ALZ_SANDBOX_NOT_ALLOWED] },
+        "This initiative will help enforce and govern subscriptions that are placed within the Sandbox Management Group. See https://aka.ms/alz/policies for more information."),
     ],
   };
   // The platform team owns the whole Azure Landing Zones tree (Learn landing-zone design-area identity-access:

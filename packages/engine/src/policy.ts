@@ -25,7 +25,11 @@
 // Learn (azure-resource-manager/troubleshooting/error-policy-requestdisallowedbypolicy): the error is
 // RequestDisallowedByPolicy, "Resource 'x' was disallowed by policy. Policy identifiers: ..." with the
 // assignment's and definition's name and id.
-// Not simulated: initiatives (policy sets), exemptions, remediation tasks, custom definitions written by
+// Initiatives (policy set definitions, Learn concepts/initiative-definition-structure): an assignment's
+// definitionId may name one; its parameters are the initiative's, passed to each member definition through
+// the member's parameter mapping, and every member is evaluated like an assignment of its own (members carry
+// the policyDefinitionReferenceId). Only Azure landing zones' Enforce-ALZ-Sandbox is simulated.
+// Not simulated: exemptions, remediation tasks, custom definitions written by
 // the learner, append/deployIfNotExists/denyAction effects, compliance scan delays (results are instant).
 
 import type { Topology, VNet } from "./types";
@@ -49,6 +53,9 @@ export interface PolicyParameters {
   excludedSubnets?: string[];
   /** ARM ids of the VNets peerings may point at. */
   allowedVnets?: string[];
+  /** Enforce-ALZ-Sandbox initiative parameters (effects of its two members). */
+  effectNotAllowedResources?: PolicyEffect;
+  effectDenyVnetPeering?: PolicyEffect;
 }
 
 export interface PolicyAssignment {
@@ -79,15 +86,26 @@ export interface PolicyDefinition {
   /** Allowed effects; a single entry means the effect is fixed in the definition. */
   effects: PolicyEffect[];
   defaultEffect: PolicyEffect;
-  parameters: { key: ParameterKey; label: string; required: boolean; list: boolean; defaultValue?: string[] }[];
+  parameters: { key: ParameterKey; label: string; required: boolean; list: boolean; defaultValue?: string[]; allowedValues?: string[] }[];
   /** Where it comes from, for the portal's definition view. */
   source: string;
+  /**
+   * Set only on initiatives (policy set definitions): the member definitions, each with its
+   * policyDefinitionReferenceId and which initiative parameter feeds which member parameter. Initiatives have
+   * no effect of their own (`effects` is empty).
+   */
+  members?: { referenceId: string; definitionId: string; parameters: Partial<Record<keyof PolicyParameters, keyof PolicyParameters>> }[];
 }
+
+/** An assignment as evaluated: an initiative's assignment becomes one of these per member. */
+export type MemberAssignment = PolicyAssignment & { setId?: string; referenceId?: string }
 
 // Azure landing zones deploy their custom definitions at the intermediate root management group; the lab
 // keeps them at the tenant root group so they can be assigned anywhere.
 const builtInId = (name: string) => `/providers/Microsoft.Authorization/policyDefinitions/${name}`;
-export const policyDefinitionArmId = (d: PolicyDefinition) => (d.policyType === "BuiltIn" ? builtInId(d.id) : `${mgScope(TENANT_ID)}${builtInId(d.id)}`);
+export const policyDefinitionArmId = (d: PolicyDefinition) =>
+  d.members ? `${mgScope(TENANT_ID)}/providers/Microsoft.Authorization/policySetDefinitions/${d.id}` : d.policyType === "BuiltIn" ? builtInId(d.id) : `${mgScope(TENANT_ID)}${builtInId(d.id)}`;
+export const isInitiative = (d: PolicyDefinition | undefined) => !!d?.members;
 export const policyAssignmentArmId = (a: PolicyAssignment) => `${a.scope.replace(/\/$/, "")}/providers/Microsoft.Authorization/policyAssignments/${a.id}`;
 
 const ALZ_EXCLUDED_SUBNETS = ["GatewaySubnet", "AzureFirewallSubnet", "AzureFirewallManagementSubnet", "RouteServerSubnet"];
@@ -150,6 +168,40 @@ export const POLICY_DEFINITIONS: PolicyDefinition[] = [
     parameters: [{ key: "allowedVnets", label: "Allowed vNets to peer with (resource IDs)", required: false, list: true, defaultValue: [] }],
     source: "Azure landing zones (Deny-VNET-Peering-To-Non-Approved-VNETs)",
   },
+  {
+    // Enterprise-Scale .../policyDefinitions/Deny-VNET-Peer-Cross-Sub.json (1.1.0): peering type, remote VNet id
+    // notIn allowedVnets and notLike concat(subscription().id, '/*') (the peering's own subscription).
+    id: "Deny-VNET-Peer-Cross-Sub", displayName: "Deny vNet peering cross subscription.", policyType: "Custom", category: "Network", mode: "All",
+    description: "This policy denies the creation of vNet Peerings outside of the same subscriptions under the assigned scope.",
+    effects: ["Audit", "Deny", "Disabled"], defaultEffect: "Deny",
+    parameters: [{ key: "allowedVnets", label: "Allowed vNets to peer with (resource IDs)", required: false, list: true, defaultValue: [] }],
+    source: "Azure landing zones (Deny-VNET-Peer-Cross-Sub)",
+  },
+  {
+    // Initiative: Enterprise-Scale .../policySetDefinitions/Enforce-ALZ-Sandbox.json (1.1.0). The Azure landing zones
+    // library assigns it at the Sandbox management group as "Enforce-ALZ-Sandbox" with the hybrid networking types
+    // (ALZ_SANDBOX_NOT_ALLOWED) as listOfResourceTypesNotAllowed.
+    id: "Enforce-ALZ-Sandbox", displayName: "Enforce policies in the Sandbox Landing Zone", policyType: "Custom", category: "Sandbox", mode: "All",
+    description: "Enforce policies in the Sandbox Landing Zone.",
+    effects: [], defaultEffect: "Deny",
+    parameters: [
+      { key: "listOfResourceTypesNotAllowed", label: "Not allowed resource types in the Sandbox landing zone", required: false, list: true, defaultValue: [] },
+      { key: "effectNotAllowedResources", label: "Effect (not allowed resource types)", required: false, list: false, defaultValue: ["Deny"], allowedValues: ["Audit", "Deny", "Disabled"] },
+      { key: "effectDenyVnetPeering", label: "Effect (cross-subscription peering)", required: false, list: false, defaultValue: ["Deny"], allowedValues: ["Audit", "Deny", "Disabled"] },
+    ],
+    members: [
+      { referenceId: "SandboxNotAllowed", definitionId: "6c112d4e-5bc7-47ae-a041-ea2d9dccd749", parameters: { effect: "effectNotAllowedResources", listOfResourceTypesNotAllowed: "listOfResourceTypesNotAllowed" } },
+      { referenceId: "SandboxDenyVnetPeering", definitionId: "Deny-VNET-Peer-Cross-Sub", parameters: { effect: "effectDenyVnetPeering" } },
+    ],
+    source: "Azure landing zones (Enforce-ALZ-Sandbox initiative)",
+  },
+];
+
+/** listOfResourceTypesNotAllowed in the Azure landing zones library's Enforce-ALZ-Sandbox assignment. */
+export const ALZ_SANDBOX_NOT_ALLOWED = [
+  "microsoft.network/expressroutecircuits", "microsoft.network/expressroutegateways", "microsoft.network/expressrouteports",
+  "microsoft.network/virtualwans", "microsoft.network/virtualhubs", "microsoft.network/vpngateways", "microsoft.network/p2svpngateways",
+  "microsoft.network/vpnsites", "microsoft.network/virtualnetworkgateways",
 ];
 
 export const policyDefinitionById = (id: string) => POLICY_DEFINITIONS.find((d) => d.id.toLowerCase() === id.toLowerCase());
@@ -160,9 +212,31 @@ export const POLICY_ASSIGNMENT_DELETE = "Microsoft.Authorization/policyAssignmen
 
 export const policyAssignmentsOf = (t: Topology): PolicyAssignment[] => governanceOf(t).policyAssignments ?? [];
 
+/**
+ * The assignments Azure Policy evaluates for one assignment: itself, or for an initiative one per member
+ * definition with the initiative's parameter values (or the initiative's defaults) passed through.
+ */
+export function memberAssignments(a: PolicyAssignment): MemberAssignment[] {
+  const d = policyDefinitionById(a.definitionId);
+  if (!d?.members) return [a];
+  return d.members.map((m) => {
+    const md = policyDefinitionById(m.definitionId);
+    const parameters: Record<string, string | string[]> = {};
+    for (const [memberKey, setKey] of Object.entries(m.parameters)) {
+      const v = a.parameters[setKey as keyof PolicyParameters] ?? d.parameters.find((p) => p.key === setKey)?.defaultValue;
+      if (v === undefined) continue;
+      const list = memberKey !== "effect" && !!md?.parameters.find((p) => p.key === memberKey)?.list;
+      parameters[memberKey] = list ? [v].flat() : Array.isArray(v) ? v[0] ?? "" : v;
+    }
+    return { ...a, definitionId: m.definitionId, parameters: parameters as PolicyParameters, setId: d.id, referenceId: m.referenceId };
+  });
+}
+
 export function effectiveEffect(a: PolicyAssignment): PolicyEffect {
   const d = policyDefinitionById(a.definitionId);
   if (!d) return "Disabled";
+  // An initiative has no effect of its own: report its members' (the first one that isn't Disabled).
+  if (d.members) return memberAssignments(a).map(effectiveEffect).find((e) => e !== "Disabled") ?? "Disabled";
   return d.effects.length === 1 ? d.effects[0] : a.parameters.effect && d.effects.includes(a.parameters.effect) ? a.parameters.effect : d.defaultEffect;
 }
 
@@ -267,7 +341,8 @@ function applicable(d: PolicyDefinition, r: PolicyResource): boolean {
   switch (d.id) {
     case "e71308d3-144b-4262-b144-efdc3cc90517": return r.type === "Microsoft.Network/virtualNetworks/subnets";
     case "Deny-Subnet-Without-Nsg": return r.type === "Microsoft.Network/virtualNetworks" || r.type === "Microsoft.Network/virtualNetworks/subnets";
-    case "Deny-VNET-Peering-To-Non-Approved-VNETs": return r.type === "Microsoft.Network/virtualNetworks/virtualNetworkPeerings";
+    case "Deny-VNET-Peering-To-Non-Approved-VNETs":
+    case "Deny-VNET-Peer-Cross-Sub": return r.type === "Microsoft.Network/virtualNetworks/virtualNetworkPeerings";
     default: return true;
   }
 }
@@ -275,6 +350,10 @@ function applicable(d: PolicyDefinition, r: PolicyResource): boolean {
 /** The definition's `if` condition: true = the effect applies (the resource is non-compliant). Returns the reason. */
 export function policyMatch(a: PolicyAssignment, r: PolicyResource): string | undefined {
   const d = policyDefinitionById(a.definitionId);
+  if (d?.members) {
+    const why = memberAssignments(a).filter((m) => effectiveEffect(m) !== "Disabled").map((m) => { const w = policyMatch(m, r); return w && `${m.referenceId}: ${w}`; }).filter(Boolean);
+    return why.length ? why.join(" ") : undefined;
+  }
   if (!d || !applicable(d, r)) return undefined;
   switch (d.id) {
     case "e56962a6-4747-49cd-b67b-bf8b01975c4c": {
@@ -298,6 +377,12 @@ export function policyMatch(a: PolicyAssignment, r: PolicyResource): string | un
     }
     case "Deny-VNET-Peering-To-Non-Approved-VNETs":
       return r.remoteVnetId && !inList(paramValue(a, "allowedVnets"), r.remoteVnetId) ? `The remote virtual network ${r.remoteVnetId.split("/").pop()} isn't an approved virtual network.` : undefined;
+    case "Deny-VNET-Peer-Cross-Sub": {
+      // subscription() is the subscription of the resource being evaluated: the peering's (its local VNet's).
+      const sub = r.id.split("/").slice(0, 3).join("/");
+      if (!r.remoteVnetId || inList(paramValue(a, "allowedVnets"), r.remoteVnetId) || lc(r.remoteVnetId).startsWith(lc(`${sub}/`))) return undefined;
+      return `The remote virtual network ${r.remoteVnetId.split("/").pop()} is in another subscription (${r.remoteVnetId.split("/")[2]}).`;
+    }
   }
   return undefined;
 }
@@ -334,10 +419,16 @@ export interface PolicyRequestResult {
 }
 
 /** RequestDisallowedByPolicy in ARM's wording (Learn error-policy-requestdisallowedbypolicy). */
-export function requestDisallowedMessage(name: string, assignments: PolicyAssignment[]): string {
+// For a member of an initiative the identifiers also name the initiative and the member's reference id (the
+// policySetDefinition / policyDefinitionReferenceId fields Azure Policy reports with every initiative member).
+export function requestDisallowedMessage(name: string, assignments: MemberAssignment[]): string {
   const ids = assignments.map((a) => {
     const d = policyDefinitionById(a.definitionId)!;
-    return { policyAssignment: { name: a.displayName, id: policyAssignmentArmId(a) }, policyDefinition: { name: d.displayName, id: policyDefinitionArmId(d) } };
+    const set = a.setId ? policyDefinitionById(a.setId) : undefined;
+    return {
+      policyAssignment: { name: a.displayName, id: policyAssignmentArmId(a) }, policyDefinition: { name: d.displayName, id: policyDefinitionArmId(d) },
+      ...(set ? { policySetDefinition: { name: set.displayName, id: policyDefinitionArmId(set) }, policyDefinitionReferenceId: a.referenceId } : {}),
+    };
   });
   return `RequestDisallowedByPolicy: Resource '${name}' was disallowed by policy. Policy identifiers: '${JSON.stringify(ids)}'.`;
 }
@@ -348,7 +439,7 @@ export function requestDisallowedMessage(name: string, assignments: PolicyAssign
  * resource its template defines (ARM PUTs each one, changed or not).
  */
 export function evaluateRequest(before: Topology, after: Topology, requested?: (r: PolicyResource) => boolean): PolicyRequestResult {
-  const assignments = policyAssignmentsOf(after).filter((a) => (a.enforcementMode ?? "Default") === "Default" && effectiveEffect(a) !== "Disabled");
+  const assignments = policyAssignmentsOf(after).flatMap(memberAssignments).filter((a) => (a.enforcementMode ?? "Default") === "Default" && effectiveEffect(a) !== "Disabled");
   const res: PolicyRequestResult = { topology: after, errors: [], deniedBy: [], audits: [], modified: [] };
   if (!assignments.length) return res;
   const pick = (t: Topology) => (requested ? policyResources(t).filter(requested) : requestedResources(before, t));
@@ -374,8 +465,8 @@ export function evaluateRequest(before: Topology, after: Topology, requested?: (
   for (const r of pick(res.topology)) {
     const covering = assignments.filter((a) => assignmentCovers(res.topology, a, r.id) && policyMatch(a, r));
     const denies = covering.filter((a) => effectiveEffect(a) === "Deny");
-    if (denies.length) { res.errors.push(requestDisallowedMessage(r.name, denies)); res.deniedBy.push(...denies.map((a) => a.id)); continue; }
-    for (const a of covering.filter((x) => effectiveEffect(x) === "Audit" || effectiveEffect(x) === "AuditIfNotExists")) res.audits.push(`${r.name}: ${a.displayName}: ${policyMatch(a, r)}`);
+    if (denies.length) { res.errors.push(requestDisallowedMessage(r.name, denies)); res.deniedBy.push(...new Set(denies.map((a) => a.id))); continue; }
+    for (const a of covering.filter((x) => effectiveEffect(x) === "Audit" || effectiveEffect(x) === "AuditIfNotExists")) res.audits.push(`${r.name}: ${a.displayName}${(a as MemberAssignment).referenceId ? ` (${(a as MemberAssignment).referenceId})` : ""}: ${policyMatch(a, r)}`);
   }
   return res;
 }
@@ -389,6 +480,17 @@ export interface ComplianceRow { resource: PolicyResource; state: PolicyComplian
 export function assignmentCompliance(t: Topology, a: PolicyAssignment): ComplianceRow[] {
   const d = policyDefinitionById(a.definitionId);
   if (!d || effectiveEffect(a) === "Disabled") return [];
+  if (d.members) {
+    // An initiative: a resource is non-compliant when any member says so (Learn compliance-states).
+    const byKey = new Map<string, ComplianceRow>();
+    for (const m of memberAssignments(a)) for (const row of assignmentCompliance(t, m)) {
+      const prev = byKey.get(row.resource.key);
+      const reason = row.reason && `${m.referenceId}: ${row.reason}`;
+      if (!prev) byKey.set(row.resource.key, { ...row, reason });
+      else if (row.state === "Non-compliant") byKey.set(row.resource.key, { ...prev, state: "Non-compliant", reason: [prev.reason, reason].filter(Boolean).join(" ") });
+    }
+    return [...byKey.values()];
+  }
   const rows: ComplianceRow[] = [];
   for (const r of policyResources(t)) {
     if (!applicable(d, r) || !assignmentCovers(t, a, r.id)) continue;
@@ -468,11 +570,13 @@ export function policyIssues(t: Topology): Issue[] {
     if (a.displayName.length > 128) err("The display name can be at most 128 characters.");
     if ((a.description ?? "").length > 512) err("The description can be at most 512 characters.");
     if (!scopeExists(t, a.scope)) err(`Scope ${a.scope} doesn't exist. Policies are assigned at a management group, subscription or resource group.`);
-    if (a.parameters.effect && !d.effects.includes(a.parameters.effect)) err(`The effect '${a.parameters.effect}' isn't allowed by '${d.displayName}' (allowed: ${d.effects.join(", ")}).`);
+    if (d.members && a.parameters.effect) err(`'${d.displayName}' is an initiative: it has no effect parameter of its own.`);
+    else if (a.parameters.effect && !d.effects.includes(a.parameters.effect)) err(`The effect '${a.parameters.effect}' isn't allowed by '${d.displayName}' (allowed: ${d.effects.join(", ")}).`);
     for (const p of d.parameters) {
       const v = a.parameters[p.key];
       const empty = v === undefined || (Array.isArray(v) ? v.filter((x) => x.trim()).length === 0 : !v.trim());
       if (p.required && empty) err(`The parameter '${p.label}' is required.`);
+      if (p.allowedValues && v !== undefined && !empty && ![v].flat().every((x) => p.allowedValues!.includes(x.trim()))) err(`The value '${[v].flat().join(", ")}' isn't allowed for '${p.label}' (allowed: ${p.allowedValues.join(", ")}).`);
     }
     if (d.id === "e56962a6-4747-49cd-b67b-bf8b01975c4c") for (const l of paramValue(a, "listOfAllowedLocations")) if (l.trim() && !LOCATIONS.includes(lc(l.trim())) && lc(l.trim()) !== "global") issues.push({ severity: "warning", resource: label, message: `'${l}' isn't one of the lab's regions (${LOCATIONS.join(", ")}).` });
     for (const n of a.notScopes ?? []) if (n.trim() && !scopeInherits(t, a.scope, n.trim())) issues.push({ severity: "warning", resource: label, message: `Excluded scope ${n} isn't inside the assignment's scope, so excluding it changes nothing.` });

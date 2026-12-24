@@ -4,7 +4,7 @@
 
 import {
   assignableScopes, assignmentCompliance, defaultGovernance, effectiveEffect, LAB_LOCATION, LOCATIONS, paramValue, policyAssignmentArmId,
-  policyAssignmentsOf, policyDefinitionById, POLICY_DEFINITIONS, resourceLocation, resourceTags, collection, scopeCompliance, scopeName,
+  memberAssignments, policyAssignmentsOf, policyDefinitionById, POLICY_DEFINITIONS, resourceLocation, resourceTags, collection, scopeCompliance, scopeName,
   allScopes, type PolicyAssignment, type PolicyEffect, type ResourceKind, type Topology,
   placementOf, subscriptionName,
 } from "@packetwalk/engine";
@@ -50,7 +50,7 @@ function ComplianceOverview() {
           <tr key={policyAssignmentArmId(a)}>
             <td><a href={href("policy", "overview", encodeURIComponent(policyAssignmentArmId(a)))}>{a.displayName}</a></td>
             <td>{scopeName(a.scope, t)}</td>
-            <td>{effectiveEffect(a)}</td>
+            <td>{effectLabel(a)}</td>
             <td>{a.enforcementMode === "DoNotEnforce" ? "Disabled (DoNotEnforce)" : "Enabled"}</td>
             <td><Status value={effectiveEffect(a) === "Disabled" ? "Disabled" : nonCompliant ? "Non-compliant" : "Compliant"} /></td>
             <td>{nonCompliant} of {total}</td>
@@ -60,6 +60,11 @@ function ComplianceOverview() {
     )}
     <p className="hint">Compliance is evaluated straight away here; in Azure a new assignment takes a while to show results. Deny and Modify act on new creates and updates only: existing resources are marked non-compliant, not changed.</p>
   </>;
+}
+
+/** Effect column: an initiative has none of its own, so it lists its members' effects. */
+function effectLabel(a: PolicyAssignment): string {
+  return policyDefinitionById(a.definitionId)?.members ? `Initiative (${memberAssignments(a).map(effectiveEffect).join(", ")})` : effectiveEffect(a);
 }
 
 function AssignmentDetail({ id }: { id: string }) {
@@ -75,10 +80,11 @@ function AssignmentDetail({ id }: { id: string }) {
     <h2 className="section-title">{a.displayName}</h2>
     {errors.length > 0 && <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong><ul>{errors.map((e) => <li key={e}>{e}</li>)}</ul></div>}
     <div className="essentials"><dl>
-      <div><dt>Definition</dt><dd>{d?.displayName ?? a.definitionId} <span className="hint">({d?.policyType})</span></dd></div>
+      <div><dt>Definition</dt><dd>{d?.displayName ?? a.definitionId} <span className="hint">({d?.policyType}{d?.members ? " initiative" : ""})</span></dd></div>
+      {d?.members && <div><dt>Policies in the initiative</dt><dd>{memberAssignments(a).map((m) => `${m.referenceId}: ${policyDefinitionById(m.definitionId)?.displayName ?? m.definitionId} (${effectiveEffect(m)})`).join("; ")}</dd></div>}
       <div><dt>Scope</dt><dd>{scopeName(a.scope, t)}</dd></div>
       <div><dt>Excluded scopes</dt><dd>{(a.notScopes ?? []).filter(Boolean).map((n) => scopeName(n, t)).join(", ") || "None"}</dd></div>
-      <div><dt>Effect</dt><dd>{effectiveEffect(a)}</dd></div>
+      {!d?.members && <div><dt>Effect</dt><dd>{effectiveEffect(a)}</dd></div>}
       {d?.parameters.map((p) => <div key={p.key}><dt>{p.label}</dt><dd className="mono">{paramValue(a, p.key).map((v) => (v.startsWith("/") ? scopeName(v, t) : v)).join(", ") || "(empty)"}</dd></div>)}
       <div><dt>Assignment ID</dt><dd className="mono small">{policyAssignmentArmId(a)}</dd></div>
     </dl></div>
@@ -91,6 +97,11 @@ function AssignmentDetail({ id }: { id: string }) {
           {d.effects.map((x) => <option key={x}>{x}</option>)}
         </select></label>
       )}
+      {d?.parameters.filter((p) => p.allowedValues).map((p) => (
+        <label key={p.key} className="inline-field">{p.label} <select value={paramValue(a, p.key)[0] ?? ""} onChange={(e) => save((y) => { y.parameters = { ...y.parameters, [p.key]: e.target.value }; })}>
+          {p.allowedValues!.map((x) => <option key={x}>{x}</option>)}
+        </select></label>
+      ))}
       <button type="button" className="cmd" onClick={remove}>Delete assignment</button>
     </div>
     <h3>Resource compliance</h3>
@@ -122,7 +133,7 @@ function AssignmentList() {
           <td><a href={href("policy", "overview", encodeURIComponent(policyAssignmentArmId(a)))}>{a.displayName}</a></td>
           <td>{policyDefinitionById(a.definitionId)?.displayName ?? a.definitionId}</td>
           <td>{scopeName(a.scope, t)}</td>
-          <td>{effectiveEffect(a)}</td>
+          <td>{effectLabel(a)}</td>
           <td>{a.enforcementMode === "DoNotEnforce" ? "DoNotEnforce" : "Default"}</td>
         </tr>
       ))}</tbody>
@@ -140,7 +151,7 @@ function DefinitionList({ onAssign }: { onAssign: () => void }) {
           <td><strong>{d.displayName}</strong><div className="hint small mono">{d.id}</div></td>
           <td>{d.policyType === "BuiltIn" ? "Built-in" : "Custom"}</td>
           <td>{d.category}</td>
-          <td>{d.effects.join(", ")}</td>
+          <td>{d.members ? `Initiative: ${d.members.map((m) => policyDefinitionById(m.definitionId)?.displayName ?? m.definitionId).join("; ")}` : d.effects.join(", ")}</td>
           <td className="small">{d.description} <span className="hint">Source: {d.source}. Mode: {d.mode}.</span></td>
         </tr>
       ))}</tbody>
@@ -177,7 +188,7 @@ function AssignPolicy({ onClose }: { onClose: () => void }) {
       gov(x).policyAssignments = [...policyAssignmentsOf(x), { id, displayName: display, definitionId: d.id, scope, notScopes: exclude ? [exclude] : undefined, enforcementMode: enforce ? undefined : "DoNotEnforce", parameters: p }];
     })}>
       <label>Policy definition<select value={defId} onChange={(e) => { setDefId(e.target.value); setEffect(""); setParams({}); }}>
-        {POLICY_DEFINITIONS.map((x) => <option key={x.id} value={x.id}>{x.displayName}{x.policyType === "Custom" ? " (landing zones)" : ""}</option>)}
+        {POLICY_DEFINITIONS.map((x) => <option key={x.id} value={x.id}>{x.displayName}{x.members ? " (landing zones initiative)" : x.policyType === "Custom" ? " (landing zones)" : ""}</option>)}
       </select></label>
       <label>Scope<select value={scope} onChange={(e) => { setScope(e.target.value); setExclude(""); }}>{scopes.map((s) => <option key={s.scope} value={s.scope}>{s.label}</option>)}</select></label>
       <label>Exclusion (optional)<select value={exclude} onChange={(e) => setExclude(e.target.value)}>
@@ -188,7 +199,11 @@ function AssignPolicy({ onClose }: { onClose: () => void }) {
       {d.effects.length > 1 && <label>Effect<select value={effect || d.defaultEffect} onChange={(e) => setEffect(e.target.value as PolicyEffect)}>{d.effects.map((x) => <option key={x}>{x}</option>)}</select></label>}
       {d.parameters.map((q) => (
         <label key={q.key}>{q.label}{q.list ? " (comma separated)" : ""}
-          {q.key === "listOfAllowedLocations" ? (
+          {q.allowedValues ? (
+            <select value={params[q.key] ?? (q.defaultValue ?? [])[0] ?? ""} onChange={(e) => setParams({ ...params, [q.key]: e.target.value })}>
+              {q.allowedValues.map((x) => <option key={x}>{x}</option>)}
+            </select>
+          ) : q.key === "listOfAllowedLocations" ? (
             <select multiple value={(params[q.key] ?? "").split(",").filter(Boolean)} onChange={(e) => setParams({ ...params, [q.key]: [...e.target.selectedOptions].map((o) => o.value).join(",") })}>
               {LOCATIONS.map((l) => <option key={l}>{l}</option>)}
             </select>
@@ -221,7 +236,7 @@ export function ScopePolicies({ scope }: { scope: string }) {
           <tr key={policyAssignmentArmId(a)}>
             <td><a href={href("policy", "overview", encodeURIComponent(policyAssignmentArmId(a)))}>{a.displayName}</a></td>
             <td>{scopeName(a.scope, t)}{a.scope.toLowerCase() === scope.toLowerCase() ? "" : " (inherited)"}</td>
-            <td>{effectiveEffect(a)}</td>
+            <td>{effectLabel(a)}</td>
             <td>{nonCompliant} of {total}</td>
           </tr>
         ))}</tbody>

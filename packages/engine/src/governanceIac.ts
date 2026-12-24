@@ -98,7 +98,7 @@ export function toGovernanceBicep(t: Topology): string {
       continue;
     }
     L.push("");
-    if (d.policyType === "Custom") L.push(`// ${d.id} is an Azure landing zones custom definition: deploy the definitions to the tenant root group first.`);
+    if (d.policyType === "Custom") L.push(`// ${d.id} is an Azure landing zones custom ${d.members ? "initiative" : "definition"}: deploy the ${d.members ? "initiative and its custom definitions" : "definitions"} to the tenant root group first.`);
     L.push(`resource ${ident("pa", a.id)} 'Microsoft.Authorization/policyAssignments@${PA_API}' = {`, `  name: ${q(a.id)}`, `  scope: ${sym(mgId)}`);
     if (needsIdentity(a)) L.push(`  location: ${q(LAB_LOCATION)}`, "  identity: { type: 'SystemAssigned' } // Modify needs a managed identity; grant it Tag Contributor to remediate");
     L.push("  properties: {", `    displayName: ${q(a.displayName)}`);
@@ -150,7 +150,7 @@ export function toGovernanceTerraform(t: Topology): string {
     const type = kind === "mg" ? "azurerm_management_group_policy_assignment" : kind === "rg" ? "azurerm_resource_group_policy_assignment" : "azurerm_subscription_policy_assignment";
     const scopeArg = kind === "mg" ? `management_group_id  = ${g.managementGroups.some((m) => m.id === mgId) ? mgRef(mgId!) : tq(a.scope)}` : kind === "rg" ? `resource_group_id    = ${tq(a.scope)}` : `subscription_id      = ${tq(a.scope)}`;
     L.push("");
-    if (d.policyType === "Custom") L.push(`# ${d.id} is an Azure landing zones custom definition: deploy the definitions to the tenant root group first.`);
+    if (d.policyType === "Custom") L.push(`# ${d.id} is an Azure landing zones custom ${d.members ? "initiative" : "definition"}: deploy the ${d.members ? "initiative and its custom definitions" : "definitions"} to the tenant root group first.`);
     L.push(`resource "${type}" "${ident("pa", a.id)}" {`, `  name                 = ${tq(a.id)}`, `  ${scopeArg}`, `  policy_definition_id = ${tq(policyDefinitionArmId(d))}`, `  display_name         = ${tq(a.displayName)}`);
     if (a.description) L.push(`  description          = ${tq(a.description)}`);
     if (a.enforcementMode === "DoNotEnforce") L.push("  enforce              = false");
