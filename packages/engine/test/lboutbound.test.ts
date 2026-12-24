@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { defaultSnatPorts, lbOutboundFor, outboundMethod, snatPortsPerInstance, validate, walk, type Topology } from "../src/index";
+import { defaultSnatPorts, deployTemplate, lbOutboundFor, outboundMethod, parseBicep, parseQuickBuild, parseTerraform, snatPortsPerInstance, toBicep, toQuickBuild, toTerraform, validate, walk, type Topology } from "../src/index";
 import { publicLbLab as lab } from "./fixtures";
 
 const errors = (t: Topology) => validate(t).filter((i) => i.severity === "error").map((i) => i.message);
@@ -90,5 +90,64 @@ describe("load balancer outbound connectivity", () => {
     expect(snatPortsPerInstance(lb, lb.outboundRules![0])).toBe(1024);
     lb.outboundRules![0].allocatedOutboundPorts = 32000;
     expect(snatPortsPerInstance(lb, lb.outboundRules![0])).toBe(32000);
+  });
+
+  it("exports outbound rules and disableOutboundSnat to Bicep and Terraform, and imports them back", () => {
+    const t = withOutboundRule("Tcp");
+    Object.assign(t.loadBalancers![0].outboundRules![0], { allocatedOutboundPorts: 16000, idleTimeoutMinutes: 15, enableTcpReset: true });
+    const bicep = toBicep(t);
+    expect(bicep).toContain("disableOutboundSnat: true");
+    expect(bicep).toMatch(/outboundRules: \[\n\s+\{\n\s+name: 'out-web'/);
+    expect(bicep).toContain("frontendIPConfigurations: [ { id: resourceId('Microsoft.Network/loadBalancers/frontendIPConfigurations', 'lb-pub', 'fe-out') } ]");
+    expect(bicep).toMatch(/allocatedOutboundPorts: 16000\n\s+idleTimeoutInMinutes: 15\n\s+enableTcpReset: true/);
+    const tf = toTerraform(t);
+    expect(tf).toContain('resource "azurerm_lb_outbound_rule"');
+    expect(tf).toContain("disable_outbound_snat          = true");
+    expect(tf).toMatch(/allocated_outbound_ports = 16000/);
+    expect(tf).toMatch(/tcp_reset_enabled        = true/);
+    for (const back of [parseBicep(bicep), parseTerraform(tf)]) {
+      expect(back.errors).toEqual([]);
+      expect(back.notes.some((n) => /outbound/i.test(n))).toBe(false);
+      const lb = back.topology!.loadBalancers![0];
+      expect(lb.rules[0].disableOutboundSnat).toBe(true);
+      expect(lb.outboundRules).toEqual([{ name: "out-web", frontends: ["fe-out"], backendPool: "pool-web", protocol: "Tcp", allocatedOutboundPorts: 16000, idleTimeoutMinutes: 15, enableTcpReset: true }]);
+      expect(errors(back.topology!)).toEqual([]);
+    }
+    // azurerm's allocated_outbound_ports defaults to 1024 when it's left out.
+    const tfDefault = tf.replace(/\n\s*allocated_outbound_ports = 16000/, "");
+    expect(parseTerraform(tfDefault).topology!.loadBalancers![0].outboundRules![0].allocatedOutboundPorts).toBe(1024);
+    // Default allocation (0) round-trips as absent.
+    const zero = withOutboundRule();
+    expect(toBicep(zero)).toContain("allocatedOutboundPorts: 0");
+    expect(parseTerraform(toTerraform(zero)).topology!.loadBalancers![0].outboundRules![0].allocatedOutboundPorts).toBeUndefined();
+  });
+
+  it("pipeline deploys keep outbound rules and show changes in what-if", () => {
+    const t = withOutboundRule();
+    const same = deployTemplate(t, parseBicep(toBicep(t)).topology!, { mode: "Incremental" });
+    expect(same.errors).toEqual([]);
+    expect(same.changes.filter((c) => c.change !== "NoChange" && c.change !== "Ignore")).toEqual([]);
+    expect(same.after.loadBalancers![0].outboundRules![0].name).toBe("out-web");
+    // A template without the outbound rule removes it (properties are replaced).
+    const plain = lab();
+    plain.loadBalancers![0].frontends = t.loadBalancers![0].frontends;
+    const r = deployTemplate(t, parseBicep(toBicep(plain)).topology!, { mode: "Incremental" });
+    expect(r.changes.some((c) => c.change === "Modify" && c.name === "lb-pub")).toBe(true);
+    expect(r.after.loadBalancers![0].outboundRules ?? []).toEqual([]);
+  });
+
+  it("quick-build writes and reads outbound rules and nosnat", () => {
+    const qbText = "vnet v 10.1.0.0/16\nsubnet v/s 10.1.1.0/24 nsg n\nnsg n\nvm v/s w1 listen tcp/80\nlb lbp public backends w1 probe tcp/80 rule tcp/80 outbound all/2048";
+    const r = parseQuickBuild(qbText);
+    expect(r.errors).toEqual([]);
+    const lb = r.topology.loadBalancers![0];
+    expect(lb.rules[0].disableOutboundSnat).toBe(true);
+    expect(lb.outboundRules).toEqual([{ name: "outbound", frontends: ["fe"], backendPool: "pool", protocol: "All", allocatedOutboundPorts: 2048 }]);
+    expect(errors(r.topology)).toEqual([]);
+    expect(toQuickBuild(r.topology)).toMatch(/rule tcp\/80 outbound all\/2048/);
+    const ns = parseQuickBuild(qbText.replace(" outbound all/2048", " nosnat"));
+    expect(ns.topology.loadBalancers![0].rules[0].disableOutboundSnat).toBe(true);
+    expect(toQuickBuild(ns.topology)).toMatch(/rule tcp\/80 nosnat/);
+    expect(toQuickBuild(withOutboundRule())).toMatch(/load balancer "lb-pub"/);
   });
 });

@@ -258,7 +258,8 @@ export function armResources(t: Topology): ArmResource[] {
       : { subnet: f.subnetId ? ref(subnetRef(f.subnetId) ?? f.subnetId) : undefined, privateIPAddress: f.privateIp } })),
     backendAddressPools: lb.backendPools.map((p) => p.name),
     probes: lb.probes.map((p) => ({ name: p.name, properties: { protocol: p.protocol, port: p.port, requestPath: p.protocol === "Tcp" ? undefined : p.requestPath ?? "/" } })),
-    loadBalancingRules: lb.rules.map((r) => ({ name: r.name, properties: { frontendIPConfiguration: r.frontend, backendAddressPool: r.backendPool, probe: r.probe, protocol: r.protocol, frontendPort: r.frontendPort, backendPort: r.backendPort } })),
+    loadBalancingRules: lb.rules.map((r) => ({ name: r.name, properties: { frontendIPConfiguration: r.frontend, backendAddressPool: r.backendPool, probe: r.probe, protocol: r.protocol, frontendPort: r.frontendPort, backendPort: r.backendPort, disableOutboundSnat: r.disableOutboundSnat ? true : undefined } })),
+    outboundRules: (lb.outboundRules ?? []).length ? (lb.outboundRules ?? []).map((o) => ({ name: o.name, properties: { frontendIPConfigurations: o.frontends, backendAddressPool: o.backendPool, protocol: o.protocol, allocatedOutboundPorts: o.allocatedOutboundPorts ?? 0, idleTimeoutInMinutes: o.idleTimeoutMinutes ?? 4, enableTcpReset: o.enableTcpReset ? true : undefined } })) : undefined,
   } });
   const wafName = (id?: string) => (id ? (t.wafPolicies ?? []).find((p) => p.id === id)?.name ?? id : undefined);
   for (const p of t.wafPolicies ?? []) add(`${NET}/ApplicationGatewayWebApplicationFirewallPolicies`, p.name, { properties: {

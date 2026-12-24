@@ -848,9 +848,29 @@ function mapBicep(file: BicepFile, ctx?: Topology): ImportResult {
         backendPool: lbChild(get(rp, "backendAddressPool", "id"), "backendAddressPools", `rule ${rname} backendAddressPool`, x.line, lb).name,
         probe: lbChild(probe, "probes", `rule ${rname} probe`, x.line, lb).name,
         frontendPort: num(get(rp, "frontendPort"), `rule ${rname} frontendPort`, x.line), backendPort: num(get(rp, "backendPort"), `rule ${rname} backendPort`, x.line),
+        ...(bool(get(rp, "disableOutboundSnat"), "disableOutboundSnat") ? { disableOutboundSnat: true } : {}),
       });
     }
-    if (get(props as Obj, "inboundNatRules") || get(props as Obj, "outboundRules") || get(props as Obj, "inboundNatPools")) notes.push(`${name}: inbound NAT and outbound rules aren't simulated yet, so they were left off.`);
+    // Outbound rules (template reference: allocatedOutboundPorts 0 = default allocation, idle timeout default 4).
+    for (const x of objs(get(props as Obj, "outboundRules"), "outboundRules")) {
+      const oname = str(get(x, "name"), "outbound rule name", x.line);
+      const op = get(x, "properties");
+      if (op?.k !== "obj") throw new Fail(`outbound rule ${oname} has no properties.`, x.line);
+      const proto = str(get(op, "protocol"), `outbound rule ${oname} protocol`, x.line);
+      const protocol = (["Tcp", "Udp", "All"] as const).find((y) => y.toLowerCase() === proto.toLowerCase());
+      if (!protocol) throw new Fail(`outbound rule ${oname}: protocol must be Tcp, Udp or All.`, x.line);
+      const ports = get(op, "allocatedOutboundPorts") ? num(get(op, "allocatedOutboundPorts"), `outbound rule ${oname} allocatedOutboundPorts`, x.line) : 0;
+      const idle = get(op, "idleTimeoutInMinutes") ? num(get(op, "idleTimeoutInMinutes"), `outbound rule ${oname} idleTimeoutInMinutes`, x.line) : 4;
+      (lb.outboundRules ??= []).push({
+        name: oname, protocol,
+        frontends: objs(get(op, "frontendIPConfigurations"), "frontendIPConfigurations").map((f) => lbChild(get(f, "id"), "frontendIPConfigurations", `outbound rule ${oname} frontendIPConfigurations`, f.line, lb).name),
+        backendPool: lbChild(get(op, "backendAddressPool", "id"), "backendAddressPools", `outbound rule ${oname} backendAddressPool`, x.line, lb).name,
+        ...(ports ? { allocatedOutboundPorts: ports } : {}),
+        ...(idle !== 4 ? { idleTimeoutMinutes: idle } : {}),
+        ...(bool(get(op, "enableTcpReset"), "enableTcpReset") ? { enableTcpReset: true } : {}),
+      });
+    }
+    if (get(props as Obj, "inboundNatRules") || get(props as Obj, "inboundNatPools")) notes.push(`${name}: inbound NAT rules aren't simulated yet, so they were left off.`);
     t.loadBalancers!.push(lb);
     const pubs = lb.frontends.filter((x) => x.publicIp);
     if (pubs.length) notes.push(`Azure assigns public IPs at deployment, so ${name}'s public frontend(s) got simulated ones: ${pubs.map((x) => `${x.name} ${x.publicIp}`).join(", ")}.`);

@@ -602,9 +602,23 @@ function bicepLoadBalancers(t: Topology, NET: string): string[] {
       L.push(`          frontendIPConfiguration: { id: ${lbChildId("frontendIPConfigurations", lb.name, r.frontend)} }`);
       L.push(`          backendAddressPool: { id: ${lbChildId("backendAddressPools", lb.name, r.backendPool)} }`);
       L.push(`          probe: { id: ${lbChildId("probes", lb.name, r.probe)} }`);
-      L.push(`          protocol: ${q(r.protocol)}`, `          frontendPort: ${r.frontendPort}`, `          backendPort: ${r.backendPort}`, "          enableFloatingIP: false", "          idleTimeoutInMinutes: 4", "          loadDistribution: 'Default'", "        }", "      }");
+      L.push(`          protocol: ${q(r.protocol)}`, `          frontendPort: ${r.frontendPort}`, `          backendPort: ${r.backendPort}`, "          enableFloatingIP: false", "          idleTimeoutInMinutes: 4", "          loadDistribution: 'Default'");
+      if (r.disableOutboundSnat) L.push("          disableOutboundSnat: true");
+      L.push("        }", "      }");
     }
-    L.push("    ]", "  }", "}");
+    L.push("    ]");
+    // Learn (outbound-rules; template reference loadBalancers outboundRules): frontendIPConfigurations, backendAddressPool,
+    // protocol, allocatedOutboundPorts (0 = default allocation), idleTimeoutInMinutes, enableTcpReset.
+    const orules = lb.outboundRules ?? [];
+    if (orules.length) {
+      L.push("    outboundRules: [");
+      for (const o of orules) {
+        L.push("      {", `        name: ${q(o.name)}`, "        properties: {", `          frontendIPConfigurations: [ ${o.frontends.map((f) => `{ id: ${lbChildId("frontendIPConfigurations", lb.name, f)} }`).join(", ")} ]`);
+        L.push(`          backendAddressPool: { id: ${lbChildId("backendAddressPools", lb.name, o.backendPool)} }`, `          protocol: ${q(o.protocol)}`, `          allocatedOutboundPorts: ${o.allocatedOutboundPorts ?? 0}`, `          idleTimeoutInMinutes: ${o.idleTimeoutMinutes ?? 4}`, `          enableTcpReset: ${o.enableTcpReset ? "true" : "false"}`, "        }", "      }");
+      }
+      L.push("    ]");
+    }
+    L.push("  }", "}");
   }
   return L;
 }
@@ -645,7 +659,17 @@ function terraformLoadBalancers(t: Topology, RGL: string[]): string[] {
     for (const r of lb.rules) {
       L.push("", `resource "azurerm_lb_rule" "${ident("lbrule", `${lb.name}_${r.name}`)}" {`, `  name                           = ${tq(r.name)}`, `  loadbalancer_id                = ${ref}`);
       L.push(`  protocol                       = ${tq(r.protocol)}`, `  frontend_port                  = ${r.frontendPort}`, `  backend_port                   = ${r.backendPort}`, `  frontend_ip_configuration_name = ${tq(r.frontend)}`);
-      L.push(`  backend_address_pool_ids       = [azurerm_lb_backend_address_pool.${poolSym(r.backendPool)}.id]`, `  probe_id                       = azurerm_lb_probe.${probeSym(r.probe)}.id`, "}");
+      L.push(`  backend_address_pool_ids       = [azurerm_lb_backend_address_pool.${poolSym(r.backendPool)}.id]`, `  probe_id                       = azurerm_lb_probe.${probeSym(r.probe)}.id`);
+      if (r.disableOutboundSnat) L.push("  disable_outbound_snat          = true");
+      L.push("}");
+    }
+    // azurerm_lb_outbound_rule: allocated_outbound_ports defaults to 1024 in the provider (ARM's 0 = default allocation), so it is always written.
+    for (const o of lb.outboundRules ?? []) {
+      L.push("", `resource "azurerm_lb_outbound_rule" "${ident("lbout", `${lb.name}_${o.name}`)}" {`, `  name                     = ${tq(o.name)}`, `  loadbalancer_id          = ${ref}`, `  protocol                 = ${tq(o.protocol)}`);
+      L.push(`  backend_address_pool_id  = azurerm_lb_backend_address_pool.${poolSym(o.backendPool)}.id`, `  allocated_outbound_ports = ${o.allocatedOutboundPorts ?? 0}`, `  idle_timeout_in_minutes  = ${o.idleTimeoutMinutes ?? 4}`);
+      if (o.enableTcpReset) L.push("  tcp_reset_enabled        = true");
+      for (const f of o.frontends) L.push("", "  frontend_ip_configuration {", `    name = ${tq(f)}`, "  }");
+      L.push("}");
     }
     for (const p of lb.backendPools) for (const id of p.vmIds) {
       const vm = t.vms.find((v) => v.id === id);

@@ -62,7 +62,7 @@ export const QUICK_BUILD_SYNTAX: { syntax: string; example: string }[] = [
   { syntax: "afdgroup <profile>/<group> [probe http|https[/<path>]] [get] [interval <s>] [noprobe] [samples <n>/<required>] [latency <ms>]", example: "afdgroup afd-shop/og-web probe http/health interval 30" },
   { syntax: "afdorigin <profile>/<group> <name> <host|ip> [priority 1-5] [weight 1-1000] [http <port>] [https <port>] [hostheader <host>] [disabled] (creates the group if needed)", example: "afdorigin afd-shop/og-web lb-uksouth 203.0.113.100 priority 1" },
   { syntax: "afdroute <profile>/<route> <endpoint> <group> [patterns /*,/images/*] [protocols http,https] [forward http|https|match] [disabled]", example: "afdroute afd-shop/route-web shop og-web forward http" },
-  { syntax: "lb <name> <vnet>/<subnet>|public [ip <ip>] backends <vm>,… probe <tcp|http|https>/<port>[/path] rule <tcp|udp>/<port>[:<backend port>]|haports …", example: "lb lb-web spoke1/snet-lb backends web01,web02 probe tcp/80 rule tcp/80" },
+  { syntax: "lb <name> <vnet>/<subnet>|public [ip <ip>] backends <vm>,… probe <tcp|http|https>/<port>[/path] rule <tcp|udp>/<port>[:<backend port>]|haports … [nosnat] [outbound tcp|udp|all[/<ports>]]", example: "lb lb-web spoke1/snet-lb backends web01,web02 probe tcp/80 rule tcp/80" },
 ];
 
 interface Stmt { line: number; text: string; words: string[] }
@@ -660,6 +660,7 @@ export function parseQuickBuild(text: string): QuickBuildResult {
     if (!isPublic && !loc) continue;
     const lb: LoadBalancer = { id: `qb-lb-${slug(name)}`, name, frontends: [isPublic ? { name: "fe" } : { name: "fe", subnetId: loc!.subnet.id }], backendPools: [{ name: "pool", vmIds: [] }], probes: [], rules: [] };
     let bad = false;
+    let nosnat = false;
     for (let i = 0; i < opts.length && !bad; i++) {
       const k = opts[i].toLowerCase();
       const v = opts[i + 1];
@@ -690,9 +691,20 @@ export function parseQuickBuild(text: string): QuickBuildResult {
         i++;
       } else if (k === "haports") {
         lb.rules.push({ name: "rule-haports", frontend: "fe", backendPool: "pool", probe: "probe", protocol: "All", frontendPort: 0, backendPort: 0 });
-      } else { err(s, `Unknown load balancer option "${opts[i]}" (use ip, backends, probe, rule or haports).`); bad = true; }
+      } else if (k === "nosnat") {
+        nosnat = true;
+      } else if (k === "outbound") {
+        // Learn outbound-rules: an outbound rule on the frontend; its load-balancing rules must then disable outbound SNAT.
+        const m = /^(tcp|udp|all)(?:\/(\d{1,5}))?$/i.exec(v ?? "");
+        if (!m) { err(s, `"outbound" should be tcp, udp or all, with /<ports per instance> to allocate ports, e.g. outbound all/1024.`); bad = true; break; }
+        const protocol = ({ tcp: "Tcp", udp: "Udp", all: "All" } as const)[m[1].toLowerCase() as "tcp" | "udp" | "all"];
+        lb.outboundRules = [{ name: "outbound", frontends: ["fe"], backendPool: "pool", protocol, ...(m[2] && Number(m[2]) ? { allocatedOutboundPorts: Number(m[2]) } : {}) }];
+        nosnat = true;
+        i++;
+      } else { err(s, `Unknown load balancer option "${opts[i]}" (use ip, backends, probe, rule, haports, nosnat or outbound).`); bad = true; }
     }
     if (bad) continue;
+    if (nosnat) lb.rules.forEach((r) => { r.disableOutboundSnat = true; });
     if (!lb.probes.length) { err(s, `Load balancer "${name}" needs a health probe, e.g. probe tcp/80.`); continue; }
     if (!lb.rules.length) { err(s, `Load balancer "${name}" needs a rule, e.g. rule tcp/80 or haports.`); continue; }
     if (isPublic && !lb.frontends[0].publicIp) lb.frontends[0].publicIp = nextPublicIp(usedPublicIps(t));
@@ -1039,13 +1051,21 @@ export function toQuickBuild(t: Topology): string {
     const vms = (pool?.vmIds ?? []).map((id) => t.vms.find((v) => v.id === id)?.name);
     const fits = (loc || fe?.publicIp) && lb.frontends.length === 1 && lb.backendPools.length === 1 && lb.probes.length === 1 && lb.rules.length > 0 && NAME_RE.test(lb.name) && vms.every((n) => n && NAME_RE.test(n))
       && lb.rules.every((r) => r.protocol !== "All" || (r.frontendPort === 0 && r.backendPort === 0)) && (probe.protocol === "Tcp" || !/\s/.test(probe.requestPath ?? "/"));
+    const outs = lb.outboundRules ?? [];
+    const ob = outs[0];
+    const snatOff = lb.rules.every((r) => r.disableOutboundSnat);
+    const outFits = (lb.rules.every((r) => !r.disableOutboundSnat) || snatOff) && outs.length <= 1
+      && (!ob || (ob.name === "outbound" && ob.frontends.length === 1 && ob.frontends[0] === fe?.name && ob.backendPool === pool?.name && (ob.idleTimeoutMinutes ?? 4) === 4 && !ob.enableTcpReset && snatOff));
     if (!fits) { skipped.push(`load balancer "${lb.name}" (more than one frontend, pool or probe)`); continue; }
+    if (!outFits) { skipped.push(`load balancer "${lb.name}" (outbound rules or outbound SNAT settings quick-build can't write)`); continue; }
     const o: string[] = [];
     if (fe.publicIp) o.push(`ip ${fe.publicIp}`);
     else if (fe.privateIp) o.push(`ip ${fe.privateIp}`);
     if (vms.length) o.push(`backends ${vms.join(",")}`);
     o.push(`probe ${probe.protocol.toLowerCase()}/${probe.port}${probe.protocol !== "Tcp" && (probe.requestPath ?? "/") !== "/" ? probe.requestPath : ""}`);
     for (const r of lb.rules) o.push(r.protocol === "All" ? "haports" : `rule ${r.protocol.toLowerCase()}/${r.frontendPort}${r.backendPort !== r.frontendPort ? `:${r.backendPort}` : ""}`);
+    if (ob) o.push(`outbound ${ob.protocol.toLowerCase()}${ob.allocatedOutboundPorts ? `/${ob.allocatedOutboundPorts}` : ""}`);
+    else if (snatOff) o.push("nosnat");
     lines.push(`lb ${lb.name} ${fe.publicIp ? "public" : `${loc!.v.name}/${loc!.s.name}`} ${o.join(" ")}`);
   }
   for (const ng of t.natGateways ?? []) {

@@ -572,7 +572,31 @@ export function parseTerraform(text: string): ImportResult {
     const probe = idRef(r.body, "probe_id", ["azurerm_lb_probe"], probeByKey, r.line);
     if (!lb.probes.some((p) => p.name === probe)) throw new Fail("probe_id: the probe isn't on this load balancer.", r.line);
     if (bool(r.body, "floating_ip_enabled") || bool(r.body, "enable_floating_ip")) notes.push(`${lb.name}/${name}: floating IP isn't simulated yet, so it was left off.`);
-    lb.rules.push({ name, protocol, frontend: fe, backendPool: pool.name, probe, frontendPort: num(r.body, "frontend_port", r.line), backendPort: num(r.body, "backend_port", r.line) });
+    lb.rules.push({ name, protocol, frontend: fe, backendPool: pool.name, probe, frontendPort: num(r.body, "frontend_port", r.line), backendPort: num(r.body, "backend_port", r.line), ...(bool(r.body, "disable_outbound_snat") ? { disableOutboundSnat: true } : {}) });
+  });
+  // azurerm_lb_outbound_rule (provider defaults: allocated_outbound_ports 1024, idle_timeout_in_minutes 4,
+  // tcp_reset_enabled false; enable_tcp_reset is the deprecated 4.x name).
+  each("azurerm_lb_outbound_rule", (r) => {
+    const name = nameOf(r);
+    const lb = lbOf(r.body, r.line);
+    const proto = str(r.body, "protocol", r.line);
+    const protocol = (["Tcp", "Udp", "All"] as const).find((x) => x.toLowerCase() === proto.toLowerCase());
+    if (!protocol) throw new Fail("protocol must be Tcp, Udp or All.", r.line);
+    const frontends = blocks(r.body, "frontend_ip_configuration").map((f) => {
+      const fe = str(f.body, "name", f.line, "frontend name");
+      if (!lb.frontends.some((x) => x.name === fe)) throw new Fail(`frontend_ip_configuration: ${lb.name} has no frontend called ${fe}.`, f.line);
+      return fe;
+    });
+    const pool = idRef(r.body, "backend_address_pool_id", ["azurerm_lb_backend_address_pool"], poolByKey, r.line);
+    if (!lb.backendPools.includes(pool)) throw new Fail("backend_address_pool_id: the pool isn't on this load balancer.", r.line);
+    const ports = r.body.attrs.has("allocated_outbound_ports") ? num(r.body, "allocated_outbound_ports", r.line) : 1024;
+    const idle = r.body.attrs.has("idle_timeout_in_minutes") ? num(r.body, "idle_timeout_in_minutes", r.line) : 4;
+    (lb.outboundRules ??= []).push({
+      name, protocol, frontends, backendPool: pool.name,
+      ...(ports ? { allocatedOutboundPorts: ports } : {}),
+      ...(idle !== 4 ? { idleTimeoutMinutes: idle } : {}),
+      ...(bool(r.body, "tcp_reset_enabled") || bool(r.body, "enable_tcp_reset") ? { enableTcpReset: true } : {}),
+    });
   });
   each("azurerm_network_interface_backend_address_pool_association", (r) => {
     const nicRes = refTo(attr(r.body, "network_interface_id"), ["azurerm_network_interface"], "network_interface_id", r.line);
@@ -581,8 +605,8 @@ export function parseTerraform(text: string): ImportResult {
     const pool = idRef(r.body, "backend_address_pool_id", ["azurerm_lb_backend_address_pool"], poolByKey, r.line);
     if (!pool.vmIds.includes(vm.id)) pool.vmIds.push(vm.id);
   });
-  const lbExtras = ofType("azurerm_lb_nat_rule", "azurerm_lb_outbound_rule", "azurerm_lb_nat_pool", "azurerm_lb_backend_address_pool_address").length;
-  if (lbExtras) notes.push(`${lbExtras} load balancer NAT/outbound rule or IP-based pool address resource(s) skipped: not simulated yet.`);
+  const lbExtras = ofType("azurerm_lb_nat_rule", "azurerm_lb_nat_pool", "azurerm_lb_backend_address_pool_address").length;
+  if (lbExtras) notes.push(`${lbExtras} load balancer NAT rule or IP-based pool address resource(s) skipped: not simulated yet.`);
 
   // ---- WAF policies (azurerm_web_application_firewall_policy). Defaults from the azurerm docs
   // (website/docs/r/web_application_firewall_policy.html.markdown): policy_settings enabled = true and
