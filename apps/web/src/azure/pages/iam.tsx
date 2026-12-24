@@ -2,6 +2,7 @@
 // "Access control (IAM)" panel every resource gets. Every edit runs as the signed-in user and is
 // checked against their Azure RBAC role assignments (see identity.ts in the engine).
 
+import { Equivalent } from "../../shared/equivalent";
 import {
   allScopes, assignmentsAtScope, BUILT_IN_ROLES, checkAccess, directoryOf, effectiveAssignments, devicesOf, findPrincipal, principalName, RESOURCE_GROUP, RG_SCOPE,
   roleById, scopeLevel, scopeName, SUBSCRIPTION_ID, type Directory, type Topology,
@@ -219,6 +220,7 @@ export function SubscriptionsPage() {
   const [creating, setCreating] = useState(false);
   return (
     <Blade crumbs={[{ label: "Subscriptions" }]} title="Subscriptions" type="Simulated subscriptions" icon="i-sub" commands={<Cmd onClick={() => setCreating(true)}>+ Add</Cmd>}>
+      <Equivalent cloud="azure" page="subscription" />
       {creating && <CreateSubscription onClose={() => setCreating(false)} />}
       <div className="grid-wrap"><table className="grid">
         <thead><tr><th>Subscription name</th><th>Subscription ID</th><th>Management group</th><th>Resource groups</th><th>Your role</th></tr></thead>
@@ -292,6 +294,7 @@ export function ResourceGroupsPage() {
   const multi = subscriptionsOf(t).length > 1;
   return (
     <Blade crumbs={[{ label: "Resource groups" }]} title="Resource groups" type="Resource groups" icon="i-rg" commands={<Cmd onClick={() => setCreating(true)}>+ Create</Cmd>}>
+      <Equivalent cloud="azure" page="resourcegroup" />
       {creating && <CreateResourceGroup onClose={() => setCreating(false)} />}
       <div className="grid-wrap"><table className="grid">
         <thead><tr><th>Name</th><th>Subscription</th><th>Location</th><th>Resources</th><th>Your role</th></tr></thead>

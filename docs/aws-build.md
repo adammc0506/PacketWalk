@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 0.5 by 0e31006d at 2026-12-24T23:12:39Z
+Claim: none
 
 ## Claiming a step
 
@@ -117,7 +117,7 @@ Vendor docs, for every step:
   console home, Region label, its own menu list and search. Separate AWS store with keys `packetwalk.aws.topology.v1`,
   `.aws.guide.v1`, `.aws.sandbox.v1`. The Azure account switcher and its banners show in Azure only. Menu shows only built pages.
   Done when: switching both ways loses nothing in either cloud; the top bar fits an iPhone; smoke check covers the round trip.
-- [ ] **0.5 Shared pages.** Labs page Cloud filter (Azure, AWS, both) and paired-lab links; Welcome lets you pick a cloud; Compare page
+- [x] **0.5 Shared pages.** Labs page Cloud filter (Azure, AWS, both) and paired-lab links; Welcome lets you pick a cloud; Compare page
   from `crosswalk.ts` (Azure page, AWS page, the difference that matters), with unbuilt AWS pages shown as "coming".
   "Equivalent in ..." link on list pages. Affiliation notes name Microsoft and Amazon Web Services.
   Done when: a test checks every crosswalk address exists. No AWS labs are listed yet.
@@ -267,3 +267,16 @@ switch); `main.tsx` picks the parts with `cloudOf()`. `shared/cloudSwitch.tsx` l
 - AWS pages: global-infrastructure `aws-regions.html` (London, 3 zones) and `aws-availability-zones.html` (code = Region + letter); awsconsolehelpdocs
   `getting-started.html` ("Console Home") and `select-region-procedure.html`. The zones page lists four AZ IDs for London (euw2-az1 to az4), the Regions page
   says 3: we simulate three, as decided above, and show no AZ IDs. The shell can't open docs.aws.amazon.com; search for the page, then fetch the result.
+
+**0.5 Shared pages (2026-12-24).** `shared/pages`: `labs.tsx`, `landing.tsx` (moved from `azure`) and `compare.tsx` (`#/compare`, or `#/compare/<row id>`). They import from neither
+cloud: `main.tsx` passes each one a `LabSource` per cloud (`azure/labSource.ts`, `aws/labSource.ts`). A shared page shows in the frame of the cloud last used (`frameOf`,
+`packetwalk.cloud.v1`), and can be either cloud's last page.
+- `shared/crosswalk.ts` holds 33 rows: names, page in each cloud, the difference, and its vendor sources (shown on screen). **When an AWS page ships, set `built: true` on its
+  rows**; `crosswalk.test.ts` fails until that and `AWS_MENU` agree. Compare, the welcome page's AWS plan and the links then update by themselves. If a page gets a different address
+  from the planned `page`, change it there. Put `<Equivalent cloud="aws" page="..." />` on every AWS list page.
+- For 2.4: fill `AWS_LAB_GROUPS` in `labCatalogue.ts` (with `pair: "<Azure lab id>"`), make `awsLabs` a hook like `useAzureLabs`, add the lab titles to `awsLabs` in expected.json. The
+  welcome page starts only Azure labs so far, and its AWS text says there are no networks or labs: update it as pages ship.
+- Labs and Compare sit below the AWS menu's groups (`links` on `Frame`), because `AWS_MENU` holds AWS addresses only. New AWS pages go in `awsMenu` in expected.json.
+- Pages used: every URL in `crosswalk.ts` was opened, except two already listed under "Rules already checked in AWS docs" (nat-gateways-regional and
+  resolver-overview). Microsoft's AWS comparison page says an AWS NAT gateway has one public IP; the AWS page says up to 8 addresses, so that claim was left out.
+- Not simulated, and said so: VPC Route Server. No AWS equivalent is claimed for resource groups. WebFetch only opens addresses a search has returned: search first.

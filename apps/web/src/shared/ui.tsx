@@ -100,6 +100,15 @@ export function Cmd({ onClick, children, primary }: { onClick: () => void; child
   return <button type="button" className={primary ? "cmd primary" : "cmd"} onClick={onClick}>{children}</button>;
 }
 
+/** The browser tab's title while a page is open; the one before it comes back afterwards. */
+export function useTitle(title: string) {
+  useEffect(() => {
+    const before = document.title;
+    document.title = title;
+    return () => { document.title = before; };
+  }, [title]);
+}
+
 export function Empty({ children }: { children: ReactNode }) {
   return <p className="empty">{children}</p>;
 }

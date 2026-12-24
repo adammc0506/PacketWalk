@@ -3,6 +3,7 @@
 // every group, and elevated access for Global Administrators. Rules and permissions: governance.ts and
 // identity.ts in the engine.
 
+import { Equivalent } from "../../shared/equivalent";
 import {
   directoryOf, directoryRolesOf, effectiveAssignments, findManagementGroup, GLOBAL_ADMIN_ID, hasElevatedAccess, hierarchyRows, isRootMg,
   mgChildren, mgDeleteProblem, mgDisplayName, mgIdProblem, mgMoveProblem, mgParent, mgScope, roleByName, ROOT_SCOPE, rootMgScope, subscriptionParent,
@@ -114,6 +115,7 @@ export function ManagementGroupsPage() {
   const rows = hierarchyRows(t);
   return (
     <Blade crumbs={[{ label: "Management groups" }]} title="Management groups" type="Resource hierarchy" icon="i-mg" commands={<Cmd onClick={() => setCreating(true)}>+ Create</Cmd>}>
+      <Equivalent cloud="azure" page="managementgroups" />
       {creating && <CreateManagementGroup onClose={() => setCreating(false)} />}
       {moving && <MoveSubscription id={moving} onClose={() => setMoving(null)} />}
       <p className="hint">Management groups sit above subscriptions. Role assignments made on a group are inherited by every group, subscription, resource group and resource under it.</p>

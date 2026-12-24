@@ -10,6 +10,8 @@ export interface CatalogueEntry {
   level: LabLevel;
   /** What you practise, in one short line. */
   skill: string;
+  /** On an AWS lab: the id of the Azure lab that teaches the same idea. The link works both ways. */
+  pair?: string;
 }
 
 export interface LabGroup {
@@ -98,11 +100,23 @@ export const LAB_GROUPS: LabGroup[] = [
   },
 ];
 
+/** AWS labs, in the same shape. Lab ids are unique across both clouds. The first two arrive in step 2.4. */
+export const AWS_LAB_GROUPS: LabGroup[] = [];
+
+/** The lab in the other cloud that teaches the same idea, whichever side is asked. */
+export function pairedLab(id: string, azure: LabGroup[] = LAB_GROUPS, aws: LabGroup[] = AWS_LAB_GROUPS): { cloud: "azure" | "aws"; id: string } | undefined {
+  const labs = aws.flatMap((g) => g.labs);
+  const mine = labs.find((l) => l.id === id);
+  if (mine) return mine.pair && azure.some((g) => g.labs.some((l) => l.id === mine.pair)) ? { cloud: "azure", id: mine.pair } : undefined;
+  const other = labs.find((l) => l.pair === id);
+  return other && { cloud: "aws", id: other.id };
+}
+
 export const LAB_ORDER: string[] = LAB_GROUPS.flatMap((g) => g.labs.map((l) => l.id));
 export const catalogueEntry = (id: string) => LAB_GROUPS.flatMap((g) => g.labs).find((l) => l.id === id);
 export const groupOfLab = (id: string) => LAB_GROUPS.find((g) => g.labs.some((l) => l.id === id));
 /** The next lab in the suggested order that isn't done yet (looking after `id` first, then from the top). */
-export function nextLab(id: string, done: string[]): string | undefined {
-  const i = LAB_ORDER.indexOf(id);
-  return [...LAB_ORDER.slice(i + 1), ...LAB_ORDER.slice(0, Math.max(i, 0))].find((x) => !done.includes(x));
+export function nextLab(id: string, done: string[], order: string[] = LAB_ORDER): string | undefined {
+  const i = order.indexOf(id);
+  return [...order.slice(i + 1), ...order.slice(0, Math.max(i, 0))].find((x) => !done.includes(x));
 }

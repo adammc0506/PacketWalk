@@ -1,4 +1,4 @@
-import { StrictMode, useEffect, useState } from "react";
+import { StrictMode, useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { href, StoreProvider, useRoute, useStore } from "./azure/store";
 import { HomePage, ListPage, TYPES, type TypeKey } from "./azure/pages/lists";
@@ -25,16 +25,20 @@ import { DnsResolverPage, DnsRulesetPage } from "./azure/pages/dnsResolver";
 import { AccountSwitcher, DirectoryPage, ResourceGroupPage, ResourceGroupsPage, SubscriptionPage, SubscriptionsPage } from "./azure/pages/iam";
 import { DevOpsPage } from "./azure/pages/devops";
 import { ManagementGroupPage, ManagementGroupsPage } from "./azure/pages/governance";
-import { LabsPage } from "./azure/pages/labs";
 import { LandingZonesPage } from "./azure/pages/landingZones";
 import { PolicyPage } from "./azure/pages/policy";
-import { FIRST_VISIT, LandingPage } from "./azure/pages/landing";
+import { useAzureLabs } from "./azure/labSource";
 import { AZURE_MENU } from "./azure/menu";
+import { awsLabs } from "./aws/labSource";
 import { AwsMain, AwsSearch, RegionLabel } from "./aws/main";
 import { AWS_MENU } from "./aws/menu";
 import { AwsStoreProvider } from "./aws/store";
 import { Frame } from "./shared/frame";
-import { awsHref, cloudOf, redirectFor } from "./shared/nav";
+import type { MenuLink } from "./shared/menu";
+import { awsHref, type Cloud, frameOf, parseCloud, redirectFor, sharedHref } from "./shared/nav";
+import { ComparePage } from "./shared/pages/compare";
+import { LabsPage } from "./shared/pages/labs";
+import { FIRST_VISIT, LandingPage } from "./shared/pages/landing";
 import { SearchBox } from "./shared/searchBox";
 import "./styles.css";
 
@@ -42,7 +46,6 @@ function Page({ route }: { route: string[] }) {
   const [kind, id, tab] = route;
   if (!kind) return <HomePage />;
   if (kind === "troubleshoot") return <TroubleshootPage />;
-  if (kind === "labs") return <LabsPage />;
   if (kind === "landingzones") return <LandingZonesPage />;
   if (kind === "topology") return <TopologyPage />;
   if (kind === "export") return <ExportPage />;
@@ -111,6 +114,26 @@ function Search() {
   return <SearchBox find={find} label="Search resources" />;
 }
 
+const CLOUD_KEY = "packetwalk.cloud.v1";
+const COMPARE: MenuLink = { to: sharedHref("compare"), label: "Compare Azure and AWS", icon: "i-compare", key: "compare" };
+const LABS_LINK: MenuLink = { to: sharedHref("labs"), label: "Labs", icon: "i-lab", key: "labs" };
+
+/** The cloud a shared page is shown in: the last one used, kept across visits. */
+function useFrame(address: string) {
+  const [last, setLast] = useState<Cloud>(() => { try { return parseCloud(localStorage.getItem(CLOUD_KEY)); } catch { return "azure"; } });
+  const cloud = frameOf(address, last);
+  useEffect(() => {
+    setLast(cloud);
+    try { if (parseCloud(localStorage.getItem(CLOUD_KEY)) !== cloud) localStorage.setItem(CLOUD_KEY, cloud); } catch { /* storage unavailable */ }
+  }, [cloud]);
+  return [cloud, setLast] as const;
+}
+
+/** Both clouds' labs. Read here, not in App, so an edit to a network doesn't redraw the whole frame. */
+const useLabs = () => ({ azure: useAzureLabs(), aws: awsLabs });
+const Labs = (props: { home: string; cloud: Cloud }) => <LabsPage {...props} labs={useLabs()} />;
+const Landing = (props: { first: Cloud; onEnter: () => void }) => <LandingPage {...props} labs={useLabs()} />;
+
 function App() {
   const route = useRoute();
   // Addresses from before #/azure/ (bookmarks, shared links): the page shows at once, then the address is corrected.
@@ -123,25 +146,29 @@ function App() {
   // Someone who arrived on a deep link has already entered: Home should be Home, not the welcome page.
   const deep = route.length > 0 && route[0] !== "welcome";
   useEffect(() => { if (deep) setEntered(true); }, [deep]);
-  if (route[0] === "welcome" || (!entered && route.length === 0)) return <LandingPage onEnter={() => setEntered(true)} />;
   const address = window.location.hash;
-  const aws = cloudOf(address) === "aws";
+  const [cloud, pickCloud] = useFrame(address);
+  if (route[0] === "welcome" || (!entered && route.length === 0)) return <Landing first={cloud} onEnter={() => setEntered(true)} />;
+  const aws = cloud === "aws";
+  const home = aws ? awsHref() : href();
+  // Pages both clouds share, in the frame of the one last used.
+  const shared = route[0] === "labs" ? <Labs home={home} cloud={cloud} /> : route[0] === "compare" ? <ComparePage home={home} row={route[1]} /> : null;
   // One Frame for both clouds, not two: replacing it would drop keyboard focus from the switch that was just used.
   return aws ? (
-    <Frame cloud="aws" address={address} home={awsHref()} search={<AwsSearch />} tools={<RegionLabel />} menu={AWS_MENU} current={route[1] ?? ""}
-      menuKey="packetwalk.aws.menu.v1" note="Simulated in your browser. Not affiliated with Amazon Web Services.">
-      <AwsMain route={route.slice(1)} />
+    <Frame cloud="aws" onPick={pickCloud} address={address} home={home} search={<AwsSearch />} tools={<RegionLabel />} menu={AWS_MENU} current={(shared ? route[0] : route[1]) ?? ""}
+      menuKey="packetwalk.aws.menu.v1" links={[LABS_LINK, COMPARE]}>
+      {shared ?? <AwsMain route={route.slice(1)} />}
     </Frame>
   ) : (
-    <Frame cloud="azure" address={address} home={href()} search={<Search />} tools={<AccountSwitcher />} menu={AZURE_MENU} current={route[0] ?? ""}
-      menuKey="packetwalk.menu.v1" note="Simulated in your browser. Not affiliated with Microsoft.">
-      <AzureMain route={route} />
+    <Frame cloud="azure" onPick={pickCloud} address={address} home={home} search={<Search />} tools={<AccountSwitcher />} menu={AZURE_MENU} current={route[0] ?? ""}
+      menuKey="packetwalk.menu.v1" links={[COMPARE]}>
+      <AzureMain route={route}>{shared ?? <Page route={route} />}</AzureMain>
     </Frame>
   );
 }
 
 /** The Azure side's main area: lab guide, refused sign-ins and edits, and the page. */
-function AzureMain({ route }: { route: string[] }) {
+function AzureMain({ route, children }: { route: string[]; children: ReactNode }) {
   const { markVisited, authErrors, clearAuthErrors, user, signInBlocked, clearSignInBlocked } = useStore();
   useEffect(() => {
     if (route.length) markVisited(route.join("/"));
@@ -165,7 +192,7 @@ function AzureMain({ route }: { route: string[] }) {
           <ul>{authErrors.map((e) => <li key={e} className="mono">{e}</li>)}</ul>
         </div>
       )}
-      <Page route={route} />
+      {children}
     </>
   );
 }

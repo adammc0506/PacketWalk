@@ -5,7 +5,8 @@ import { href, useStore } from "../store";
 import { Blade, Cmd, Empty, Status } from "../ui";
 import { TopologyMap } from "./topology";
 import { LabCard, ModeSwitch, SandboxCard } from "../guide";
-import { LabStrip } from "./labs";
+import { Equivalent } from "../../shared/equivalent";
+import { LabStrip } from "../labStrip";
 import { collection, firewallPrivateIp, placementOf, resourceGroupsOf, type ResourceKind } from "@packetwalk/engine";
 
 export const TYPES = {
@@ -75,6 +76,7 @@ export function ListPage({ kind }: { kind: TypeKey | "all" }) {
       {kind !== "all" && (
         <div className="commandbar"><Cmd onClick={() => setCreating(true)}>+ Create</Cmd></div>
       )}
+      {kind !== "all" && <Equivalent cloud="azure" page={kind} />}
       {kind !== "all" && creating && <CreateForm key={kind} kind={kind} onClose={() => setCreating(false)} />}
       <div className="grid-wrap">
         <table className="grid">

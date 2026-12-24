@@ -278,6 +278,23 @@
       "label": "Console Home",
       "address": "#/aws",
       "heading": "Console Home"
+    },
+    {
+      "label": "Labs",
+      "address": "#/labs",
+      "heading": "Labs"
+    },
+    {
+      "label": "Compare Azure and AWS",
+      "address": "#/compare",
+      "heading": "Compare Azure and AWS"
+    }
+  ],
+  "sharedMenu": [
+    {
+      "label": "Compare Azure and AWS",
+      "address": "#/compare",
+      "heading": "Compare Azure and AWS"
     }
   ]
 }

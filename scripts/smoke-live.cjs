@@ -70,6 +70,7 @@ async function addresses(page) {
     [`#/resourcegroup/${rg}/iam`, `#/azure/resourcegroup/${rg}/iam`, `${rg.split("%2F").pop()} | Access control (IAM)`],
     ["#/topology", "#/azure/topology", "Topology"],
     ["#/azure/labs", "#/labs", "Labs"],
+    ["#/compare", "#/compare", "Compare Azure and AWS"],
     ["#/labs", "#/labs", "Labs"],
   ];
   for (const [from, to, heading] of old) {
@@ -125,7 +126,7 @@ async function cloudSwitch(page, label) {
   await menuScrolls(phone.page, "phone");
   check(phone.errors.length === 0, `phone: no console errors ${phone.errors.join(" | ")}`);
   // No page may scroll sideways on a phone (wide tables and the map scroll inside their own boxes).
-  for (const hash of ["#/", "#/labs", "#/landingzones", "#/vms/vm-a01", "#/topology", "#/managementgroups", "#/directory/users", "#/devops/connections", "#/policy/overview"]) {
+  for (const hash of ["#/", "#/labs", "#/compare", "#/compare/nat-gateway", "#/landingzones", "#/vms/vm-a01", "#/topology", "#/managementgroups", "#/directory/users", "#/devops/connections", "#/policy/overview"]) {
     await phone.page.goto(base + hash);
     await phone.page.waitForTimeout(400);
     const w = await phone.page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth }));

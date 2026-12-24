@@ -3,7 +3,7 @@
 // in that form too, so labs half done before the prefix existed still tick. Kept free of imports and of the browser.
 
 /** Pages that belong to no cloud. */
-const SHARED = ["labs", "welcome"];
+const SHARED = ["labs", "compare", "welcome"];
 
 /** Link to an Azure page: href("vnets", "vnet-hub") → "#/azure/vnets/vnet-hub"; href() is Azure Home. */
 export const href = (...parts: string[]) => ["#/azure", ...parts].join("/");
@@ -11,8 +11,8 @@ export const href = (...parts: string[]) => ["#/azure", ...parts].join("/");
 /** Link to an AWS page: awsHref("vpcs", "vpc-a") → "#/aws/vpcs/vpc-a"; awsHref() is Console Home. */
 export const awsHref = (...parts: string[]) => ["#/aws", ...parts].join("/");
 
-/** Link to a page both clouds share: sharedHref("labs") → "#/labs". */
-export const sharedHref = (page: string) => `#/${page}`;
+/** Link to a page both clouds share: sharedHref("labs") → "#/labs", sharedHref("compare", "vpc") → "#/compare/vpc". */
+export const sharedHref = (...parts: string[]) => `#/${parts.join("/")}`;
 
 const split = (hash: string) => hash.replace(/^#\/?/, "").split("/").filter(Boolean);
 
@@ -35,16 +35,25 @@ export function redirectFor(hash: string): string | null {
 
 export type Cloud = "azure" | "aws";
 export const CLOUDS: Cloud[] = ["azure", "aws"];
+export const CLOUD_NAMES: Record<Cloud, string> = { azure: "Azure", aws: "AWS" };
 
-/** Whose frame an address is shown in. The shared pages use the Azure store, so they're shown in Azure's until step 0.5. */
+/** The cloud an address names. Shared pages, and old addresses without a prefix, count as Azure. */
 export const cloudOf = (hash: string): Cloud => (split(hash)[0] === "aws" ? "aws" : "azure");
+
+export const isShared = (hash: string): boolean => SHARED.includes(split(hash)[0]);
+
+/** Whose frame an address is shown in: a shared page appears in the one the visitor was last in. */
+export const frameOf = (hash: string, last: Cloud): Cloud => (isShared(hash) ? last : cloudOf(hash));
+
+/** The remembered cloud from storage. */
+export const parseCloud = (raw: string | null): Cloud => (raw === "aws" ? "aws" : "azure");
 
 /** The last page opened in each cloud, for the Azure | AWS switch. */
 export type LastPages = Record<Cloud, string>;
 
-/** Only right addresses count: not old ones about to be redirected, and not the welcome page, which has no frame. */
+/** Only right addresses count: not old ones about to be redirected, and not the welcome page, which has no frame. Shared pages count for either cloud. */
 const isPageOf = (cloud: Cloud, hash: unknown): hash is string =>
-  typeof hash === "string" && hash.startsWith("#/") && cloudOf(hash) === cloud && redirectFor(hash) === null && split(hash)[0] !== "welcome";
+  typeof hash === "string" && hash.startsWith("#/") && (isShared(hash) || cloudOf(hash) === cloud) && redirectFor(hash) === null && split(hash)[0] !== "welcome";
 
 export const withLastPage = (last: LastPages, cloud: Cloud, hash: string): LastPages => (isPageOf(cloud, hash) ? { ...last, [cloud]: hash } : last);
 

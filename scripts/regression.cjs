@@ -93,7 +93,8 @@ async function everyTab(s, label) {
 
 async function sideMenu(browser) {
   const s = await open(browser);
-  for (const m of expected.menu) {
+  const menu = [...expected.menu, ...expected.sharedMenu];
+  for (const m of menu) {
     s.where = `menu ${m.label}`;
     // From Labs, so that a link that does nothing can't pass on the previous page's heading (or Labs' own: that one starts from Home).
     await go(s, m.address === "#/labs" ? "#/" : "#/labs");
@@ -117,7 +118,7 @@ async function sideMenu(browser) {
     await headingIs(s, to, realPage);
     check((await everyTab(s, to)) > 0, `${to}: has its own menu`, true);
   }
-  check(true, `side menu: ${expected.menu.length} pages opened by link and by address`);
+  check(true, `side menu: ${menu.length} pages opened by link and by address`);
   noErrors(s, "side menu");
   await s.ctx.close();
 }
@@ -301,6 +302,9 @@ async function awsSide(browser) {
   }
   check((await s.page.locator("header .account, .guidebar").count()) === 0, "aws: no Azure account switcher or lab guide");
   // Back to the page left behind, twice, the second time after a reload.
+  // Console Home is the AWS page left behind, whichever the menu loop ended on.
+  await go(s, "#/aws");
+  await headingIs(s, "aws: Console Home before switching", (h) => h === "Console Home");
   await go(s, "#/azure/vnets/vnet-spoke1/peerings");
   for (const reload of [false, true]) {
     await cloud("AWS").click();
@@ -323,11 +327,72 @@ async function awsSide(browser) {
   await s.ctx.close();
 }
 
+/** Labs and Compare: shown in the frame of the cloud last used, with working links, filters and "Equivalent in ..." lines. */
+async function sharedPages(browser) {
+  const s = await open(browser);
+  const main = s.page.locator("main");
+  const cloud = (name) => s.page.getByRole("navigation", { name: "Cloud" }).getByRole("link", { name });
+  const inAws = async () => (await s.page.locator("header .region").count()) === 1 && (await s.page.locator("header .account").count()) === 0;
+  const hash = () => s.page.evaluate(() => window.location.hash);
+  // Every list page names its equivalent, and that opens the Compare page at the right row.
+  for (const kind of expected.resourceKinds) {
+    await go(s, `#/azure/${kind}`);
+    const what = main.locator(".equivalent a[href^='#/compare/']").first();
+    if (!check(await until(async () => (await what.count()) > 0), `${kind}: names its AWS equivalent`, true)) continue;
+    const to = await what.getAttribute("href");
+    await what.click();
+    await headingIs(s, `${kind}: ${to}`, (h) => h === "Compare Azure and AWS");
+    check(await until(async () => (await main.locator(".cross-row.asked").count()) === 1 && (await main.locator(".cross-row.asked").evaluate((e) => { const r = e.getBoundingClientRect(); return e === document.activeElement && r.top >= 0 && r.bottom <= window.innerHeight; }))), `${kind}: its row is on screen and focused`, true);
+  }
+  // Every link on the Compare page opens a real page.
+  const links = await main.locator(".cross-side a").evaluateAll((as) => [...new Set(as.map((a) => a.getAttribute("href")))]);
+  check(links.length >= 25, `compare: links to ${links.length} pages`);
+  for (const l of links) { await go(s, l); await headingIs(s, `compare: ${l}`, realPage); }
+  await go(s, "#/compare");
+  await main.getByRole("searchbox", { name: "Search the comparison" }).fill("nat gateways");
+  check(await until(async () => { const n = await main.locator(".cross-row").count(); return n > 0 && n < 5; }), "compare: search narrows the list");
+  // Labs: the Cloud filter.
+  await go(s, "#/labs");
+  const cards = main.locator("button.lab-card");
+  const only = (name) => main.getByRole("group", { name: "Cloud" }).getByRole("button", { name, exact: true }).click();
+  await until(async () => (await cards.count()) === expected.labs.length);
+  await only("AWS");
+  check(await until(async () => (await cards.count()) === (expected.awsLabs ?? []).length), "labs: the AWS filter shows only AWS labs");
+  await only("Azure");
+  check(await until(async () => (await cards.count()) === expected.labs.length), "labs: the Azure filter shows every Azure lab");
+  // The frame follows the cloud last used, across a reload; the switch works on a shared page.
+  check(!(await inAws()), "shared pages: in Azure's frame for an Azure user");
+  await go(s, "#/aws");
+  await until(inAws);
+  await go(s, "#/labs");
+  check(await until(inAws), "shared pages: in AWS's frame after using AWS");
+  await s.page.reload();
+  await s.page.locator("main h1").first().waitFor();
+  check(await inAws(), "shared pages: still in AWS's frame after a reload");
+  await cloud("Azure").click();
+  check(await until(async () => !(await inAws()) && (await hash()) === "#/labs"), "shared pages: the switch changes the frame when both clouds are on Labs");
+  check(await cloud("Azure").evaluate((e) => e === document.activeElement), "shared pages: the switch keeps focus");
+  await cloud("AWS").click();
+  check(await until(inAws), "shared pages: and back again");
+  // Welcome: picking a cloud opens that cloud.
+  await go(s, "#/welcome");
+  const pick = s.page.getByRole("group", { name: "Pick a cloud" });
+  for (const [name, heading] of [["AWS", "Console Home"], ["Azure", expected.homeHeading]]) {
+    await go(s, "#/welcome");
+    await pick.getByRole("button", { name }).click();
+    check((await s.page.locator(".lp h1").innerText()).includes(`Learn ${name} networking`), `welcome: ${name} picked`);
+    await s.page.getByRole("button", { name: "Open the portal" }).click();
+    await headingIs(s, `welcome: ${name} opens its own side`, (h) => h === heading, false);
+  }
+  noErrors(s, "shared pages");
+  await s.ctx.close();
+}
+
 (async () => {
   const started = Date.now();
   const browser = await chromium.launch();
   // Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

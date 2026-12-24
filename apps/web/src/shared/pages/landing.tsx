@@ -1,11 +1,11 @@
 // The welcome page first-time visitors see before the portal. Also reachable at #/welcome.
-// PacketWalk's own branding only: no Microsoft logos or claims of affiliation.
+// PacketWalk's own branding only: no Microsoft or AWS logos, or claims of affiliation.
 
-import { useEffect } from "react";
-import { href, sharedHref, useStore } from "../store";
-import { LAB_GROUPS } from "../../shared/labCatalogue";
-import { LABS } from "../labs";
-import { useReducedMotion } from "../ui";
+import { useState } from "react";
+import { CROSSWALK, pageHref, stateOf } from "../crosswalk";
+import type { LabSource } from "../labSource";
+import { awsHref, CLOUD_NAMES, CLOUDS, href, sharedHref, type Cloud } from "../nav";
+import { useReducedMotion, useTitle } from "../ui";
 
 const WELCOMED_KEY = "packetwalk.welcomed.v1";
 
@@ -16,7 +16,7 @@ const WELCOMED_KEY = "packetwalk.welcomed.v1";
  */
 export const FIRST_VISIT = (() => {
   try {
-    return !["packetwalk.welcomed.v1", "packetwalk.topology.v1", "packetwalk.guide.v1", "packetwalk.sandbox.v1"].some((k) => localStorage.getItem(k));
+    return !["packetwalk.welcomed.v1", "packetwalk.topology.v1", "packetwalk.guide.v1", "packetwalk.sandbox.v1", "packetwalk.aws.sandbox.v1"].some((k) => localStorage.getItem(k));
   } catch {
     return false;
   }
@@ -103,21 +103,50 @@ function Icon({ d }: { d: string }) {
   );
 }
 
-export function LandingPage({ onEnter }: { onEnter: () => void }) {
-  const { startLab, setMode } = useStore();
-  useEffect(() => { document.title = "PacketWalk: learn Azure networking hands-on"; return () => { document.title = "PacketWalk: learn Azure networking hands-on"; }; }, []);
+/** What the AWS side has and will have, from the same list as the Compare page, so it stays true as pages ship. */
+function AwsPlan() {
+  return (
+    <section className="lp-section" id="lp-aws">
+      <h2>What's coming to the AWS side</h2>
+      <p className="lp-section-lede">The same engine that explains itself, checked against the AWS documentation. Pages appear in the menu as they're finished.</p>
+      <div className="lp-grid">
+        {CROSSWALK.map((t) => (
+          <article key={t.id} className="lp-card lp-feature">
+            <h3>{t.title}</h3>
+            <ul className="lp-plan">
+              {t.rows.filter((r) => stateOf(r, "aws") !== "none").map((r) => {
+                const to = pageHref(r, "aws");
+                return <li key={r.id}>{to ? <a href={to} onClick={markWelcomed}>{r.aws.name}</a> : r.aws.name}<span>{to ? "Ready" : "Coming"}</span></li>;
+              })}
+            </ul>
+          </article>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+export function LandingPage({ first, labs, onEnter }: { /** The cloud picked to begin with. */ first: Cloud; labs: Record<Cloud, LabSource>; onEnter: () => void }) {
+  const [cloud, setCloud] = useState(first);
+  const aws = cloud === "aws";
+  useTitle(`PacketWalk: learn ${CLOUD_NAMES[cloud]} networking hands-on`);
+  const home = aws ? awsHref() : href();
+  const { azure } = labs;
+  const azureLabs = azure.groups.flatMap((g) => g.labs);
   const go = (to: string) => { markWelcomed(); onEnter(); window.location.hash = to; };
-  const startFirstLab = () => { markWelcomed(); startLab(LABS[0].id); onEnter(); window.location.hash = href(); };
-  const openSandbox = () => { markWelcomed(); setMode("sandbox"); onEnter(); window.location.hash = href(); };
+  const startLab = (id: string) => { azure.begin(id); go(href()); };
+  const startFirstLab = () => startLab(azureLabs[0].id);
+  const openSandbox = () => { azure.openSandbox(); go(href()); };
 
   return (
     <div className="lp">
       <header className="lp-nav">
         <a className="lp-brand" href={sharedHref("welcome")}><span className="logo" aria-hidden />PacketWalk</a>
         <nav aria-label="Welcome page">
-          <a href="#lp-features" onClick={(e) => { e.preventDefault(); document.getElementById("lp-features")?.scrollIntoView({ behavior: "smooth" }); }}>Features</a>
-          <a href="#lp-labs" onClick={(e) => { e.preventDefault(); document.getElementById("lp-labs")?.scrollIntoView({ behavior: "smooth" }); }}>Labs</a>
-          <button type="button" className="lp-btn lp-btn-small" onClick={() => go(href())}>Open the portal</button>
+          {!aws && <><a href="#lp-features" onClick={(e) => { e.preventDefault(); document.getElementById("lp-features")?.scrollIntoView({ behavior: "smooth" }); }}>Features</a>
+          <a href="#lp-labs" onClick={(e) => { e.preventDefault(); document.getElementById("lp-labs")?.scrollIntoView({ behavior: "smooth" }); }}>Labs</a></>}
+          <a href={sharedHref("compare")} onClick={markWelcomed}>Azure and AWS compared</a>
+          <button type="button" className="lp-btn lp-btn-small" onClick={() => go(home)}>Open the portal</button>
         </nav>
       </header>
 
@@ -125,7 +154,21 @@ export function LandingPage({ onEnter }: { onEnter: () => void }) {
       <section className="lp-hero">
         <div className="lp-hero-text">
           <p className="lp-eyebrow"><span className="lp-dot" aria-hidden />Free · runs in your browser</p>
-          <h1>Learn Azure networking <span className="lp-grad">by breaking it.</span></h1>
+          <h1>Learn {CLOUD_NAMES[cloud]} networking <span className="lp-grad">by breaking it.</span></h1>
+          <div className="lp-clouds" role="group" aria-label="Pick a cloud">
+            {CLOUDS.map((c) => <button key={c} type="button" aria-pressed={c === cloud} onClick={() => setCloud(c)}>{CLOUD_NAMES[c]}{c === "aws" && <> <span className="pill">Preview</span></>}</button>)}
+          </div>
+          {aws ? <>
+          <p className="lp-lede">
+            The AWS side is being built now, one page at a time, and it's early: you can look around, but there are no networks or labs yet.
+            If you know Azure, start with what each thing is called in AWS and what works differently.
+          </p>
+          <div className="lp-cta">
+            <button type="button" className="lp-btn" onClick={() => go(sharedHref("compare"))}>Compare Azure and AWS <span aria-hidden>→</span></button>
+            <button type="button" className="lp-btn lp-btn-ghost" onClick={() => go(awsHref())}>Open the AWS preview</button>
+          </div>
+          <p className="lp-small">No account, no AWS bill, no cost.</p>
+          </> : <>
           <p className="lp-lede">
             PacketWalk is a hands-on simulator for Azure virtual networks. Build hub-and-spoke designs, peer VNets,
             add firewalls and private endpoints, then follow every packet to see why it got through, or why it didn't.
@@ -135,8 +178,10 @@ export function LandingPage({ onEnter }: { onEnter: () => void }) {
             <button type="button" className="lp-btn lp-btn-ghost" onClick={openSandbox}>Open the sandbox</button>
           </div>
           <p className="lp-small">No account, no Azure subscription, no cost.</p>
+          </>}
         </div>
-        <div className="lp-hero-art">
+        {/* The picture is an Azure hub and spoke. Peered VPCs can't route through a hub VPC, so it isn't shown for AWS. */}
+        {!aws && <div className="lp-hero-art">
           <HeroDiagram />
           <div className="lp-card lp-terminal" aria-hidden>
             <div className="lp-term-bar"><span /><span /><span /><em>a01 — Terminal</em></div>
@@ -148,11 +193,12 @@ export function LandingPage({ onEnter }: { onEnter: () => void }) {
               <span className="lp-c-good">64 bytes from 10.20.1.4: time=1.01 ms</span>
             </pre>
           </div>
-        </div>
+        </div>}
       </section>
 
+      {aws ? <AwsPlan /> : <>
       <section className="lp-strip" aria-label="What's inside">
-        <div><strong>{LABS.length}</strong><span>guided labs</span></div>
+        <div><strong>{azureLabs.length}</strong><span>guided labs</span></div>
         <div><strong>100%</strong><span>in your browser</span></div>
         <div><strong>0</strong><span>sign-ups or bills</span></div>
         <div><strong>Bicep + TF</strong><span>export</span></div>
@@ -185,15 +231,15 @@ export function LandingPage({ onEnter }: { onEnter: () => void }) {
         <h2>The labs</h2>
         <p className="lp-section-lede">From your first peering to a landing zone. Take a topic in order or jump in anywhere.</p>
         <div className="lp-lab-groups">
-          {LAB_GROUPS.map((g) => (
+          {azure.groups.map((g) => (
             <section key={g.id} className="lp-lab-group">
               <h3>{g.title}</h3>
               <p>{g.blurb}</p>
               <ol className="lp-labs">
                 {g.labs.map((e) => (
                   <li key={e.id}>
-                    <button type="button" className="lp-lab" onClick={() => { markWelcomed(); startLab(e.id); onEnter(); window.location.hash = href(); }}>
-                      <span className="lp-lab-text"><strong>{LABS.find((l) => l.id === e.id)!.title}</strong><span>{e.skill}</span></span>
+                    <button type="button" className="lp-lab" onClick={() => startLab(e.id)}>
+                      <span className="lp-lab-text"><strong>{azure.lab(e.id).title}</strong><span>{e.skill}</span></span>
                       <span className="lp-lab-level">{e.level}</span>
                     </button>
                   </li>
@@ -218,10 +264,11 @@ export function LandingPage({ onEnter }: { onEnter: () => void }) {
           <button type="button" className="lp-btn" onClick={startFirstLab}>Start the first lab <span aria-hidden>→</span></button>
         </div>
       </section>
+      </>}
       </main>
 
       <footer className="lp-footer">
-        <p>PacketWalk is an independent learning tool. Everything is simulated in your browser. Not affiliated with or endorsed by Microsoft; Azure is a trademark of Microsoft.</p>
+        <p>PacketWalk is an independent learning tool. Everything is simulated in your browser. Not affiliated with or endorsed by Microsoft or Amazon Web Services. Azure is a trademark of Microsoft, and AWS is a trademark of Amazon.</p>
       </footer>
     </div>
   );

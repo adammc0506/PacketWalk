@@ -4,7 +4,7 @@ Free hands-on labs for Azure networking.
 
 Build Azure networks by click-ops or infrastructure as code, then test them with `ping`, `Test-NetConnection` and `nslookup`, and see why every packet is allowed, dropped or misrouted. Everything is simulated in your browser: nothing is deployed and no Azure subscription is needed.
 
-> PacketWalk is an independent open-source project. It is not affiliated with or endorsed by Microsoft. Azure is a trademark of Microsoft.
+> PacketWalk is an independent open-source project. It is not affiliated with or endorsed by Microsoft or Amazon Web Services. Azure is a trademark of Microsoft, and AWS is a trademark of Amazon.
 
 ## Status
 
