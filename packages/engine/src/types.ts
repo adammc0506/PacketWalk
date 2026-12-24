@@ -401,6 +401,28 @@ export interface LbOutboundRule {
   enableTcpReset?: boolean;
 }
 
+/**
+ * An inbound NAT rule (Learn inbound-nat-rules): port forwarding from a frontend port to one VM's
+ * backend port. V1 targets one VM (its NIC's IP configuration) with `frontendPort`; V2 targets a whole
+ * backend pool with a preallocated frontend port range, one frontend port per VM. No health probe.
+ */
+export interface LbInboundNatRule {
+  name: string;
+  frontend: string;
+  protocol: "Tcp" | "Udp";
+  backendPort: number;
+  /** V1 (single VM): the target VM and its frontend port. */
+  vmId?: string;
+  frontendPort?: number;
+  /** V2 (backend pool): the pool and the frontend port range (frontendPortRangeStart/End). */
+  backendPool?: string;
+  frontendPortRangeStart?: number;
+  frontendPortRangeEnd?: number;
+  /** idleTimeoutInMinutes, 4 (default) to 100 for inbound rules. */
+  idleTimeoutMinutes?: number;
+  enableTcpReset?: boolean;
+}
+
 export interface LoadBalancer {
   id: string;
   name: string;
@@ -410,6 +432,8 @@ export interface LoadBalancer {
   rules: LbRule[];
   /** Outbound rules (public load balancers only). Absent = none. */
   outboundRules?: LbOutboundRule[];
+  /** Inbound NAT rules (port forwarding). Absent = none. */
+  inboundNatRules?: LbInboundNatRule[];
 }
 
 // ---- Azure NAT Gateway (Standard) ----

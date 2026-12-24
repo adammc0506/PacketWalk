@@ -1057,6 +1057,7 @@ export function toQuickBuild(t: Topology): string {
     const outFits = (lb.rules.every((r) => !r.disableOutboundSnat) || snatOff) && outs.length <= 1
       && (!ob || (ob.name === "outbound" && ob.frontends.length === 1 && ob.frontends[0] === fe?.name && ob.backendPool === pool?.name && (ob.idleTimeoutMinutes ?? 4) === 4 && !ob.enableTcpReset && snatOff));
     if (!fits) { skipped.push(`load balancer "${lb.name}" (more than one frontend, pool or probe)`); continue; }
+    if ((lb.inboundNatRules ?? []).length) { skipped.push(`load balancer "${lb.name}" (inbound NAT rules)`); continue; }
     if (!outFits) { skipped.push(`load balancer "${lb.name}" (outbound rules or outbound SNAT settings quick-build can't write)`); continue; }
     const o: string[] = [];
     if (fe.publicIp) o.push(`ip ${fe.publicIp}`);

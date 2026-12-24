@@ -629,7 +629,9 @@ function mergeLoadBalancers(current: Topology, tpl: Topology, joins: PoolJoins):
   return mergeById<LoadBalancer>(current.loadBalancers, tpl.loadBalancers).map((lb) => {
     const cur = (current.loadBalancers ?? []).find((x) => x.id === lb.id);
     const fromTpl = (tpl.loadBalancers ?? []).find((x) => x.id === lb.id);
-    return { ...lb, backendPools: lb.backendPools.map((p) => {
+    // Inbound NAT rules aren't in the IaC export yet: keep the current ones until templates can carry them.
+    const nat = lb.inboundNatRules?.length ? lb.inboundNatRules : cur?.inboundNatRules;
+    return { ...lb, ...(nat?.length ? { inboundNatRules: nat } : {}), backendPools: lb.backendPools.map((p) => {
       const kept = (cur?.backendPools.find((c) => same(c.name, p.name))?.vmIds ?? []).filter((id) => !redeployed.has(id));
       // NICs in the template that join a pool of an `existing` load balancer (one the template doesn't deploy).
       const joined = joins.filter((j) => j.lbId === lb.id && same(j.pool, p.name)).map((j) => j.vmId);

@@ -1,4 +1,4 @@
-import { findSubnet, frontendIp, outboundRulesOf, snatPortsPerInstance, type LbOutboundRule, placementLike, isHaPorts, isPublicLb, nextPublicIp, poolHealth, SPECIAL_SUBNETS, usedPublicIps, type LbProbe, type LbProbeProtocol, type LbRule, type LoadBalancer, type Topology } from "@packetwalk/engine";
+import { findSubnet, frontendIp, inboundNatRulesOf, isPoolNatRule, natPortMappings, type LbInboundNatRule, outboundRulesOf, snatPortsPerInstance, type LbOutboundRule, placementLike, isHaPorts, isPublicLb, nextPublicIp, poolHealth, SPECIAL_SUBNETS, usedPublicIps, type LbProbe, type LbProbeProtocol, type LbRule, type LoadBalancer, type Topology } from "@packetwalk/engine";
 import { useState, type ReactNode } from "react";
 import { href, useStore } from "../store";
 import { newId } from "../templates";
@@ -11,6 +11,7 @@ const MENU = [
   { key: "backendpools", label: "Backend pools", group: "Settings" },
   { key: "probes", label: "Health probes", group: "Settings" },
   { key: "rules", label: "Load balancing rules", group: "Settings" },
+  { key: "inboundnat", label: "Inbound NAT rules", group: "Settings" },
   { key: "outbound", label: "Outbound rules", group: "Settings" },
 ];
 
@@ -40,7 +41,7 @@ export function LoadBalancerPage({ id, tab = "overview" }: { id: string; tab?: s
   const { topology: t, update, tryUpdate } = useStore();
   const lb = (t.loadBalancers ?? []).find((x) => x.id === id);
   const [errors, setErrors] = useState<string[]>([]);
-  const [adding, setAdding] = useState<"probe" | "rule" | "outbound" | null>(null);
+  const [adding, setAdding] = useState<"probe" | "rule" | "outbound" | "nat" | null>(null);
   if (!lb) return <NotFound>Load balancer not found.</NotFound>;
   const edit = (fn: (x: LoadBalancer) => void) => {
     const errs = tryUpdate((d) => fn(d.loadBalancers!.find((x) => x.id === id)!));
@@ -65,6 +66,7 @@ export function LoadBalancerPage({ id, tab = "overview" }: { id: string; tab?: s
             ["Backend pools", lb.backendPools.map((p) => `${p.name} (${p.vmIds.length})`).join(", ") || "None"],
             ["Load balancing rules", lb.rules.length],
             ["Health probes", lb.probes.length],
+            ["Inbound NAT rules", inboundNatRulesOf(lb).length],
             ...(pub ? [["Outbound rules", outboundRulesOf(lb).length] as [string, ReactNode]] : []),
             ["Provisioning state", <Status value="Succeeded" />],
           ]} />
@@ -150,6 +152,38 @@ export function LoadBalancerPage({ id, tab = "overview" }: { id: string; tab?: s
           {pub && <p className="hint">Outbound SNAT: a load-balancing rule that doesn't disable it also gives its backends outbound internet access from the frontend IP, for the rule's protocol only. Learn calls this the worst option; use an outbound rule (or a NAT gateway) and set the rule to "Use outbound rules".</p>}
         </>
       )}
+      {tab === "inboundnat" && (
+        <>
+          <div className="commandbar"><Cmd onClick={() => { setAdding("nat"); setErrors([]); }}>+ Add</Cmd></div>
+          {banner}
+          {adding === "nat" && <NatRuleForm lb={lb} vms={candidateVms(t, lb)} onCancel={() => setAdding(null)} onSave={(n) => { if (!edit((x) => { (x.inboundNatRules ??= []).push(n); }).length) setAdding(null); }} />}
+          <div className="grid-wrap"><table className="grid">
+            <thead><tr><th>Name</th><th>Type</th><th>Frontend</th><th>Protocol</th><th>Frontend port</th><th>Target</th><th>Backend port</th><th><span className="sr-only">Actions</span></th></tr></thead>
+            <tbody>{inboundNatRulesOf(lb).map((n) => {
+              const vm = n.vmId ? t.vms.find((v) => v.id === n.vmId) : undefined;
+              return (
+                <tr key={n.name}><td>{n.name}</td><td>{isPoolNatRule(n) ? "Backend pool" : "Azure virtual machine"}</td><td>{n.frontend} <span className="mono">({frontendIp(lb.frontends.find((f) => f.name === n.frontend) ?? { name: "" }) ?? "missing"})</span></td><td>{n.protocol.toUpperCase()}</td>
+                  <td className="mono">{isPoolNatRule(n) ? `${n.frontendPortRangeStart}-${n.frontendPortRangeEnd}` : n.frontendPort}</td>
+                  <td>{isPoolNatRule(n) ? n.backendPool : vm ? <a href={href("vms", vm.id)}>{vm.name}</a> : "(deleted)"}</td><td className="mono">{n.backendPort}</td>
+                  <td className="row-actions"><button type="button" className="link" onClick={() => edit((x) => { x.inboundNatRules = inboundNatRulesOf(x).filter((y) => y.name !== n.name); if (!x.inboundNatRules.length) delete x.inboundNatRules; })}>Delete</button></td></tr>
+              );
+            })}</tbody>
+          </table></div>
+          {!inboundNatRulesOf(lb).length && <Empty>No inbound NAT rules.</Empty>}
+          {inboundNatRulesOf(lb).some(isPoolNatRule) && (
+            <div className="panel">
+              <h2>Port mapping</h2>
+              <div className="grid-wrap"><table className="grid">
+                <thead><tr><th>Rule</th><th>Virtual machine</th><th>Frontend</th><th>Backend</th></tr></thead>
+                <tbody>{inboundNatRulesOf(lb).filter(isPoolNatRule).flatMap((n) => natPortMappings(t, lb, n).map((m) => (
+                  <tr key={`${n.name}-${m.vm.id}`}><td>{n.name}</td><td>{m.vm.name}</td><td className="mono">{frontendIp(lb.frontends.find((f) => f.name === n.frontend) ?? { name: "" })}:{m.frontendPort}</td><td className="mono">{m.vm.privateIp}:{m.backendPort}</td></tr>
+                )))}</tbody>
+              </table></div>
+            </div>
+          )}
+          <p className="hint">An inbound NAT rule forwards one frontend port to one VM, for example SSH or RDP to a single machine. A backend pool rule gives each VM in the pool its own port from a range (in pool order here; a new VM needs a free port in the range). No health probe is used. The backend sees the client's IP, so its NSG must allow it{pub ? ", and a public load balancer is closed until an NSG does" : ""}. Try it with {pub ? <>Connection troubleshoot from the <strong>Internet client</strong> to <span className="mono">{fe?.publicIp}</span> on the frontend port</> : <><span className="mono">nc -zv {fe?.privateIp ?? "10.0.0.4"} &lt;frontend port&gt;</span> from another VM</>}.</p>
+        </>
+      )}
       {tab === "outbound" && (
         <>
           {pub && <div className="commandbar"><Cmd onClick={() => { setAdding("outbound"); setErrors([]); }}>+ Add</Cmd></div>}
@@ -188,6 +222,41 @@ function OutboundForm({ lb, onSave, onCancel }: { lb: LoadBalancer; onSave: (o: 
         <label>Ports per instance (0 = default allocation)<input type="number" step={8} min={0} value={o.allocatedOutboundPorts ?? 0} onChange={(e) => setO({ ...o, allocatedOutboundPorts: Number(e.target.value) })} /></label>
         <label>Idle timeout (minutes)<input type="number" min={4} max={120} value={o.idleTimeoutMinutes ?? 4} onChange={(e) => setO({ ...o, idleTimeoutMinutes: Number(e.target.value) })} /></label>
         <label className="inline-check"><input type="checkbox" checked={!!o.enableTcpReset} onChange={(e) => setO({ ...o, enableTcpReset: e.target.checked })} /> TCP reset on idle timeout</label>
+      </div>
+      <div className="actions"><button className="cmd primary" type="submit">Add</button><button className="cmd" type="button" onClick={onCancel}>Cancel</button></div>
+    </form>
+  );
+}
+
+function NatRuleForm({ lb, vms, onSave, onCancel }: { lb: LoadBalancer; vms: { id: string; name: string; privateIp?: string }[]; onSave: (n: LbInboundNatRule) => void; onCancel: () => void }) {
+  const [kind, setKind] = useState<"vm" | "pool">("vm");
+  const [n, setN] = useState<LbInboundNatRule>({ name: "nat-ssh", frontend: lb.frontends[0]?.name ?? "", protocol: "Tcp", backendPort: 22, vmId: vms[0]?.id, frontendPort: 2201, backendPool: lb.backendPools[0]?.name, frontendPortRangeStart: 5000, frontendPortRangeEnd: 5009 });
+  const submit = () => {
+    const base = { name: n.name.trim(), frontend: n.frontend, protocol: n.protocol, backendPort: n.backendPort };
+    onSave(kind === "vm" ? { ...base, vmId: n.vmId, frontendPort: n.frontendPort } : { ...base, backendPool: n.backendPool, frontendPortRangeStart: n.frontendPortRangeStart, frontendPortRangeEnd: n.frontendPortRangeEnd });
+  };
+  const num = (v: string) => (v === "" ? undefined : Number(v));
+  return (
+    <form className="panel" onSubmit={(e) => { e.preventDefault(); submit(); }}>
+      <h3>Add inbound NAT rule</h3>
+      <div className="form-grid">
+        <label>Name<input value={n.name} onChange={(e) => setN({ ...n, name: e.target.value })} required /></label>
+        <label>Type<select value={kind} onChange={(e) => setKind(e.target.value as "vm" | "pool")}><option value="vm">Azure virtual machine</option><option value="pool">Backend pool</option></select></label>
+        <label>Frontend IP address<select value={n.frontend} onChange={(e) => setN({ ...n, frontend: e.target.value })}>{lb.frontends.map((f) => <option key={f.name} value={f.name}>{f.name} ({frontendIp(f)})</option>)}</select></label>
+        <label>Protocol<select value={n.protocol} onChange={(e) => setN({ ...n, protocol: e.target.value as "Tcp" | "Udp" })}><option value="Tcp">TCP</option><option value="Udp">UDP</option></select></label>
+        {kind === "vm" ? (
+          <>
+            <label>Target virtual machine<select value={n.vmId ?? ""} onChange={(e) => setN({ ...n, vmId: e.target.value })}>{vms.map((v) => <option key={v.id} value={v.id}>{v.name} ({v.privateIp ?? "no IP"})</option>)}</select></label>
+            <label>Frontend port<input type="number" min={1} max={65534} value={n.frontendPort ?? ""} onChange={(e) => setN({ ...n, frontendPort: num(e.target.value) })} required /></label>
+          </>
+        ) : (
+          <>
+            <label>Target backend pool<select value={n.backendPool ?? ""} onChange={(e) => setN({ ...n, backendPool: e.target.value })}>{lb.backendPools.map((p) => <option key={p.name}>{p.name}</option>)}</select></label>
+            <label>Frontend port range start<input type="number" min={1} max={65534} value={n.frontendPortRangeStart ?? ""} onChange={(e) => setN({ ...n, frontendPortRangeStart: num(e.target.value) })} required /></label>
+            <label>Maximum number of machines in the backend pool<input type="number" min={1} value={(n.frontendPortRangeEnd ?? 0) - (n.frontendPortRangeStart ?? 0) + 1} onChange={(e) => setN({ ...n, frontendPortRangeEnd: (n.frontendPortRangeStart ?? 0) + Math.max(Number(e.target.value), 1) - 1 })} required /></label>
+          </>
+        )}
+        <label>Backend port<input type="number" min={1} max={65535} value={n.backendPort} onChange={(e) => setN({ ...n, backendPort: Number(e.target.value) })} required /></label>
       </div>
       <div className="actions"><button className="cmd primary" type="submit">Add</button><button className="cmd" type="button" onClick={onCancel}>Cancel</button></div>
     </form>
@@ -324,7 +393,7 @@ export function CreateLoadBalancer({ onClose }: { onClose: () => void }) {
       </fieldset>
       <ProbeFields p={probe} set={setProbe} />
       <RuleFields r={rule} set={setRule} noHa={pub} />
-      <p className="hint">{pub ? "Standard SKU, public frontend: closed to inbound traffic until an NSG on the backends allows it. Add outbound rules from the load balancer's Outbound rules page." : "Standard SKU, internal frontend."} Inbound NAT rules and floating IP aren't simulated yet.</p>
+      <p className="hint">{pub ? "Standard SKU, public frontend: closed to inbound traffic until an NSG on the backends allows it. Add outbound rules from the load balancer's Outbound rules page." : "Standard SKU, internal frontend."} Add inbound NAT rules (port forwarding) from the load balancer's Inbound NAT rules page. Floating IP isn't simulated yet.</p>
     </CreatePanel>
   );
 }

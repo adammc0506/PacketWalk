@@ -619,6 +619,7 @@ function bicepLoadBalancers(t: Topology, NET: string): string[] {
       L.push("    ]");
     }
     L.push("  }", "}");
+    if ((lb.inboundNatRules ?? []).length) L.push(`// Not exported yet: ${lb.name}'s inbound NAT rules (${(lb.inboundNatRules ?? []).map((n) => n.name).join(", ")}).`);
   }
   return L;
 }
@@ -664,6 +665,7 @@ function terraformLoadBalancers(t: Topology, RGL: string[]): string[] {
       L.push("}");
     }
     // azurerm_lb_outbound_rule: allocated_outbound_ports defaults to 1024 in the provider (ARM's 0 = default allocation), so it is always written.
+    if ((lb.inboundNatRules ?? []).length) L.push("", `# Not exported yet: ${lb.name}'s inbound NAT rules (${(lb.inboundNatRules ?? []).map((n) => n.name).join(", ")}).`);
     for (const o of lb.outboundRules ?? []) {
       L.push("", `resource "azurerm_lb_outbound_rule" "${ident("lbout", `${lb.name}_${o.name}`)}" {`, `  name                     = ${tq(o.name)}`, `  loadbalancer_id          = ${ref}`, `  protocol                 = ${tq(o.protocol)}`);
       L.push(`  backend_address_pool_id  = azurerm_lb_backend_address_pool.${poolSym(o.backendPool)}.id`, `  allocated_outbound_ports = ${o.allocatedOutboundPorts ?? 0}`, `  idle_timeout_in_minutes  = ${o.idleTimeoutMinutes ?? 4}`);

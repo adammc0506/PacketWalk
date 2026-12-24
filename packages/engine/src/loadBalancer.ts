@@ -10,7 +10,7 @@ import { cidrContains, parseCidr } from "./ip";
 import { isPrivateIp } from "./firewall";
 import { findSubnet } from "./model";
 import { securityVerdict, type Flow } from "./nsg";
-import type { LbFrontend, LbOutboundRule, LbProbe, LbRule, LoadBalancer, Topology, Vm } from "./types";
+import type { LbFrontend, LbInboundNatRule, LbOutboundRule, LbProbe, LbRule, LoadBalancer, Topology, Vm } from "./types";
 
 /** Source of every IPv4 health probe (Learn load-balancer-custom-probe-overview). */
 export const PROBE_SOURCE = "168.63.129.16";
@@ -157,6 +157,8 @@ export function balance(t: Topology, lb: LoadBalancer, frontend: string, flow: F
   const what = flow.protocol === "Icmp" ? "ICMP" : `${flow.protocol.toUpperCase()} ${flow.port}`;
   const pub = isPublicLb(lb);
   if (pub && flow.protocol === "Icmp") return pingPublic(t, lb, frontend);
+  const nat = matchNatRule(t, lb, frontend, flow);
+  if (nat) return forwardNat(t, lb, nat, flow);
   const rule = matchRule(lb, frontend, flow);
   if (!rule) {
     const detail = flow.protocol === "Icmp"
@@ -197,6 +199,67 @@ function pingPublic(t: Topology, lb: LoadBalancer, frontend: string): LbDecision
   if (!rules.length || !health.length) return { ok: false, detail: `Frontend ${frontend} has no load-balancing rule with backend instances, so the ping goes unanswered.` };
   if (health.some((h) => h.up)) return { ok: true, answeredByLb: true, detail: `${lb.name} answers the ping itself (pings aren't sent to the backends) because at least one backend instance is probed up.` };
   return { ok: false, unreachable: true, detail: `Every backend instance is probed down (${health[0].vm.name}: ${health[0].reason}), so ${lb.name} answers "Destination host unreachable".` };
+}
+
+// ---- Inbound NAT rules (port forwarding) ----
+// Learn inbound-nat-rules: "The load balancer receives the traffic on a port, and based on the inbound
+// NAT rule, forwards the traffic to a designated virtual machine on a specific backend port ... unlike
+// load balancing rules, inbound NAT rules don't need a health probe." V1 maps one frontend port to one
+// VM; V2 references the backend pool and gives each VM a port from a preallocated frontend port range.
+
+export const inboundNatRulesOf = (lb: LoadBalancer): LbInboundNatRule[] => lb.inboundNatRules ?? [];
+
+/** V2 (backend pool) rule, as opposed to V1 (single VM). */
+export const isPoolNatRule = (r: LbInboundNatRule) => !!r.backendPool;
+
+export interface NatPortMapping {
+  rule: LbInboundNatRule;
+  vm: Vm;
+  frontendPort: number;
+  backendPort: number;
+}
+
+/**
+ * The frontend port each VM gets from an inbound NAT rule (the portal's "port mapping" view). V2:
+ * Learn says mappings are made "to the backend pool from the preallocated range"; the simulation
+ * hands them out in pool order from the range start, and a VM past the end of the range gets none.
+ */
+export function natPortMappings(t: Topology, lb: LoadBalancer, r: LbInboundNatRule): NatPortMapping[] {
+  const vmOf = (id: string) => t.vms.find((v) => v.id === id);
+  if (!isPoolNatRule(r)) {
+    const vm = r.vmId ? vmOf(r.vmId) : undefined;
+    return vm && r.frontendPort !== undefined ? [{ rule: r, vm, frontendPort: r.frontendPort, backendPort: r.backendPort }] : [];
+  }
+  const pool = lb.backendPools.find((p) => p.name === r.backendPool);
+  const start = r.frontendPortRangeStart ?? 0;
+  const end = r.frontendPortRangeEnd ?? -1;
+  const vms = (pool?.vmIds ?? []).map(vmOf).filter((v): v is Vm => !!v);
+  return vms.map((vm, i) => ({ rule: r, vm, frontendPort: start + i, backendPort: r.backendPort })).filter((m) => m.frontendPort <= end);
+}
+
+/** The inbound NAT rule mapping that takes a TCP/UDP flow arriving at a frontend port, if any. */
+export function matchNatRule(t: Topology, lb: LoadBalancer, frontend: string, flow: Pick<Flow, "protocol" | "port">): NatPortMapping | undefined {
+  if (flow.protocol === "Icmp") return undefined;
+  for (const r of inboundNatRulesOf(lb).filter((x) => x.frontend === frontend && x.protocol === flow.protocol)) {
+    const m = natPortMappings(t, lb, r).find((x) => x.frontendPort === flow.port);
+    if (m) return m;
+  }
+  return undefined;
+}
+
+function forwardNat(t: Topology, lb: LoadBalancer, m: NatPortMapping, flow: Flow): LbDecision {
+  const pub = isPublicLb(lb);
+  // Learn (components, limitations): a backend can't reach its own internal load balancer's frontend.
+  if (!pub && m.vm.privateIp === flow.srcIp) {
+    return { ok: false, detail: `The source is the inbound NAT rule's own target ${m.vm.name}: a backend VM can't reach the frontend of its own internal load balancer.` };
+  }
+  if (!m.vm.privateIp) return { ok: false, detail: `Inbound NAT rule ${m.rule.name}: ${m.vm.name} has no IP address.` };
+  const kind = isPoolNatRule(m.rule) ? `backend pool ${m.rule.backendPool}, port mapping for ${m.vm.name}` : "single VM";
+  return {
+    ok: true, backend: m.vm,
+    flow: { ...flow, dstIp: m.vm.privateIp, port: m.backendPort },
+    detail: `Inbound NAT rule ${m.rule.name} (${kind}) forwards ${flow.protocol.toUpperCase()} ${flow.port} to ${m.vm.name} ${m.vm.privateIp}:${m.backendPort}; no health probe is checked and the source IP is kept.`,
+  };
 }
 
 // ---- Outbound connectivity through a public load balancer ----
@@ -395,6 +458,56 @@ export function loadBalancerIssues(t: Topology, ips: Map<string, string>, specia
           // Learn (load-balancer-outbound-connections): NAT gateway takes precedence over the load balancer.
           if (vm && ng) warn(r(o.name), `${vm.name}'s subnet uses a NAT gateway, which takes precedence over outbound rule ${o.name}.`);
         }
+      }
+    }
+    // Inbound NAT rules. Port limits from the ARM template reference (Microsoft.Network loadBalancers,
+    // InboundNatRulePropertiesFormat): frontendPort and frontendPortRangeStart/End 1-65534, backendPort
+    // 1-65535; idle timeout 4-100 minutes for inbound rules (Learn load-balancer-tcp-idle-timeout).
+    const nrules = inboundNatRulesOf(lb);
+    dup("inbound NAT rule", nrules.map((x) => x.name));
+    const portOk = (n: number | undefined, max: number) => n !== undefined && Number.isInteger(n) && n >= 1 && n <= max;
+    const taken: { owner: string; frontend: string; protocol: string; from: number; to: number }[] = lb.rules
+      .filter((x) => !isHaPorts(x)).map((x) => ({ owner: `load-balancing rule ${x.name}`, frontend: x.frontend, protocol: x.protocol, from: x.frontendPort, to: x.frontendPort }));
+    for (const n of nrules) {
+      if (!lb.frontends.some((f) => f.name === n.frontend)) err(r(n.name), `Frontend ${n.frontend} doesn't exist.`);
+      if (!["Tcp", "Udp"].includes(n.protocol)) err(r(n.name), "The protocol must be TCP or UDP.");
+      if (!portOk(n.backendPort, 65535)) err(r(n.name), "The backend port must be between 1 and 65535.");
+      const idle = n.idleTimeoutMinutes ?? 4;
+      if (!Number.isInteger(idle) || idle < 4 || idle > 100) err(r(n.name), "The idle timeout of an inbound NAT rule must be 4 to 100 minutes.");
+      let from: number | undefined;
+      let to: number | undefined;
+      if (n.backendPool) {
+        if (n.vmId || n.frontendPort !== undefined) err(r(n.name), "An inbound NAT rule targets either one virtual machine (with a frontend port) or a backend pool (with a frontend port range), not both.");
+        const pool = lb.backendPools.find((p) => p.name === n.backendPool);
+        if (!pool) err(r(n.name), `Backend pool ${n.backendPool} doesn't exist.`);
+        if (!portOk(n.frontendPortRangeStart, 65534) || !portOk(n.frontendPortRangeEnd, 65534)) err(r(n.name), "The frontend port range start and end must be between 1 and 65534.");
+        else if (n.frontendPortRangeEnd! < n.frontendPortRangeStart!) err(r(n.name), "The frontend port range end can't be lower than its start.");
+        else {
+          from = n.frontendPortRangeStart; to = n.frontendPortRangeEnd;
+          const size = to! - from! + 1;
+          const count = pool ? pool.vmIds.filter((id) => t.vms.some((v) => v.id === id)).length : 0;
+          // Learn (inbound-nat-rules): "If the predefined frontend port range doesn't have a sufficient
+          // number of frontend ports available, scaling up the backend pool is blocked."
+          if (count > size) err(r(n.name), `Frontend ports ${from}-${to} give ${size} port mapping${size === 1 ? "" : "s"}, but backend pool ${pool!.name} has ${count} machines. Widen the range (maximum number of machines in the backend pool) before adding more machines.`);
+        }
+      } else {
+        if (!n.vmId) err(r(n.name), "An inbound NAT rule needs a target virtual machine or a backend pool.");
+        if (!portOk(n.frontendPort, 65534)) err(r(n.name), "The frontend port must be between 1 and 65534.");
+        else { from = n.frontendPort; to = n.frontendPort; }
+        const vm = n.vmId ? t.vms.find((v) => v.id === n.vmId) : undefined;
+        if (n.vmId && !vm) err(r(n.name), "The target virtual machine no longer exists.");
+        if (vm) {
+          const loc = findSubnet(t, vm.subnetId);
+          if (pub && loc) vnetId ??= loc.vnet.id;
+          if (vnetId && loc && loc.vnet.id !== vnetId) err(r(n.name), `${vm.name} is in ${loc.vnet.name}, but a load balancer's backend instances must be in ${pub ? "one virtual network" : "its frontend's virtual network"}.`);
+          if (pub && !hasAnyNsg(t, vm)) warn(r(n.name), `${vm.name} has no NSG on its subnet or network interface. A Standard public load balancer is closed to inbound traffic unless an NSG allows it, so inbound NAT rule ${n.name} forwards nothing.`);
+        }
+      }
+      if (from !== undefined && to !== undefined) {
+        // A frontend port (or range) on one frontend and protocol can only be used by one rule.
+        const clash = taken.find((x) => x.frontend === n.frontend && x.protocol === n.protocol && x.from <= to! && from! <= x.to);
+        if (clash) err(r(n.name), `${n.protocol.toUpperCase()} ${from === to ? `port ${from}` : `ports ${from}-${to}`} on frontend ${n.frontend} overlap${from === to ? "s" : ""} ${clash.owner}; each frontend port can be used by one rule.`);
+        taken.push({ owner: `inbound NAT rule ${n.name}`, frontend: n.frontend, protocol: n.protocol, from, to });
       }
     }
   }

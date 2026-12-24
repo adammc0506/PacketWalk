@@ -652,6 +652,16 @@ export function requiredActions(before: Topology, after: Topology): RequiredActi
         need("Microsoft.Network/networkInterfaces/write", nicIdOf(vm));
       }
     }
+    // A V1 inbound NAT rule is referenced from the target NIC's IP configuration
+    // (loadBalancerInboundNatRules), so pointing a rule at a VM writes that NIC and joins the rule
+    // (Learn load-balancer permissions table: inboundNatRules/join/action).
+    for (const n of lb.inboundNatRules ?? []) {
+      if (!n.vmId || (o?.inboundNatRules ?? []).find((x) => x.name === n.name)?.vmId === n.vmId) continue;
+      const vm = after.vms.find((v) => v.id === n.vmId);
+      if (!vm) continue;
+      need("Microsoft.Network/loadBalancers/inboundNatRules/join/action", `${resourceIdOf("loadbalancers", lb)}/inboundNatRules/${n.name}`);
+      need("Microsoft.Network/networkInterfaces/write", nicIdOf(vm));
+    }
   }
 
   // Management groups and subscription placement.
