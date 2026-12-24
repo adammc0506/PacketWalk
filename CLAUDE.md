@@ -995,9 +995,9 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
      (initiatives aren't simulated).
    - Route Server: `vtysh -c "show ip bgp summary"` in the terminal, an RS device on the map.
    - Load Balancer: public frontends on the map, outbound rules, inbound NAT rules, VM-to-public-frontend hairpin.
-   - ExpressRoute: Route Server route exchange with the ER gateway, Microsoft peering, Global Reach, FastPath, authorizations.
-   - Front Door: WAF policy (Premium managed rules, custom rules), rule sets, custom domains and certificates, caching,
-     HTTPS redirect, session affinity, Private Link origins, X-Azure-FDID header check, a map device.
+   Adam's decision (2026-12-24): stop after the Load Balancer item. ExpressRoute and Front Door extras are out of
+   scope. When the Governance, Route Server and Load Balancer items above are all done, the build is finished:
+   remove this list, say so here, and future runs only check that main builds and the live site passes smoke-live.cjs.
 
 ## Needs a human
 
