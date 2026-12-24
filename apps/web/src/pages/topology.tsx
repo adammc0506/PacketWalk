@@ -38,8 +38,15 @@ function devices(t: Topology): Device[] {
     ...t.vms.map((v) => ({ id: v.id, name: v.name, subnetId: v.subnetId, ip: v.privateIp, kind: v.ipForwarding ? ("nva" as const) : ("vm" as const), to: href("vms", v.id) })),
     ...(t.firewalls ?? []).map((f) => ({ id: f.id, name: f.name, subnetId: f.subnetId, ip: firewallPrivateIp(t, f), kind: "fw" as const, to: href("firewalls", f.id) })),
     ...(t.privateEndpoints ?? []).map((p) => ({ id: p.id, name: p.name, subnetId: p.subnetId, ip: p.privateIp, kind: "pe" as const, to: href("privateendpoints", p.id) })),
-    // Public frontends live outside any subnet, so only internal frontends are drawn.
-    ...(t.loadBalancers ?? []).flatMap((l) => l.frontends.flatMap((fe) => (fe.subnetId ? [{ id: `lbfe:${l.id}:${fe.name}`, name: l.frontends.length > 1 ? `${l.name}/${fe.name}` : l.name, subnetId: fe.subnetId, ip: fe.privateIp, kind: "lb" as const, to: href("loadbalancers", l.id) }] : []))),
+    // Internal frontends sit in their subnet. A public frontend is a public IP, in no subnet at all, so it is drawn in a
+    // "Public frontends" band of the VNet its backends are in (Learn: a load balancer's backends are in one VNet).
+    ...(t.loadBalancers ?? []).flatMap((l) => l.frontends.flatMap((fe) => {
+      const name = l.frontends.length > 1 ? `${l.name}/${fe.name}` : l.name;
+      if (fe.subnetId) return [{ id: `lbfe:${l.id}:${fe.name}`, name, subnetId: fe.subnetId, ip: fe.privateIp, kind: "lb" as const, to: href("loadbalancers", l.id) }];
+      const vnetId = lbBackendVnet(t, l);
+      return fe.publicIp && vnetId ? [{ id: `lbfe:${l.id}:${fe.name}`, name, subnetId: `${PUBLIC}${vnetId}`, ip: fe.publicIp, kind: "lb" as const, to: href("loadbalancers", l.id),
+        note: "Public frontend: a public IP outside the virtual network, which sends internet traffic to the backend pool" }] : [];
+    })),
     // An application gateway sits in its subnet; shown at its private frontend (or first instance) address.
     ...(t.appGateways ?? []).map((g) => ({ id: `agw:${g.id}`, name: g.name, subnetId: g.subnetId, ip: g.privateIp ?? agwInstanceIps(t, g)[0], kind: "agw" as const, to: href("appgateways", g.id) })),
     // A VPN gateway sits in GatewaySubnet, at its BGP address; its id matches the walk's hop ids.
@@ -55,6 +62,27 @@ function devices(t: Topology): Device[] {
         health: st.length && st.every((p) => p.up) ? ("up" as const) : ("down" as const) };
     }),
   ];
+}
+
+/** Pseudo-subnet id prefix for the band of public load balancer frontends in a VNet card. */
+const PUBLIC = "public:";
+
+/** VNet of the first backend VM of a load balancer, if it has any. */
+function lbBackendVnet(t: Topology, l: { backendPools: { vmIds: string[] }[] }): string | undefined {
+  for (const p of l.backendPools) for (const id of p.vmIds) {
+    const vm = t.vms.find((v) => v.id === id);
+    const vnet = vm && t.vnets.find((n) => n.subnets.some((s) => s.id === vm.subnetId));
+    if (vnet) return vnet.id;
+  }
+  return undefined;
+}
+
+/** Rows drawn inside a VNet card: its subnets, then a "Public frontends" band when it has any. */
+interface Group { id: string; name: string; prefix: string; pub?: boolean }
+function groups(t: Topology, v: VNet, devs = devices(t)): Group[] {
+  const rows: Group[] = v.subnets.map((s) => ({ id: s.id, name: s.name, prefix: s.prefix }));
+  if (devs.some((d) => d.subnetId === `${PUBLIC}${v.id}`)) rows.push({ id: `${PUBLIC}${v.id}`, name: "Public frontends", prefix: "not in a subnet", pub: true });
+  return rows;
 }
 
 interface Layout {
@@ -73,7 +101,8 @@ function subnetHeight(t: Topology, subnetId: string): number {
 }
 
 function vnetHeight(t: Topology, v: VNet): number {
-  return HEAD + v.subnets.reduce((sum, s) => sum + subnetHeight(t, s.id) + 10, 0) + PAD - 10 + (v.subnets.length ? 0 : 30);
+  const g = groups(t, v);
+  return HEAD + g.reduce((sum, s) => sum + subnetHeight(t, s.id) + 10, 0) + PAD - 10 + (g.length ? 0 : 30);
 }
 
 /**
@@ -104,7 +133,7 @@ export function layout(t: Topology, perRow = 3): Layout {
       const h = vnetHeight(t, v);
       L.vnets.set(v.id, { x, y, w: VW, h });
       let sy = y + HEAD;
-      for (const s of v.subnets) {
+      for (const s of groups(t, v, devs)) {
         const sh = subnetHeight(t, s.id);
         L.subnets.set(s.id, { x: x + PAD, y: sy, w: VW - 2 * PAD, h: sh });
         devs.filter((m) => m.subnetId === s.id).forEach((m, i) => {
@@ -388,7 +417,17 @@ export function TopologyMap({ compact = false }: { compact?: boolean }) {
                   </g>
                 );
               })}
-              {!v.subnets.length && <text x={b.x + 14} y={b.y + HEAD + 18} className="vm-empty">No subnets</text>}
+              {groups(t, v, devs).filter((g) => g.pub).map((g) => {
+                const sb = L.subnets.get(g.id)!;
+                return (
+                  <g key={g.id}>
+                    <title>Public IP addresses of load balancers whose backends are in {v.name}. They are not in any subnet.</title>
+                    <rect x={sb.x} y={sb.y} width={sb.w} height={sb.h} rx="10" className="subnet-box public" />
+                    <text x={sb.x + 12} y={sb.y + 19} className="subnet-name">{g.name} <tspan className="subnet-prefix">{g.prefix}</tspan></text>
+                  </g>
+                );
+              })}
+              {!v.subnets.length && !groups(t, v, devs).length && <text x={b.x + 14} y={b.y + HEAD + 18} className="vm-empty">No subnets</text>}
             </g>
           );
         })}
@@ -540,6 +579,9 @@ function MapAsList({ t, devs, peers }: { t: Topology; devs: ReturnType<typeof de
                 })}
               </ul>
             ) : <>: no subnets</>}
+            {devs.some((m) => m.subnetId === `${PUBLIC}${v.id}`) && (
+              <ul><li>Public frontends (not in a subnet)<ul>{devs.filter((m) => m.subnetId === `${PUBLIC}${v.id}`).map((m) => <li key={m.id}>{KIND[m.kind].label} <a href={m.to}>{m.name}</a>{m.ip ? ` (${m.ip})` : ""}</li>)}</ul></li></ul>
+            )}
           </li>
         ))}
       </ul>

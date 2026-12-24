@@ -204,6 +204,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 .vnet-space { font-size: 11.5px; fill: var(--text-2); font-family: var(--mono); }
 .subnet-box { fill: color-mix(in srgb, var(--bg) 70%, var(--surface)); stroke: var(--line-strong); stroke-dasharray: 5 4; transition: stroke .15s ease; }
 .topo a:hover .subnet-box { stroke: var(--accent); }
+.subnet-box.public { fill: transparent; stroke-dasharray: 2 4; }
 .subnet-name { font-size: 12.5px; font-weight: 600; fill: var(--text); }
 .subnet-prefix { font-weight: 400; fill: var(--text-2); font-family: var(--mono); font-size: 11.5px; }
 .vm-box { fill: var(--surface); stroke: var(--line-strong); stroke-width: 1; transition: stroke .15s ease, filter .15s ease; }
