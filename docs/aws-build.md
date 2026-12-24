@@ -242,3 +242,5 @@ route without `azure/`, used by `useRoute`) and `redirectFor()` (old address to 
 - Search results carry `kind` and `id` instead of reading them out of the address. `LastTest` moved to `lastTest.ts` so tests can import `labs.ts`.
 - Smoke check adds six addresses, Back, search and a first visit; those address checks were seen to fail on the old build. `regression.cjs` unchanged. No vendor
   rules in this step.
+- Seen twice in the first minutes after the deploy: a live page load stayed blank for 20 s before any app code ran (one `regression.cjs` part stopped on it). Not
+  reproduced in 1,000 later live loads or 340 local ones, and `regression.cjs` then passed three times. Cause not proven; if it returns, log unfinished downloads.
