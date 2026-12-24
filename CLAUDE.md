@@ -1077,17 +1077,17 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   `loadBalancerInboundNatRules` props; `mergeLoadBalancers` lets the NIC decide a V1 rule's target like pool membership (keep-current
   shim removed); deleted VMs drop their V1 rules. Tests in lbnat.test.ts.
 
+- Load Balancer extra: VM-to-public-frontend hairpin (Load Balancer extras are done). walk.ts: a VM's flow to a public LB
+  frontend leaves through its own outbound method (firewall, NAT gateway, LB outbound SNAT, or default outbound access shown as
+  `DEFAULT_OUTBOUND_IP` 192.0.2.252) and re-enters through `walkPublicLb` with that public IP as the client (Learn
+  load-balancer-outbound-connections; only internal frontends are off limits to their own backends, Learn components). The
+  backend's NSG judges the egress IP; asymmetric replies still fail; ping is answered by the LB. Tests in lbhairpin.test.ts.
+
 ## Next, in order
 
-1. The v2 roadmap from the requirements doc is complete (Load Balancer, NAT Gateway, Application Gateway/WAF, Private
-   Resolver, Route Server, VPN/ExpressRoute, Front Door, governance/landing zone, each with a lab and gallery template).
-   Don't invent large new scope: do polish, accessibility and mobile checks (polish 1 and 2 done: axe clean, no phone
-   sideways scroll, keyboard walk, terminal/map screen-reader support). Optional later, smallest first:
-   - Load Balancer: VM-to-public-frontend hairpin (source = the VM's egress IP from `lbOutboundFor`/NAT/firewall; outbound
-     rules and inbound NAT rules are done).
-   Adam's decision (2026-12-24): stop after the Load Balancer item. ExpressRoute and Front Door extras are out of
-   scope. Governance is done (2026-12-24). When the Load Balancer item above is done (Route Server extras are done), the build is finished:
-   remove this list, say so here, and future runs only check that main builds and the live site passes smoke-live.cjs.
+The build is finished (2026-12-24): the v2 roadmap and the agreed extras are all done. Don't invent new scope.
+Future runs only check that main builds (`npm run typecheck && npm test && npm run build`) and that the live site
+passes `scripts/smoke-live.cjs`, and fix anything broken.
 
 ## Needs a human
 
