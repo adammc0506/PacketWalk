@@ -1,0 +1,291 @@
+// Regression check: everything people could do on the site before the AWS build must still work (docs/aws-build.md, step 0.0).
+// Usage: NODE_PATH=$(npm root -g) node scripts/regression.cjs [base url]
+// Default base: https://packetwalk.adammc0506.workers.dev/?v=<timestamp> (cache-busting). Local: http://localhost:4173/
+// Uses the session's pre-installed Playwright + Chromium; nothing is added to package.json.
+// Exits 1 and prints FAIL lines if anything is wrong. A FAIL means don't push (or revert): never delete a check to get green.
+//
+// What must exist is written down in fixtures/expected.json (menu, resource kinds, labs, gallery templates), so a page or lab that
+// disappears fails instead of being skipped. Add to it when something new ships.
+// fixtures/save-*.json are localStorage saves made by using the live site on 2026-12-24. Never regenerate them: they stand for
+// the saves people already have in their browsers.
+// Addresses here are the old ones (#/vnets/...) on purpose: they must keep working after pages move under #/azure/.
+const { chromium } = require("playwright");
+const fs = require("fs");
+const path = require("path");
+
+const base = process.argv[2] ?? `https://packetwalk.adammc0506.workers.dev/?v=${Date.now()}`;
+const fixture = (name) => JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures", name), "utf8"));
+const expected = fixture("expected.json");
+
+const fails = [];
+let passed = 0;
+const known = new Set();
+/** Passing page checks are only counted: there are hundreds. Section results and every failure are printed. */
+const check = (ok, msg, quiet) => {
+  if (ok) passed++; else fails.push(msg);
+  if (!ok || !quiet) console.log(`${ok ? "ok  " : "FAIL"} ${msg}`);
+  return ok;
+};
+
+/** A new browser profile, with `saved` in localStorage before the app first reads it. */
+async function open(browser, saved = {}) {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(10000);
+  const s = { ctx, page, where: "start", errors: [], dialogs: [] };
+  page.on("pageerror", (e) => s.errors.push(`${s.where}: ${e.message}`));
+  page.on("console", (m) => { if (m.type() === "error") s.errors.push(`${s.where}: ${m.text()}`); });
+  page.on("dialog", (d) => { s.dialogs.push(d.message()); d.accept(); });
+  // An empty page of the same site, so the app hasn't run (and saved its own state) when the save is written.
+  await page.route("**/__blank", (r) => r.fulfill({ contentType: "text/html", body: "" }));
+  await page.goto(new URL("/__blank", base).href);
+  await page.evaluate((kv) => { for (const [k, v] of Object.entries(kv)) localStorage.setItem(k, v); }, { "packetwalk.welcomed.v1": "1", ...saved });
+  await page.goto(`${base}#/`);
+  await page.locator("main h1").first().waitFor({ timeout: 20000 });
+  return s;
+}
+
+/** Let React finish the render that a click or an address change started. */
+const settle = (page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 0)))));
+
+/** Go to an address inside the running app (no reload), as a link would. */
+async function go(s, hash) {
+  s.where = hash;
+  await s.page.evaluate((h) => { window.location.hash = h; }, hash);
+  await settle(s.page);
+}
+
+const heading = async (page) => ((await page.locator("h1").first().textContent({ timeout: 5000 }).catch(() => "")) ?? "").trim();
+
+/** Wait up to 5 s for a condition on the page; false if it never holds. */
+async function until(fn) {
+  for (let i = 0; i < 50; i++) { if (await fn()) return true; await new Promise((r) => setTimeout(r, 100)); }
+  return false;
+}
+
+async function headingIs(s, label, test, quiet = true) {
+  const ok = await until(async () => test(await heading(s.page)));
+  return check(ok, `${label}: heading "${await heading(s.page)}"`, quiet);
+}
+
+/** A page that exists: it has a heading, isn't "Not found", and didn't fall back to Home (what unknown addresses do). */
+const realPage = (h) => !!h && h !== "Not found" && h !== expected.homeHeading;
+
+const noErrors = (s, label) => check(s.errors.length === 0, `${label}: no console errors ${[...new Set(s.errors)].slice(0, 5).join(" | ")}`);
+
+/** The menu may have collapsible groups (step 0.1): open them all. */
+async function openGroups(page) {
+  const closed = page.locator('nav.sidenav [aria-expanded="false"]');
+  for (let i = 0; i < 40 && (await closed.count()) > 0; i++) { await closed.first().click(); await settle(page); }
+}
+
+/** Open every tab in the page's own left menu. The heading of each says which tab it is. */
+async function everyTab(s, label) {
+  const tabs = await s.page.locator("nav.res-menu a").evaluateAll((as) => as.map((a) => ({ to: a.getAttribute("href"), name: a.textContent.trim() })));
+  for (const t of tabs) {
+    // Faults the site already had when this check was written: reported, not failed. Remove the entry when one is fixed.
+    if (expected.knownIssues.some((k) => t.to.endsWith(k.address))) { known.add(t.to); continue; }
+    await go(s, t.to);
+    await headingIs(s, `${label}, tab ${t.name}`, (h) => realPage(h) && h.endsWith(`| ${t.name}`));
+  }
+  return tabs.length;
+}
+
+async function sideMenu(browser) {
+  const s = await open(browser);
+  for (const m of expected.menu) {
+    s.where = `menu ${m.label}`;
+    // From Labs, so that a link that does nothing can't pass on the previous page's heading (or Labs' own: that one starts from Home).
+    await go(s, m.address === "#/labs" ? "#/" : "#/labs");
+    await openGroups(s.page);
+    const link = s.page.locator("nav.sidenav").getByRole("link", { name: m.label, exact: true });
+    if (!check((await link.count()) === 1, `menu: "${m.label}" is there once`, true)) continue;
+    await link.click();
+    await headingIs(s, `menu: ${m.label}`, (h) => h === m.heading);
+    // The address itself (bookmarks, shared links), from another page.
+    await go(s, m.address === "#/labs" ? "#/" : "#/labs");
+    await go(s, m.address);
+    await headingIs(s, `address ${m.address}`, (h) => h === m.heading);
+    await everyTab(s, m.label);
+  }
+  // Pages with their own details: open the first one listed on each.
+  for (const kind of expected.scopeKinds) {
+    await go(s, `#/${kind}`);
+    const to = await s.page.locator("main a").evaluateAll((as, k) => as.map((a) => a.getAttribute("href") ?? "").find((h) => new RegExp(`^#/(azure/)?${k}/[^/]+(/overview)?$`).test(h)), kind);
+    if (!check(!!to, `${kind}: the list links to a detail page`, true)) continue;
+    await go(s, to);
+    await headingIs(s, to, realPage);
+    check((await everyTab(s, to)) > 0, `${to}: has its own menu`, true);
+  }
+  check(true, `side menu: ${expected.menu.length} pages opened by link and by address`);
+  noErrors(s, "side menu");
+  await s.ctx.close();
+}
+
+/** Start every gallery template, then open one resource of each kind in it, every tab, the map and both exports. */
+async function gallery(browser) {
+  const s = await open(browser);
+  const seen = new Set();
+  await s.page.getByRole("button", { name: "Sandbox", exact: true }).click();
+  const listed = await s.page.locator(".gallery-item strong").allTextContents();
+  const missing = expected.gallery.filter((g) => !listed.includes(g));
+  check(missing.length === 0, `gallery: all ${expected.gallery.length} templates listed ${missing.join(", ")}`);
+  for (const title of expected.gallery.filter((g) => listed.includes(g))) {
+    await go(s, "#/");
+    s.where = `template ${title}`;
+    s.dialogs.length = 0;
+    const card = s.page.locator(".gallery-item").filter({ has: s.page.locator("strong", { hasText: new RegExp(`^${title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`) }) });
+    await card.getByRole("button", { name: "Start from this" }).click();
+    await settle(s.page);
+    check(s.dialogs.length === 1, `template "${title}": asks before replacing the sandbox`, true);
+    check(await until(async () => (await s.page.locator(".gallery-item.active strong").allTextContents()).join() === title), `template "${title}": starts`, true);
+
+    await go(s, "#/all");
+    const rows = await s.page.locator("main table a").evaluateAll((as) => as.map((a) => ({ to: a.getAttribute("href"), name: a.textContent.trim() })));
+    check(rows.length > 0 || title === expected.emptyTemplate, `template "${title}": has resources`, true);
+    const kinds = new Map();
+    for (const r of rows) { const kind = r.to.replace(/^#\/(azure\/)?/, "").split("/")[0]; if (!kinds.has(kind)) kinds.set(kind, r); }
+    for (const [kind, r] of kinds) {
+      seen.add(kind);
+      const label = `template "${title}", ${kind} ${r.name}`;
+      await go(s, r.to);
+      await headingIs(s, label, (h) => h.startsWith(r.name));
+      check((await everyTab(s, label)) > 0, `${label}: has its own menu`, true);
+    }
+    await go(s, "#/topology");
+    await headingIs(s, `template "${title}", map`, (h) => h === "Topology");
+    check((await s.page.locator("main svg").count()) > 0, `template "${title}": map is drawn`, true);
+    await go(s, "#/export");
+    await headingIs(s, `template "${title}", export`, (h) => h === "Export template");
+  }
+  const unopened = expected.resourceKinds.filter((k) => !seen.has(k));
+  check(unopened.length === 0, `gallery: a detail page opened for all ${expected.resourceKinds.length} resource kinds ${unopened.join(", ")}`);
+  noErrors(s, "gallery");
+  await s.ctx.close();
+}
+
+/** Start every lab from its card; its guide, map and first step's page must open. */
+async function labs(browser) {
+  const s = await open(browser);
+  await s.page.getByRole("button", { name: "Guided", exact: true }).click();
+  await go(s, "#/labs");
+  const card = (title) => s.page.locator("button.lab-card").filter({ has: s.page.getByText(title, { exact: true }) });
+  const missing = [];
+  // Last first: the first lab is the one a new visitor is already on, and starting the current lab doesn't replace anything.
+  for (const title of [...expected.labs].reverse()) {
+    await go(s, "#/labs");
+    if ((await card(title).count()) !== 1) { missing.push(title); continue; }
+    s.where = `lab ${title}`;
+    s.dialogs.length = 0;
+    await card(title).click();
+    check(await until(async () => (await s.page.locator("main h2").allTextContents()).includes(`Lab: ${title}`)), `lab "${title}": starts`, true);
+    check(s.dialogs.length === 1, `lab "${title}": asks before replacing the lab network`, true);
+    check((await s.page.locator("ol.steps > li").count()) > 1 && (await s.page.locator("ol.steps > li.done").count()) === 0, `lab "${title}": guide shows its steps, none ticked`, true);
+    const first = await s.page.locator("ol.steps > li.current a.cmd").getAttribute("href").catch(() => null);
+    if (check(!!first, `lab "${title}": first step has a link`, true)) {
+      await go(s, first);
+      await headingIs(s, `lab "${title}", first step ${first}`, realPage);
+      check((await s.page.getByRole("region", { name: "Lab guide" }).count()) === 1, `lab "${title}": guide bar on the step's page`, true);
+    }
+    await go(s, "#/topology");
+    check((await s.page.locator("main svg").count()) > 0, `lab "${title}": map is drawn`, true);
+  }
+  check(missing.length === 0, `labs: all ${expected.labs.length} labs listed and started ${missing.join(", ")}`);
+  noErrors(s, "labs");
+  await s.ctx.close();
+}
+
+/** Actions in the "Peer two VNets" lab, done the way the guide says: follow the current step's own link, then act. */
+const ping = (ip) => async (s) => { await s.page.locator(".term-input").fill(`ping ${ip}`); await s.page.locator(".term-input").press("Enter"); };
+const answer = (route) => (s) => s.page.locator(".question .choice", { hasText: route }).first().click();
+const peer = (vnet) => async (s) => {
+  await s.page.getByRole("button", { name: "+ Add", exact: true }).click();
+  await s.page.getByRole("combobox", { name: /^Remote virtual network/ }).selectOption(vnet);
+  await s.page.getByRole("button", { name: "Add", exact: true }).click();
+};
+const PEERING_STEPS = [
+  ["See the ping fail", ping("10.20.1.4")],
+  ["Find the route that drops it", answer("10.0.0.0/8")],
+  ["Peer vnet-a with vnet-b", peer("vnet-b")],
+  ["Ping b01 again", ping("10.20.1.4")],
+  ["Try to reach vnet-c through vnet-b", ping("10.30.1.4")],
+  ["See that peering isn't transitive", answer("10.0.0.0/8")],
+  ["Peer vnet-a with vnet-c", peer("vnet-c")],
+  ["Prove a01 reaches c01", ping("10.30.1.4")],
+];
+
+async function playPeering(s, label, from) {
+  for (let i = from; i < PEERING_STEPS.length; i++) {
+    const [title, act] = PEERING_STEPS[i];
+    await go(s, "#/");
+    s.where = `${label}: ${title}`;
+    const current = s.page.locator("ol.steps > li.current");
+    if (!check((await current.locator("strong").first().textContent()) === title, `${label}: step ${i + 1} is "${title}"`, true)) return;
+    await go(s, await current.locator("a.cmd").getAttribute("href"));
+    await act(s);
+    // The guide bar on the same page moves on when the step is ticked.
+    const want = i + 1 === PEERING_STEPS.length ? "Lab complete" : `Step ${i + 2} of ${PEERING_STEPS.length}`;
+    if (!check(await until(async () => (await s.page.locator(".guide-count").textContent()) === want), `${label}: "${title}" ticks`, true)) return;
+  }
+  await go(s, "#/");
+  check(await until(async () => (await s.page.locator(".banner.ok", { hasText: "Lab complete." }).count()) === 1), `${label}: completes`);
+  await s.page.reload();
+  await s.page.locator("main h1").first().waitFor();
+  await go(s, "#/labs");
+  check((await s.page.locator("button.lab-card", { hasText: "Peer two VNets" }).locator(".lab-done").count()) === 1, `${label}: still finished after a reload`);
+}
+
+async function peeringLab(browser) {
+  const s = await open(browser);
+  await s.page.getByRole("button", { name: "Guided", exact: true }).click();
+  await playPeering(s, "lab from the start", 0);
+  noErrors(s, "lab from the start");
+  await s.ctx.close();
+}
+
+/** A lab left half done on the site as it was on 2026-12-24 opens where it was, and can be finished. */
+async function savedLab(browser) {
+  const s = await open(browser, fixture("save-lab-half-done.json"));
+  check((await s.page.locator("ol.steps > li.done").count()) === 4, "saved lab: opens with its 4 finished steps");
+  await go(s, "#/vnets/vnet-a/peerings");
+  check((await s.page.locator("main table tbody tr", { hasText: "vnet-b" }).locator(".status", { hasText: "Connected" }).count()) === 1, "saved lab: the peering made before is still there");
+  await playPeering(s, "saved lab", 4);
+  noErrors(s, "saved lab");
+  await s.ctx.close();
+}
+
+/** An edited sandbox saved on 2026-12-24 opens with its edit; Labs and Sandbox stay separate; Reset goes back to its template. */
+async function savedSandbox(browser) {
+  const s = await open(browser, fixture("save-sandbox.json"));
+  const spokePeering = () => s.page.locator("main table tbody tr", { hasText: "vnet-spoke2" }).count();
+  check((await s.page.locator(".gallery-item.active strong").textContent()) === "Secured hub, finished", "saved sandbox: opens in the sandbox, started from its template");
+  await go(s, "#/vnets/vnet-spoke1/peerings");
+  check((await spokePeering()) === 1, "saved sandbox: the peering added to it is there");
+  await go(s, "#/");
+  await s.page.getByRole("button", { name: "Labs", exact: true }).click();
+  await go(s, "#/vnets");
+  check((await s.page.getByRole("link", { name: "vnet-a", exact: true }).count()) === 1, "saved sandbox: switching to Labs shows the lab's own network");
+  await go(s, "#/");
+  await s.page.getByRole("button", { name: "Sandbox", exact: true }).click();
+  await go(s, "#/vnets/vnet-spoke1/peerings");
+  check((await spokePeering()) === 1, "saved sandbox: unchanged after a visit to Labs");
+  await go(s, "#/");
+  await s.page.getByRole("button", { name: "Reset sandbox", exact: true }).click();
+  await go(s, "#/vnets/vnet-spoke1/peerings");
+  check((await spokePeering()) === 0 && (await s.page.locator("main table tbody tr", { hasText: "vnet-hub" }).count()) === 1, "saved sandbox: Reset returns to the template");
+  noErrors(s, "saved sandbox");
+  await s.ctx.close();
+}
+
+(async () => {
+  const started = Date.now();
+  const browser = await chromium.launch();
+  // Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox };
+  await Promise.all(Object.entries(parts).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
+  await browser.close();
+  for (const k of known) console.log(`known issue, not checked: ${k}`);
+  console.log(`\n${passed} checks passed in ${Math.round((Date.now() - started) / 1000)} s`);
+  console.log(fails.length ? `${fails.length} check(s) failed` : "All regression checks passed");
+  process.exit(fails.length ? 1 : 0);
+})();

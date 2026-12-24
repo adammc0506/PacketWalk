@@ -1,0 +1,276 @@
+{
+  "homeHeading": "PacketWalk labs",
+  "emptyTemplate": "Empty network",
+  "menu": [
+    {
+      "label": "Home",
+      "address": "#/",
+      "heading": "PacketWalk labs"
+    },
+    {
+      "label": "Labs",
+      "address": "#/labs",
+      "heading": "Labs"
+    },
+    {
+      "label": "Landing zones explained",
+      "address": "#/landingzones",
+      "heading": "Landing zones explained"
+    },
+    {
+      "label": "Topology",
+      "address": "#/topology",
+      "heading": "Topology"
+    },
+    {
+      "label": "All resources",
+      "address": "#/all",
+      "heading": "All resources"
+    },
+    {
+      "label": "Virtual networks",
+      "address": "#/vnets",
+      "heading": "Virtual networks"
+    },
+    {
+      "label": "Virtual machines",
+      "address": "#/vms",
+      "heading": "Virtual machines"
+    },
+    {
+      "label": "Network security groups",
+      "address": "#/nsgs",
+      "heading": "Network security groups"
+    },
+    {
+      "label": "Route tables",
+      "address": "#/routetables",
+      "heading": "Route tables"
+    },
+    {
+      "label": "Firewalls",
+      "address": "#/firewalls",
+      "heading": "Firewalls"
+    },
+    {
+      "label": "Firewall policies",
+      "address": "#/fwpolicies",
+      "heading": "Firewall policies"
+    },
+    {
+      "label": "Private DNS zones",
+      "address": "#/dnszones",
+      "heading": "Private DNS zones"
+    },
+    {
+      "label": "DNS private resolvers",
+      "address": "#/dnsresolvers",
+      "heading": "DNS private resolvers"
+    },
+    {
+      "label": "DNS forwarding rulesets",
+      "address": "#/dnsrulesets",
+      "heading": "DNS forwarding rulesets"
+    },
+    {
+      "label": "Storage accounts",
+      "address": "#/storage",
+      "heading": "Storage accounts"
+    },
+    {
+      "label": "Private endpoints",
+      "address": "#/privateendpoints",
+      "heading": "Private endpoints"
+    },
+    {
+      "label": "Load balancers",
+      "address": "#/loadbalancers",
+      "heading": "Load balancers"
+    },
+    {
+      "label": "NAT gateways",
+      "address": "#/natgateways",
+      "heading": "NAT gateways"
+    },
+    {
+      "label": "Route Servers",
+      "address": "#/routeservers",
+      "heading": "Route Servers"
+    },
+    {
+      "label": "Virtual network gateways",
+      "address": "#/vpngateways",
+      "heading": "Virtual network gateways"
+    },
+    {
+      "label": "Local network gateways",
+      "address": "#/localgateways",
+      "heading": "Local network gateways"
+    },
+    {
+      "label": "Connections",
+      "address": "#/connections",
+      "heading": "Connections"
+    },
+    {
+      "label": "ExpressRoute circuits",
+      "address": "#/ercircuits",
+      "heading": "ExpressRoute circuits"
+    },
+    {
+      "label": "Front Door profiles",
+      "address": "#/frontdoors",
+      "heading": "Front Door profiles"
+    },
+    {
+      "label": "Application gateways",
+      "address": "#/appgateways",
+      "heading": "Application gateways"
+    },
+    {
+      "label": "WAF policies",
+      "address": "#/wafpolicies",
+      "heading": "WAF policies"
+    },
+    {
+      "label": "Management groups",
+      "address": "#/managementgroups",
+      "heading": "Management groups"
+    },
+    {
+      "label": "Policy",
+      "address": "#/policy",
+      "heading": "Policy | Compliance"
+    },
+    {
+      "label": "Subscriptions",
+      "address": "#/subscription",
+      "heading": "Subscriptions"
+    },
+    {
+      "label": "Resource groups",
+      "address": "#/resourcegroup",
+      "heading": "Resource groups"
+    },
+    {
+      "label": "Directory (users, devices)",
+      "address": "#/directory",
+      "heading": "PacketWalk Lab | Overview"
+    },
+    {
+      "label": "Connection troubleshoot",
+      "address": "#/troubleshoot",
+      "heading": "Connection troubleshoot"
+    },
+    {
+      "label": "Export template",
+      "address": "#/export",
+      "heading": "Export template"
+    },
+    {
+      "label": "DevOps (repo, pipelines)",
+      "address": "#/devops",
+      "heading": "PacketWalk | Overview"
+    },
+    {
+      "label": "About PacketWalk",
+      "address": "#/welcome",
+      "heading": "Learn Azure networking by breaking it."
+    }
+  ],
+  "resourceKinds": [
+    "vnets",
+    "vms",
+    "nsgs",
+    "routetables",
+    "firewalls",
+    "fwpolicies",
+    "dnszones",
+    "storage",
+    "privateendpoints",
+    "loadbalancers",
+    "natgateways",
+    "appgateways",
+    "wafpolicies",
+    "dnsresolvers",
+    "dnsrulesets",
+    "routeservers",
+    "vpngateways",
+    "localgateways",
+    "connections",
+    "ercircuits",
+    "frontdoors"
+  ],
+  "scopeKinds": [
+    "managementgroups",
+    "subscription",
+    "resourcegroup"
+  ],
+  "labs": [
+    "Peer two VNets so A can ping B",
+    "Find the NSG rule that blocks the app",
+    "The app server can't reach the internet",
+    "Spoke to spoke through a hub appliance",
+    "Force spoke traffic through the firewall",
+    "Swap the hub NVA for Azure Firewall",
+    "Allow SSH to a server by name through the firewall",
+    "Build a private endpoint from scratch",
+    "The spoke can't resolve the private endpoint",
+    "Custom DNS server forgets the private zone",
+    "Resolve private endpoints through the firewall's DNS proxy",
+    "The spoke can't resolve hub or on-premises names",
+    "The load balancer has no healthy backends",
+    "The application gateway returns 502",
+    "The WAF lets SQL injection through",
+    "Front Door says 504",
+    "The branch office can't reach the spoke",
+    "The office can't reach Azure over ExpressRoute",
+    "The spokes can't use the BGP appliance's routes",
+    "The branch can't reach the SD-WAN site",
+    "Nora can't peer to the hub",
+    "Victor is blocked from the Azure portal",
+    "The helpdesk can't add a trusted location",
+    "Build a spoke in the Corp landing zone",
+    "Deploy a change through the pipeline",
+    "The pipeline can't deploy",
+    "What-if wants to delete your peering"
+  ],
+  "gallery": [
+    "Empty network",
+    "Three VNets, one peering",
+    "Two tiers behind two NSGs",
+    "Internal load balancer, two web servers",
+    "Public load balancer, two web servers",
+    "Private subnet behind a NAT gateway",
+    "Application gateway, two web servers",
+    "Application gateway with a tuned WAF",
+    "DNS Private Resolver in the hub",
+    "Route Server with a BGP appliance",
+    "Site-to-site VPN to a branch, with BGP",
+    "Route Server and VPN gateway, branch-to-branch",
+    "ExpressRoute to an office, with a spoke",
+    "Front Door in front of a public load balancer",
+    "Hub and spoke, not routed yet",
+    "Hub and spoke with Azure Firewall",
+    "Azure Firewall hub, no routes yet",
+    "Secured hub, finished",
+    "Web server published through Azure Firewall",
+    "Storage with a blob private endpoint",
+    "Custom DNS server in the hub",
+    "Central DNS server, working",
+    "Azure Firewall hub with a private endpoint",
+    "Azure Firewall hub with two DNS views",
+    "One VNet deployed by a pipeline",
+    "Azure landing zone starter"
+  ],
+  "knownIssues": [
+    {
+      "address": "/connections/cn-hub-er-london/iam",
+      "why": "ExpressRoute connection page ignores its tab, so this menu link does nothing (ErConnectionPage in expressRoute.tsx)"
+    },
+    {
+      "address": "/connections/cn-hub-er-london/tags",
+      "why": "ExpressRoute connection page ignores its tab, so this menu link does nothing (ErConnectionPage in expressRoute.tsx)"
+    }
+  ]
+}

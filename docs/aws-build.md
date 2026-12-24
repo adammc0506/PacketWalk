@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 0.0 by 269802b3 at 2026-12-24T20:42:32Z
+Claim: none
 
 ## Claiming a step
 
@@ -46,7 +46,7 @@ Before every push that changes code:
 1. Typecheck, all tests and the build pass. Never delete, skip or loosen a test to get there. If an existing test looks wrong, prove
    it from vendor docs and say so in the commit message.
 2. Serve the built site locally (`npm run preview -w @packetwalk/web`, or `npx vite preview` in `apps/web`) and run
-   `scripts/smoke-live.cjs <local url>` and, once step 0.0 exists, `scripts/regression.cjs <local url>`. Any FAIL = don't push.
+   `scripts/smoke-live.cjs <local url>` and `scripts/regression.cjs <local url>`. Any FAIL = don't push.
 
 After the deploy, run both against the live site. If something is broken and not fixed within about 15 minutes, `git revert` the
 step, push, confirm the site is healthy again, then fix it calmly.
@@ -96,7 +96,7 @@ Vendor docs, for every step:
 
 ### Milestone 0: two-cloud shell
 
-- [ ] **0.0 Safety net.** Before any navigation change, add `scripts/regression.cjs` (Playwright, takes a base URL like smoke-live.cjs):
+- [x] **0.0 Safety net.** Before any navigation change, add `scripts/regression.cjs` (Playwright, takes a base URL like smoke-live.cjs):
   opens every side-menu page and one detail page per resource kind, starts every Azure lab and gallery template, checks a heading and no
   console errors, completes "Peer two VNets" end to end, and loads fixture saves captured from today's site (lab half done, sandbox).
   Store the fixtures in `scripts/fixtures/`.
@@ -213,3 +213,15 @@ Vendor docs, for every step:
 ## Notes from finished steps
 
 Three to six lines per step: files, key functions, simplifications, anything the next step needs.
+
+**0.0 Safety net (2026-12-24).** `scripts/regression.cjs [base url]`: about 1,600 checks in 45 s, six parts side by side, each in its own
+browser profile: every menu link and address, every gallery template (one resource of each kind, all tabs, map, export page), every
+lab started, "Peer two VNets" played in full, and two saves loaded. No app or engine code changed, so no vendor rules in this step.
+- `scripts/fixtures/expected.json` lists what must exist. Add new pages, labs and templates to it; don't remove any. `save-*.json` were
+  made on the live site on 2026-12-24: never regenerate them.
+- It uses the old addresses on purpose, accepts links with or without `azure/`, and opens any `aria-expanded="false"` control inside
+  `nav.sidenav`, so 0.1 and 0.2 should pass without editing it.
+- Proven to fail on three builds broken on purpose: a menu entry removed, the storage keys renamed, a detail page unhooked.
+- Only one `vite preview` runs per project (Vite's lock); serve a second build with `python3 -m http.server --directory <dir>`.
+- Found, not fixed (Azure must not change here): an ExpressRoute connection's "Access control (IAM)" and "Tags" links do nothing, because
+  `ErConnectionPage` in `expressRoute.tsx` ignores `tab`. Listed under `knownIssues` in expected.json; remove both entries when it's fixed.

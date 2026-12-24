@@ -20,6 +20,8 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   screen and a short desktop window it checks the page renders without console errors and that the side menu
   scrolls on its own down to its last link (a user reported it couldn't scroll). A FAIL line is a broken site:
   fix it before anything else. Add new checks there when something breaks that a script can catch.
+  Then run `scripts/regression.cjs` the same way (45 s): menu, resource pages, labs, gallery and old saves still work. Run both against
+  a local copy of the build before pushing too.
 - Commit author: `PacketWalk <noreply@packetwalk.dev>`.
 
 - Don't break what works, and be right by vendor documentation: both come before speed. The checks are in
