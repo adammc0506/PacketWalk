@@ -934,19 +934,29 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   Corp -> Identity ICMP, TCP 22/389, 53). Policy assignments from the ALZ library archetypes (cited): Deny-Subnet-Without-Nsg
   at landingzones and identity, Deny-Public-IP at identity, Deny-HybridNetworking at corp. Directory = defaultDirectory()
   with Lab Admin Owner and Riley Reader at the alz group. Engine tests landingzone.test.ts.
+- Governance slice 5b (governance/landing zone is done, and with it every v2 item): lab "Build a spoke in the Corp
+  landing zone" (`landingZoneLab()`: the starter with sub-corp-app1 empty). Steps: read Corp's Policies tab (route mark
+  `managementgroups/corp/policies`), a VNet whose subnet has no NSG is refused (`policy-denied:Deny-Subnet-Without-Nsg`),
+  NSG + VNet in sub-corp-app1, own VPN gateway refused (`policy-denied:Deny-HybridNetworking`), peer with vnet-hub (spoke
+  link allows forwarded traffic), route to afw-hub 10.0.1.4 (checked with `lookupRoute`), a Corp VM pings dc01
+  (`pass-via:afw-hub:<vm>:10.10.1.4`). UI: NSG picker on Create virtual network (first subnet) and Add subnet (`nsgsFor`:
+  same subscription and region, Learn manage-subnet); VPN/ExpressRoute gateway create takes the VNet's subscription, RG and
+  region (`placementLike` in governance.ts). Engine tests landingzonelab.test.ts (labs.ts imports the React store, so engine
+  tests can't import it: they check the same conditions directly).
 
 ## Next, in order
 
-1. (next) v2 items from the requirements doc, in this order, each with one guided lab once it works: NAT
-   Gateway, Application Gateway/WAF, Private Resolver, Route Server, VPN/ExpressRoute, Front Door,
-   governance/landing zone. One feature at a time: build it in slices, add its lab and gallery template,
-   then start the next. Load Balancer is done (parts 1-4).
-   NAT Gateway is done (slices 1-3). Application Gateway/WAF is done (slices 1-6).
-   Private Resolver is done (slices 1-3). Route Server is done (slices 1-3).
-   VPN gateway slices 1-3 (engine + UI, IaC, lab + gallery) are done. Route Server branch-to-branch with the VPN gateway is done (slices 1-2). ExpressRoute is done (slices 1-3). Front Door is done (slices 1-3). Now: governance/landing zone (the last v2 item; requirements doc section "Governance: management groups, subscriptions and landing zones"). Slices 1 (hierarchy + RBAC inheritance), 2 (Azure Policy) and 3 (several subscriptions and resource groups) are done. Slices 4a (tags/regions in IaC, Terraform apply policy check) and 4b (management groups + policy assignments as code) are done. Slice 4c (placement in IaC) is done (optional later: `existing` lookups for the other kinds, e.g. load balancers, firewalls, VPN gateways; moving resources between groups). Slice 5a (landing zone starter template + gallery) is done. Remaining: 5b) lab "Build a spoke in the Corp landing zone" (`landingZoneLab()`: the starter without Corp's VNet; steps: read the Corp policies, subnet without NSG denied, NSG + vnet-corp-app1 10.20.0.0/16, VPN gateway denied by Deny-HybridNetworking (gateway create must take its VNet's subscription/RG, as the portal autofills it), peer to the hub both ways, route to afw-hub, app01 pings dc01 via afw-hub). Then governance is done. Optional later for Front Door: WAF policy on Front Door (Premium managed rules, custom rules), rule sets, custom domains and certificates, caching, HTTPS redirect, session affinity, Private Link origins, X-Azure-FDID header check, a map device. Optional later for ExpressRoute: Route Server route exchange with the ER gateway, Microsoft peering, Global Reach, FastPath, authorizations. Optional later for Route Server: `vtysh -c "show ip bgp summary"`
-   in the terminal, an RS device on the map.
-   Optional later for Load Balancer: public frontends on the map, outbound rules, inbound NAT
-   rules, VM-to-public-frontend hairpin.
+1. The v2 roadmap from the requirements doc is complete (Load Balancer, NAT Gateway, Application Gateway/WAF, Private
+   Resolver, Route Server, VPN/ExpressRoute, Front Door, governance/landing zone, each with a lab and gallery template).
+   Don't invent large new scope: do polish, accessibility and mobile checks. Optional later, smallest first:
+   - Governance: `existing` lookups in Bicep import for more kinds (load balancers, firewalls, VPN gateways); moving
+     resources between groups/subscriptions (Learn move-limitations); placement pickers on the remaining create forms;
+     the sandbox Enforce-ALZ-Sandbox initiative (initiatives aren't simulated).
+   - Route Server: `vtysh -c "show ip bgp summary"` in the terminal, an RS device on the map.
+   - Load Balancer: public frontends on the map, outbound rules, inbound NAT rules, VM-to-public-frontend hairpin.
+   - ExpressRoute: Route Server route exchange with the ER gateway, Microsoft peering, Global Reach, FastPath, authorizations.
+   - Front Door: WAF policy (Premium managed rules, custom rules), rule sets, custom domains and certificates, caching,
+     HTTPS redirect, session affinity, Private Link origins, X-Azure-FDID header check, a map device.
 
 ## Needs a human
 
