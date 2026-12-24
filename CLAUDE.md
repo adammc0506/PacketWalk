@@ -1031,13 +1031,18 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   carry AS 65515, peer IPs and each peer's session state from `peerStatuses`; a status dot is green when every peer is up,
   orange otherwise; legend entry only when a Route Server exists. Colour `--dev-rs` #44692a (white text >= 4.5:1).
 
+- Load Balancer extra: public frontends on the map (topology.tsx). A public frontend is a public IP in no subnet, so it is
+  drawn in a dashed "Public frontends (not in a subnet)" band (pseudo-subnet id `public:<vnet id>`, `groups()` /
+  `lbBackendVnet()`) at the bottom of its first backend's VNet card; an LB without backends isn't drawn. Internet tests to
+  the public IP draw frontend -> chosen backend. "Map as a list" lists them.
+
 ## Next, in order
 
 1. The v2 roadmap from the requirements doc is complete (Load Balancer, NAT Gateway, Application Gateway/WAF, Private
    Resolver, Route Server, VPN/ExpressRoute, Front Door, governance/landing zone, each with a lab and gallery template).
    Don't invent large new scope: do polish, accessibility and mobile checks (polish 1 and 2 done: axe clean, no phone
    sideways scroll, keyboard walk, terminal/map screen-reader support). Optional later, smallest first:
-   - Load Balancer: public frontends on the map, outbound rules, inbound NAT rules, VM-to-public-frontend hairpin.
+   - Load Balancer: outbound rules, inbound NAT rules, VM-to-public-frontend hairpin (public frontends on the map are done).
    Adam's decision (2026-12-24): stop after the Load Balancer item. ExpressRoute and Front Door extras are out of
    scope. Governance is done (2026-12-24). When the Load Balancer item above is done (Route Server extras are done), the build is finished:
    remove this list, say so here, and future runs only check that main builds and the live site passes smoke-live.cjs.
