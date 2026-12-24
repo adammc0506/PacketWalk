@@ -18,6 +18,8 @@ async function open(browser, opts, hash) {
   await page.goto(base + hash);
   await page.evaluate(() => localStorage.setItem("packetwalk.welcomed.v1", "1"));
   await page.goto(base + hash);
+  // A slow first load (just after a deploy) isn't a broken page: give the heading up to 10 s to appear.
+  await page.locator("main h1").first().waitFor({ timeout: 10000 }).catch(() => {});
   await page.waitForTimeout(800);
   return { ctx, page, errors };
 }
