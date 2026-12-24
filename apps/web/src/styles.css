@@ -184,7 +184,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 }
 
 /* Topology map */
-.topo { --dev-vm: #7758f5; --dev-nva: #b05c21; --dev-fw: #ce4145; --dev-pe: #0e8173; --dev-lb: #0a79b6; --dev-agw: #1d8462; --dev-vpn: #b5527a; --dev-er: #6b3fa0; --peer: var(--accent);
+.topo { --dev-vm: #7758f5; --dev-nva: #b05c21; --dev-fw: #ce4145; --dev-pe: #0e8173; --dev-lb: #0a79b6; --dev-agw: #1d8462; --dev-vpn: #b5527a; --dev-er: #6b3fa0; --dev-rs: #44692a; --peer: var(--accent);
   background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 10px; overflow-x: auto; }
 .topo-canvas { overflow: auto; max-width: 100%; }
 .topo-zoom { display: flex; align-items: center; gap: 6px; margin: 0 2px 8px; }
@@ -208,7 +208,8 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 .subnet-prefix { font-weight: 400; fill: var(--text-2); font-family: var(--mono); font-size: 11.5px; }
 .vm-box { fill: var(--surface); stroke: var(--line-strong); stroke-width: 1; transition: stroke .15s ease, filter .15s ease; }
 .dev:hover .vm-box { stroke: var(--dev); stroke-width: 1.8; filter: drop-shadow(0 3px 8px color-mix(in srgb, var(--dev) 35%, transparent)); }
-.dev-vm { --dev: var(--dev-vm); } .dev-nva { --dev: var(--dev-nva); } .dev-fw { --dev: var(--dev-fw); } .dev-pe { --dev: var(--dev-pe); } .dev-lb { --dev: var(--dev-lb); } .dev-agw { --dev: var(--dev-agw); } .dev-vpn { --dev: var(--dev-vpn); } .dev-er { --dev: var(--dev-er); }
+.dev-vm { --dev: var(--dev-vm); } .dev-nva { --dev: var(--dev-nva); } .dev-fw { --dev: var(--dev-fw); } .dev-pe { --dev: var(--dev-pe); } .dev-lb { --dev: var(--dev-lb); } .dev-agw { --dev: var(--dev-agw); } .dev-vpn { --dev: var(--dev-vpn); } .dev-er { --dev: var(--dev-er); } .dev-rs { --dev: var(--dev-rs); }
+.dev-health { stroke: var(--surface, #fff); stroke-width: 1.5; } .dev-health.up { fill: #1a7f37; } .dev-health.down { fill: #b35900; }
 .dev-badge { fill: var(--dev); }
 .dev-badge-text { font-size: 9px; font-weight: 800; fill: #fff; text-anchor: middle; letter-spacing: 0.02em; }
 .dev.on-path .vm-box { stroke-width: 2; }
@@ -255,7 +256,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 .topo-legend { list-style: none; display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 10px 4px 2px; padding: 0; font-size: 12px; color: var(--text-2); }
 .topo-legend li { display: inline-flex; align-items: center; gap: 6px; }
 .lg-badge { font-size: 9px; font-weight: 800; color: #fff; border-radius: 4px; padding: 1px 4px; }
-.lg-vm { background: var(--dev-vm); } .lg-nva { background: var(--dev-nva); } .lg-fw { background: var(--dev-fw); } .lg-pe { background: var(--dev-pe); } .lg-lb { background: var(--dev-lb); } .lg-agw { background: var(--dev-agw); } .lg-vpn { background: var(--dev-vpn); } .lg-er { background: var(--dev-er); }
+.lg-vm { background: var(--dev-vm); } .lg-nva { background: var(--dev-nva); } .lg-fw { background: var(--dev-fw); } .lg-pe { background: var(--dev-pe); } .lg-lb { background: var(--dev-lb); } .lg-agw { background: var(--dev-agw); } .lg-vpn { background: var(--dev-vpn); } .lg-er { background: var(--dev-er); } .lg-rs { background: var(--dev-rs); }
 .lg-line { width: 22px; height: 0; border-top: 2.5px solid; border-radius: 2px; }
 .lg-peer { border-color: var(--accent); } .lg-init { border-top-style: dashed; border-color: var(--text-2); }
 .lg-ok { border-color: var(--good); } .lg-bad { border-color: var(--bad); border-top-style: dashed; }

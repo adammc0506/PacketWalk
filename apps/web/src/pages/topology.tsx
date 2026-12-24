@@ -1,4 +1,4 @@
-import { agwInstanceIps, firewallPrivateIp, gatewaySubnet, vpnGatewayBgpIps, erGatewayIp, peeringState, type Topology, type VNet } from "@packetwalk/engine";
+import { agwInstanceIps, firewallPrivateIp, gatewaySubnet, vpnGatewayBgpIps, erGatewayIp, peeringState, peerStatuses, routeServerIps, ROUTE_SERVER_ASN, type Topology, type VNet } from "@packetwalk/engine";
 import { href, useStore, type LastTest } from "../store";
 import { useEffect, useRef, useState } from "react";
 import { Blade, useReducedMotion } from "../ui";
@@ -17,9 +17,9 @@ const ARC = 64; // depth of the arc between same-row VNets that aren't side by s
 interface Box { x: number; y: number; w: number; h: number }
 interface Pt { x: number; y: number }
 
-type Kind = "vm" | "nva" | "fw" | "pe" | "lb" | "agw" | "vpn" | "er";
+type Kind = "vm" | "nva" | "fw" | "pe" | "lb" | "agw" | "vpn" | "er" | "rs";
 /** Things drawn inside subnets: VMs, appliances, firewalls, private endpoints and load balancer frontends. */
-interface Device { id: string; name: string; subnetId: string; ip?: string; kind: Kind; to: string }
+interface Device { id: string; name: string; subnetId: string; ip?: string; kind: Kind; to: string; /** Extra tooltip text. */ note?: string; /** Route Server: "up" when every peer has a session, "down" when some don't. */ health?: "up" | "down" }
 
 const KIND: Record<Kind, { badge: string; label: string }> = {
   vm: { badge: "VM", label: "Virtual machine" },
@@ -30,6 +30,7 @@ const KIND: Record<Kind, { badge: string; label: string }> = {
   agw: { badge: "AGW", label: "Application gateway" },
   vpn: { badge: "VPN", label: "VPN gateway" },
   er: { badge: "ER", label: "ExpressRoute gateway" },
+  rs: { badge: "RS", label: "Route Server" },
 };
 
 function devices(t: Topology): Device[] {
@@ -44,6 +45,15 @@ function devices(t: Topology): Device[] {
     // A VPN gateway sits in GatewaySubnet, at its BGP address; its id matches the walk's hop ids.
     ...(t.vpnGateways ?? []).flatMap((g) => { const s = gatewaySubnet(t, g.vnetId); return s ? [{ id: g.id, name: g.name, subnetId: s.id, ip: vpnGatewayBgpIps(t, g)[0], kind: "vpn" as const, to: href("vpngateways", g.id) }] : []; }),
     ...(t.erGateways ?? []).flatMap((g) => { const s = gatewaySubnet(t, g.vnetId); return s ? [{ id: g.id, name: g.name, subnetId: s.id, ip: erGatewayIp(t, g), kind: "er" as const, to: href("vpngateways", g.id) }] : []; }),
+    // Route Server sits in RouteServerSubnet at its first peer IP. It is control plane only, so a tested path never
+    // runs through it; the tooltip and the status dot show its BGP sessions instead.
+    ...(t.routeServers ?? []).map((rs) => {
+      const st = peerStatuses(t, rs);
+      const peers = st.map((p) => `${p.peer.name} AS ${p.peer.peerAsn}: ${p.up ? "Established" : "not connected"}`);
+      return { id: `rs:${rs.id}`, name: rs.name, subnetId: rs.subnetId, ip: routeServerIps(t, rs)[0], kind: "rs" as const, to: href("routeservers", rs.id),
+        note: `AS ${ROUTE_SERVER_ASN}, peer IPs ${routeServerIps(t, rs).join(" and ")}. ${peers.length ? `Peers: ${peers.join("; ")}.` : "No peers."}`,
+        health: st.length && st.every((p) => p.up) ? ("up" as const) : ("down" as const) };
+    }),
   ];
 }
 
@@ -396,12 +406,13 @@ export function TopologyMap({ compact = false }: { compact?: boolean }) {
           while (name.length > 4 && name.length * 7.4 > room) name = `${name.slice(0, -2)}…`;
           return (
             <a key={m.id} href={m.to} className={`dev dev-${m.kind}${state}`}>
-              <title>{`${KIND[m.kind].label}: ${m.name}${m.ip ? ` (${m.ip})` : ""}`}</title>
+              <title>{`${KIND[m.kind].label}: ${m.name}${m.ip ? ` (${m.ip})` : ""}${m.note ? `. ${m.note}` : ""}`}</title>
               <rect x={b.x} y={b.y} width={b.w} height={b.h} rx="8" className="vm-box" />
               <rect x={b.x + 6} y={b.y + 6} width={(m.kind === "nva" || m.kind === "agw" || m.kind === "vpn" || m.kind === "er") ? 30 : 24} height={b.h - 12} rx="5" className="dev-badge" />
               <text x={b.x + 6 + ((m.kind === "nva" || m.kind === "agw" || m.kind === "vpn" || m.kind === "er") ? 15 : 12)} y={b.y + b.h / 2 + 3.5} className="dev-badge-text">{KIND[m.kind].badge}</text>
               <text x={b.x + nameX} y={b.y + b.h / 2 + 4.5} className="vm-name">{name}</text>
               <text x={b.x + b.w - 10} y={b.y + b.h / 2 + 4.5} className="vm-ip" textAnchor="end">{m.ip}</text>
+              {m.health && <circle cx={b.x + 33} cy={b.y + 9} r="4" className={`dev-health ${m.health}`} />}
             </a>
           );
         })}
@@ -427,6 +438,7 @@ export function TopologyMap({ compact = false }: { compact?: boolean }) {
         <li><span className="lg-badge lg-agw">AGW</span>Application gateway</li>
         <li><span className="lg-badge lg-vpn">VPN</span>VPN gateway</li>
         {(t.erGateways ?? []).length > 0 && <li><span className="lg-badge lg-er">ER</span>ExpressRoute gateway</li>}
+        {(t.routeServers ?? []).length > 0 && <li><span className="lg-badge lg-rs">RS</span>Route Server (dot: green = all BGP peers up)</li>}
         <li><span className="lg-line lg-peer" />Peered</li>
         <li><span className="lg-line lg-init" />Initiated</li>
         <li><span className="lg-line lg-ok" />Path works</li>
@@ -521,7 +533,7 @@ function MapAsList({ t, devs, peers }: { t: Topology; devs: ReturnType<typeof de
                       {nsg && <>, NSG <a href={href("nsgs", nsg.id)}>{nsg.name}</a></>}
                       {rt && <>, route table <a href={href("routetables", rt.id)}>{rt.name}</a></>}
                       {here.length > 0 ? (
-                        <ul>{here.map((m) => <li key={m.id}>{KIND[m.kind].label} <a href={m.to}>{m.name}</a>{m.ip ? ` (${m.ip})` : ""}</li>)}</ul>
+                        <ul>{here.map((m) => <li key={m.id}>{KIND[m.kind].label} <a href={m.to}>{m.name}</a>{m.ip ? ` (${m.ip})` : ""}{m.note ? `: ${m.note}` : ""}</li>)}</ul>
                       ) : <>: no machines</>}
                     </li>
                   );
