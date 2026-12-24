@@ -961,13 +961,22 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   first rect, and a "Map as a list" `<details>` (`MapAsList` in topology.tsx) lists VNets, subnets with NSG/route table,
   machines and peerings. Search box has a focus outline. smoke-live.cjs checks the skip link and the terminal log.
 
+- Governance: more `existing` kinds in Bicep import (`eachExisting` / `lookIn` / `existingPublicIp` in iacImport.ts). With a
+  context: existing azureFirewalls, virtualNetworkGateways (VPN or ExpressRoute, whichever has the name) and
+  publicIPAddresses (named as exports name them via `policyResources`; `pip.properties.ipAddress` resolves to the owner's
+  simulated address for DNAT destinations, LNG gatewayIpAddress, Front Door origins; the file's own simulated IPs avoid
+  them, `usedIps`). NIC pool references to a load balancer in another group (scoped `resourceId`, which deref keeps as
+  `scopedTo`) adopt it; `ImportResult.existingPoolJoins` -> `deployTemplate(..., { existingPoolJoins })` (pipelineRun passes
+  it) so redeployed NICs stay in the pool. Engine tests existingiac.test.ts.
+
 ## Next, in order
 
 1. The v2 roadmap from the requirements doc is complete (Load Balancer, NAT Gateway, Application Gateway/WAF, Private
    Resolver, Route Server, VPN/ExpressRoute, Front Door, governance/landing zone, each with a lab and gallery template).
    Don't invent large new scope: do polish, accessibility and mobile checks (polish 1 and 2 done: axe clean, no phone
    sideways scroll, keyboard walk, terminal/map screen-reader support). Optional later, smallest first:
-   - Governance: `existing` lookups in Bicep import for more kinds (load balancers, firewalls, VPN gateways); moving
+   - Governance: NIC pool references to an application gateway in another group (same as load balancers:
+     `agwPools` + `mergeAppGateways`); moving
      resources between groups/subscriptions (Learn move-limitations); placement pickers on the remaining create forms;
      the sandbox Enforce-ALZ-Sandbox initiative (initiatives aren't simulated).
    - Route Server: `vtysh -c "show ip bgp summary"` in the terminal, an RS device on the map.
