@@ -94,6 +94,9 @@ describe("placement in Bicep export (governance slice 4c)", () => {
     place(t.vnets.find((v) => v.id === "spoke2")!, "rg-corp-net", SUB_B);
     place(t.vms.find((v) => v.subnetId === "s2-app")!, "rg-corp-net", SUB_B);
     place(t.routeTables[1], "rg-corp-net", SUB_B);
+    // Learn manage-subnet: a subnet's NSG is in the VNet's subscription, so spoke 2 gets its own copy of nsg-app.
+    t.nsgs.push({ ...structuredClone(t.nsgs[0]), id: "n2", name: "nsg-app-corp", resourceGroup: "rg-corp-net", subscriptionId: SUB_B });
+    t.vnets.find((v) => v.id === "spoke2")!.subnets[0].nsgId = "n2";
     expect(errorsOf(t)).toEqual([]);
     const b = toBicep(t);
     expect(b).not.toMatch(/name: '(vnet-spoke2|app02)'/); // nothing in rg-packetwalk refers to them
@@ -125,6 +128,9 @@ describe("placement in Terraform export", () => {
     place(t.vnets.find((v) => v.id === "spoke2")!, "rg-corp-net", SUB_B);
     place(t.vms.find((v) => v.subnetId === "s2-app")!, "rg-corp-net", SUB_B);
     place(t.routeTables[1], "rg-corp-net", SUB_B);
+    // Learn manage-subnet: a subnet's NSG is in the VNet's subscription, so spoke 2 gets its own copy of nsg-app.
+    t.nsgs.push({ ...structuredClone(t.nsgs[0]), id: "n2", name: "nsg-app-corp", resourceGroup: "rg-corp-net", subscriptionId: SUB_B });
+    t.vnets.find((v) => v.id === "spoke2")!.subnets[0].nsgId = "n2";
     const tf = toTerraform(t);
     expect(tf).toMatch(/resource "azurerm_virtual_network" "vnet_hub" \{\n  name +=  ?"vnet-hub"\n  resource_group_name = "rg-connectivity"/);
     // Children follow their parent: the hub's subnets and peerings, the zones' records and links.

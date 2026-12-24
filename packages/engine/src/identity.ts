@@ -5,6 +5,7 @@
 // actions of a role are Actions minus NotActions. Deny assignments, conditions and data actions
 // aren't modelled. Microsoft Entra directory roles (a separate system) are in entraRoles.ts.
 
+import { movedResources } from "./move";
 import type { Topology } from "./types";
 import type { Issue } from "./validate";
 import { defaultCompliancePolicies, defaultDevices, type CompliancePolicy, type Device, type NoPolicyMarking } from "./devices";
@@ -467,6 +468,15 @@ export function requiredActions(before: Topology, after: Topology): RequiredActi
   const joinSubnet = (t: Topology, subnetId: string | undefined) => { const s = subnetId && subnetScope(t, subnetId); if (s) need("Microsoft.Network/virtualNetworks/subnets/join/action", s); };
   const join = (kind: ResourceKind, id: string | undefined) => { const s = id && resourceScope(after, kind, id); if (s) need(`${RESOURCE_TYPES[kind]}/join/action`, s); };
 
+  // Moves (move.ts): Learn move-resource-group-and-subscription, "at the source resource group:
+  // Microsoft.Resources/subscriptions/resourceGroups/moveResources/action; at the destination resource group:
+  // Microsoft.Resources/subscriptions/resourceGroups/write". A placement change alone isn't a write on the
+  // resource, and the role assignments on a moved resource are removed by the platform (orphaned).
+  const moved = movedResources(before, after);
+  for (const m of moved) { need("Microsoft.Resources/subscriptions/resourceGroups/moveResources/action", m.from); need("Microsoft.Resources/subscriptions/resourceGroups/write", m.to); }
+  const movedIds = moved.flatMap((m) => m.oldIds.map((x) => x.toLowerCase()));
+  const unplaced = (x: unknown) => (x && typeof x === "object" ? { ...(x as object), subscriptionId: undefined, resourceGroup: undefined } : x);
+
   /** Generic add / change / delete of a top-level resource. Returns pairs that exist on both sides. */
   function diff<T extends { id: string; name: string }>(kind: ResourceKind, a: T[], b: T[], strip: (x: T) => unknown = (x) => x): [T, T][] {
     const type = RESOURCE_TYPES[kind];
@@ -474,7 +484,7 @@ export function requiredActions(before: Topology, after: Topology): RequiredActi
     for (const x of a) {
       const y = b.find((r) => r.id === x.id);
       if (!y) need(`${type}/delete`, resourceIdOf(kind, x));
-      else { both.push([x, y]); if (!same(strip(x), strip(y))) need(`${type}/write`, resourceIdOf(kind, y)); }
+      else { both.push([x, y]); if (!same(unplaced(strip(x)), unplaced(strip(y)))) need(`${type}/write`, resourceIdOf(kind, y)); }
     }
     for (const y of b) if (!a.some((r) => r.id === y.id)) need(`${type}/write`, resourceIdOf(kind, y));
     return both;
@@ -657,7 +667,8 @@ export function requiredActions(before: Topology, after: Topology): RequiredActi
     ...subscriptionsOf(after).filter((s) => !subscriptionsOf(before).some((x) => x.id.toLowerCase() === s.id.toLowerCase())).map((s) => subscriptionScope(s.id).toLowerCase()),
   ]);
   const platformMade = (a: RoleAssignment) => a.scope === ROOT_SCOPE || (newMgs.has(a.scope.toLowerCase()) && a.roleDefinitionId === roleByName("Owner").id);
-  const da = directoryOf(before).roleAssignments.filter((a) => a.scope !== ROOT_SCOPE);
+  const orphaned = (a: RoleAssignment) => movedIds.some((id) => a.scope.toLowerCase() === id || a.scope.toLowerCase().startsWith(`${id}/`));
+  const da = directoryOf(before).roleAssignments.filter((a) => a.scope !== ROOT_SCOPE && !orphaned(a));
   const db = directoryOf(after).roleAssignments.filter((a) => !platformMade(a));
   for (const a of da) if (!db.some((x) => x.id === a.id) && !directoryOf(after).roleAssignments.some((x) => x.id === a.id)) need("Microsoft.Authorization/roleAssignments/delete", `${a.scope}/providers/Microsoft.Authorization/roleAssignments/${a.id}`);
   for (const a of db) {
@@ -803,6 +814,20 @@ export function placementIssues(t: Topology): Issue[] {
     if (resourceLocation(kind, r) !== resourceLocation("vnets", v)) err(label, `${what} must be in the same region as its virtual network ${v.name} (${resourceLocation("vnets", v)}).`);
   };
   for (const vm of t.vms) sameHome(vm.name, "A virtual machine's network interface", "vms", vm, vm.subnetId);
+  // Learn (virtual-network-manage-subnet, subnet settings): a subnet's NAT gateway, network security group and
+  // route table "must exist in the same subscription and location as the virtual network".
+  for (const v of t.vnets) {
+    for (const s of v.subnets) {
+      const check = (kind: ResourceKind, what: string, r: { name: string } | undefined) => {
+        if (!r) return;
+        if (placementOf(r).subscriptionId.toLowerCase() !== placementOf(v).subscriptionId.toLowerCase()) err(`${v.name}/${s.name}`, `The ${what} ${r.name} must be in the same subscription as the virtual network (${subscriptionName(t, placementOf(v).subscriptionId)}).`);
+        else if (resourceLocation(kind, r) !== resourceLocation("vnets", v)) err(`${v.name}/${s.name}`, `The ${what} ${r.name} must be in the same region as the virtual network (${resourceLocation("vnets", v)}).`);
+      };
+      check("nsgs", "network security group", s.nsgId ? t.nsgs.find((n) => n.id === s.nsgId) : undefined);
+      check("routetables", "route table", s.routeTableId ? t.routeTables.find((n) => n.id === s.routeTableId) : undefined);
+      check("natgateways", "NAT gateway", s.natGatewayId ? (t.natGateways ?? []).find((n) => n.id === s.natGatewayId) : undefined);
+    }
+  }
   for (const pe of t.privateEndpoints ?? []) sameHome(pe.name, "A private endpoint", "privateendpoints", pe, pe.subnetId);
   return issues;
 }

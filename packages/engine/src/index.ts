@@ -37,3 +37,4 @@ export * from "./pipelineRun";
 export * from "./armMeta";
 export * from "./governanceIac";
 export * from "./placementIac";
+export * from "./move";

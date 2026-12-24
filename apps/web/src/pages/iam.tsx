@@ -7,6 +7,7 @@ import {
   roleById, scopeLevel, scopeName, SUBSCRIPTION_ID, type Directory, type Topology,
   directoryRolesOf, mgDisplayName, subscriptionParent, subscriptionsOf, subscriptionScope, resourceGroupsOf, defaultGovernance, newSubscriptionId,
   roleByName, subscriptionName, rgScope, resourcesInGroup, rgNameProblem, findResourceGroup, LAB_LOCATION, LOCATIONS, RESOURCE_TYPES,
+  moveResources, MOVE_SUPPORT, type ResourceKind,
 } from "@packetwalk/engine";
 import { MoveSubscription } from "./governance";
 import { useState } from "react";
@@ -331,6 +332,9 @@ function CreateResourceGroup({ subscriptionId, onClose }: { subscriptionId?: str
 export function ResourceGroupPage({ id, tab }: { id?: string; tab?: string }) {
   const { topology: t, tryUpdate } = useStore();
   const [errors, setErrors] = useState<string[]>([]);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [moving, setMoving] = useState(false);
+  const [notice, setNotice] = useState("");
   let subId = SUBSCRIPTION_ID, name = RESOURCE_GROUP;
   // Older links: #/resourcegroup/<tab> is rg-packetwalk.
   if (!id || SCOPE_TABS.has(id)) tab = id ?? tab;
@@ -341,6 +345,9 @@ export function ResourceGroupPage({ id, tab }: { id?: string; tab?: string }) {
   const scope = rgScope(g.subscriptionId, g.name);
   const resources = resourcesInGroup(t, g.subscriptionId, g.name);
   const subName = subscriptionName(t, g.subscriptionId);
+  const key = (r: { kind: ResourceKind; id: string }) => `${r.kind}:${r.id}`;
+  const chosen = resources.filter((r) => selected.has(key(r)));
+  const toggle = (k: string) => setSelected((s) => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; });
   const del = () => {
     if (resources.length) { setErrors(["Delete or move the resources in this resource group first. (In Azure, deleting a resource group deletes everything in it; PacketWalk only lets you delete an empty one.)"]); return; }
     const errs = tryUpdate((x) => { govForEdit(x).resourceGroups = resourceGroupsOf(x).filter((r) => rgScope(r.subscriptionId, r.name).toLowerCase() !== scope.toLowerCase()); });
@@ -349,20 +356,61 @@ export function ResourceGroupPage({ id, tab }: { id?: string; tab?: string }) {
   };
   return (
     <Blade crumbs={[{ label: subName, to: subscriptionHref(g.subscriptionId) }, { label: g.name }]} title={g.name} type="Resource group" icon="i-rg" menu={SCOPE_MENU} active={tab} base={["resourcegroup", encodeURIComponent(`${g.subscriptionId}/${g.name}`)]}
-      commands={tab === "overview" ? <Cmd onClick={del}>Delete resource group</Cmd> : undefined}>
+      commands={tab === "overview" ? <><Cmd onClick={() => { setNotice(""); if (!chosen.length) setErrors(["Select the resources to move first (the boxes in the list below)."]); else { setErrors([]); setMoving(true); } }}>Move</Cmd><Cmd onClick={del}>Delete resource group</Cmd></> : undefined}>
       {tab === "overview" && <>
         {errors.length > 0 && <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong><ul>{errors.map((e) => <li key={e}>{e}</li>)}</ul></div>}
+        {notice && <div className="banner ok" role="status">{notice}</div>}
+        {moving && <MoveResources from={g} items={chosen} onClose={() => setMoving(false)} onMoved={(msg) => { setSelected(new Set()); setNotice(msg); }} />}
         <Essentials rows={[["Subscription", <a href={subscriptionHref(g.subscriptionId)}>{subName}</a>], ["Subscription ID", <span className="mono">{g.subscriptionId}</span>], ["Location", g.location ?? LAB_LOCATION], ["Resources", resources.length], ["Your role", <YourRoles scope={scope} />]]} />
         {resources.length === 0 ? <Empty>No resources in this group yet. Pick it under Subscription and resource group when you create a virtual network, VM, NSG or route table.</Empty> : (
           <div className="grid-wrap"><table className="grid">
-            <thead><tr><th>Name</th><th>Type</th></tr></thead>
-            <tbody>{resources.map((r) => <tr key={`${r.kind}:${r.id}`}><td><a href={href(r.kind, r.id)}>{r.name}</a></td><td className="mono">{RESOURCE_TYPES[r.kind]}</td></tr>)}</tbody>
+            <thead><tr><th><span className="sr-only">Select</span></th><th>Name</th><th>Type</th><th>Can move to</th></tr></thead>
+            <tbody>{resources.map((r) => {
+              const m = MOVE_SUPPORT[r.kind];
+              return <tr key={key(r)}>
+                <td><input type="checkbox" checked={selected.has(key(r))} onChange={() => toggle(key(r))} aria-label={`Select ${r.name}`} /></td>
+                <td><a href={href(r.kind, r.id)}>{r.name}</a></td><td className="mono">{RESOURCE_TYPES[r.kind]}</td>
+                <td>{m.subscription ? "Resource group or subscription" : m.resourceGroup ? "Resource group only" : "Not supported"}</td>
+              </tr>;
+            })}</tbody>
           </table></div>
         )}
       </>}
       {tab === "iam" && <IamPanel scope={scope} />}
       {tab === "policies" && <ScopePolicies scope={scope} />}
     </Blade>
+  );
+}
+
+/**
+ * The portal's Move > "Move to another resource group / subscription" (Learn move-resource-group-and-subscription):
+ * checked with `moveResources` (Learn's move-support table and networking move limitations), then like any change
+ * (RBAC: moveResources/action on the source group, resourceGroups/write on the destination; then validation).
+ */
+function MoveResources({ from, items, onClose, onMoved }: { from: { subscriptionId: string; name: string }; items: { kind: ResourceKind; id: string; name: string }[]; onClose: () => void; onMoved: (msg: string) => void }) {
+  const { topology: t, tryUpdate } = useStore();
+  const multi = subscriptionsOf(t).length > 1;
+  const groups = resourceGroupsOf(t).filter((x) => rgScope(x.subscriptionId, x.name).toLowerCase() !== rgScope(from.subscriptionId, from.name).toLowerCase());
+  const [dest, setDest] = useState(groups[0] ? `${groups[0].subscriptionId}/${groups[0].name}` : "");
+  if (!groups.length) return <div className="panel"><p>There's no other resource group to move to. Create one first.</p><button className="cmd" type="button" onClick={onClose}>Close</button></div>;
+  return (
+    <CreatePanel title="Move resources" submit="Move" onClose={onClose} apply={() => {
+      const i = dest.indexOf("/");
+      const target = { subscriptionId: dest.slice(0, i), resourceGroup: dest.slice(i + 1) };
+      const r = moveResources(t, items, target);
+      if (r.errors.length) return r.errors;
+      const errs = tryUpdate((x) => { Object.assign(x, structuredClone(r.topology)); });
+      if (!errs.length) onMoved(`Moved ${items.length} resource${items.length === 1 ? "" : "s"} to ${target.resourceGroup}.${r.orphanedAssignments.length ? ` ${r.orphanedAssignments.length} role assignment${r.orphanedAssignments.length === 1 ? " was" : "s were"} on the moved resources and ${r.orphanedAssignments.length === 1 ? "was" : "were"} removed (assignments don't move); make them again in the new group if they're still needed.` : ""}`);
+      return errs;
+    }}>
+      <p>Moving: {items.map((x) => x.name).join(", ")}</p>
+      <label>{multi ? "Destination subscription / resource group" : "Destination resource group"}
+        <select value={dest} onChange={(e) => setDest(e.target.value)}>
+          {groups.map((x) => <option key={`${x.subscriptionId}/${x.name}`} value={`${x.subscriptionId}/${x.name}`}>{multi ? `${subscriptionName(t, x.subscriptionId)} / ${x.name}` : x.name}</option>)}
+        </select>
+      </label>
+      <p className="hint">Resource IDs change and the region stays the same. Role assignments on the moved resources don't move with them. Needs <code>Microsoft.Resources/subscriptions/resourceGroups/moveResources/action</code> on this group and <code>resourceGroups/write</code> on the destination. A peered virtual network must have its peerings removed first, and across subscriptions a VM moves with its virtual network and every other VM in it.</p>
+    </CreatePanel>
   );
 }
 
