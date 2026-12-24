@@ -1,4 +1,4 @@
-import { findSubnet, frontendIp, placementLike, isHaPorts, isPublicLb, nextPublicIp, poolHealth, SPECIAL_SUBNETS, usedPublicIps, type LbProbe, type LbProbeProtocol, type LbRule, type LoadBalancer, type Topology } from "@packetwalk/engine";
+import { findSubnet, frontendIp, outboundRulesOf, snatPortsPerInstance, type LbOutboundRule, placementLike, isHaPorts, isPublicLb, nextPublicIp, poolHealth, SPECIAL_SUBNETS, usedPublicIps, type LbProbe, type LbProbeProtocol, type LbRule, type LoadBalancer, type Topology } from "@packetwalk/engine";
 import { useState, type ReactNode } from "react";
 import { href, useStore } from "../store";
 import { newId } from "../templates";
@@ -11,6 +11,7 @@ const MENU = [
   { key: "backendpools", label: "Backend pools", group: "Settings" },
   { key: "probes", label: "Health probes", group: "Settings" },
   { key: "rules", label: "Load balancing rules", group: "Settings" },
+  { key: "outbound", label: "Outbound rules", group: "Settings" },
 ];
 
 const ruleText = (r: LbRule) => (isHaPorts(r) ? "HA ports (all TCP/UDP)" : `${r.protocol.toUpperCase()} ${r.frontendPort} → ${r.backendPort}`);
@@ -39,7 +40,7 @@ export function LoadBalancerPage({ id, tab = "overview" }: { id: string; tab?: s
   const { topology: t, update, tryUpdate } = useStore();
   const lb = (t.loadBalancers ?? []).find((x) => x.id === id);
   const [errors, setErrors] = useState<string[]>([]);
-  const [adding, setAdding] = useState<"probe" | "rule" | null>(null);
+  const [adding, setAdding] = useState<"probe" | "rule" | "outbound" | null>(null);
   if (!lb) return <NotFound>Load balancer not found.</NotFound>;
   const edit = (fn: (x: LoadBalancer) => void) => {
     const errs = tryUpdate((d) => fn(d.loadBalancers!.find((x) => x.id === id)!));
@@ -64,6 +65,7 @@ export function LoadBalancerPage({ id, tab = "overview" }: { id: string; tab?: s
             ["Backend pools", lb.backendPools.map((p) => `${p.name} (${p.vmIds.length})`).join(", ") || "None"],
             ["Load balancing rules", lb.rules.length],
             ["Health probes", lb.probes.length],
+            ...(pub ? [["Outbound rules", outboundRulesOf(lb).length] as [string, ReactNode]] : []),
             ["Provisioning state", <Status value="Succeeded" />],
           ]} />
           {pub ? <p className="hint">Test it with Connection troubleshoot from the <strong>Internet client</strong> to <span className="mono">{fe?.publicIp}</span> on port {lb.rules[0]?.frontendPort ?? 80}. A Standard public load balancer is closed by default: the backends need an NSG on their subnet or network interface that allows the client (for example source <span className="mono">Internet</span>), and the reply must go straight back out, not through a firewall. Ping to the frontend is answered by the load balancer itself while at least one backend is probed up.</p>
@@ -80,7 +82,8 @@ export function LoadBalancerPage({ id, tab = "overview" }: { id: string; tab?: s
               return <tr key={f.name}><td>{f.name}</td><td className="mono">{frontendIp(f) ?? "—"}</td><td>{f.publicIp ? `${lb.name}-${f.name}-pip (Standard, static)` : l ? `${l.vnet.name}/${l.subnet.name}` : "(deleted)"}</td><td>{lb.rules.filter((r) => r.frontend === f.name).map((r) => r.name).join(", ") || "None"}</td></tr>;
             })}</tbody>
           </table></div>
-          {pub && <p className="hint">Azure assigns the public IP address when the public IP resource is created; the lab simulates one from 203.0.113.0/24.</p>}
+          {pub && <p className="hint">Azure assigns the public IP address when the public IP resource is created; the lab simulates one from 203.0.113.0/24. A second frontend is useful for outbound rules, so outbound traffic leaves from an address that isn't used for inbound.</p>}
+          {pub && <div className="actions"><button type="button" className="cmd" onClick={() => edit((x) => { let n = x.frontends.length + 1; while (x.frontends.some((f) => f.name === `fe-${n}`)) n++; x.frontends.push({ name: `fe-${n}`, publicIp: nextPublicIp(usedPublicIps(t)) }); })}>+ Add public frontend</button></div>}
           {fe && !pub && <FrontendIpForm key={fe.privateIp} ip={fe.privateIp ?? ""} onSave={(ip) => edit((x) => { x.frontends[0].privateIp = ip || undefined; })} />}
         </>
       )}
@@ -136,16 +139,58 @@ export function LoadBalancerPage({ id, tab = "overview" }: { id: string; tab?: s
           {banner}
           {adding === "rule" && <RuleForm lb={lb} onCancel={() => setAdding(null)} onSave={(r) => { if (!edit((x) => { x.rules.push(r); }).length) setAdding(null); }} />}
           <div className="grid-wrap"><table className="grid">
-            <thead><tr><th>Name</th><th>Frontend</th><th>Ports</th><th>Backend pool</th><th>Health probe</th><th><span className="sr-only">Actions</span></th></tr></thead>
+            <thead><tr><th>Name</th><th>Frontend</th><th>Ports</th><th>Backend pool</th><th>Health probe</th>{pub && <th>Outbound SNAT</th>}<th><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>{lb.rules.map((r) => (
               <tr key={r.name}><td>{r.name}</td><td>{r.frontend}</td><td className="mono">{ruleText(r)}</td><td>{r.backendPool}</td><td>{r.probe}</td>
+                {pub && <td>{r.disableOutboundSnat ? "Use outbound rules" : `Implicit (${r.protocol.toUpperCase()} only)`} <button type="button" className="link" onClick={() => edit((x) => { const y = x.rules.find((z) => z.name === r.name)!; y.disableOutboundSnat = !y.disableOutboundSnat || undefined; })}>{r.disableOutboundSnat ? "Use implicit" : "Disable"}</button></td>}
                 <td className="row-actions"><button type="button" className="link" onClick={() => edit((x) => { x.rules = x.rules.filter((y) => y.name !== r.name); })}>Delete</button></td></tr>
             ))}</tbody>
           </table></div>
           {!lb.rules.length && <Empty>No load-balancing rules: the frontend doesn't forward anything yet.</Empty>}
+          {pub && <p className="hint">Outbound SNAT: a load-balancing rule that doesn't disable it also gives its backends outbound internet access from the frontend IP, for the rule's protocol only. Learn calls this the worst option; use an outbound rule (or a NAT gateway) and set the rule to "Use outbound rules".</p>}
+        </>
+      )}
+      {tab === "outbound" && (
+        <>
+          {pub && <div className="commandbar"><Cmd onClick={() => { setAdding("outbound"); setErrors([]); }}>+ Add</Cmd></div>}
+          {banner}
+          {!pub && <Empty>Outbound rules are only available on a public load balancer. Give an internal load balancer's backends outbound access with a NAT gateway on their subnet.</Empty>}
+          {pub && adding === "outbound" && <OutboundForm lb={lb} onCancel={() => setAdding(null)} onSave={(o) => { if (!edit((x) => { (x.outboundRules ??= []).push(o); }).length) setAdding(null); }} />}
+          {pub && <div className="grid-wrap"><table className="grid">
+            <thead><tr><th>Name</th><th>Frontend IP addresses</th><th>Backend pool</th><th>Protocol</th><th>SNAT ports per instance</th><th>Idle timeout</th><th>TCP reset</th><th><span className="sr-only">Actions</span></th></tr></thead>
+            <tbody>{outboundRulesOf(lb).map((o) => (
+              <tr key={o.name}><td>{o.name}</td><td className="mono">{o.frontends.map((n) => `${n} (${lb.frontends.find((f) => f.name === n)?.publicIp ?? "missing"})`).join(", ")}</td><td>{o.backendPool}</td><td>{o.protocol === "All" ? "All" : o.protocol.toUpperCase()}</td>
+                <td>{snatPortsPerInstance(lb, o)}{o.allocatedOutboundPorts ? "" : " (default)"}</td><td>{o.idleTimeoutMinutes ?? 4} min</td><td>{o.enableTcpReset ? "Enabled" : "Disabled"}</td>
+                <td className="row-actions"><button type="button" className="link" onClick={() => edit((x) => { x.outboundRules = outboundRulesOf(x).filter((y) => y.name !== o.name); if (!x.outboundRules.length) delete x.outboundRules; })}>Delete</button></td></tr>
+            ))}</tbody>
+          </table></div>}
+          {pub && !outboundRulesOf(lb).length && <Empty>No outbound rules.</Empty>}
+          {pub && <p className="hint">An outbound rule SNATs every VM in the backend pool to the frontend's public IP (TCP and UDP only: Load Balancer doesn't support ICMP for outbound NAT). A NAT gateway on the subnet takes precedence. A frontend used by an outbound rule can't also give implicit outbound SNAT, so set load-balancing rules on that frontend to "Use outbound rules". Try it with <span className="mono">curl ifconfig.me</span> from a backend VM.</p>}
         </>
       )}
     </Blade>
+  );
+}
+
+function OutboundForm({ lb, onSave, onCancel }: { lb: LoadBalancer; onSave: (o: LbOutboundRule) => void; onCancel: () => void }) {
+  const unused = lb.frontends.filter((f) => !lb.rules.some((r) => r.frontend === f.name));
+  const [o, setO] = useState<LbOutboundRule>({ name: "outbound-rule", frontends: [(unused[0] ?? lb.frontends[0])?.name ?? ""], backendPool: lb.backendPools[0]?.name ?? "", protocol: "All", allocatedOutboundPorts: 0, idleTimeoutMinutes: 4 });
+  return (
+    <form className="panel" onSubmit={(e) => { e.preventDefault(); onSave({ ...o, allocatedOutboundPorts: o.allocatedOutboundPorts || undefined, enableTcpReset: o.enableTcpReset || undefined }); }}>
+      <h3>Add outbound rule</h3>
+      <div className="form-grid">
+        <label>Name<input value={o.name} onChange={(e) => setO({ ...o, name: e.target.value })} required /></label>
+        <fieldset className="plain"><legend>Frontend IP addresses</legend>
+          {lb.frontends.map((f) => <label key={f.name} className="inline-check"><input type="checkbox" checked={o.frontends.includes(f.name)} onChange={(e) => setO({ ...o, frontends: e.target.checked ? [...o.frontends, f.name] : o.frontends.filter((x) => x !== f.name) })} /> {f.name} ({f.publicIp})</label>)}
+        </fieldset>
+        <label>Backend pool<select value={o.backendPool} onChange={(e) => setO({ ...o, backendPool: e.target.value })}>{lb.backendPools.map((p) => <option key={p.name}>{p.name}</option>)}</select></label>
+        <label>Protocol<select value={o.protocol} onChange={(e) => setO({ ...o, protocol: e.target.value as LbOutboundRule["protocol"] })}><option value="All">All</option><option value="Tcp">TCP</option><option value="Udp">UDP</option></select></label>
+        <label>Ports per instance (0 = default allocation)<input type="number" step={8} min={0} value={o.allocatedOutboundPorts ?? 0} onChange={(e) => setO({ ...o, allocatedOutboundPorts: Number(e.target.value) })} /></label>
+        <label>Idle timeout (minutes)<input type="number" min={4} max={120} value={o.idleTimeoutMinutes ?? 4} onChange={(e) => setO({ ...o, idleTimeoutMinutes: Number(e.target.value) })} /></label>
+        <label className="inline-check"><input type="checkbox" checked={!!o.enableTcpReset} onChange={(e) => setO({ ...o, enableTcpReset: e.target.checked })} /> TCP reset on idle timeout</label>
+      </div>
+      <div className="actions"><button className="cmd primary" type="submit">Add</button><button className="cmd" type="button" onClick={onCancel}>Cancel</button></div>
+    </form>
   );
 }
 
@@ -219,7 +264,7 @@ function RuleFields({ r, set, children, noHa }: { r: LbRule; set: (r: LbRule) =>
 }
 
 function RuleForm({ lb, onSave, onCancel }: { lb: LoadBalancer; onSave: (r: LbRule) => void; onCancel: () => void }) {
-  const [r, setR] = useState<LbRule>({ name: "rule-new", frontend: lb.frontends[0]?.name ?? "", backendPool: lb.backendPools[0]?.name ?? "", probe: lb.probes[0]?.name ?? "", protocol: "Tcp", frontendPort: 80, backendPort: 80 });
+  const [r, setR] = useState<LbRule>({ name: "rule-new", frontend: lb.frontends[0]?.name ?? "", backendPool: lb.backendPools[0]?.name ?? "", probe: lb.probes[0]?.name ?? "", protocol: "Tcp", frontendPort: 80, backendPort: 80, ...(isPublicLb(lb) ? { disableOutboundSnat: true } : {}) });
   return (
     <form className="panel" onSubmit={(e) => { e.preventDefault(); onSave(r); }}>
       <h3>Add load balancing rule</h3>
@@ -228,6 +273,7 @@ function RuleForm({ lb, onSave, onCancel }: { lb: LoadBalancer; onSave: (r: LbRu
           <label>Frontend IP address<select value={r.frontend} onChange={(e) => setR({ ...r, frontend: e.target.value })}>{lb.frontends.map((f) => <option key={f.name} value={f.name}>{f.name} ({frontendIp(f)})</option>)}</select></label>
           <label>Backend pool<select value={r.backendPool} onChange={(e) => setR({ ...r, backendPool: e.target.value })}>{lb.backendPools.map((p) => <option key={p.name}>{p.name}</option>)}</select></label>
           <label>Health probe<select value={r.probe} onChange={(e) => setR({ ...r, probe: e.target.value })}>{lb.probes.map((p) => <option key={p.name}>{p.name}</option>)}</select></label>
+          {isPublicLb(lb) && <label>Outbound source network address translation (SNAT)<select value={r.disableOutboundSnat ? "rules" : "implicit"} onChange={(e) => setR({ ...r, disableOutboundSnat: e.target.value === "rules" || undefined })}><option value="rules">Use outbound rules (recommended)</option><option value="implicit">Use the frontend IP for outbound (implicit, not recommended)</option></select></label>}
         </RuleFields>
       </div>
       <div className="actions"><button className="cmd primary" type="submit">Add</button><button className="cmd" type="button" onClick={onCancel}>Cancel</button></div>
@@ -257,7 +303,7 @@ export function CreateLoadBalancer({ onClose }: { onClose: () => void }) {
         frontends: [pub ? { name: "fe-1", publicIp: nextPublicIp(usedPublicIps(d)) } : { name: "fe-1", subnetId, privateIp: ip.trim() || undefined }],
         backendPools: [{ name: "pool-1", vmIds: vmIds.filter((v) => vms.some((x) => x.id === v)) }],
         probes: [probe],
-        rules: [{ ...rule, ...(pub && rule.protocol === "All" ? { protocol: "Tcp" as const, frontendPort: 80, backendPort: 80 } : {}), frontend: "fe-1", backendPool: "pool-1", probe: probe.name }],
+        rules: [{ ...rule, ...(pub && rule.protocol === "All" ? { protocol: "Tcp" as const, frontendPort: 80, backendPort: 80 } : {}), frontend: "fe-1", backendPool: "pool-1", probe: probe.name, ...(pub ? { disableOutboundSnat: true } : {}) }],
       });
     })}>
       <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
@@ -278,7 +324,7 @@ export function CreateLoadBalancer({ onClose }: { onClose: () => void }) {
       </fieldset>
       <ProbeFields p={probe} set={setProbe} />
       <RuleFields r={rule} set={setRule} noHa={pub} />
-      <p className="hint">{pub ? "Standard SKU, public frontend: closed to inbound traffic until an NSG on the backends allows it." : "Standard SKU, internal frontend."} Inbound NAT rules, outbound rules and floating IP aren't simulated yet.</p>
+      <p className="hint">{pub ? "Standard SKU, public frontend: closed to inbound traffic until an NSG on the backends allows it. Add outbound rules from the load balancer's Outbound rules page." : "Standard SKU, internal frontend."} Inbound NAT rules and floating IP aren't simulated yet.</p>
     </CreatePanel>
   );
 }

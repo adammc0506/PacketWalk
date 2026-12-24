@@ -20,7 +20,9 @@
 import { isPrivateIp } from "./firewall";
 import { findSubnet } from "./model";
 import { isBgpRoute, lookupRoute } from "./routes";
-import type { Firewall, NatGateway, Topology } from "./types";
+import { lbOutboundFor } from "./loadBalancer";
+import { WHATS_MY_IP } from "./privatelink";
+import type { Firewall, LoadBalancer, NatGateway, Topology } from "./types";
 
 export const NAT_MAX_PUBLIC_IPS = 16;
 export const NAT_IDLE_TIMEOUT_DEFAULT = 4;
@@ -114,10 +116,11 @@ export function natGatewayIssues(t: Topology) {
 
 /**
  * How a subnet reaches the internet, in Learn's precedence order (nat-gateway-design): a UDR to an
- * appliance or gateway, then the NAT gateway, then default outbound access. VM instance public IPs
- * and load balancer outbound rules aren't simulated.
+ * appliance or gateway, then the NAT gateway, then (for a VM) a public load balancer's outbound rule or
+ * implicit rule SNAT for TCP (Learn load-balancer-outbound-connections), then default outbound access.
+ * VM instance public IPs aren't simulated.
  */
-export function outboundMethod(t: Topology, subnetId: string): { kind: "appliance" | "gateway" | "nat" | "default" | "none"; text: string; nat?: NatGateway } {
+export function outboundMethod(t: Topology, subnetId: string, vmId?: string): { kind: "appliance" | "gateway" | "nat" | "loadbalancer" | "default" | "none"; text: string; nat?: NatGateway; lb?: LoadBalancer } {
   const loc = findSubnet(t, subnetId);
   if (!loc) return { kind: "none", text: "None" };
   const r = lookupRoute(t, subnetId, "192.0.2.250");
@@ -128,6 +131,8 @@ export function outboundMethod(t: Topology, subnetId: string): { kind: "applianc
   if (r.nextHopType !== "Internet") return { kind: "none", text: `None: route ${r.prefix} → ${r.nextHopType}` };
   const ng = natGatewayForSubnet(t, subnetId);
   if (ng) return { kind: "nat", nat: ng, text: ng.publicIps.length ? `NAT gateway ${ng.name} (${ng.publicIps.join(", ")})` : `NAT gateway ${ng.name}, which has no public IP (no outbound access)` };
+  const lbo = vmId ? lbOutboundFor(t, vmId, { protocol: "Tcp", dstIp: WHATS_MY_IP.ip }) : undefined;
+  if (lbo?.ip) return { kind: "loadbalancer", lb: lbo.lb, text: `Load balancer ${lbo.lb.name}, ${lbo.via === "outbound-rule" ? `outbound rule ${lbo.rule}` : `implicit SNAT of rule ${lbo.rule} (${lbo.lb.rules.find((r) => r.name === lbo.rule)?.protocol.toUpperCase()} only; not recommended)`} (${lbo.ip})` };
   if (loc.subnet.defaultOutboundAccess) return { kind: "default", text: "Default outbound access (Azure-chosen IP; not recommended)" };
   return { kind: "none", text: "None: private subnet with no NAT gateway" };
 }

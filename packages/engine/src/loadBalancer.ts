@@ -10,7 +10,7 @@ import { cidrContains, parseCidr } from "./ip";
 import { isPrivateIp } from "./firewall";
 import { findSubnet } from "./model";
 import { securityVerdict, type Flow } from "./nsg";
-import type { LbFrontend, LbProbe, LbRule, LoadBalancer, Topology, Vm } from "./types";
+import type { LbFrontend, LbOutboundRule, LbProbe, LbRule, LoadBalancer, Topology, Vm } from "./types";
 
 /** Source of every IPv4 health probe (Learn load-balancer-custom-probe-overview). */
 export const PROBE_SOURCE = "168.63.129.16";
@@ -199,6 +199,76 @@ function pingPublic(t: Topology, lb: LoadBalancer, frontend: string): LbDecision
   return { ok: false, unreachable: true, detail: `Every backend instance is probed down (${health[0].vm.name}: ${health[0].reason}), so ${lb.name} answers "Destination host unreachable".` };
 }
 
+// ---- Outbound connectivity through a public load balancer ----
+// Learn load-balancer-outbound-connections, "listed in order of priority when multiple methods are
+// used": 1 NAT gateway, 2 instance public IP (not simulated), 3 load balancer outbound rules,
+// 4 a load-balancing rule's implicit outbound SNAT, 5 default outbound access.
+
+export const outboundRulesOf = (lb: LoadBalancer): LbOutboundRule[] => lb.outboundRules ?? [];
+
+const covers = (ruleProtocol: "Tcp" | "Udp" | "All", protocol: Flow["protocol"]) => ruleProtocol === "All" || ruleProtocol === protocol;
+
+export interface LbOutbound {
+  lb: LoadBalancer;
+  /** "outbound-rule" (method 3) or "lb-rule" (method 4, implicit). */
+  via: "outbound-rule" | "lb-rule";
+  rule: string;
+  /** The public IP the flow is SNATed to. */
+  ip?: string;
+  /** Set when the load balancer is the VM's outbound method but can't carry this flow. */
+  error?: string;
+}
+
+/**
+ * The load balancer that gives a VM outbound internet access for this protocol, if any. Outbound
+ * rules first (any of their frontends' IPs may be used; Learn: "We don't recommend building any
+ * dependencies on which frontend IP can be selected", so a stable hash picks one), then the implicit
+ * SNAT of load-balancing rules that haven't disabled it, for the rule's own protocol only (Learn
+ * outbound-rules scenario 6). "Load balancer doesn't support ICMP for outbound NAT, the only supported
+ * protocols are TCP and UDP" (outbound-rules limitations): a VM whose outbound method is a load
+ * balancer gets an error for ICMP. Internal load balancers give no outbound access (scenario 5).
+ */
+export function lbOutboundFor(t: Topology, vmId: string, flow: Pick<Flow, "protocol" | "dstIp">): LbOutbound | undefined {
+  for (const lb of loadBalancers(t).filter(isPublicLb)) {
+    const pools = new Set(lb.backendPools.filter((p) => p.vmIds.includes(vmId)).map((p) => p.name));
+    if (!pools.size) continue;
+    const ips = (names: string[]) => names.map((n) => lb.frontends.find((f) => f.name === n)?.publicIp).filter((x): x is string => !!x);
+    const orules = outboundRulesOf(lb).filter((r) => pools.has(r.backendPool));
+    if (flow.protocol === "Icmp" && orules.length) {
+      return { lb, via: "outbound-rule", rule: orules[0].name, error: `${lb.name}'s outbound rule ${orules[0].name} is this VM's outbound method, and Load Balancer doesn't support ICMP for outbound NAT (only TCP and UDP). Test with TCP, for example curl.` };
+    }
+    for (const r of orules.filter((x) => covers(x.protocol, flow.protocol))) {
+      const list = ips(r.frontends);
+      if (list.length) return { lb, via: "outbound-rule", rule: r.name, ip: list[hash(`${vmId}|${flow.dstIp}`) % list.length] };
+    }
+    const implicit = lb.rules.filter((r) => pools.has(r.backendPool) && !r.disableOutboundSnat && r.protocol !== "All");
+    if (flow.protocol === "Icmp" && implicit.length) {
+      return { lb, via: "lb-rule", rule: implicit[0].name, error: `${lb.name}'s load-balancing rule ${implicit[0].name} gives this VM implicit outbound SNAT, and Load Balancer doesn't support ICMP for outbound NAT (only TCP and UDP). Test with TCP, for example curl.` };
+    }
+    for (const r of implicit.filter((x) => x.protocol === flow.protocol)) {
+      const ip = ips([r.frontend])[0];
+      if (ip) return { lb, via: "lb-rule", rule: r.name, ip };
+    }
+  }
+  return undefined;
+}
+
+/** Learn (load-balancer-outbound-connections, default port allocation table), per frontend IP. */
+export function defaultSnatPorts(poolSize: number): number {
+  const table: [number, number][] = [[50, 1024], [100, 512], [200, 256], [400, 128], [800, 64], [1000, 32]];
+  return table.find(([max]) => poolSize <= max)?.[1] ?? 32;
+}
+
+/**
+ * SNAT ports each instance gets from an outbound rule. Learn: a manual allocation is per instance;
+ * default allocation is MIN(table value for the pool size * number of frontend IPs, 1024).
+ */
+export function snatPortsPerInstance(lb: LoadBalancer, r: LbOutboundRule): number {
+  if (r.allocatedOutboundPorts) return r.allocatedOutboundPorts;
+  const size = lb.backendPools.find((p) => p.name === r.backendPool)?.vmIds.length ?? 0;
+  return Math.min(defaultSnatPorts(Math.max(size, 1)) * Math.max(r.frontends.length, 1), 1024);
+}
+
 /** Validation for load balancers. `ips` holds addresses already taken (VMs, endpoints) and is extended. */
 export function loadBalancerIssues(t: Topology, ips: Map<string, string>, special: (subnetName: string) => boolean) {
   const out: { severity: "error" | "warning"; resource: string; message: string }[] = [];
@@ -293,6 +363,39 @@ export function loadBalancerIssues(t: Topology, ips: Map<string, string>, specia
       const first = seen.get(key);
       if (first) err(r(x.name), `Rule ${first} already uses ${x.protocol === "All" ? "HA ports" : `${x.protocol.toUpperCase()} ${x.frontendPort}`} on frontend ${x.frontend}.`);
       else seen.set(key, x.name);
+    }
+    // Outbound rules (Learn outbound-rules).
+    const orules = outboundRulesOf(lb);
+    dup("outbound rule", orules.map((x) => x.name));
+    if (orules.length && !pub) err(lb.name, "Outbound rules are only available on a public load balancer; give internal load balancer backends outbound access with a NAT gateway instead.");
+    for (const o of orules) {
+      if (!o.frontends.length) err(r(o.name), "An outbound rule needs at least one frontend IP configuration.");
+      for (const fn of o.frontends) {
+        if (!lb.frontends.some((f) => f.name === fn)) err(r(o.name), `Frontend ${fn} doesn't exist.`);
+        // ARM: LoadBalancingRuleMustDisableSNATSinceSameFrontendIPConfigurationIsReferencedByOutboundRule.
+        // Learn: "The operation to configure an outbound rule fails if you attempt to redefine an IP
+        // address that is used for inbound. Disable the outbound NAT of the load-balancing rule first."
+        const clash = lb.rules.find((x) => x.frontend === fn && !x.disableOutboundSnat);
+        if (clash) err(r(clash.name), `Load-balancing rule ${clash.name} must disable outbound SNAT (Use outbound rules) because its frontend ${fn} is also used by outbound rule ${o.name}.`);
+      }
+      const pool = lb.backendPools.find((p) => p.name === o.backendPool);
+      if (!pool) err(r(o.name), `Backend pool ${o.backendPool} doesn't exist.`);
+      else if (!pool.vmIds.length) warn(r(o.name), `Backend pool ${pool.name} is empty, so the outbound rule translates nothing.`);
+      if (!["Tcp", "Udp", "All"].includes(o.protocol)) err(r(o.name), "The protocol must be TCP, UDP or All.");
+      const idle = o.idleTimeoutMinutes ?? 4;
+      if (!Number.isInteger(idle) || idle < 4 || idle > 120) err(r(o.name), "The outbound idle timeout must be 4 to 120 minutes.");
+      const ports = o.allocatedOutboundPorts ?? 0;
+      // Learn (outbound-rules scenario 2): multiples of 8, and no more than 64,000 per frontend IP in total.
+      if (!Number.isInteger(ports) || ports < 0 || ports % 8 !== 0) err(r(o.name), "Ports per instance must be 0 (default allocation) or a multiple of 8.");
+      else if (ports && pool && ports * Math.max(pool.vmIds.length, 1) > 64000 * Math.max(o.frontends.length, 1)) err(r(o.name), `${ports} ports for each of ${pool.vmIds.length} instance(s) is more than the ${64000 * o.frontends.length} SNAT ports its ${o.frontends.length} frontend IP(s) offer. Add frontend IPs or lower the ports per instance.`);
+      if (pool) {
+        for (const id of pool.vmIds) {
+          const vm = t.vms.find((v) => v.id === id);
+          const ng = vm && findSubnet(t, vm.subnetId)?.subnet.natGatewayId;
+          // Learn (load-balancer-outbound-connections): NAT gateway takes precedence over the load balancer.
+          if (vm && ng) warn(r(o.name), `${vm.name}'s subnet uses a NAT gateway, which takes precedence over outbound rule ${o.name}.`);
+        }
+      }
     }
   }
   return out;

@@ -5,7 +5,7 @@ import { agwFrontendAt, agwInstanceIps, agwPoolTargets, effectiveProbe, routeReq
 import { inboundEndpointAt } from "./resolver";
 import { evaluateFirewall, isPrivateIp, firewallByPrivateIp, firewallByPublicIp, firewallDns, firewallPrivateIp, firewalls } from "./firewall";
 import { cidrContains } from "./ip";
-import { balance, hasAnyNsg, lbFrontendAt, lbPublicFrontendAt } from "./loadBalancer";
+import { balance, hasAnyNsg, lbFrontendAt, lbOutboundFor, lbPublicFrontendAt } from "./loadBalancer";
 import { findSubnet, link, peeredVnets, vnetOfIp } from "./model";
 import { defaultRequest, effectiveWafPolicy, evaluateWaf, splitUri, type WafVerdict } from "./waf";
 import { firewallEgress, natEgressIp, natGatewayForSubnet } from "./natGateway";
@@ -481,8 +481,20 @@ function forward(t: Topology, src: Node, startFlow: Flow, steps: TraceStep[], st
           steps.push({ kind: "internet", resource: ng.name, detail: `${loc.subnet.name} uses NAT gateway ${ng.name}: source ${flow.srcIp} is SNATed to ${ip}${ng.publicIps.length > 1 ? ` (one of its ${ng.publicIps.length} public IPs)` : ""}. Replies come back through it.`, verdict: "pass" });
           return { ok: true, symptom: "reply", summary: `Reached ${what} on the internet through NAT gateway ${ng.name}, from ${ip} (simulated).`, hops, internet: true, flow: { ...flow, srcIp: ip }, service: service(), egressIp: ip };
         }
+        // Learn (load-balancer-outbound-connections): outbound rules, then a load-balancing rule's
+        // implicit SNAT, come before default outbound access.
+        const lbo = lbOutboundFor(t, from.id, flow);
+        if (lbo) {
+          if (lbo.error || !lbo.ip) {
+            steps.push({ kind: "loadbalancer", resource: lbo.lb.name, detail: lbo.error ?? "No public frontend IP to translate to.", verdict: "fail" });
+            return fail("timeout", lbo.error ?? `${lbo.lb.name} has no public frontend IP for outbound.`);
+          }
+          const how = lbo.via === "outbound-rule" ? `outbound rule ${lbo.rule}` : `load-balancing rule ${lbo.rule}'s implicit outbound SNAT (not recommended: use an outbound rule or a NAT gateway)`;
+          steps.push({ kind: "loadbalancer", resource: lbo.lb.name, detail: `${from.name} is in ${lbo.lb.name}'s backend pool: ${how} SNATs ${flow.srcIp} to the frontend IP ${lbo.ip}. Replies come back through the load balancer.`, verdict: "pass" });
+          return { ok: true, symptom: "reply", summary: `Reached ${what} on the internet through ${lbo.lb.name}, from ${lbo.ip} (simulated).`, hops, internet: true, flow: { ...flow, srcIp: lbo.ip }, service: service(), egressIp: lbo.ip };
+        }
         if (!loc.subnet.defaultOutboundAccess) {
-          steps.push({ kind: "internet", resource: loc.subnet.name, detail: "Private subnet with no outbound method (no NAT gateway, public IP or firewall SNAT).", verdict: "fail" });
+          steps.push({ kind: "internet", resource: loc.subnet.name, detail: "Private subnet with no outbound method (no NAT gateway, load balancer outbound rule, public IP or firewall SNAT).", verdict: "fail" });
           return fail("timeout", "No outbound internet: the subnet is private and has no outbound method. Associate a NAT gateway with the subnet.");
         }
         steps.push({ kind: "internet", resource: loc.subnet.name, detail: "Leaves Azure through default outbound access (an Azure-chosen public IP that can change; not recommended).", verdict: "pass" });

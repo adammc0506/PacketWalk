@@ -375,6 +375,30 @@ export interface LbRule {
   protocol: "Tcp" | "Udp" | "All";
   frontendPort: number;
   backendPort: number;
+  /**
+   * disableOutboundSnat. Absent/false (ARM's default) = the rule also programs implicit outbound SNAT
+   * to its frontend IP for its own protocol (Learn load-balancer-outbound-connections method 4,
+   * outbound-rules "automatic outbound NAT matches the transport protocol of the load-balancing rule").
+   * Public load balancers only.
+   */
+  disableOutboundSnat?: boolean;
+}
+
+/**
+ * An outbound rule (Learn outbound-rules): explicit SNAT for every VM in the backend pool to the
+ * frontends' public IPs. Public Standard load balancers only.
+ */
+export interface LbOutboundRule {
+  name: string;
+  /** frontendIPConfigurations: one or more public frontends. */
+  frontends: string[];
+  backendPool: string;
+  protocol: "Tcp" | "Udp" | "All";
+  /** allocatedOutboundPorts per instance, a multiple of 8; 0/absent = default port allocation. */
+  allocatedOutboundPorts?: number;
+  /** idleTimeoutInMinutes, 4 (default) to 120. */
+  idleTimeoutMinutes?: number;
+  enableTcpReset?: boolean;
 }
 
 export interface LoadBalancer {
@@ -384,6 +408,8 @@ export interface LoadBalancer {
   backendPools: LbBackendPool[];
   probes: LbProbe[];
   rules: LbRule[];
+  /** Outbound rules (public load balancers only). Absent = none. */
+  outboundRules?: LbOutboundRule[];
 }
 
 // ---- Azure NAT Gateway (Standard) ----

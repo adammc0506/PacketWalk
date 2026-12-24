@@ -46,7 +46,7 @@ export function VmPage({ id, tab = "overview" }: { id: string; tab?: string }) {
             ["Network interface", `${vm.name}-nic`],
             ["Private IP", <span className="mono">{vm.privateIp}</span>],
             ["Subnet NSG", subnetNsg ? <a href={href("nsgs", subnetNsg.id)}>{subnetNsg.name}</a> : "None"],
-            ["Outbound internet", (() => { const o = outboundMethod(t, vm.subnetId); return o.nat ? <a href={href("natgateways", o.nat.id)}>{o.text}</a> : o.text; })()],
+            ["Outbound internet", (() => { const o = outboundMethod(t, vm.subnetId, vm.id); return o.nat ? <a href={href("natgateways", o.nat.id)}>{o.text}</a> : o.lb ? <a href={href("loadbalancers", o.lb.id, "outbound")}>{o.text}</a> : o.text; })()],
             ["DNS servers", <span><span className="mono">{vmDnsServers(t, vm).join(", ")}</span> ({{ nic: "set on this NIC", vnet: `inherited from ${loc?.vnet.name ?? "the virtual network"}`, azure: "Azure-provided, inherited" }[vmDnsSource(t, vm)]})</span>],
           ]} />
           <div className="panel">
