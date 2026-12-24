@@ -1,0 +1,215 @@
+# AWS build: implementation steps
+
+Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadmap and navigation plan"
+(https://claude.ai/artifact/Uj4JMJaTtgrtHiRQ6gDe6V). Where that doc and this file differ, this file wins.
+
+## Working now
+
+Claim: none
+
+## Claiming a step
+
+Two scheduled tasks start runs 30 minutes apart, so runs can overlap. The claim line above is the lock.
+
+1. `git pull`, then read the claim line. If it names a claim less than 90 minutes old (compare `date -u`), another run is
+   working: change nothing, send no message, and end.
+2. Otherwise replace it with `Claim: <step> by <random id> at <UTC ISO time>`, commit only this file and push to main.
+   If the push is rejected, someone else got there first: `git fetch && git reset --hard origin/main` and go back to 1.
+   Never force-push.
+3. An older claim means a run died. Take over its step: check `git log` and this file for what it finished.
+4. The commit that ships the step also ticks it, adds its notes, and sets `Claim: none`. Don't push half-built work. If a
+   step can't be finished, push the part that works and passes the checks, write what's left under the step, release the claim.
+5. Before pushing, fetch and check the claim is still yours. If it isn't, stop and leave the other run's work alone.
+   Release the claim even when a run ends early.
+
+## Working rules
+
+- One step per run. A step too big for one run may be split: add 1.2a, 1.2b here.
+- Azure must not change behaviour, apart from the navigation in milestone 0. Its tests always pass unmodified (import paths
+  aside). Its saves (`packetwalk.topology.v1`, `.guide.v1`, `.sandbox.v1`) always load.
+- Every AWS rule comes from docs.aws.amazon.com and is cited in a code comment. Lines below marked (verify) are from general
+  knowledge. If AWS docs disagree with this file, follow the docs and correct this file.
+- The two models stay separate: no Azure types in `src/aws`, no AWS types in `src/azure`. Code both need goes in `shared`.
+- Use AWS console words on AWS pages (VPC, security group, Actions, Tags), never Azure ones. No AWS logos or icons: draw our own.
+- Each feature step adds engine functions with unit tests, UI (list, create, detail, delete), validation, map and search
+  entries, a crosswalk row, and export to CloudFormation and Terraform aws. Import comes in milestone 8.
+- AWS actions refuse with the EC2 API's own error codes and wording where the docs give them.
+- Labs: a template, guided steps ticked by marks, a `labCatalogue.ts` entry, an engine test of the broken state and the fix,
+  and a finished gallery template. Pair each with its Azure lab where one exists.
+- Never call real AWS. Everything is simulated.
+
+## Never break what works; be right by vendor docs
+
+Adam's two priorities (2026-12-24). They beat speed: a slower, correct step is better than a fast one.
+
+Before every push that changes code:
+1. Typecheck, all tests and the build pass. Never delete, skip or loosen a test to get there. If an existing test looks wrong, prove
+   it from vendor docs and say so in the commit message.
+2. Serve the built site locally (`npm run preview -w @packetwalk/web`, or `npx vite preview` in `apps/web`) and run
+   `scripts/smoke-live.cjs <local url>` and, once step 0.0 exists, `scripts/regression.cjs <local url>`. Any FAIL = don't push.
+
+After the deploy, run both against the live site. If something is broken and not fixed within about 15 minutes, `git revert` the
+step, push, confirm the site is healthy again, then fix it calmly.
+
+Vendor docs, for every step:
+1. Open the vendor page for each rule before coding it. A search snippet, memory or this file isn't a source.
+2. Put the page URL in the code comment, and test the rule with the documented example or limit where there is one.
+3. When the step works, compare each rule in the diff with its page again, trying to prove it wrong. Record in the step's notes the
+   pages used and anything simplified.
+4. If the docs don't settle a rule, don't guess: leave it out, or show "not simulated" on screen, and note it here.
+5. Milestones 2, 4, 6 and 8 end with a correctness review of everything built so far. An Azure rule found wrong is fixed
+   too, in its own commit, with the Microsoft Learn page cited.
+
+## Decisions
+
+- One site, an Azure | AWS switch, `#/azure/...` and `#/aws/...`; `#/welcome`, `#/labs` and `#/compare` are shared.
+- Simulated Region eu-west-2 (London), Availability Zones eu-west-2a, b, c. One Region only.
+- Milestones in the order below. The grouped Azure menu ships first.
+- The AWS side says "Preview" in the switch until milestone 2 is done.
+
+## Rules already checked in AWS docs
+
+- Subnets are /16 to /28; 5 addresses reserved: network, .1 router, .2 reserved (DNS is VPC base + 2), .3, broadcast.
+  https://docs.aws.amazon.com/vpc/latest/userguide/subnet-sizing.html
+- Security groups: allow rules only, all rules evaluated, stateful. Network ACLs: allow and deny, ascending order until a match,
+  stateless. https://docs.aws.amazon.com/vpc/latest/userguide/infrastructure-security.html
+- Network ACL rules are numbered 1-32766, evaluated as traffic enters or leaves the subnet and NOT within a subnet. They don't
+  filter Amazon DNS, DHCP or instance metadata. https://docs.aws.amazon.com/vpc/latest/userguide/vpc-network-acls.html
+- Every network ACL ends in an undeletable `*` deny in each direction; response traffic needs its own rule (ephemeral 1024-65535
+  covers most clients). https://docs.aws.amazon.com/vpc/latest/userguide/custom-network-acl.html
+- NAT gateways are zonal (hosted in a public subnet) or regional (no public subnet, its own route table).
+  https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateways-regional.html
+- Peering: no overlapping CIDRs (any block), not transitive, no use of the peer's IGW, NAT, VPN, Direct Connect or gateway
+  endpoint. Same-Region peers can reference each other's security groups.
+  https://docs.aws.amazon.com/vpc/latest/peering/vpc-peering-basics.html
+- Transit Gateway: an attachment is associated with one TGW route table and can propagate to several; static beats propagated;
+  TGW peering is static only; VPC route tables need a route to the TGW; the TGW needs an attachment subnet in the sender's AZ.
+  https://docs.aws.amazon.com/vpc/latest/tgw/how-transit-gateways-work.html
+- Gateway endpoints (S3, DynamoDB): a prefix-list route in chosen route tables, no charge.
+  https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html
+- Route 53 VPC Resolver: the most specific matching rule wins; rule types forward, system, delegation.
+  https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-overview-DSN-queries-to-vpc.html
+- Reachability Analyzer models configuration, sends no packets, ignores target health, reports the blocking component, and needs
+  source and destination in one Region. https://docs.aws.amazon.com/vpc/latest/reachability/how-reachability-analyzer-works.html
+
+## Steps
+
+### Milestone 0: two-cloud shell
+
+- [ ] **0.0 Safety net.** Before any navigation change, add `scripts/regression.cjs` (Playwright, takes a base URL like smoke-live.cjs):
+  opens every side-menu page and one detail page per resource kind, starts every Azure lab and gallery template, checks a heading and no
+  console errors, completes "Peer two VNets" end to end, and loads fixture saves captured from today's site (lab half done, sandbox).
+  Store the fixtures in `scripts/fixtures/`.
+  Done when: it passes on the live site as it is today. AWS pages and labs are added to it as they ship.
+- [ ] **0.1 Grouped Azure menu.** Turn the flat `NAV` list in `main.tsx` into collapsible groups: Start, Networking, Security, DNS,
+  Hybrid, Delivery, Governance, Identity, Code. The current page's group opens; opened groups are remembered (try/catch storage).
+  Buttons with `aria-expanded`. Addresses don't change.
+  Done when: all of today's links are still reachable by keyboard and on a phone; smoke check covers opening a group.
+- [ ] **0.2 Azure under `#/azure/`.** `href()` writes `#/azure/...`; a second helper writes shared addresses (`labs`, `welcome`,
+  later `compare`). Every old address redirects with `location.replace`, tab and encoded ids kept. Page code and lab marks keep
+  seeing the route without `azure/`, so half-finished labs still tick. Search splits addresses by position: fix it.
+  Done when: tests cover the redirect function; smoke check opens five old addresses; a lab half done before the change completes.
+- [ ] **0.3 Engine folders.** `git mv` the engine into `src/azure` and `src/shared` (ip, yaml, hcl first; split others only when AWS
+  needs them). `index.ts` exports the same names. Add empty `src/aws`, exported as the namespace `aws` because names such as
+  Subnet and RouteTable clash. Same split in `apps/web/src`. No behaviour change.
+  Done when: Azure tests pass with only import paths edited.
+- [ ] **0.4 Cloud switch and AWS shell.** Azure | AWS control in the top bar that returns to the last page in each cloud. AWS area with
+  console home, Region label, its own menu list and search. Separate AWS store with keys `packetwalk.aws.topology.v1`,
+  `.aws.guide.v1`, `.aws.sandbox.v1`. The Azure account switcher and its banners show in Azure only. Menu shows only built pages.
+  Done when: switching both ways loses nothing in either cloud; the top bar fits an iPhone; smoke check covers the round trip.
+- [ ] **0.5 Shared pages.** Labs page Cloud filter (Azure, AWS, both) and paired-lab links; Welcome lets you pick a cloud; Compare page
+  from `crosswalk.ts` (Azure page, AWS page, the difference that matters), with unbuilt AWS pages shown as "coming".
+  "Equivalent in ..." link on list pages. Affiliation notes name Microsoft and Amazon Web Services.
+  Done when: a test checks every crosswalk address exists. No AWS labs are listed yet.
+
+### Milestone 1: VPC core
+
+- [ ] **1.1 VPCs, subnets, route tables.** `AwsTopology` types; primary and secondary CIDRs; subnets in an AZ; main and custom route
+  tables with the `local` route and longest prefix; implicit association with the main table. Validation of sizes, overlap and
+  reserved addresses. Lists, create, detail tabs. Map: VPC cards with an AZ column per subnet.
+  Done when: a subnet's effective routes are right with and without an explicit association.
+- [ ] **1.2 Security groups and network ACLs.** Rules by CIDR, prefix list or another group; default group and default network ACL
+  (verify their initial rules); custom network ACL starts denying everything (verify). Rule editor for both.
+  Done when: tests cover allow-only union, first-match order, and the final `*`.
+- [ ] **1.3 Instances, internet and NAT.** EC2 instances with a primary ENI, listening ports and an OS; internet gateway attach; Elastic
+  and auto-assigned public IPs; zonal and regional NAT gateways; a route to a deleted target becomes blackhole (verify).
+  Done when: a subnet is labelled public only because its route table reaches an internet gateway.
+- [ ] **1.4 Export.** CloudFormation YAML and Terraform aws for everything in 1.1-1.3, on an Export page.
+  Done when: our YAML and HCL readers parse both outputs; property names checked against the CloudFormation reference.
+
+### Milestone 2: packet walk and Reachability Analyzer
+
+- [ ] **2.1 Walk.** Order: security group out, network ACL out (only when leaving the subnet), route table, target, network ACL in, security
+  group in. The reply skips security groups (stateful) but meets both network ACLs again on its ephemeral port. Same `Trace`
+  shape as Azure (move the type to `shared`). Covers same subnet, cross subnet, IGW both ways, NAT.
+  Done when: tests cover a blocked reply, same-subnet traffic ignoring network ACLs, and an instance with no public IP.
+- [ ] **2.2 Terminal and map path.** Terminal on instances (ping, curl, nc, traceroute, nslookup, ip addr) using the shared shell; results
+  recorded as marks; tested path drawn on the map.
+  Done when: every example command shown on screen works.
+- [ ] **2.3 Reachability Analyzer.** Page to pick source, destination, protocol and port; result lists the path components or the blocking
+  one, with the documented explanation codes (verify). It ignores target health, as AWS does.
+  Done when: it agrees with the walk across all test networks.
+- [ ] **2.4 Labs.** "Give a private subnet internet access" and "The network ACL forgot the return traffic". AWS sandbox and gallery (empty,
+  public and private subnets). Remove "Preview".
+  Done when: both labs are played through on the live site. Tell Adam: this is the first useful AWS release.
+
+### Milestone 3: peering and Transit Gateway
+
+- [ ] **3.1 VPC peering.** Request and accept, routes on both sides, overlap refusal, no transitive or edge-to-edge use, security group
+  references across it. Lab "Peer two VPCs" (pairs with "Peer two VNets").
+- [ ] **3.2 Transit Gateway.** Attachments with one subnet per AZ, default association and propagation, several TGW route tables, static and
+  blackhole routes, the AZ rule, appliance mode (verify). Walk goes through it.
+- [ ] **3.3 Lab.** "Keep dev apart from prod" with two TGW route tables and shared services both can reach.
+
+### Milestone 4: DNS and endpoints
+
+- [ ] **4.1 VPC DNS.** `enableDnsSupport` and `enableDnsHostnames`, private and public instance names, the base + 2 resolver, DHCP option
+  sets, private hosted zones associated with VPCs. nslookup uses them all.
+- [ ] **4.2 Endpoints.** Gateway endpoints for S3 and DynamoDB; interface endpoints with ENIs, security groups and private DNS; simulated S3
+  buckets; endpoint policies kept to allow or deny a bucket. Lab "S3 traffic still goes through the NAT".
+- [ ] **4.3 Resolver.** Inbound and outbound endpoints, forward and system rules, rule associations with VPCs. Lab "The VPC can't resolve
+  on-premises names" (pairs with the DNS Private Resolver lab).
+
+### Milestone 5: load balancing and firewalls
+
+- [ ] **5.1 Target groups, ALB, NLB.** Listeners, rules, health checks with reasons, internet-facing and internal, AZ subnets, cross-zone,
+  client IP preservation (verify per target type). 502, 503 and 504 as AWS documents them. Lab "Every target is unhealthy behind
+  the ALB".
+- [ ] **5.2 AWS WAF and CloudFront.** Web ACLs with priority, count and block, a small simulated managed rule group, on an ALB or
+  CloudFront; CloudFront origins and behaviours. Reuse the Azure WAF matching through `shared`.
+- [ ] **5.3 Network Firewall.** Firewall endpoints per AZ, stateless then stateful rule groups, domain lists, central inspection VPC on the
+  TGW with appliance mode, and symmetric routing. Lab "Inspect traffic between VPCs".
+
+### Milestone 6: hybrid
+
+- [ ] **6.1 Site-to-Site VPN.** Customer gateway, virtual private gateway or TGW, two tunnels, static or BGP, route propagation into VPC
+  route tables. On-premises is a stand-in network, as on Azure. Lab "The branch can't reach the VPC".
+- [ ] **6.2 Direct Connect.** Connection, private and transit virtual interfaces, Direct Connect gateway, allowed prefixes, preference over VPN
+  (verify). A gallery template with VPN as backup.
+
+### Milestone 7: identity and governance
+
+- [ ] **7.1 IAM.** Users, roles, policies in JSON, evaluation order with explicit deny, and an account switcher that assumes roles. Edits are
+  refused with AWS's own message. Conditions limited to a listed few.
+- [ ] **7.2 Organizations.** Accounts, OUs, SCPs (they limit, never grant; the management account is exempt: verify). Resources live in
+  accounts; cross-account peering and TGW sharing through RAM.
+- [ ] **7.3 Landing zone.** Starter with security, network and workload accounts from AWS's published guidance, an explainer page like the Azure
+  one, and the lab "An SCP blocks the new VPC".
+
+### Milestone 8: code and pipelines
+
+- [ ] **8.1 Import.** CloudFormation YAML and Terraform aws back into the sandbox, with line-numbered errors.
+  Done when: every AWS template survives export and import in both formats.
+- [ ] **8.2 Stacks and change sets.** Create, update and delete a stack; change sets with Add, Modify, Remove and replacement; drift; rollback
+  on failure. Lab "The change set wants to replace the VPC".
+- [ ] **8.3 Pipeline.** Simulated repository and pipeline with source, change set, manual approval and deploy stages, running under an IAM role.
+
+### Finish
+
+- [ ] **9.1 Final pass.** Keyboard, screen-reader and iPhone checks on every AWS page; play every AWS lab on the live site; README and
+  welcome text; smoke checks cover both clouds. Then record the build as finished here and in CLAUDE.md, tell Adam, and turn off the
+  scheduled tasks named "PacketWalk AWS build (A)" and "PacketWalk AWS build (B)".
+
+## Notes from finished steps
+
+Three to six lines per step: files, key functions, simplifications, anything the next step needs.
