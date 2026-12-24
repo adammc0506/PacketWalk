@@ -1006,6 +1006,16 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   the landing zone starter at Sandbox as "Enforce ALZ Sandbox Guardrails" with `ALZ_SANDBOX_NOT_ALLOWED` (ALZ library).
   UI: definitions list members, assign form and assignment blade have selects for `allowedValues` parameters,
   effect columns read "Initiative (Deny, Deny)". Engine tests initiative.test.ts. Governance is done.
+- Labs page + "Landing zones explained" (Adam's request, 2026-12-24). `labCatalogue.ts` (ids only, no imports): 8 topic
+  groups, suggested order, level (Starter/Intermediate/Advanced), one-line skill; add every new lab there (catalogue.test.ts
+  fails otherwise). `pages/labs.tsx` `#/labs`: current lab + progress, search, level filter, hide finished, cards;
+  `LabStrip` on Home replaces the button wall (`LabPicker` is gone); welcome page uses the same groups. Finished labs are kept
+  in `GuideState.labsDone` (marked by `GuideBar`, which is on every page); a finished lab offers the next one (`nextLab`).
+  `useStartLab` (guide.tsx) = confirm, start, go Home. `landingZoneMap.ts` + `pages/landingZones.tsx` `#/landingzones`:
+  static teaching page, not the lab's own network: five levels, the Learn management group tree (incl. Security and Local,
+  which `landingZoneTemplate` doesn't have) with three modes (look around, follow a rule, where does it go? quiz), network
+  journeys (SVG), build order. The test checks its policy scopes match `landingZoneTemplate`. App: arriving on a deep link
+  counts as entered, so Home no longer shows the welcome page to first-time visitors who came in that way.
 
 ## Next, in order
 

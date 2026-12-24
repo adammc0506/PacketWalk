@@ -25,6 +25,8 @@ import { DnsResolverPage, DnsRulesetPage } from "./pages/dnsResolver";
 import { AccountSwitcher, DirectoryPage, ResourceGroupPage, ResourceGroupsPage, SubscriptionPage, SubscriptionsPage } from "./pages/iam";
 import { DevOpsPage } from "./pages/devops";
 import { ManagementGroupPage, ManagementGroupsPage } from "./pages/governance";
+import { LabsPage } from "./pages/labs";
+import { LandingZonesPage } from "./pages/landingZones";
 import { PolicyPage } from "./pages/policy";
 import { FIRST_VISIT, LandingPage } from "./pages/landing";
 import "./styles.css";
@@ -33,6 +35,8 @@ function Page({ route }: { route: string[] }) {
   const [kind, id, tab] = route;
   if (!kind) return <HomePage />;
   if (kind === "troubleshoot") return <TroubleshootPage />;
+  if (kind === "labs") return <LabsPage />;
+  if (kind === "landingzones") return <LandingZonesPage />;
   if (kind === "topology") return <TopologyPage />;
   if (kind === "export") return <ExportPage />;
   if (kind === "all") return <ListPage kind="all" />;
@@ -112,6 +116,8 @@ function Search() {
 
 const NAV: { to: string; label: string; icon: string; key: string }[] = [
   { to: href(), label: "Home", icon: "i-home", key: "" },
+  { to: href("labs"), label: "Labs", icon: "i-lab", key: "labs" },
+  { to: href("landingzones"), label: "Landing zones explained", icon: "i-lz", key: "landingzones" },
   { to: href("topology"), label: "Topology", icon: "i-map", key: "topology" },
   { to: href("all"), label: "All resources", icon: "i-all", key: "all" },
   { to: href("vnets"), label: "Virtual networks", icon: "i-vnet", key: "vnets" },
@@ -148,6 +154,9 @@ const NAV: { to: string; label: string; icon: string; key: string }[] = [
 function App() {
   const route = useRoute();
   const [entered, setEntered] = useState(!FIRST_VISIT);
+  // Someone who arrived on a deep link has already entered: Home should be Home, not the welcome page.
+  const deep = route.length > 0 && route[0] !== "welcome";
+  useEffect(() => { if (deep) setEntered(true); }, [deep]);
   if (route[0] === "welcome" || (!entered && route.length === 0)) return <LandingPage onEnter={() => setEntered(true)} />;
   return <Shell />;
 }

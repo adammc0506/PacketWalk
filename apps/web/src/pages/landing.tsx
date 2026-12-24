@@ -3,6 +3,7 @@
 
 import { useEffect } from "react";
 import { href, useStore } from "../store";
+import { LAB_GROUPS } from "../labCatalogue";
 import { LABS } from "../labs";
 import { useReducedMotion } from "../ui";
 
@@ -182,18 +183,33 @@ export function LandingPage({ onEnter }: { onEnter: () => void }) {
 
       <section className="lp-section" id="lp-labs">
         <h2>The labs</h2>
-        <p className="lp-section-lede">From your first peering to Conditional Access. Take them in order or jump in anywhere.</p>
-        <ol className="lp-labs">
-          {LABS.map((l, i) => (
-            <li key={l.id}>
-              <button type="button" className="lp-lab" onClick={() => { markWelcomed(); startLab(l.id); onEnter(); window.location.hash = href(); }}>
-                <span className="lp-lab-num">{String(i + 1).padStart(2, "0")}</span>
-                <span className="lp-lab-text"><strong>{l.title}</strong><span>{l.goal}</span></span>
-                <span className="lp-lab-go" aria-hidden>→</span>
-              </button>
-            </li>
+        <p className="lp-section-lede">From your first peering to a landing zone. Take a topic in order or jump in anywhere.</p>
+        <div className="lp-lab-groups">
+          {LAB_GROUPS.map((g) => (
+            <section key={g.id} className="lp-lab-group">
+              <h3>{g.title}</h3>
+              <p>{g.blurb}</p>
+              <ol className="lp-labs">
+                {g.labs.map((e) => (
+                  <li key={e.id}>
+                    <button type="button" className="lp-lab" onClick={() => { markWelcomed(); startLab(e.id); onEnter(); window.location.hash = href(); }}>
+                      <span className="lp-lab-text"><strong>{LABS.find((l) => l.id === e.id)!.title}</strong><span>{e.skill}</span></span>
+                      <span className="lp-lab-level">{e.level}</span>
+                    </button>
+                  </li>
+                ))}
+                {g.id === "governance" && (
+                  <li>
+                    <button type="button" className="lp-lab" onClick={() => go(href("landingzones"))}>
+                      <span className="lp-lab-text"><strong>Landing zones explained</strong><span>How an organisation lays out Azure, in one interactive page</span></span>
+                      <span className="lp-lab-level">Guide</span>
+                    </button>
+                  </li>
+                )}
+              </ol>
+            </section>
           ))}
-        </ol>
+        </div>
       </section>
 
       <section className="lp-final">

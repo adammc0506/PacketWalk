@@ -1,7 +1,8 @@
 import { lookupRoute, effectiveRoutes, effectiveSecurityRules, securityVerdict, parseNetworkText, QUICK_BUILD_SYNTAX, toBicep, toQuickBuild, toTerraform, validate } from "@packetwalk/engine";
 import { useEffect, useRef, useState } from "react";
 import { GALLERY, galleryById } from "./gallery";
-import { LABS, labById, progress } from "./labs";
+import { nextLab } from "./labCatalogue";
+import { labById, progress } from "./labs";
 import { href, QUICK_BUILD_START, useStore } from "./store";
 
 function useLab() {
@@ -9,7 +10,7 @@ function useLab() {
   return labById(labId);
 }
 
-function useProgress() {
+export function useProgress() {
   const { topology: t, lastTest, visited } = useStore();
   return progress(useLab(), { t, lastTest, visited });
 }
@@ -140,26 +141,26 @@ function QuickBuild() {
   );
 }
 
-/** Choose a lab. Starting one replaces the current network with that lab's starting point. */
-export function LabPicker() {
-  const { labId, startLab } = useStore();
-  return (
-    <div className="lab-picker" role="group" aria-label="Labs">
-      {LABS.map((l, i) => (
-        <button key={l.id} type="button" aria-pressed={l.id === labId} className={l.id === labId ? "lab-chip active" : "lab-chip"}
-          onClick={() => { if (l.id !== labId && confirm(`Start "${l.title}"? This replaces your current network with the lab's starting point.`)) startLab(l.id); }}>
-          <span className="lab-num">Lab {i + 1}</span> {l.title}
-        </button>
-      ))}
-    </div>
-  );
+/** Start a lab (asking first, since it replaces the lab network) and go to its guide on Home. The current lab just opens. */
+export function useStartLab() {
+  const { labId, startLab, setMode } = useStore();
+  return (id: string) => {
+    if (id === labId) setMode("lab");
+    else {
+      if (!confirm(`Start "${labById(id).title}"? This replaces your current lab network with this lab's starting point.`)) return;
+      startLab(id);
+    }
+    window.location.hash = href();
+  };
 }
 
 /** The lab card on Home: Challenge (goal only) or Guided (step list). */
 export function LabCard() {
-  const { guided, setGuided } = useStore();
+  const { guided, setGuided, labsDone } = useStore();
   const LAB = useLab();
   const p = useProgress();
+  const start = useStartLab();
+  const next = p.complete ? nextLab(LAB.id, labsDone) : undefined;
   return (
     <div className="panel challenge">
       <div className="lab-head">
@@ -170,6 +171,12 @@ export function LabCard() {
         </div>
       </div>
       <p>{LAB.goal}</p>
+      {p.complete && (
+        <div className="banner ok">
+          <strong>Lab complete.</strong> {LAB.doneText}
+          {next && <p className="lab-next"><button type="button" className="cmd primary" onClick={() => start(next)}>Next: {labById(next).title}</button></p>}
+        </div>
+      )}
       {!guided && (
         <>
           <p className="hint">Hint: {LAB.hint}</p>
@@ -182,7 +189,6 @@ export function LabCard() {
           <div className="progress" aria-label={`${p.count} of ${LAB.steps.length} steps done`}>
             <div className="bar" style={{ width: `${(p.count / LAB.steps.length) * 100}%` }} />
           </div>
-          {p.complete && <div className="banner ok"><strong>Lab complete.</strong> {LAB.doneText}</div>}
           <ol className="steps">
             {LAB.steps.map((s, i) => {
               const state = p.done[i] ? "done" : i === p.current ? "current" : "todo";
@@ -213,9 +219,11 @@ export function LabCard() {
 
 /** A slim bar on every other page showing the current guided step. */
 export function GuideBar({ onHome }: { onHome: boolean }) {
-  const { guided, setGuided } = useStore();
+  const { guided, setGuided, mode, markLabDone } = useStore();
   const LAB = useLab();
   const p = useProgress();
+  // This bar is on every page, so it's also what remembers a finished lab (guided or not).
+  useEffect(() => { if (mode === "lab" && p.complete) markLabDone(LAB.id); }, [mode, p.complete, LAB.id]); // eslint-disable-line react-hooks/exhaustive-deps
   // When a step ticks, keep its "why" on screen so the learner sees what the change achieved.
   const [justDone, setJustDone] = useState<number | null>(null);
   const prev = useRef(p.count);

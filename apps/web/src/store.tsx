@@ -31,6 +31,9 @@ interface Store {
   /** The lab in progress; starting another replaces the topology with its template. */
   labId: string;
   startLab: (id: string) => void;
+  /** Labs finished at least once in this browser; starting another lab or resetting keeps them. */
+  labsDone: string[];
+  markLabDone: (id: string) => void;
   /**
    * Labs or Sandbox. The sandbox has its own saved network, marks and account, so starting a lab
    * doesn't wipe it; it has no lab guide, and Reset returns to the gallery template it started from.
@@ -94,7 +97,7 @@ const SANDBOX_KEY = "packetwalk.sandbox.v1";
 
 /** Marks and account of one workspace (the lab's live in GuideState for older saves). */
 interface Session { visited: string[]; signedInAs?: string }
-interface GuideState extends Session { guided: boolean; labId?: string; mode?: Mode }
+interface GuideState extends Session { guided: boolean; labId?: string; mode?: Mode; labsDone?: string[] }
 interface SandboxState extends Session { topology: Topology; startId: string; quickText?: string }
 
 /** startId of a sandbox built from quick-build text. */
@@ -179,6 +182,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       /* ignore */
     }
   }, [guide]);
+  const markLabDone = (id: string) => setGuide((g) => (g.labsDone?.includes(id) ? g : { ...g, labsDone: [...(g.labsDone ?? []), id] }));
   const setGuided = (on: boolean) => setGuide((g) => ({ ...g, guided: on }));
   const markVisited = (route: string) => patchSession((g) => (g.visited.includes(route) ? {} : { visited: [...g.visited, route] }));
   useEffect(() => {
@@ -337,7 +341,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const startSandbox = (galleryId: string) => { clearSession(); setSandbox(newSandbox(galleryId)); setGuide((g) => ({ ...g, mode: "sandbox" })); };
   const startSandboxFromText = (text: string) => { clearSession(); setSandbox(newSandbox(QUICK_BUILD_START, text)); setGuide((g) => ({ ...g, mode: "sandbox" })); };
   return (
-    <Ctx.Provider value={{ topology, update, tryUpdate, runDevOpsPipeline, decideDevOpsApproval, reset, lastTest, setLastTest, guided: mode === "lab" && guide.guided, setGuided, visited: session.visited, markVisited, labId, startLab, mode, setMode, sandboxStartId: sandbox.startId, startSandbox, startSandboxFromText, sandboxQuickText: sandbox.quickText, fwLog, addFwLog, terminals, setTerminal, recordTest, user, signIn, signInBlocked, clearSignInBlocked: () => setSignInBlocked(null), authErrors, clearAuthErrors: () => setAuthErrors([]), canSee }}>
+    <Ctx.Provider value={{ topology, update, tryUpdate, runDevOpsPipeline, decideDevOpsApproval, reset, lastTest, setLastTest, guided: mode === "lab" && guide.guided, setGuided, visited: session.visited, markVisited, labId, startLab, labsDone: guide.labsDone ?? [], markLabDone, mode, setMode, sandboxStartId: sandbox.startId, startSandbox, startSandboxFromText, sandboxQuickText: sandbox.quickText, fwLog, addFwLog, terminals, setTerminal, recordTest, user, signIn, signInBlocked, clearSignInBlocked: () => setSignInBlocked(null), authErrors, clearAuthErrors: () => setAuthErrors([]), canSee }}>
       {children}
     </Ctx.Provider>
   );

@@ -4,7 +4,8 @@ import { CreateForm } from "./create";
 import { href, useStore } from "../store";
 import { Blade, Cmd, Empty, Status } from "../ui";
 import { TopologyMap } from "./topology";
-import { LabCard, LabPicker, ModeSwitch, SandboxCard } from "../guide";
+import { LabCard, ModeSwitch, SandboxCard } from "../guide";
+import { LabStrip } from "./labs";
 import { collection, firewallPrivateIp, placementOf, resourceGroupsOf, type ResourceKind } from "@packetwalk/engine";
 
 export const TYPES = {
@@ -110,7 +111,7 @@ export function HomePage() {
           : <Cmd onClick={() => { if (confirm("Reset the lab to the starting template? Your changes will be lost.")) reset(); }}>Reset lab</Cmd>}
       </div>
       <ModeSwitch />
-      {mode === "sandbox" ? <SandboxCard /> : <><LabPicker /><LabCard /></>}
+      {mode === "sandbox" ? <SandboxCard /> : <><LabStrip /><LabCard /></>}
       <h2 className="section-title">Topology <a className="small-link" href={href("topology")}>Open full map</a></h2>
       <TopologyMap compact />
       <div className="tiles">
