@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { deployTemplate, parseBicep, placementOf, SUBSCRIPTION_ID, toBicep, validate, type Topology } from "../src/index";
-import { erNet, lbLab, rich, vpnNet } from "./fixtures";
+import { agwNet, erNet, lbLab, rich, vpnNet } from "./fixtures";
 
 // `existing` lookups in Bicep import for load balancers, firewalls, VPN/ExpressRoute gateways and their
 // public IPs (Learn bicep/existing-resource: "To reference a resource that's outside the current scope, use the
@@ -145,5 +145,52 @@ describe("existing VPN gateways", () => {
     const d = deployTemplate(t, r.topology, { mode: "Complete" });
     expect(d.errors).toEqual([]);
     expect(changed(d)).toEqual([]);
+  });
+});
+
+/** agw-web lives in rg-shared; its backends web01/web02 (and their VNet) stay in rg-packetwalk. */
+function sharedAgw(): Topology {
+  const t = withGroups(agwNet(), "rg-shared");
+  place(t.appGateways![0], "rg-shared");
+  return t;
+}
+
+describe("existing application gateways", () => {
+  it("exports the NICs' pool references against a gateway in another group and imports them back", () => {
+    const t = sharedAgw();
+    expect(errorsOf(t)).toEqual([]);
+    const b = toBicep(t);
+    expect(b).not.toContain("name: 'agw-web'");
+    expect(b).toContain(`applicationGatewayBackendAddressPools: [ { id: resourceId('${SUBSCRIPTION_ID}', 'rg-shared', 'Microsoft.Network/applicationGateways/backendAddressPools', 'agw-web', 'web') } ]`);
+    const r = parseBicep(b, { context: t });
+    expect(r.errors).toEqual([]);
+    expect(r.topology.appGateways ?? []).toEqual([]);
+    expect(r.existingPoolJoins?.map((j) => `${j.agwId}/${j.pool}/${j.vmId}`).sort()).toEqual(["agw/web/bi-vm-web01", "agw/web/bi-vm-web02"]);
+  });
+
+  it("redeploys with no changes and keeps the pool members", () => {
+    const t = sharedAgw();
+    const r = parseBicep(toBicep(t), { context: t });
+    for (const mode of ["Incremental", "Complete"] as const) {
+      const d = deployTemplate(t, r.topology, { mode, existingPoolJoins: r.existingPoolJoins });
+      expect(d.errors).toEqual([]);
+      expect(changed(d)).toEqual([]);
+      expect([...(d.after.appGateways![0].backendPools[0].vmIds ?? [])].sort()).toEqual(["web01", "web02"]);
+      expect(placementOf(d.after.appGateways![0]).resourceGroup).toBe("rg-shared");
+    }
+    const without = deployTemplate(t, r.topology);
+    expect(without.after.appGateways![0].backendPools[0].vmIds).toBeUndefined();
+  });
+
+  it("refuses a pool reference to a gateway that isn't in the named group", () => {
+    const t = sharedAgw();
+    const b = toBicep(t).replaceAll("'rg-shared', 'Microsoft.Network/applicationGateways", "'rg-other', 'Microsoft.Network/applicationGateways");
+    const r = parseBicep(b, { context: t });
+    expect(r.errors.map((e) => e.message).join("\n")).toContain("ResourceNotFound: The Resource 'Microsoft.Network/applicationGateways/agw-web' under resource group 'rg-other' was not found.");
+  });
+
+  it("without a context (sandbox) it is still an error naming the missing gateway", () => {
+    const r = parseBicep(toBicep(sharedAgw()));
+    expect(r.errors.map((e) => e.message).join("\n")).toContain("application gateway agw-web isn't in this file");
   });
 });

@@ -584,7 +584,7 @@ function merge(current: Topology, template: Topology, remove: (armId: string, in
     privateEndpoints: mergeById(current.privateEndpoints, tpl.privateEndpoints),
     loadBalancers: mergeLoadBalancers(current, tpl, joins),
     ...(current.natGateways || tpl.natGateways?.length ? { natGateways: mergeById(current.natGateways, tpl.natGateways) } : {}),
-    ...(current.appGateways || tpl.appGateways?.length ? { appGateways: mergeAppGateways(current, tpl) } : {}),
+    ...(current.appGateways || tpl.appGateways?.length ? { appGateways: mergeAppGateways(current, tpl, joins) } : {}),
     ...(current.wafPolicies || tpl.wafPolicies?.length ? { wafPolicies: mergeById(current.wafPolicies, tpl.wafPolicies) } : {}),
     // Endpoints, rules and links are child resources: incremental keeps the ones the template doesn't name.
     ...(current.dnsResolvers || tpl.dnsResolvers?.length ? { dnsResolvers: mergeById<DnsResolver>(current.dnsResolvers, tpl.dnsResolvers, (c, x) => ({ ...x,
@@ -639,7 +639,7 @@ function mergeLoadBalancers(current: Topology, tpl: Topology, joins: PoolJoins):
 }
 
 /** Application gateways in the template replace the current ones; NIC targets follow the NICs, as for load balancers. */
-function mergeAppGateways(current: Topology, tpl: Topology): AppGateway[] {
+function mergeAppGateways(current: Topology, tpl: Topology, joins: PoolJoins): AppGateway[] {
   const redeployed = new Set(tpl.vms.map((v) => v.id));
   return mergeById<AppGateway>(current.appGateways, tpl.appGateways).map((g) => {
     const cur = (current.appGateways ?? []).find((x) => x.id === g.id);
@@ -647,7 +647,9 @@ function mergeAppGateways(current: Topology, tpl: Topology): AppGateway[] {
     return { ...g, backendPools: g.backendPools.map((p) => {
       const kept = (cur?.backendPools.find((c) => same(c.name, p.name))?.vmIds ?? []).filter((id) => !redeployed.has(id));
       const given = fromTpl?.backendPools.find((c) => same(c.name, p.name))?.vmIds ?? [];
-      const vmIds = [...new Set([...kept, ...given])];
+      // NICs in the template that join a pool of a gateway in another resource group (not deployed by it).
+      const joined = joins.filter((j) => j.agwId === g.id && same(j.pool, p.name)).map((j) => j.vmId);
+      const vmIds = [...new Set([...kept, ...given, ...joined])];
       return { ...p, vmIds: vmIds.length ? vmIds : undefined };
     }) };
   });

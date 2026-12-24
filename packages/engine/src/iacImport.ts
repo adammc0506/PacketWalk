@@ -45,10 +45,11 @@ export interface ImportResult {
   topology: Topology;
   /**
    * Bicep with a `context` only: network interfaces in the file that join a backend pool of a load balancer
-   * declared `existing` (in another resource group). The load balancer isn't part of the deployment, but the
-   * NIC's pool reference is (ARM keeps pool membership on the NIC), so deployTemplate adds these memberships.
+   * (`lbId`) or an application gateway (`agwId`) in another resource group. That resource isn't part of the
+   * deployment, but the NIC's pool reference is (ARM keeps pool membership on the NIC's IP configuration), so
+   * deployTemplate adds these memberships.
    */
-  existingPoolJoins?: { lbId: string; pool: string; vmId: string }[];
+  existingPoolJoins?: { lbId?: string; agwId?: string; pool: string; vmId: string }[];
   /** Problems that stop the import (the topology holds whatever mapped cleanly). */
   errors: ImportIssue[];
   /** Things that were read but not imported, or were filled in. */
@@ -857,7 +858,7 @@ function mapBicep(file: BicepFile, ctx?: Topology): ImportResult {
   });
   adopt(TYPES.lb, () => t.loadBalancers!, (c) => c.loadBalancers, lbBySym);
   // NIC pool memberships, now the load balancers exist.
-  const poolJoins: { lbId: string; pool: string; vmId: string }[] = [];
+  const poolJoins: NonNullable<ImportResult["existingPoolJoins"]> = [];
   for (const [sym, nic] of nicBySym) {
     const vm = vmByNic.get(sym);
     if (!vm) continue;
@@ -977,7 +978,17 @@ function mapBicep(file: BicepFile, ctx?: Topology): ImportResult {
     if (v?.k === "call" && ty?.k === "str" && ty.v.toLowerCase() === `microsoft.network/applicationgateways/${child.toLowerCase()}`) {
       const gwArg = v.args[1];
       const gwName = gwArg.k === "ref" && gwArg.path[1] === "name" && agwBySym.has(String(gwArg.path[0])) ? agwBySym.get(String(gwArg.path[0]))!.name : str(gwArg, `${what} gateway name`, line);
-      const gw = self && self.gw.name.toLowerCase() === gwName.toLowerCase() ? self.gw : t.appGateways!.find((g) => g.name.toLowerCase() === gwName.toLowerCase());
+      let gw = self && self.gw.name.toLowerCase() === gwName.toLowerCase() ? self.gw : t.appGateways!.find((g) => g.name.toLowerCase() === gwName.toLowerCase());
+      // resourceId('<sub>', '<group>', ...) names one in another resource group (exports write it for NICs whose
+      // gateway is elsewhere): with a context, it's looked up there like an `existing` resource (as for load balancers).
+      if (!gw && !self && ctx) {
+        const sc = resourceIdScope(v);
+        const found = (ctx.appGateways ?? []).find((g) => g.name.toLowerCase() === gwName.toLowerCase() && samePlacement(placementOf(g), sc));
+        if (!found) throw new Fail(`ResourceNotFound: The Resource 'Microsoft.Network/applicationGateways/${gwName}' under resource group '${sc.resourceGroup}' was not found.`, v.line);
+        gw = structuredClone(found);
+        t.appGateways!.push(gw);
+        adopted.add(gw.id);
+      }
       if (!gw) throw new Fail(`${what}: application gateway ${gwName} isn't in this file.`, v.line);
       if (self && gw !== self.gw) throw new Fail(`${what} points at application gateway ${gwName}, not ${self.gw.name}.`, v.line);
       const name = str(v.args[2], `${what} name`, line);
@@ -1099,6 +1110,7 @@ function mapBicep(file: BicepFile, ctx?: Topology): ImportResult {
     agwBySym.set(r.symbol, gw);
     if (gw.publicIp) notes.push(`Azure assigns public IPs at deployment, so ${name}'s public frontend got a simulated one: ${gw.publicIp}.`);
   });
+  adopt(TYPES.agw, () => t.appGateways!, (c) => c.appGateways, agwBySym);
   for (const [sym, nic] of nicBySym) {
     const vm = vmByNic.get(sym);
     if (!vm) continue;
@@ -1107,6 +1119,7 @@ function mapBicep(file: BicepFile, ctx?: Topology): ImportResult {
         const { gw, name } = agwChild(v, "backendAddressPools", `network interface ${nic.name} applicationGatewayBackendAddressPools`, v.line);
         const pool = gw.backendPools.find((p) => p.name === name)!;
         pool.vmIds = [...new Set([...(pool.vmIds ?? []), vm.id])];
+        if (adopted.has(gw.id)) poolJoins.push({ agwId: gw.id, pool: pool.name, vmId: vm.id });
       } catch (e) {
         if (e instanceof Fail) errors.push({ line: e.line, message: `${sym}: ${e.message}` });
         else throw e;
