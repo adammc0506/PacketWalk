@@ -2,7 +2,7 @@
 // lab guide, and "Reset sandbox" returns to the same starting point.
 
 import { emptyTopology, type Topology } from "@packetwalk/engine";
-import { agwHealthyTemplate, wafTunedTemplate, centralDnsTemplate, customDnsLab, dnatWebTemplate, dnsLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbHealthyTemplate, natGatewayTemplate, publicLbTemplate, resolverTemplate, routeServerTemplate, vpnTemplate, branchToBranchTemplate, erTemplate, frontDoorTemplate, nsgLab, peeringLab, pipelineLab, securedHubTemplate } from "./templates";
+import { agwHealthyTemplate, wafTunedTemplate, centralDnsTemplate, customDnsLab, dnatWebTemplate, dnsLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbHealthyTemplate, natGatewayTemplate, publicLbTemplate, resolverTemplate, routeServerTemplate, vpnTemplate, branchToBranchTemplate, erTemplate, frontDoorTemplate, nsgLab, peeringLab, pipelineLab, securedHubTemplate, landingZoneTemplate } from "./templates";
 
 export interface GalleryTemplate {
   id: string;
@@ -161,6 +161,12 @@ export const GALLERY: GalleryTemplate[] = [
     title: "One VNet deployed by a pipeline",
     description: "web01 and app01 (SSH and TCP 8080) in one VNet, with the DevOps repo's main.bicep matching it. The subnet NSG only lets SSH in from the web tier: change it through the pipeline.",
     build: pipelineLab,
+  },
+  {
+    id: "landing-zone",
+    title: "Azure landing zone starter",
+    description: "The Azure landing zones management group tree (Platform, Landing zones with Corp and Online, Sandbox, Decommissioned), one subscription per area, and the landing zone policies: subnets need an NSG, no public IPs in Identity, no VPN or ExpressRoute gateways in Corp. Corp's app01 reaches Identity's dc01 through the hub's firewall. Open Management groups and Azure Policy, then try building in sub-corp-app1.",
+    build: landingZoneTemplate,
   },
 ];
 

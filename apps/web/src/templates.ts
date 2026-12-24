@@ -1,4 +1,4 @@
-import { assignIps, commitFiles, defaultDirectory, directoryRoleByName, repoFile, resourceScopeByName, roleByName, withDevOpsProject, type PeeringLink, type Topology } from "@packetwalk/engine";
+import { assignIps, commitFiles, defaultDirectory, directoryRoleByName, LAB_SUBSCRIPTION_ID, mgScope, repoFile, resourceScopeByName, roleByName, withDevOpsProject, type PeeringLink, type PolicyAssignment, type PolicyParameters, type Topology } from "@packetwalk/engine";
 
 function peer(a: string, an: string, b: string, bn: string): PeeringLink[] {
   return [
@@ -1038,5 +1038,138 @@ export function frontDoorLab(): Topology {
 export function frontDoorTemplate(): Topology {
   const t = frontDoorLab();
   t.nsgs[0].rules = [{ name: "Allow-FrontDoor-80", priority: 110, direction: "Inbound", access: "Allow", protocol: "Tcp", source: "AzureFrontDoor.Backend", destination: "*", destinationPorts: "80" }];
+  return t;
+}
+
+// ---- Governance: the Azure landing zone starter ----
+
+/** Subscriptions in the landing zone starter. The lab subscription is the Connectivity subscription. */
+export const LZ_SUBS = {
+  connectivity: LAB_SUBSCRIPTION_ID,
+  identity: "1d3c5b7a-2e4f-4a6b-8c0d-1e2f3a4b5c6d",
+  management: "2e4d6c8b-3f5a-4b7c-9d1e-2f3a4b5c6d7e",
+  corp: "3f5e7d9c-4a6b-4c8d-ae2f-3a4b5c6d7e8f",
+  online: "4a6f8e0d-5b7c-4d9e-bf3a-4b5c6d7e8f90",
+  sandbox: "5b7a9f1e-6c8d-4eaf-8a4b-5c6d7e8f9a01",
+} as const;
+
+/**
+ * Gallery "Azure landing zone starter": the Azure landing zones management group hierarchy (Learn
+ * cloud-adoption-framework/ready/landing-zone/design-area/resource-org-management-groups: an intermediate
+ * root, Platform with Connectivity, Identity and Management, Landing zones with Corp and Online, plus Sandbox
+ * and Decommissioned), one subscription per platform area and application landing zone, and the policy
+ * assignments PacketWalk can evaluate from the Azure landing zones library archetypes
+ * (github.com/Azure/Azure-Landing-Zones-Library, platform/alz/archetype_definitions):
+ * - landing_zones: Deny-Subnet-Without-Nsg (the other 50-odd assignments aren't simulated);
+ * - identity: Deny-Public-IP (Not allowed resource types: Microsoft.Network/publicIPAddresses) and
+ *   Deny-Subnet-Without-Nsg;
+ * - corp: Deny-HybridNetworking (Not allowed resource types: ExpressRoute, Virtual WAN, VPN and virtual
+ *   network gateways), so Corp workloads reach on-premises through the hub;
+ * - online and connectivity: nothing PacketWalk evaluates (connectivity's Enable-DDoS-VNET isn't simulated);
+ * - sandbox: Enforce-ALZ-Sandbox is an initiative, which isn't simulated.
+ * Networking: the hub (Connectivity, rg-packetwalk) holds afw-hub; the Identity and Corp spokes are peered to it
+ * across subscriptions and default-route through the firewall, which allows ICMP, SSH, DNS and LDAP from Corp
+ * to Identity. The Online landing zone isn't peered: web01 is published by a public load balancer.
+ */
+export function landingZoneTemplate(): Topology {
+  const at = (sub: string, rg: string) => ({ subscriptionId: sub, resourceGroup: rg });
+  const idn = at(LZ_SUBS.identity, "rg-identity-network");
+  const corp = at(LZ_SUBS.corp, "rg-corp-app1-network");
+  const online = at(LZ_SUBS.online, "rg-online-app1");
+  const spoke = (p: PeeringLink) => (p.localVnetId === "vnet-hub" ? p : { ...p, allowForwardedTraffic: true });
+  const t = assignIps({
+    vnets: [
+      { id: "vnet-hub", name: "vnet-hub", addressSpaces: ["10.0.0.0/16"], subnets: [{ id: "snet-hub-afw", name: "AzureFirewallSubnet", prefix: "10.0.1.0/26" }] },
+      { id: "vnet-identity", name: "vnet-identity", addressSpaces: ["10.10.0.0/16"], ...idn, subnets: [{ id: "snet-identity-dc", name: "snet-dc", prefix: "10.10.1.0/24", nsgId: "nsg-snet-dc", routeTableId: "rt-identity" }] },
+      { id: "vnet-corp-app1", name: "vnet-corp-app1", addressSpaces: ["10.20.0.0/16"], ...corp, subnets: [{ id: "snet-corp-app", name: "snet-app", prefix: "10.20.1.0/24", nsgId: "nsg-snet-app", routeTableId: "rt-corp-app1" }] },
+      { id: "vnet-online-app1", name: "vnet-online-app1", addressSpaces: ["10.30.0.0/16"], ...online, subnets: [{ id: "snet-online-web", name: "snet-web", prefix: "10.30.1.0/24", nsgId: "nsg-snet-web" }] },
+    ],
+    peerings: [...peer("vnet-hub", "hub", "vnet-identity", "identity"), ...peer("vnet-hub", "hub", "vnet-corp-app1", "corp-app1")].map(spoke),
+    nsgs: [
+      { id: "nsg-snet-dc", name: "nsg-snet-dc", ...idn, rules: [] },
+      { id: "nsg-snet-app", name: "nsg-snet-app", ...corp, rules: [] },
+      { id: "nsg-snet-web", name: "nsg-snet-web", ...online, rules: [
+        { name: "Allow-HTTP-Internet", priority: 100, direction: "Inbound", access: "Allow", protocol: "Tcp", source: "Internet", destination: "*", destinationPorts: "80" },
+      ] },
+    ],
+    routeTables: [{ ...spokeDefaultRoute("rt-identity", "10.0.1.4"), ...idn }, { ...spokeDefaultRoute("rt-corp-app1", "10.0.1.4"), ...corp }],
+    vms: [
+      { id: "vm-dc01", name: "dc01", os: "Linux", subnetId: "snet-identity-dc", privateIp: "10.10.1.4", ...idn, listeners: [{ protocol: "Tcp", port: 22 }, { protocol: "Tcp", port: 389 }, { protocol: "Udp", port: 53 }] },
+      { id: "vm-app01", name: "app01", os: "Linux", subnetId: "snet-corp-app", privateIp: "10.20.1.4", ...corp, listeners: [{ protocol: "Tcp", port: 22 }, { protocol: "Tcp", port: 443 }] },
+      { id: "vm-web01", name: "web01", os: "Linux", subnetId: "snet-online-web", privateIp: "10.30.1.4", ...online, listeners: [{ protocol: "Tcp", port: 80, body: "online app1: served by web01" }] },
+    ],
+    firewalls: [{ id: "afw-hub", name: "afw-hub", subnetId: "snet-hub-afw", publicIp: "203.0.113.20", policyId: "afwp-hub" }],
+    firewallPolicies: [{
+      id: "afwp-hub", name: "afwp-hub",
+      ruleCollectionGroups: defaultGroups().map((g) => (g.name !== "DefaultNetworkRuleCollectionGroup" ? g : {
+        ...g, collections: [{
+          kind: "Network" as const, name: "Allow-Corp-To-Identity", priority: 200, action: "Allow" as const, rules: [
+            { name: "icmp", protocols: ["Icmp" as const], sourceAddresses: ["10.20.0.0/16"], destinationAddresses: ["10.10.0.0/16"], destinationPorts: ["*"] },
+            { name: "ssh-ldap", protocols: ["Tcp" as const], sourceAddresses: ["10.20.0.0/16"], destinationAddresses: ["10.10.0.0/16"], destinationPorts: ["22", "389"] },
+            { name: "dns", protocols: ["Udp" as const, "Tcp" as const], sourceAddresses: ["10.20.0.0/16"], destinationAddresses: ["10.10.0.0/16"], destinationPorts: ["53"] },
+          ],
+        }],
+      })),
+    }],
+    loadBalancers: [{
+      id: "lb-online-app1", name: "lb-online-app1", ...online,
+      frontends: [{ name: "fe-public", publicIp: "203.0.113.100" }],
+      backendPools: [{ name: "pool-web", vmIds: ["vm-web01"] }],
+      probes: [{ name: "probe-http", protocol: "Http", port: 80, requestPath: "/" }],
+      rules: [{ name: "rule-http", frontend: "fe-public", backendPool: "pool-web", probe: "probe-http", protocol: "Tcp", frontendPort: 80, backendPort: 80 }],
+    }],
+  });
+  const mg = (id: string, displayName: string, parentId?: string) => ({ id, displayName, ...(parentId ? { parentId } : {}) });
+  const assignment = (id: string, displayName: string, definitionId: string, scopeMg: string, parameters: PolicyParameters, description: string): PolicyAssignment =>
+    ({ id, displayName, description, definitionId, scope: mgScope(scopeMg), parameters });
+  const NOT_ALLOWED_TYPES = "6c112d4e-5bc7-47ae-a041-ea2d9dccd749";
+  const subnetsNeedNsg = (scopeMg: string) => assignment("Deny-Subnet-Without-Nsg", "Subnets should have a Network Security Group", "Deny-Subnet-Without-Nsg", scopeMg, {},
+    "This policy denies the creation of a subnet without a Network Security Group to protect traffic across subnets.");
+  t.governance = {
+    managementGroups: [
+      mg("alz", "Azure Landing Zones"),
+      mg("platform", "Platform", "alz"),
+      mg("connectivity", "Connectivity", "platform"),
+      mg("identity", "Identity", "platform"),
+      mg("management", "Management", "platform"),
+      mg("landingzones", "Landing zones", "alz"),
+      mg("corp", "Corp", "landingzones"),
+      mg("online", "Online", "landingzones"),
+      mg("sandbox", "Sandbox", "alz"),
+      mg("decommissioned", "Decommissioned", "alz"),
+    ],
+    subscriptions: [
+      { id: LZ_SUBS.connectivity, name: "sub-connectivity", parentId: "connectivity" },
+      { id: LZ_SUBS.identity, name: "sub-identity", parentId: "identity" },
+      { id: LZ_SUBS.management, name: "sub-management", parentId: "management" },
+      { id: LZ_SUBS.corp, name: "sub-corp-app1", parentId: "corp" },
+      { id: LZ_SUBS.online, name: "sub-online-app1", parentId: "online" },
+      { id: LZ_SUBS.sandbox, name: "sub-sandbox-01", parentId: "sandbox" },
+    ],
+    resourceGroups: [
+      { subscriptionId: LZ_SUBS.connectivity, name: "rg-packetwalk" },
+      { subscriptionId: LZ_SUBS.identity, name: "rg-identity-network" },
+      { subscriptionId: LZ_SUBS.management, name: "rg-management" },
+      { subscriptionId: LZ_SUBS.corp, name: "rg-corp-app1-network" },
+      { subscriptionId: LZ_SUBS.online, name: "rg-online-app1" },
+      { subscriptionId: LZ_SUBS.sandbox, name: "rg-sandbox" },
+    ],
+    policyAssignments: [
+      subnetsNeedNsg("landingzones"),
+      subnetsNeedNsg("identity"),
+      assignment("Deny-Public-IP", "Deny the creation of public IP", NOT_ALLOWED_TYPES, "identity",
+        { effect: "Deny", listOfResourceTypesNotAllowed: ["Microsoft.Network/publicIPAddresses"] },
+        "This policy denies creation of Public IPs under the assigned scope."),
+      assignment("Deny-HybridNetworking", "Deny the deployment of vWAN/ER/VPN gateway resources", NOT_ALLOWED_TYPES, "corp",
+        { effect: "Deny", listOfResourceTypesNotAllowed: ["microsoft.network/expressroutecircuits", "microsoft.network/expressroutegateways", "microsoft.network/expressrouteports", "microsoft.network/virtualwans", "microsoft.network/virtualhubs", "microsoft.network/vpngateways", "microsoft.network/p2svpngateways", "microsoft.network/vpnsites", "microsoft.network/virtualnetworkgateways"] },
+        "Denies deployment of vWAN/ER/VPN gateway resources in the Corp landing zone."),
+    ],
+  };
+  // The platform team owns the whole Azure Landing Zones tree (Learn landing-zone design-area identity-access:
+  // RBAC assigned at management groups is inherited by every subscription below). Lab Admin is Owner and Riley
+  // Reader at the intermediate root instead of the lab subscription, so they reach every landing zone.
+  const d = defaultDirectory();
+  d.roleAssignments = d.roleAssignments.map((r) => (r.id === "ra-admin-owner" || r.id === "ra-riley" ? { ...r, scope: mgScope("alz") } : r));
+  t.directory = d;
   return t;
 }
