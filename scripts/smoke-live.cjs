@@ -58,6 +58,19 @@ async function menuScrolls(page, label) {
   const desk = await open(browser, { viewport: { width: 1280, height: 600 } }, "#/vnets");
   check((await desk.page.locator("main h1").count()) > 0, "desktop: page renders");
   await menuScrolls(desk.page, "desktop");
+  // Keyboard: the first Tab stop is the skip link, and it moves focus to <main>.
+  await desk.page.evaluate(() => document.activeElement?.blur());
+  await desk.page.keyboard.press("Tab");
+  check((await desk.page.evaluate(() => document.activeElement?.textContent)) === "Skip to main content", "desktop: first Tab stop is the skip link");
+  await desk.page.keyboard.press("Enter");
+  check((await desk.page.evaluate(() => document.activeElement?.id)) === "main", "desktop: skip link focuses the main content");
+  // Terminal output is a live log for screen readers, and focus stays in the input after a command.
+  await desk.page.goto(base + "#/vms/vm-a01/terminal");
+  await desk.page.waitForTimeout(400);
+  await desk.page.locator(".term-input").fill("hostname");
+  await desk.page.locator(".term-input").press("Enter");
+  check((await desk.page.locator('.term [role="log"]').innerText()).includes("hostname"), "desktop: terminal output is in a role=log region");
+  check(await desk.page.locator(".term-input").evaluate((e) => e === document.activeElement), "desktop: focus stays in the terminal input");
   check(desk.errors.length === 0, `desktop: no console errors ${desk.errors.join(" | ")}`);
   await desk.ctx.close();
 

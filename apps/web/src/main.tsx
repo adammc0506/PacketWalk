@@ -163,6 +163,7 @@ function Shell() {
   }, [route.join("/")]);
   return (
     <div className="shell">
+      <button type="button" className="skip-link" onClick={() => document.getElementById("main")?.focus()}>Skip to main content</button>
       <header className="topbar">
         <button className="menu-btn" aria-label="Open menu" aria-expanded={open} onClick={() => setOpen(!open)}>☰</button>
         <a className="brand" href={href()}><span className="logo" aria-hidden />PacketWalk <span className="pill">Preview</span></a>
@@ -177,7 +178,7 @@ function Shell() {
           <a href={href("welcome")} className={route[0] === "welcome" ? "active" : ""}><span className="res-icon small i-home" aria-hidden />About PacketWalk</a>
           <p className="nav-note">Simulated in your browser. Not affiliated with Microsoft.</p>
         </nav>
-        <main className="main">
+        <main className="main" id="main" tabIndex={-1}>
           <GuideBar onHome={route.length === 0} />
           {signInBlocked && (
             <div className="banner bad auth-banner" role="alert">

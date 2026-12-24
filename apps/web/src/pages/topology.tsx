@@ -438,6 +438,7 @@ export function TopologyMap({ compact = false }: { compact?: boolean }) {
           <span className="path-dot" aria-hidden />Last test, {lastTest.label}: {lastTest.trace.ok ? "reachable" : "failed"}. {lastTest.trace.summary}
         </p>
       )}
+      {!compact && <MapAsList t={t} devs={devs} peers={peers.map((x) => x.title)} />}
     </div>
   );
 }
@@ -495,5 +496,43 @@ export function TopologyPage() {
       </p>
       <TopologyMap />
     </Blade>
+  );
+}
+
+/** The map's content as nested lists, for screen readers and anyone who'd rather read than look:
+ *  every VNet, its subnets (with NSG and route table), the machines in each, and the peerings. */
+function MapAsList({ t, devs, peers }: { t: Topology; devs: ReturnType<typeof devices>; peers: string[] }) {
+  return (
+    <details className="topo-list">
+      <summary>Map as a list</summary>
+      <ul>
+        {t.vnets.map((v) => (
+          <li key={v.id}>
+            <a href={href("vnets", v.id)}>{v.name}</a> ({v.addressSpaces.join(", ")})
+            {v.subnets.length > 0 ? (
+              <ul>
+                {v.subnets.map((s) => {
+                  const nsg = t.nsgs.find((n) => n.id === s.nsgId);
+                  const rt = t.routeTables.find((r) => r.id === s.routeTableId);
+                  const here = devs.filter((m) => m.subnetId === s.id);
+                  return (
+                    <li key={s.id}>
+                      Subnet {s.name} ({s.prefix})
+                      {nsg && <>, NSG <a href={href("nsgs", nsg.id)}>{nsg.name}</a></>}
+                      {rt && <>, route table <a href={href("routetables", rt.id)}>{rt.name}</a></>}
+                      {here.length > 0 ? (
+                        <ul>{here.map((m) => <li key={m.id}>{KIND[m.kind].label} <a href={m.to}>{m.name}</a>{m.ip ? ` (${m.ip})` : ""}</li>)}</ul>
+                      ) : <>: no machines</>}
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : <>: no subnets</>}
+          </li>
+        ))}
+      </ul>
+      <p>{peers.length ? "Peerings:" : "No peerings."}</p>
+      {peers.length > 0 && <ul>{peers.map((p) => <li key={p}>{p}</li>)}</ul>}
+    </details>
   );
 }

@@ -46,12 +46,15 @@ export function Terminal({ vmId }: { vmId: string }) {
     <div className="stack">
       <p className="hint">A simulated {win ? "PowerShell" : "bash"} session on {vm.name}. Results come from the same engine as Connection troubleshoot, and each test is drawn on the map. Type <code>help</code> for commands. Output stays here while you switch pages or VMs.{entries.length > 0 && <> <button type="button" className="link" onClick={() => setTerminal(vmId, (s) => ({ ...s, entries: [] }))}>Clear screen</button></>}</p>
       <div className="term" onClick={() => document.getElementById(`term-in-${vmId}`)?.focus()}>
-        {entries.map((e, i) => (
-          <div key={i}>
-            <div><span className="term-prompt">{e.prompt}</span> {e.cmd}</div>
-            {e.lines.map((l, j) => <div key={j} className={l.startsWith("# PacketWalk") ? "term-note" : undefined}>{l || "\u00a0"}</div>)}
-          </div>
-        ))}
+        {/* role="log": screen readers read each command's output as it is added, without moving focus off the input. */}
+        <div role="log" aria-label={`Output from ${vm.name}`}>
+          {entries.map((e, i) => (
+            <div key={i}>
+              <div><span className="term-prompt">{e.prompt}</span> {e.cmd}</div>
+              {e.lines.map((l, j) => <div key={j} className={l.startsWith("# PacketWalk") ? "term-note" : undefined}>{l || "\u00a0"}</div>)}
+            </div>
+          ))}
+        </div>
         <div className="term-line">
           <label htmlFor={`term-in-${vmId}`} className="term-prompt">{prompt}</label>
           <input id={`term-in-${vmId}`} className="term-input" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={onKey}
@@ -59,8 +62,8 @@ export function Terminal({ vmId }: { vmId: string }) {
         </div>
         <div ref={end} />
       </div>
-      <div className="term-examples">
-        <span className="hint">Try:</span>
+      <div className="term-examples" role="group" aria-labelledby={`term-try-${vmId}`}>
+        <span className="hint" id={`term-try-${vmId}`}>Try:</span>
         {examples.map((x) => <button key={x} type="button" className="chip" onClick={() => run(x)}>{x}</button>)}
       </div>
     </div>
