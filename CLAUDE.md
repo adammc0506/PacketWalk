@@ -953,12 +953,20 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   pages for sideways scroll on an iPhone 13. Phone check: no sideways scroll on 33 pages. Dark mode is axe-clean too:
   `--on-accent` (white; #0b1a2b in dark mode) is the text colour on accent backgrounds (primary command, segmented).
 
+- Accessibility polish 2: keyboard-only walk (Playwright Tab through Home, lab guide, VM terminal, routes, map,
+  troubleshoot: every stop has a name and a visible focus ring) and screen-reader pass on terminal and map. "Skip to main
+  content" button is the first Tab stop (a button, since `#ids` are routes; focuses `<main id="main" tabIndex=-1>`).
+  Terminal output is a `role="log"` region (results are read without moving focus) and `.term` shows a focus ring
+  (`.term-input` has `outline: none`); example chips are a labelled group. Map: SVG links get a focus ring on their
+  first rect, and a "Map as a list" `<details>` (`MapAsList` in topology.tsx) lists VNets, subnets with NSG/route table,
+  machines and peerings. Search box has a focus outline. smoke-live.cjs checks the skip link and the terminal log.
+
 ## Next, in order
 
 1. The v2 roadmap from the requirements doc is complete (Load Balancer, NAT Gateway, Application Gateway/WAF, Private
    Resolver, Route Server, VPN/ExpressRoute, Front Door, governance/landing zone, each with a lab and gallery template).
-   Don't invent large new scope: do polish, accessibility and mobile checks (polish 1 done: axe clean, no phone
-   sideways scroll; still unchecked: keyboard-only walk through a lab, screen-reader pass on the terminal and map). Optional later, smallest first:
+   Don't invent large new scope: do polish, accessibility and mobile checks (polish 1 and 2 done: axe clean, no phone
+   sideways scroll, keyboard walk, terminal/map screen-reader support). Optional later, smallest first:
    - Governance: `existing` lookups in Bicep import for more kinds (load balancers, firewalls, VPN gateways); moving
      resources between groups/subscriptions (Learn move-limitations); placement pickers on the remaining create forms;
      the sandbox Enforce-ALZ-Sandbox initiative (initiatives aren't simulated).
