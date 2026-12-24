@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 0.4 by a09d7f at 2026-12-24T22:42:45Z
+Claim: none
 
 ## Claiming a step
 
@@ -113,7 +113,7 @@ Vendor docs, for every step:
   needs them). `index.ts` exports the same names. Add empty `src/aws`, exported as the namespace `aws` because names such as
   Subnet and RouteTable clash. Same split in `apps/web/src`. No behaviour change.
   Done when: Azure tests pass with only import paths edited.
-- [ ] **0.4 Cloud switch and AWS shell.** Azure | AWS control in the top bar that returns to the last page in each cloud. AWS area with
+- [x] **0.4 Cloud switch and AWS shell.** Azure | AWS control in the top bar that returns to the last page in each cloud. AWS area with
   console home, Region label, its own menu list and search. Separate AWS store with keys `packetwalk.aws.topology.v1`,
   `.aws.guide.v1`, `.aws.sandbox.v1`. The Azure account switcher and its banners show in Azure only. Menu shows only built pages.
   Done when: switching both ways loses nothing in either cloud; the top bar fits an iPhone; smoke check covers the round trip.
@@ -254,3 +254,16 @@ ui, `AZURE_MENU`), `main.tsx` and `styles.css` on top. No vendor rules in this s
 - `nextFreeIp` and `usableAddresses` in `shared/ip.ts` are written to Azure's rules. In 1.1 check them against the AWS subnet page before using them.
 - `azure/ui.tsx` mixes generic parts (`Cmd`, `Empty`, `Toggle`, `Essentials`, `Status`) with Azure ones (`Blade` adds IAM and Tags, checks access). In 0.4
   move the generic ones to `shared`. The labs and welcome pages stay in `azure` until 0.5 because they use the Azure store.
+
+**0.4 Cloud switch and AWS shell (2026-12-24).** `shared/frame.tsx` is the top bar, menu and main area for both clouds (one component, so focus stays on the
+switch); `main.tsx` picks the parts with `cloudOf()`. `shared/cloudSwitch.tsx` links to the last page in each cloud, kept in `packetwalk.lastpages.v1`.
+- `apps/web/src/aws`: `main.tsx` (page switch: add pages here), `menu.ts` (`AWS_MENU`), `search.ts`, `saves.ts` (the three keys and their readers), `store.tsx`.
+  Links with `awsHref()`. AWS saves are written only once something changes. The lab network is null until a lab starts (2.4), so the mode is the sandbox.
+- For 1.1: `AwsTopology` in `packages/engine/src/aws/topology.ts` holds only `region`. Add the collections there, and to `emptyTopology()`; `normaliseTopology()`
+  then fills them into older saves. Add resources to `awsSearch`, and pages to `awsMenu` in expected.json.
+- `shared/ui.tsx` has the generic parts (`BladeLayout`, `Breadcrumbs`, `Essentials`, `Status`, `Toggle`, `Cmd`, `Empty`); `azure/ui.tsx` re-exports them.
+- For 0.5: `#/labs` still shows in Azure's frame, and counts as Azure's last page. The AWS menu has no Labs link until then.
+- Azure changes: the "Preview" label moved from the site name to AWS in the switch; on a phone the site name is only its logo, and search fills the bar in use.
+- AWS pages: global-infrastructure `aws-regions.html` (London, 3 zones) and `aws-availability-zones.html` (code = Region + letter); awsconsolehelpdocs
+  `getting-started.html` ("Console Home") and `select-region-procedure.html`. The zones page lists four AZ IDs for London (euw2-az1 to az4), the Regions page
+  says 3: we simulate three, as decided above, and show no AZ IDs. The shell can't open docs.aws.amazon.com; search for the page, then fetch the result.

@@ -88,6 +88,32 @@ async function addresses(page) {
   check(await settled("#/azure/vnets/vnet-a", "vnet-a | Overview"), `search: opens the resource (at ${await at()}, "${await title()}")`);
 }
 
+/** The Azure | AWS switch goes to the other cloud and back to the page it left; the top bar fits. */
+async function cloudSwitch(page, label) {
+  const cloud = (name) => page.getByRole("navigation", { name: "Cloud" }).getByRole("link", { name });
+  const title = async () => ((await page.locator("main h1").first().textContent({ timeout: 5000 }).catch(() => "")) ?? "").trim();
+  const until = async (heading) => { for (let i = 0; i < 50; i++) { if ((await title()) === heading) return true; await page.waitForTimeout(100); } return false; };
+  // Everything in the top bar is on screen, and nothing lies over anything else.
+  const bar = () => page.locator("header.topbar").evaluate((h) => {
+    const boxes = [...h.children].map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0);
+    return { fits: h.scrollWidth <= h.clientWidth && boxes.every((r, i) => r.left >= 0 && r.right <= window.innerWidth && (i === 0 || r.left >= boxes[i - 1].right)), search: Math.round(h.querySelector(".search input").getBoundingClientRect().width) };
+  });
+  await page.goto(base + "#/azure/vnets/vnet-a/peerings");
+  await until("vnet-a | Peerings");
+  let b = await bar();
+  check(b.fits && b.search >= 60, `${label}: Azure top bar fits (search ${b.search}px)`);
+  await cloud("AWS").click();
+  check(await until("Console Home"), `${label}: the switch opens AWS`);
+  check((await cloud("AWS").getAttribute("aria-current")) === "true" && (await cloud("AWS").evaluate((e) => e === document.activeElement)), `${label}: the switch shows AWS as current and keeps focus`);
+  check(/eu-west-2/.test(await page.locator("header.topbar").innerText()) && (await page.locator(".account").count()) === 0, `${label}: AWS shows its Region and no Azure account`);
+  b = await bar();
+  check(b.fits && b.search >= 60, `${label}: AWS top bar fits (search ${b.search}px)`);
+  const w = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth }));
+  check(w.scroll <= w.client, `${label}: Console Home has no sideways scroll`);
+  await cloud("Azure").click();
+  check(await until("vnet-a | Peerings"), `${label}: switching back returns to the page left in Azure ("${await title()}")`);
+}
+
 (async () => {
   const browser = await chromium.launch();
 
@@ -105,6 +131,7 @@ async function addresses(page) {
     const w = await phone.page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth }));
     check(w.scroll <= w.client, `phone: ${hash} has no sideways scroll (${w.scroll}px of ${w.client}px)`);
   }
+  await cloudSwitch(phone.page, "phone");
   check(phone.errors.length === 0, `phone: still no console errors ${phone.errors.join(" | ")}`);
   await phone.ctx.close();
 
@@ -113,6 +140,7 @@ async function addresses(page) {
   check((await desk.page.locator("main h1").count()) > 0, "desktop: page renders");
   await menuScrolls(desk.page, "desktop");
   await addresses(desk.page);
+  await cloudSwitch(desk.page, "desktop");
   // Keyboard: the first Tab stop is the skip link, and it moves focus to <main>.
   // Freshly loaded: the menu clicks above moved the place Tab starts from.
   await desk.page.reload();

@@ -3,7 +3,6 @@ import { armIds, assignIps, ensureConnectionIdentities, withDevOpsProject, runPi
 import { galleryById } from "./gallery";
 import { labById } from "./labs";
 import type { LastTest } from "./lastTest";
-import { routeOf } from "../shared/nav";
 
 interface Store {
   topology: Topology;
@@ -350,16 +349,5 @@ export function useStore(): Store {
   return s;
 }
 
-/** Tiny hash router: #/azure/vnets/vnet-hub/subnets → ["vnets", "vnet-hub", "subnets"]. */
-export function useRoute(): string[] {
-  const read = () => routeOf(window.location.hash);
-  const [parts, setParts] = useState(read);
-  useEffect(() => {
-    const on = () => setParts(read());
-    window.addEventListener("hashchange", on);
-    return () => window.removeEventListener("hashchange", on);
-  }, []);
-  return parts;
-}
-
 export { href, sharedHref } from "../shared/nav";
+export { useRoute } from "../shared/useRoute";

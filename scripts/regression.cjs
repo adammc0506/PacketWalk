@@ -277,11 +277,57 @@ async function savedSandbox(browser) {
   await s.ctx.close();
 }
 
+/** The AWS side: its menu pages, its saves, and the Azure | AWS switch, which must leave both clouds' work alone. */
+async function awsSide(browser) {
+  const kept = { "packetwalk.aws.sandbox.v1": JSON.stringify({ topology: { region: "eu-west-2", later: ["kept"] }, startId: "empty", visited: ["vpcs"] }) };
+  const s = await open(browser, { ...fixture("save-sandbox.json"), ...kept });
+  const cloud = (name) => s.page.getByRole("navigation", { name: "Cloud" }).getByRole("link", { name });
+  const saves = () => s.page.evaluate(() => Object.fromEntries(Object.keys(localStorage).filter((k) => /^packetwalk\.(aws\.)?(topology|guide|sandbox)\.v1$/.test(k)).sort().map((k) => [k, localStorage.getItem(k)])));
+  await go(s, "#/azure/vnets/vnet-spoke1/peerings");
+  await headingIs(s, "aws: Azure page before switching", (h) => h === "vnet-spoke1 | Peerings");
+  const before = await saves();
+  for (const m of expected.awsMenu) {
+    await go(s, "#/labs");
+    await go(s, m.address);
+    await headingIs(s, `address ${m.address}`, (h) => h === m.heading);
+    await openGroups(s.page);
+    const link = s.page.locator("nav.sidenav").getByRole("link", { name: m.label, exact: true });
+    if (!check((await link.count()) === 1, `aws menu: "${m.label}" is there once`, true)) continue;
+    await go(s, "#/aws/no-such-page");
+    await headingIs(s, "aws: an unknown address", (h) => h === "Not found");
+    await openGroups(s.page);
+    await link.click();
+    await headingIs(s, `aws menu: ${m.label}`, (h) => h === m.heading);
+  }
+  check((await s.page.locator("header .account, .guidebar").count()) === 0, "aws: no Azure account switcher or lab guide");
+  // Back to the page left behind, twice, the second time after a reload.
+  await go(s, "#/azure/vnets/vnet-spoke1/peerings");
+  for (const reload of [false, true]) {
+    await cloud("AWS").click();
+    await headingIs(s, "aws: the switch opens AWS", (h) => h === "Console Home");
+    if (reload) { await s.page.reload(); await s.page.locator("main h1").first().waitFor(); }
+    await cloud("Azure").click();
+    await headingIs(s, `aws: switching back returns to the Azure page${reload ? " after a reload" : ""}`, (h) => h === "vnet-spoke1 | Peerings", false);
+  }
+  check((await s.page.locator("main table tbody tr", { hasText: "vnet-spoke2" }).count()) === 1, "aws: the Azure sandbox's own edit is still there");
+  const after = await saves();
+  const azureKeys = Object.keys(before).filter((k) => !k.includes(".aws."));
+  // Opening #/labs above adds a mark to the Azure sandbox, so compare its network, not its marks.
+  const network = (all, k) => { const v = JSON.parse(all[k]); return JSON.stringify(v.topology ?? (k.includes("topology") ? v : null)); };
+  check(azureKeys.length >= 2 && azureKeys.every((k) => network(before, k) === network(after, k)), "aws: Azure networks are the same after switching");
+  const marks = JSON.parse(after["packetwalk.sandbox.v1"]).visited;
+  check(!marks.some((m) => m.startsWith("aws")), "aws: AWS pages leave no marks in Azure");
+  const aws = JSON.parse(after["packetwalk.aws.sandbox.v1"]);
+  check(aws.topology.later?.[0] === "kept" && aws.visited[0] === "vpcs", "aws: its own save is kept");
+  noErrors(s, "aws");
+  await s.ctx.close();
+}
+
 (async () => {
   const started = Date.now();
   const browser = await chromium.launch();
   // Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide };
   await Promise.all(Object.entries(parts).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

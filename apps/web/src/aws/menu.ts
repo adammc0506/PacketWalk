@@ -1,0 +1,12 @@
+// The AWS side menu: only pages that are built. Data only, so the engine's tests can check it.
+import type { MenuGroup, MenuLink } from "../shared/menu";
+import { awsHref } from "../shared/nav";
+
+const link = (key: string, label: string, icon: string): MenuLink => ({ to: key ? awsHref(key) : awsHref(), label, icon, key });
+
+export const AWS_MENU: MenuGroup[] = [
+  { id: "start", label: "Start", links: [
+    // AWS's own name for the console's home page: https://docs.aws.amazon.com/awsconsolehelpdocs/latest/gsg/getting-started.html
+    link("", "Console Home", "i-home"),
+  ] },
+];

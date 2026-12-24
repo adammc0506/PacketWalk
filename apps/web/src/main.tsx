@@ -1,6 +1,6 @@
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { href, sharedHref, StoreProvider, useRoute, useStore } from "./azure/store";
+import { href, StoreProvider, useRoute, useStore } from "./azure/store";
 import { HomePage, ListPage, TYPES, type TypeKey } from "./azure/pages/lists";
 import { VnetPage } from "./azure/pages/vnet";
 import { VmPage } from "./azure/pages/vm";
@@ -30,8 +30,12 @@ import { LandingZonesPage } from "./azure/pages/landingZones";
 import { PolicyPage } from "./azure/pages/policy";
 import { FIRST_VISIT, LandingPage } from "./azure/pages/landing";
 import { AZURE_MENU } from "./azure/menu";
-import { redirectFor } from "./shared/nav";
-import { SideMenu } from "./shared/sideMenu";
+import { AwsMain, AwsSearch, RegionLabel } from "./aws/main";
+import { AWS_MENU } from "./aws/menu";
+import { AwsStoreProvider } from "./aws/store";
+import { Frame } from "./shared/frame";
+import { awsHref, cloudOf, redirectFor } from "./shared/nav";
+import { SearchBox } from "./shared/searchBox";
 import "./styles.css";
 
 function Page({ route }: { route: string[] }) {
@@ -76,7 +80,6 @@ function Page({ route }: { route: string[] }) {
 
 function Search() {
   const { topology: t, canSee } = useStore();
-  const [q, setQ] = useState("");
   const every = [
     ...t.vnets.map((v) => ({ kind: "vnets", id: v.id, name: v.name, type: "Virtual network" })),
     ...t.vms.map((v) => ({ kind: "vms", id: v.id, name: v.name, type: "Virtual machine" })),
@@ -104,17 +107,8 @@ function Search() {
   ];
   // Search only finds what the signed-in user can read.
   const all = every.filter((r) => canSee(r.kind as TypeKey, r.id));
-  const hits = q ? all.filter((r) => r.name.toLowerCase().includes(q.toLowerCase())).slice(0, 8) : [];
-  return (
-    <div className="search">
-      <input type="search" placeholder="Search resources" aria-label="Search resources" value={q} onChange={(e) => setQ(e.target.value)} />
-      {hits.length > 0 && (
-        <ul className="search-results">
-          {hits.map((h) => <li key={`${h.kind}/${h.id}`}><a href={href(h.kind, h.id)} onClick={() => setQ("")}>{h.name}<span>{h.type}</span></a></li>)}
-        </ul>
-      )}
-    </div>
-  );
+  const find = (q: string) => all.filter((r) => r.name.toLowerCase().includes(q.toLowerCase())).map((r) => ({ to: href(r.kind, r.id), name: r.name, type: r.type }));
+  return <SearchBox find={find} label="Search resources" />;
 }
 
 function App() {
@@ -130,59 +124,54 @@ function App() {
   const deep = route.length > 0 && route[0] !== "welcome";
   useEffect(() => { if (deep) setEntered(true); }, [deep]);
   if (route[0] === "welcome" || (!entered && route.length === 0)) return <LandingPage onEnter={() => setEntered(true)} />;
-  return <Shell />;
+  const address = window.location.hash;
+  const aws = cloudOf(address) === "aws";
+  // One Frame for both clouds, not two: replacing it would drop keyboard focus from the switch that was just used.
+  return aws ? (
+    <Frame cloud="aws" address={address} home={awsHref()} search={<AwsSearch />} tools={<RegionLabel />} menu={AWS_MENU} current={route[1] ?? ""}
+      menuKey="packetwalk.aws.menu.v1" note="Simulated in your browser. Not affiliated with Amazon Web Services.">
+      <AwsMain route={route.slice(1)} />
+    </Frame>
+  ) : (
+    <Frame cloud="azure" address={address} home={href()} search={<Search />} tools={<AccountSwitcher />} menu={AZURE_MENU} current={route[0] ?? ""}
+      menuKey="packetwalk.menu.v1" note="Simulated in your browser. Not affiliated with Microsoft.">
+      <AzureMain route={route} />
+    </Frame>
+  );
 }
 
-function Shell() {
-  const route = useRoute();
+/** The Azure side's main area: lab guide, refused sign-ins and edits, and the page. */
+function AzureMain({ route }: { route: string[] }) {
   const { markVisited, authErrors, clearAuthErrors, user, signInBlocked, clearSignInBlocked } = useStore();
-  const [open, setOpen] = useState(false);
   useEffect(() => {
-    setOpen(false);
     if (route.length) markVisited(route.join("/"));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [route.join("/")]);
   return (
-    <div className="shell">
-      <button type="button" className="skip-link" onClick={() => document.getElementById("main")?.focus()}>Skip to main content</button>
-      <header className="topbar">
-        <button className="menu-btn" aria-label="Open menu" aria-expanded={open} onClick={() => setOpen(!open)}>☰</button>
-        <a className="brand" href={href()}><span className="logo" aria-hidden />PacketWalk <span className="pill">Preview</span></a>
-        <Search />
-        <AccountSwitcher />
-      </header>
-      <div className="frame">
-        <nav className={open ? "sidenav open" : "sidenav"} aria-label="Main">
-          <SideMenu menu={AZURE_MENU} current={route[0] ?? ""} storageKey="packetwalk.menu.v1" />
-          <a href={sharedHref("welcome")} className={route[0] === "welcome" ? "active" : ""}><span className="res-icon small i-home" aria-hidden />About PacketWalk</a>
-          <p className="nav-note">Simulated in your browser. Not affiliated with Microsoft.</p>
-        </nav>
-        <main className="main" id="main" tabIndex={-1}>
-          <GuideBar onHome={route.length === 0} />
-          {signInBlocked && (
-            <div className="banner bad auth-banner" role="alert">
-              <strong>Sign-in blocked.</strong> {signInBlocked.userName} couldn't sign in to the portal, so you're still {user?.displayName}. {signInBlocked.summary}{" "}
-              <a href={href("directory", "whatif")}>Investigate with What If</a> · <button type="button" className="link" onClick={clearSignInBlocked}>Dismiss</button>
-              <ul><li className="mono">{signInBlocked.error}</li></ul>
-            </div>
-          )}
-          {authErrors.length > 0 && (
-            <div className="banner bad auth-banner" role="alert">
-              {authErrors.some((e) => e.startsWith("RequestDisallowedByPolicy"))
-                ? <><strong>Disallowed by policy.</strong> An Azure Policy assignment refused this change, so nothing changed. <a href={href("policy")}>Policy</a></>
-                : <><strong>Authorization failed.</strong> {user?.displayName} doesn't have a role that allows this, so nothing changed.</>} <button type="button" className="link" onClick={clearAuthErrors}>Dismiss</button>
-              <ul>{authErrors.map((e) => <li key={e} className="mono">{e}</li>)}</ul>
-            </div>
-          )}
-          <Page route={route} />
-        </main>
-      </div>
-    </div>
+    <>
+      <GuideBar onHome={route.length === 0} />
+      {signInBlocked && (
+        <div className="banner bad auth-banner" role="alert">
+          <strong>Sign-in blocked.</strong> {signInBlocked.userName} couldn't sign in to the portal, so you're still {user?.displayName}. {signInBlocked.summary}{" "}
+          <a href={href("directory", "whatif")}>Investigate with What If</a> · <button type="button" className="link" onClick={clearSignInBlocked}>Dismiss</button>
+          <ul><li className="mono">{signInBlocked.error}</li></ul>
+        </div>
+      )}
+      {authErrors.length > 0 && (
+        <div className="banner bad auth-banner" role="alert">
+          {authErrors.some((e) => e.startsWith("RequestDisallowedByPolicy"))
+            ? <><strong>Disallowed by policy.</strong> An Azure Policy assignment refused this change, so nothing changed. <a href={href("policy")}>Policy</a></>
+            : <><strong>Authorization failed.</strong> {user?.displayName} doesn't have a role that allows this, so nothing changed.</>} <button type="button" className="link" onClick={clearAuthErrors}>Dismiss</button>
+          <ul>{authErrors.map((e) => <li key={e} className="mono">{e}</li>)}</ul>
+        </div>
+      )}
+      <Page route={route} />
+    </>
   );
 }
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <StoreProvider><App /></StoreProvider>
+    <StoreProvider><AwsStoreProvider><App /></AwsStoreProvider></StoreProvider>
   </StrictMode>,
 );

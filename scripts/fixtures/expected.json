@@ -272,5 +272,12 @@
       "address": "/connections/cn-hub-er-london/tags",
       "why": "ExpressRoute connection page ignores its tab, so this menu link does nothing (ErConnectionPage in expressRoute.tsx)"
     }
+  ],
+  "awsMenu": [
+    {
+      "label": "Console Home",
+      "address": "#/aws",
+      "heading": "Console Home"
+    }
   ]
 }
