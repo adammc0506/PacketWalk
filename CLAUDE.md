@@ -1017,13 +1017,23 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   journeys (SVG), build order. The test checks its policy scopes match `landingZoneTemplate`. App: arriving on a deep link
   counts as entered, so Home no longer shows the welcome page to first-time visitors who came in that way.
 
+- Route Server extra: `vtysh` in the terminal (`vtysh.ts`: `bgpNeighbors`, `bgpTable`, `vtyshCommand`, `runVtysh`; Linux VMs
+  with `Vm.bgp` only, FRR 8.1 "defaults traditional" as in Learn peer-route-server-with-virtual-appliance). `vtysh -c "..."`
+  (several -c allowed): `show ip bgp summary` (State/PfxRcd, PfxSnt; down sessions get a "# PacketWalk:" line with the
+  reason from `peerStatuses` / `circuitEdge`), `show ip bgp` (local networks next hop 0.0.0.0 weight 32768 beat learned;
+  shortest AS path then lowest neighbor IP; own ASN in path dropped), `show ip bgp neighbors <ip> advertised-routes|routes`
+  (received-routes = FRR's soft-reconfig message), `show running-config`. Neighbors: Route Server IPs (received =
+  `routeServerAdvertised`, path 65515...; no peer entry for the VM's IP = down) and ExpressRoute MSEE addresses (received =
+  `edgeRoutes`, path "12076 65515"); anything else = nothing answers. Help and example chips offer it on BGP routers only.
+  Engine tests vtysh.test.ts.
+
 ## Next, in order
 
 1. The v2 roadmap from the requirements doc is complete (Load Balancer, NAT Gateway, Application Gateway/WAF, Private
    Resolver, Route Server, VPN/ExpressRoute, Front Door, governance/landing zone, each with a lab and gallery template).
    Don't invent large new scope: do polish, accessibility and mobile checks (polish 1 and 2 done: axe clean, no phone
    sideways scroll, keyboard walk, terminal/map screen-reader support). Optional later, smallest first:
-   - Route Server: `vtysh -c "show ip bgp summary"` in the terminal, an RS device on the map.
+   - Route Server: an RS device on the map (vtysh is done).
    - Load Balancer: public frontends on the map, outbound rules, inbound NAT rules, VM-to-public-frontend hairpin.
    Adam's decision (2026-12-24): stop after the Load Balancer item. ExpressRoute and Front Door extras are out of
    scope. Governance is done (2026-12-24). When the Route Server and Load Balancer items above are done, the build is finished:
