@@ -1,4 +1,4 @@
-import { findSubnet, nextRouteServerPublicIp, peerStatuses, programmedRoutes, ROUTE_SERVER_ASN, ROUTE_SERVER_LIMITS, routeExchange, routeServerAdvertised, routeServerIps, routeServerVnet, routeServerVnets, usedPublicIps, vmByIp, type RouteServer, type RouteServerPeer } from "@packetwalk/engine";
+import { findSubnet, nextRouteServerPublicIp, placementLike, peerStatuses, programmedRoutes, ROUTE_SERVER_ASN, ROUTE_SERVER_LIMITS, routeExchange, routeServerAdvertised, routeServerIps, routeServerVnet, routeServerVnets, usedPublicIps, vmByIp, type RouteServer, type RouteServerPeer } from "@packetwalk/engine";
 import { useState } from "react";
 import { href, useStore } from "../store";
 import { newId } from "../templates";
@@ -149,7 +149,7 @@ export function CreateRouteServer({ onClose }: { onClose: () => void }) {
       if (!v) return;
       let s = v.subnets.find((x) => x.name === "RouteServerSubnet");
       if (!s) { s = { id: newId("snet"), name: "RouteServerSubnet", prefix: prefix.trim() }; v.subnets.push(s); }
-      (d.routeServers ??= []).push({ id: newId("rs"), name: name.trim(), subnetId: s.id, publicIp: nextRouteServerPublicIp(usedPublicIps(d)), peers: [] });
+      (d.routeServers ??= []).push({ id: newId("rs"), name: name.trim(), ...placementLike(v), subnetId: s.id, publicIp: nextRouteServerPublicIp(usedPublicIps(d)), peers: [] });
     })}>
       <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
       <label>Virtual network
@@ -158,7 +158,7 @@ export function CreateRouteServer({ onClose }: { onClose: () => void }) {
       {existing ? <p className="hint">Uses {vnet!.name}/RouteServerSubnet ({existing.prefix}).</p> : (
         <label>RouteServerSubnet address range<input className="mono" value={prefix} onChange={(e) => setPrefix(e.target.value)} required placeholder="10.0.1.0/26" /></label>
       )}
-      <p className="hint">Route Server needs a dedicated subnet called RouteServerSubnet, /26 or larger, with no NSG and no route table, and a Standard public IP (simulated from 203.0.113.0/24). One Route Server per virtual network. In Azure, deployment takes up to 30 minutes; here it's instant.</p>
+      <p className="hint">Route Server needs a dedicated subnet called RouteServerSubnet, /26 or larger, with no NSG and no route table, and a Standard public IP (simulated from 203.0.113.0/24). One Route Server per virtual network; it goes in the virtual network's subscription, resource group and region. In Azure, deployment takes up to 30 minutes; here it's instant.</p>
     </CreatePanel>
   );
 }

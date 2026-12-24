@@ -8,7 +8,7 @@ import { useState, type ReactNode } from "react";
 import { href, useStore } from "../store";
 import { newId } from "../templates";
 import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, failTitle , NotFound } from "../ui";
-import { CreatePanel } from "./create";
+import { CreatePanel, usePlacement, useRegionAndTag } from "./create";
 
 const Banner = ({ errors }: { errors: string[] }) => errors.length > 0 ? <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong><ul>{errors.map((e) => <li key={e}>{e}</li>)}</ul></div> : null;
 const mbps = (n: number) => (n >= 1000 ? `${n / 1000} Gbps` : `${n} Mbps`);
@@ -250,10 +250,11 @@ export function CreateErCircuit({ onClose }: { onClose: () => void }) {
   const [bw, setBw] = useState(1000);
   const [tier, setTier] = useState<ErCircuitTier>("Standard");
   const [family, setFamily] = useState<ErCircuitFamily>("MeteredData");
+  const rt = useRegionAndTag();
   return (
     <CreatePanel title="Create ExpressRoute circuit" onClose={onClose} apply={() => tryUpdate((d) => {
       const cid = newId("erc");
-      (d.erCircuits ??= []).push({ id: cid, name: name.trim(), serviceProvider: ER_PROVIDERS[0], peeringLocation: loc, bandwidthMbps: bw, tier, family, serviceKey: circuitServiceKey(cid), providerState: "NotProvisioned" });
+      (d.erCircuits ??= []).push({ id: cid, name: name.trim(), ...rt.meta, serviceProvider: ER_PROVIDERS[0], peeringLocation: loc, bandwidthMbps: bw, tier, family, serviceKey: circuitServiceKey(cid), providerState: "NotProvisioned" });
     })}>
       <label>Circuit name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
       <label>Provider<select disabled><option>{ER_PROVIDERS[0]}</option></select></label>
@@ -262,6 +263,7 @@ export function CreateErCircuit({ onClose }: { onClose: () => void }) {
       <label>SKU<select value={tier} onChange={(e) => setTier(e.target.value as ErCircuitTier)}>{(["Local", "Standard", "Premium"] as ErCircuitTier[]).map((s) => <option key={s}>{s}</option>)}</select></label>
       <label>Billing model<select value={family} onChange={(e) => setFamily(e.target.value as ErCircuitFamily)}><option value="MeteredData">Metered</option><option value="UnlimitedData">Unlimited</option></select></label>
       <p className="hint">The circuit starts "Not provisioned": the (simulated) provider provisions it from its Overview, then you configure Azure private peering.</p>
+      {rt.fields}
     </CreatePanel>
   );
 }
@@ -303,9 +305,11 @@ export function CreateErConnection({ onClose, gatewayId, circuitId, typePicker }
   const [name, setName] = useState(`cn-er-${(t.erConnections?.length ?? 0) + 1}`);
   const [gw, setGw] = useState(gatewayId ?? gws[0]?.id ?? "");
   const [ckt, setCkt] = useState(circuitId ?? ckts[0]?.id ?? "");
+  const place = usePlacement();
+  const gwRegion = (gws.find((g) => g.id === gw) as { location?: string } | undefined)?.location;
   return (
     <CreatePanel title="Create connection" onClose={onClose} apply={() => tryUpdate((d) => {
-      (d.erConnections ??= []).push({ id: newId("cn"), name: name.trim(), erGatewayId: gw, circuitId: ckt });
+      (d.erConnections ??= []).push({ id: newId("cn"), name: name.trim(), ...place.meta, ...(gwRegion ? { location: gwRegion } : {}), erGatewayId: gw, circuitId: ckt });
     })}>
       <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
       {typePicker ?? <label>Connection type<select disabled><option>ExpressRoute</option></select></label>}
@@ -313,6 +317,7 @@ export function CreateErConnection({ onClose, gatewayId, circuitId, typePicker }
       <label>ExpressRoute circuit<select value={ckt} onChange={(e) => setCkt(e.target.value)} disabled={!!circuitId}>{ckts.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.peeringLocation})</option>)}</select></label>
       {!gws.length && <p className="hint">Create an ExpressRoute virtual network gateway first.</p>}
       {!ckts.length && <p className="hint">Create an ExpressRoute circuit first.</p>}
+      {place.field}
     </CreatePanel>
   );
 }

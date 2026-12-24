@@ -3,7 +3,7 @@ import { useState } from "react";
 import { href, useStore } from "../store";
 import { newId } from "../templates";
 import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, failTitle , NotFound } from "../ui";
-import { CreatePanel } from "./create";
+import { CreatePanel, usePlacement } from "./create";
 import { TraceView } from "./troubleshoot";
 
 const MENU = [
@@ -243,12 +243,13 @@ export function CreateFrontDoor({ onClose }: { onClose: () => void }) {
   const [sku, setSku] = useState<FrontDoorProfile["sku"]>("Standard_AzureFrontDoor");
   const [endpoint, setEndpoint] = useState("web");
   const [origin, setOrigin] = useState(choices[0]?.value ?? "");
+  const place = usePlacement();
   return (
     <CreatePanel title="Create Front Door profile (quick create)" onClose={onClose} apply={() => tryUpdate((d) => {
       const host = origin.trim();
       const isBlob = host.endsWith(".blob.core.windows.net");
       (d.frontDoors ??= []).push({
-        id: newId("afd"), name: name.trim(), sku,
+        id: newId("afd"), name: name.trim(), ...place.meta, sku,
         endpoints: [{ name: endpoint.trim() }],
         originGroups: host ? [{ name: "default-origin-group", probe: { path: "/", protocol: "Http", method: "HEAD", intervalSeconds: 30 }, origins: [{ name: "default-origin", hostName: host, ...(isBlob ? { originHostHeader: host } : {}) }] }] : [],
         routes: host ? [{ name: "default-route", endpoint: endpoint.trim(), originGroup: "default-origin-group", patterns: ["/*"], protocols: ["Http", "Https"], forwardingProtocol: "MatchRequest" }] : [],
@@ -260,6 +261,7 @@ export function CreateFrontDoor({ onClose }: { onClose: () => void }) {
       <label>Origin host name (optional)<input className="mono" list="fd-create-origins" value={origin} onChange={(e) => setOrigin(e.target.value)} placeholder="203.0.113.100" />
         <datalist id="fd-create-origins">{choices.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}</datalist></label>
       <p className="hint">Like the portal's quick create: one endpoint, one origin group with health probes (HEAD / over HTTP every 30 seconds) and one route for <span className="mono">/*</span> on HTTP and HTTPS. Premium's Private Link origins and WAF aren't simulated yet.</p>
+      {place.field}
     </CreatePanel>
   );
 }

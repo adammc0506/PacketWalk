@@ -1,4 +1,4 @@
-import { DNS_RESOLVER_DELEGATION, findSubnet, forwardingRulesets, inboundEndpointIp, matchForwardingRule, outboundEndpointById, RESOLVER_LIMITS, resolveForVnet, resolverEndpointInSubnet, rulesetForVnet, type DnsForwardingRule, type DnsForwardingRuleset, type DnsResolver, type Topology } from "@packetwalk/engine";
+import { DNS_RESOLVER_DELEGATION, findSubnet, placementLike, forwardingRulesets, inboundEndpointIp, matchForwardingRule, outboundEndpointById, RESOLVER_LIMITS, resolveForVnet, resolverEndpointInSubnet, rulesetForVnet, type DnsForwardingRule, type DnsForwardingRuleset, type DnsResolver, type Topology } from "@packetwalk/engine";
 import { useState, type ReactNode } from "react";
 import { href, useStore } from "../store";
 import { newId } from "../templates";
@@ -299,7 +299,7 @@ export function CreateDnsResolver({ onClose }: { onClose: () => void }) {
       if (!vnetId) return ["Pick a virtual network (one resolver per virtual network)."];
       if (inSid && inSid === outSid) return ["Multiple DNS resolver endpoints can't share a subnet: pick two different subnets."];
       return tryUpdate((d) => {
-        const r: DnsResolver = { id: newId("dnspr"), name: name.trim(), vnetId, inboundEndpoints: [], outboundEndpoints: [] };
+        const r: DnsResolver = { id: newId("dnspr"), name: name.trim(), ...placementLike(d.vnets.find((v) => v.id === vnetId)), vnetId, inboundEndpoints: [], outboundEndpoints: [] };
         if (inSid) { delegate(d, inSid); r.inboundEndpoints.push({ id: newId("in"), name: "in-01", subnetId: inSid }); }
         if (outSid) { delegate(d, outSid); r.outboundEndpoints.push({ id: newId("out"), name: "out-01", subnetId: outSid }); }
         (d.dnsResolvers ??= []).push(r);
@@ -309,7 +309,7 @@ export function CreateDnsResolver({ onClose }: { onClose: () => void }) {
       <label>Virtual network<select value={vnetId} onChange={(e) => { setVnetId(e.target.value); setInSid(""); setOutSid(""); }}>{vnets.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label>
       <label>Inbound endpoint subnet<select value={inSid} onChange={(e) => setInSid(e.target.value)}><option value="">None for now</option>{subnets.map((s) => <option key={s.id} value={s.id}>{s.name} ({s.prefix})</option>)}</select></label>
       <label>Outbound endpoint subnet<select value={outSid} onChange={(e) => setOutSid(e.target.value)}><option value="">None for now</option>{subnets.map((s) => <option key={s.id} value={s.id}>{s.name} ({s.prefix})</option>)}</select></label>
-      <p className="hint">Each endpoint takes a whole subnet (/28 to /24) with nothing else in it; picking one here delegates it to {DNS_RESOLVER_DELEGATION}. The inbound endpoint gets the subnet's fifth address (dynamic). {vnets.length < t.vnets.length ? "Virtual networks that already have a resolver aren't listed." : ""}</p>
+      <p className="hint">Each endpoint takes a whole subnet (/28 to /24) with nothing else in it; picking one here delegates it to {DNS_RESOLVER_DELEGATION}. The inbound endpoint gets the subnet's fifth address (dynamic). The resolver goes in its virtual network's subscription, resource group and region. {vnets.length < t.vnets.length ? "Virtual networks that already have a resolver aren't listed." : ""}</p>
     </CreatePanel>
   );
 }
@@ -321,12 +321,12 @@ export function CreateDnsRuleset({ onClose }: { onClose: () => void }) {
   const [ob, setOb] = useState(obs[0]?.e.id ?? "");
   return (
     <CreatePanel title="Create DNS forwarding ruleset" onClose={onClose} apply={() => tryUpdate((d) => {
-      (d.dnsForwardingRulesets ??= []).push({ id: newId("frs"), name: name.trim(), outboundEndpointIds: ob ? [ob] : [], rules: [], vnetLinks: [] });
+      (d.dnsForwardingRulesets ??= []).push({ id: newId("frs"), name: name.trim(), ...placementLike(obs.find((x) => x.e.id === ob)?.r), outboundEndpointIds: ob ? [ob] : [], rules: [], vnetLinks: [] });
     })}>
       <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
       <label>Outbound endpoint<select value={ob} onChange={(e) => setOb(e.target.value)}>{obs.map(({ r, e }) => <option key={e.id} value={e.id}>{r.name} / {e.name}</option>)}</select></label>
       {!obs.length && <p className="hint">No resolver has an outbound endpoint yet. Create a DNS private resolver with an outbound endpoint first.</p>}
-      <p className="hint">Add rules and virtual network links after creating it.</p>
+      <p className="hint">Add rules and virtual network links after creating it. The ruleset goes in its resolver's subscription, resource group and region.</p>
     </CreatePanel>
   );
 }

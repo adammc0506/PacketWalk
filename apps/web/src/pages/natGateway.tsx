@@ -1,9 +1,9 @@
-import { findSubnet, natGatewaySubnets, NAT_IDLE_TIMEOUT_DEFAULT, NAT_IDLE_TIMEOUT_MAX, NAT_MAX_PUBLIC_IPS, nextNatPublicIp, usedPublicIps, WHATS_MY_IP, type NatGateway } from "@packetwalk/engine";
+import { findSubnet, natGatewaySubnets, placementLike, NAT_IDLE_TIMEOUT_DEFAULT, NAT_IDLE_TIMEOUT_MAX, NAT_MAX_PUBLIC_IPS, nextNatPublicIp, usedPublicIps, WHATS_MY_IP, type NatGateway } from "@packetwalk/engine";
 import { useState } from "react";
 import { href, useStore } from "../store";
 import { newId } from "../templates";
 import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, failTitle , NotFound } from "../ui";
-import { CreatePanel } from "./create";
+import { CreatePanel, useRegionAndTag } from "./create";
 
 const MENU = [
   { key: "overview", label: "Overview" },
@@ -115,10 +115,14 @@ export function CreateNatGateway({ onClose }: { onClose: () => void }) {
   const subnets = t.vnets.flatMap((v) => v.subnets.filter((s) => s.name !== "GatewaySubnet").map((s) => ({ id: s.id, vnet: v.id, label: `${v.name} / ${s.name} (${s.prefix})${s.natGatewayId ? " - replaces its NAT gateway" : ""}` })));
   const [picked, setPicked] = useState<string[]>([]);
   const vnetOf = (sid: string) => subnets.find((s) => s.id === sid)?.vnet;
+  const rt = useRegionAndTag();
+  // Learn (virtual-network-manage-subnet): a subnet's NAT gateway "must exist in the same subscription and location as
+  // the virtual network", so with subnets picked it goes with their VNet (PacketWalk keeps its resource group too).
+  const meta = picked.length ? placementLike(t.vnets.find((v) => v.id === vnetOf(picked[0]))) : rt.meta;
   return (
     <CreatePanel title="Create NAT gateway (Standard)" onClose={onClose} apply={() => tryUpdate((d) => {
       const nid = newId("ng");
-      (d.natGateways ??= []).push({ id: nid, name: name.trim(), publicIps: [nextNatPublicIp(usedPublicIps(d))] });
+      (d.natGateways ??= []).push({ id: nid, name: name.trim(), ...meta, publicIps: [nextNatPublicIp(usedPublicIps(d))] });
       for (const sid of picked) { const s = findSubnet(d, sid)?.subnet; if (s) s.natGatewayId = nid; }
     })}>
       <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
@@ -129,6 +133,7 @@ export function CreateNatGateway({ onClose }: { onClose: () => void }) {
             onChange={(e) => setPicked(e.target.checked ? [...picked, s.id] : picked.filter((x) => x !== s.id))} /> {s.label}</label>
         )) : <span className="hint">No subnets yet. You can associate subnets later.</span>}
       </fieldset>
+      {picked.length ? <p className="hint">Goes in the subnets' virtual network subscription, resource group and region: a subnet's NAT gateway must be in the same subscription and location as its virtual network.</p> : rt.fields}
     </CreatePanel>
   );
 }

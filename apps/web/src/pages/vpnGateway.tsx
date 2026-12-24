@@ -8,7 +8,7 @@ import { useState } from "react";
 import { href, useStore } from "../store";
 import { newId } from "../templates";
 import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, Toggle, failTitle , NotFound } from "../ui";
-import { CreatePanel } from "./create";
+import { CreatePanel, usePlacement, useRegionAndTag } from "./create";
 import { CreateErConnection, CreateErGateway, ErConnectionPage, ErGatewayPage } from "./expressRoute";
 
 const Banner = ({ errors }: { errors: string[] }) => errors.length > 0 ? <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong><ul>{errors.map((e) => <li key={e}>{e}</li>)}</ul></div> : null;
@@ -332,9 +332,10 @@ export function CreateLocalGateway({ onClose }: { onClose: () => void }) {
   const [bgp, setBgp] = useState(false);
   const [asn, setAsn] = useState("65020");
   const [peerIp, setPeerIp] = useState("");
+  const rt = useRegionAndTag();
   return (
     <CreatePanel title="Create local network gateway" onClose={onClose} apply={() => tryUpdate((d) => {
-      (d.localNetworkGateways ??= []).push({ id: newId("lgw"), name: name.trim(), gatewayIp: ip.trim(), addressPrefixes: splitList(prefixes), ...(bgp ? { bgp: { asn: Number(asn), peerIp: peerIp.trim() } } : {}) });
+      (d.localNetworkGateways ??= []).push({ id: newId("lgw"), name: name.trim(), ...rt.meta, gatewayIp: ip.trim(), addressPrefixes: splitList(prefixes), ...(bgp ? { bgp: { asn: Number(asn), peerIp: peerIp.trim() } } : {}) });
     })}>
       <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
       <label>IP address (the VPN device's public IP)<input className="mono" value={ip} onChange={(e) => setIp(e.target.value)} required placeholder="203.0.113.221" /></label>
@@ -343,6 +344,7 @@ export function CreateLocalGateway({ onClose }: { onClose: () => void }) {
       {bgp && <label>Autonomous system number (ASN)<input type="number" value={asn} onChange={(e) => setAsn(e.target.value)} /></label>}
       {bgp && <label>BGP peer IP address<input className="mono" value={peerIp} onChange={(e) => setPeerIp(e.target.value)} placeholder="192.168.255.30" /></label>}
       <p className="hint">To simulate an on-premises site, give another VNet a VPN gateway and use its public IP here; use its address space as this gateway's address space (or BGP).</p>
+      {rt.fields}
     </CreatePanel>
   );
 }
@@ -358,11 +360,13 @@ export function CreateConnection({ onClose, gatewayId }: { onClose: () => void; 
   const [bgp, setBgp] = useState(false);
   const [type, setType] = useState<"IPsec" | "ExpressRoute">("IPsec");
   const keyProblem = key ? sharedKeyProblem(key) : undefined;
+  const place = usePlacement();
+  const gwRegion = (gws.find((g) => g.id === gw) as { location?: string } | undefined)?.location;
   const picker = <label>Connection type<select value={type} onChange={(e) => setType(e.target.value as "IPsec" | "ExpressRoute")} disabled={!!gatewayId}><option value="IPsec">Site-to-site (IPsec)</option><option value="ExpressRoute">ExpressRoute</option></select></label>;
   if (type === "ExpressRoute") return <CreateErConnection onClose={onClose} typePicker={picker} />;
   return (
     <CreatePanel title="Create connection" onClose={onClose} apply={() => tryUpdate((d) => {
-      (d.vpnConnections ??= []).push({ id: newId("cn"), name: name.trim(), vpnGatewayId: gw, localNetworkGatewayId: lng, sharedKey: key, ...(bgp ? { enableBgp: true } : {}) });
+      (d.vpnConnections ??= []).push({ id: newId("cn"), name: name.trim(), ...place.meta, ...(gwRegion ? { location: gwRegion } : {}), vpnGatewayId: gw, localNetworkGatewayId: lng, sharedKey: key, ...(bgp ? { enableBgp: true } : {}) });
     })}>
       <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
       {picker}
@@ -372,6 +376,7 @@ export function CreateConnection({ onClose, gatewayId }: { onClose: () => void; 
       {keyProblem && <p className="hint">{keyProblem}</p>}
       <Toggle label="Enable BGP" checked={bgp} onChange={setBgp} />
       {!lngs.length && <p className="hint">Create a local network gateway first.</p>}
+      {place.field}
     </CreatePanel>
   );
 }

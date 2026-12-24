@@ -1,4 +1,4 @@
-import { findSubnet, frontendIp, isHaPorts, isPublicLb, nextPublicIp, poolHealth, SPECIAL_SUBNETS, usedPublicIps, type LbProbe, type LbProbeProtocol, type LbRule, type LoadBalancer, type Topology } from "@packetwalk/engine";
+import { findSubnet, frontendIp, placementLike, isHaPorts, isPublicLb, nextPublicIp, poolHealth, SPECIAL_SUBNETS, usedPublicIps, type LbProbe, type LbProbeProtocol, type LbRule, type LoadBalancer, type Topology } from "@packetwalk/engine";
 import { useState, type ReactNode } from "react";
 import { href, useStore } from "../store";
 import { newId } from "../templates";
@@ -253,7 +253,7 @@ export function CreateLoadBalancer({ onClose }: { onClose: () => void }) {
   return (
     <CreatePanel title={`Create load balancer (Standard, ${pub ? "public" : "internal"})`} onClose={onClose} apply={() => tryUpdate((d) => {
       (d.loadBalancers ??= []).push({
-        id: newId("lb"), name: name.trim(),
+        id: newId("lb"), name: name.trim(), ...placementLike(pub ? d.vnets.find((v) => v.id === vnetId) : d.vnets.find((v) => v.subnets.some((x) => x.id === subnetId))),
         frontends: [pub ? { name: "fe-1", publicIp: nextPublicIp(usedPublicIps(d)) } : { name: "fe-1", subnetId, privateIp: ip.trim() || undefined }],
         backendPools: [{ name: "pool-1", vmIds: vmIds.filter((v) => vms.some((x) => x.id === v)) }],
         probes: [probe],

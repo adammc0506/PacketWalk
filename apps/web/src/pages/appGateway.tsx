@@ -1,6 +1,7 @@
 import {
   WAF_DEFAULT_RULE_SET, AGW_DEFAULT_INSTANCES, AGW_MAX_HOSTNAMES, AGW_MAX_INSTANCES, agwBackendHealth, agwInstanceCount, agwInstanceIps, appGateways, effectiveProbe, findSubnet, isBasicListener, nextPublicIp, SPECIAL_SUBNETS, usedPublicIps,
   type AgwBackendSettings, type AgwListener, type AgwProbe, type AgwProtocol, type AgwRule, type AppGateway, type Topology,
+  placementLike,
 } from "@packetwalk/engine";
 import { useState } from "react";
 import { href, useStore } from "../store";
@@ -434,7 +435,7 @@ export function CreateAppGateway({ onClose }: { onClose: () => void }) {
         if (pol === "new") { pol = newId("waf"); (d.wafPolicies ??= []).push({ id: pol, name: `${name.trim()}-waf`, mode: "Detection", ruleSet: WAF_DEFAULT_RULE_SET, customRules: [] }); }
       }
       (d.appGateways ??= []).push({
-        id: newId("agw"), name: name.trim(), sku, ...(pol ? { wafPolicyId: pol } : {}), subnetId, publicIp: nextPublicIp(usedPublicIps(d), 60), privateIp: privateIp.trim() || undefined,
+        id: newId("agw"), name: name.trim(), ...placementLike(d.vnets.find((v) => v.subnets.some((x) => x.id === subnetId))), sku, ...(pol ? { wafPolicyId: pol } : {}), subnetId, publicIp: nextPublicIp(usedPublicIps(d), 60), privateIp: privateIp.trim() || undefined,
         listeners: [{ ...listener, hostNames: listener.hostNames?.filter(Boolean) }],
         backendPools: [{ name: "pool-1", vmIds }],
         backendSettings: [settings],
@@ -446,7 +447,7 @@ export function CreateAppGateway({ onClose }: { onClose: () => void }) {
       <label>Tier<select value={sku} onChange={(e) => setSku(e.target.value as NonNullable<AppGateway["sku"]>)}><option value="Standard_v2">Standard V2</option><option value="WAF_v2">WAF V2</option></select></label>
       {sku === "WAF_v2" && <label>WAF policy<select value={wafPolicyId} onChange={(e) => setWafPolicyId(e.target.value)}><option value="new">Create new ({name.trim()}-waf, Detection)</option>{(t.wafPolicies ?? []).map((p) => <option key={p.id} value={p.id}>{p.name} ({p.mode})</option>)}</select></label>}
       <label>Subnet (dedicated, empty)<select value={subnetId} onChange={(e) => setSubnetId(e.target.value)}>{subnets.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}</select></label>
-      <p className="hint">Frontend: a new Standard static public IP (simulated from 203.0.113.0/24). Instances: {AGW_DEFAULT_INSTANCES}.</p>
+      <p className="hint">Frontend: a new Standard static public IP (simulated from 203.0.113.0/24). Instances: {AGW_DEFAULT_INSTANCES}. The gateway goes in its virtual network's subscription, resource group and region.</p>
       <label>Private frontend IP (optional, static)<input className="mono" value={privateIp} onChange={(e) => setPrivateIp(e.target.value)} placeholder="e.g. 10.0.3.10" /></label>
       <ListenerFields l={listener} set={setListener} hasPrivate={!!privateIp.trim()} />
       <SettingsFields s={settings} set={setSettings} probes={[]} />

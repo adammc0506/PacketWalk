@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { CreateErCircuit } from "./expressRoute";
 import { CreateFrontDoor } from "./frontDoor";
-import { BLOB_PRIVATELINK_ZONE, inLabResourceGroup, LAB_LOCATION, LOCATIONS, placementOf, RESOURCE_GROUP, resourceGroupsOf, SPECIAL_SUBNETS, SUBSCRIPTION_ID, subscriptionName, subscriptionsOf, type Topology } from "@packetwalk/engine";
+import { BLOB_PRIVATELINK_ZONE, inLabResourceGroup, LAB_LOCATION, LOCATIONS, placementLike, placementOf, RESOURCE_GROUP, resourceGroupsOf, SPECIAL_SUBNETS, SUBSCRIPTION_ID, subscriptionName, subscriptionsOf, type Topology } from "@packetwalk/engine";
 import { failTitle } from "../ui";
 import { useStore } from "../store";
 import { defaultGroups, newId } from "../templates";
@@ -65,11 +65,13 @@ export function CreateForm({ kind, onClose }: { kind: TypeKey; onClose: () => vo
 function CreatePolicy({ onClose }: { onClose: () => void }) {
   const { topology: t, tryUpdate } = useStore();
   const [name, setName] = useState(`afwp-${(t.firewallPolicies?.length ?? 0) + 1}`);
+  const rt = useRegionAndTag();
   return (
     <CreatePanel title="Create firewall policy" onClose={onClose} apply={() => tryUpdate((d) => {
-      (d.firewallPolicies ??= []).push({ id: newId("afwp"), name: name.trim(), ruleCollectionGroups: defaultGroups() });
+      (d.firewallPolicies ??= []).push({ id: newId("afwp"), name: name.trim(), ...rt.meta, ruleCollectionGroups: defaultGroups() });
     })}>
       <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
+      {rt.fields}
       <p className="hint">Starts with the three default rule collection groups (DNAT 100, network 200, application 300) and no rules, so everything is denied.</p>
     </CreatePanel>
   );
@@ -97,7 +99,7 @@ function CreateFirewall({ onClose }: { onClose: () => void }) {
       if (!sn) { sn = { id: newId("snet"), name: "AzureFirewallSubnet", prefix: (range || suggested).trim() }; v.subnets.push(sn); }
       let pid = policyId;
       if (pid === "new") { pid = newId("afwp"); (d.firewallPolicies ??= []).push({ id: pid, name: policyName.trim(), ruleCollectionGroups: defaultGroups() }); }
-      (d.firewalls ??= []).push({ id: newId("afw"), name: name.trim(), subnetId: sn.id, publicIp: pip, policyId: pid });
+      (d.firewalls ??= []).push({ id: newId("afw"), name: name.trim(), ...placementLike(v), subnetId: sn.id, publicIp: pip, policyId: pid });
     })}>
       <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
       <label>Virtual network<select value={vnetId} onChange={(e) => setVnetId(e.target.value)}>{t.vnets.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label>
@@ -109,13 +111,13 @@ function CreateFirewall({ onClose }: { onClose: () => void }) {
         </select>
       </label>
       {policyId === "new" && <label>New policy name<input value={policyName} onChange={(e) => setPolicyName(e.target.value)} required /></label>}
-      <p className="hint">Gets a new Standard public IP ({pip}, simulated) and the first usable address in AzureFirewallSubnet as its private IP.{!hasSubnet ? " The subnet is created for you." : ""}</p>
+      <p className="hint">Gets a new Standard public IP ({pip}, simulated) and the first usable address in AzureFirewallSubnet as its private IP.{!hasSubnet ? " The subnet is created for you." : ""} It goes in the virtual network's subscription, resource group and region.</p>
     </CreatePanel>
   );
 }
 
 /** Subscription and resource group, as on the portal's Basics tab. Default = the lab's rg-packetwalk. */
-function usePlacement() {
+export function usePlacement() {
   const { topology: t } = useStore();
   const groups = resourceGroupsOf(t);
   const multiSub = subscriptionsOf(t).length > 1;
@@ -133,7 +135,7 @@ function usePlacement() {
 }
 
 /** Placement, region and an optional tag, as on the portal's Basics and Tags tabs. */
-function useRegionAndTag() {
+export function useRegionAndTag() {
   const place = usePlacement();
   const [location, setLocation] = useState(LAB_LOCATION);
   const [tag, setTag] = useState("");
@@ -241,11 +243,13 @@ function CreateDnsZone({ onClose }: { onClose: () => void }) {
   const [name, setName] = useState((t.privateDnsZones ?? []).some((z) => z.name === "contoso.internal") ? "" : "contoso.internal");
   const [vnetId, setVnetId] = useState("");
   const [reg, setReg] = useState(false);
+  const place = usePlacement();
   return (
     <CreatePanel title="Create private DNS zone" onClose={onClose} apply={() => tryUpdate((d) => {
       const v = d.vnets.find((x) => x.id === vnetId);
-      (d.privateDnsZones ??= []).push({ id: newId("pdz"), name: name.trim().toLowerCase().replace(/\.$/, ""), records: [], links: v ? [{ name: `link-${v.name}`, vnetId: v.id, registrationEnabled: reg || undefined }] : [] });
+      (d.privateDnsZones ??= []).push({ id: newId("pdz"), name: name.trim().toLowerCase().replace(/\.$/, ""), ...place.meta, records: [], links: v ? [{ name: `link-${v.name}`, vnetId: v.id, registrationEnabled: reg || undefined }] : [] });
     })}>
+      {place.field}
       <label>Name<input className="mono" value={name} onChange={(e) => setName(e.target.value)} placeholder="contoso.internal" required /></label>
       <label>Link to virtual network (optional)
         <select value={vnetId} onChange={(e) => setVnetId(e.target.value)}>
@@ -264,9 +268,10 @@ function CreateStorage({ onClose }: { onClose: () => void }) {
   const n = (t.storageAccounts?.length ?? 0) + 1;
   const [name, setName] = useState(`stpacketwalk${String(n).padStart(2, "0")}`);
   const [pna, setPna] = useState<"Enabled" | "Disabled">("Enabled");
+  const rt = useRegionAndTag();
   return (
     <CreatePanel title="Create storage account" onClose={onClose} apply={() => tryUpdate((d) => {
-      (d.storageAccounts ??= []).push({ id: newId("st"), name: name.trim(), publicNetworkAccess: pna === "Disabled" ? "Disabled" : undefined });
+      (d.storageAccounts ??= []).push({ id: newId("st"), name: name.trim(), ...rt.meta, publicNetworkAccess: pna === "Disabled" ? "Disabled" : undefined });
     })}>
       <label>Storage account name<input className="mono" value={name} onChange={(e) => setName(e.target.value)} required maxLength={24} /></label>
       <p className="hint">3 to 24 lowercase letters and numbers. Blob endpoint: <code>{name.trim() || "name"}.blob.core.windows.net</code></p>
@@ -277,6 +282,7 @@ function CreateStorage({ onClose }: { onClose: () => void }) {
         </select>
       </label>
       <p className="hint">Simulated as StorageV2, Standard LRS, HTTPS only. Only the blob service is modelled.</p>
+      {rt.fields}
     </CreatePanel>
   );
 }
@@ -310,7 +316,8 @@ function CreatePrivateEndpoint({ onClose }: { onClose: () => void }) {
         }
         zoneIds = [z.id];
       }
-      (d.privateEndpoints ??= []).push({ id: newId("pe"), name: name.trim(), subnetId, storageAccountId: accountId, subresource: "blob", privateDnsZoneIds: zoneIds.length ? zoneIds : undefined });
+      // Learn (private-endpoint-overview): same region and subscription as the virtual network; PacketWalk keeps its resource group too.
+      (d.privateEndpoints ??= []).push({ id: newId("pe"), name: name.trim(), ...placementLike(d.vnets.find((x) => x.id === vnetId)), subnetId, storageAccountId: accountId, subresource: "blob", privateDnsZoneIds: zoneIds.length ? zoneIds : undefined });
     })}>
       <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
       <label>Resource (storage account)
@@ -323,7 +330,7 @@ function CreatePrivateEndpoint({ onClose }: { onClose: () => void }) {
       <label className="inline-check"><input type="checkbox" checked={integrate} onChange={(e) => setIntegrate(e.target.checked)} /> Integrate with private DNS zone</label>
       <p className="hint">{integrate
         ? `Uses ${BLOB_PRIVATELINK_ZONE} (created if missing), links it to ${vnetName ?? "the endpoint's virtual network"} and adds a DNS zone group so the endpoint's A record is written for you. Other virtual networks still need their own link.`
-        : "Without a zone, clients keep resolving the storage name to its public endpoint until you add DNS yourself."} The endpoint gets the next free IP in the subnet.</p>
+        : "Without a zone, clients keep resolving the storage name to its public endpoint until you add DNS yourself."} The endpoint gets the next free IP in the subnet and goes in the virtual network's subscription, resource group and region.</p>
     </CreatePanel>
   );
 }

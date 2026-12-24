@@ -6,7 +6,7 @@ import { useState } from "react";
 import { href, useStore } from "../store";
 import { newId } from "../templates";
 import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, failTitle , NotFound } from "../ui";
-import { CreatePanel } from "./create";
+import { CreatePanel, useRegionAndTag } from "./create";
 
 const MENU = [
   { key: "overview", label: "Overview" },
@@ -232,10 +232,11 @@ export function CreateWafPolicy({ onClose }: { onClose: () => void }) {
   const [ruleSet, setRuleSet] = useState<WafRuleSet>(WAF_DEFAULT_RULE_SET);
   const gws = (t.appGateways ?? []).filter((g) => g.sku === "WAF_v2");
   const [gwId, setGwId] = useState("");
+  const rt = useRegionAndTag();
   return (
     <CreatePanel title="Create WAF policy (Application Gateway)" onClose={onClose} apply={() => tryUpdate((d) => {
       const id = newId("waf");
-      (d.wafPolicies ??= []).push({ id, name: name.trim(), mode, ruleSet, customRules: [] });
+      (d.wafPolicies ??= []).push({ id, name: name.trim(), ...rt.meta, mode, ruleSet, customRules: [] });
       if (gwId) d.appGateways!.find((g) => g.id === gwId)!.wafPolicyId = id;
     })}>
       <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
@@ -243,6 +244,7 @@ export function CreateWafPolicy({ onClose }: { onClose: () => void }) {
       <label>Managed rule set<select value={ruleSet} onChange={(e) => setRuleSet(e.target.value as WafRuleSet)}>{WAF_RULE_SETS.map((s) => <option key={s}>{s}</option>)}</select></label>
       <label>Associate with application gateway<select value={gwId} onChange={(e) => setGwId(e.target.value)}><option value="">Not now</option>{gws.map((g) => <option key={g.id} value={g.id}>{g.name}{g.wafPolicyId ? " (replaces its policy)" : ""}</option>)}</select></label>
       <p className="hint">Only WAF V2 gateways can use a WAF policy{gws.length ? "" : "; there are none yet (change a gateway's tier on its Web application firewall page)"}.</p>
+      {rt.fields}
     </CreatePanel>
   );
 }

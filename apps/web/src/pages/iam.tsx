@@ -362,7 +362,7 @@ export function ResourceGroupPage({ id, tab }: { id?: string; tab?: string }) {
         {notice && <div className="banner ok" role="status">{notice}</div>}
         {moving && <MoveResources from={g} items={chosen} onClose={() => setMoving(false)} onMoved={(msg) => { setSelected(new Set()); setNotice(msg); }} />}
         <Essentials rows={[["Subscription", <a href={subscriptionHref(g.subscriptionId)}>{subName}</a>], ["Subscription ID", <span className="mono">{g.subscriptionId}</span>], ["Location", g.location ?? LAB_LOCATION], ["Resources", resources.length], ["Your role", <YourRoles scope={scope} />]]} />
-        {resources.length === 0 ? <Empty>No resources in this group yet. Pick it under Subscription and resource group when you create a virtual network, VM, NSG or route table.</Empty> : (
+        {resources.length === 0 ? <Empty>No resources in this group yet. Pick it under Subscription and resource group when you create a resource, or move resources here from another group. Resources that sit in a subnet (firewalls, gateways, load balancers, private endpoints...) go in their virtual network's group.</Empty> : (
           <div className="grid-wrap"><table className="grid">
             <thead><tr><th><span className="sr-only">Select</span></th><th>Name</th><th>Type</th><th>Can move to</th></tr></thead>
             <tbody>{resources.map((r) => {
