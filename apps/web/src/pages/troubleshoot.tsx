@@ -1,6 +1,6 @@
 import { agwFrontendAt, defaultRequest, DEFAULT_INTERNET_IP, fdEndpointHost, FRONT_DOOR_IP, frontDoorEndpointByHost, INTERNET_SOURCE, walk, type Protocol, type Trace } from "@packetwalk/engine";
 import { useState } from "react";
-import { useStore } from "../store";
+import { href, useStore } from "../store";
 import { Blade } from "../ui";
 
 /** Network Watcher-style connection troubleshoot: pick source, destination, protocol and port. */
@@ -77,7 +77,7 @@ export function Troubleshoot({ fixedSource }: { fixedSource?: string }) {
         <div className="actions"><button className="cmd primary" type="submit">Run diagnostic test</button></div>
       </form>
       {trace && <TraceView trace={trace} />}
-      {trace && <p className="hint"><a href="#/topology">See this path on the topology map</a></p>}
+      {trace && <p className="hint"><a href={href("topology")}>See this path on the topology map</a></p>}
     </div>
   );
 }

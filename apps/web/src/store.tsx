@@ -2,6 +2,8 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, type R
 import { armIds, assignIps, ensureConnectionIdentities, withDevOpsProject, runPipeline, decideApproval, type PipelineRun, parseNetworkText, authorizationErrors, compliancePoliciesOf, defaultDirectory, devicesOf, directoryChangeErrors, directoryOf, directoryRoleAssignmentsOf, evaluateRequest, evaluateSignIn, portalSignIn, validate, visibleResources, wafTestMarks, type DirectoryUser, type ResourceKind, type Topology, type Trace } from "@packetwalk/engine";
 import { galleryById } from "./gallery";
 import { labById } from "./labs";
+import type { LastTest } from "./lastTest";
+import { routeOf } from "./nav";
 
 interface Store {
   topology: Topology;
@@ -83,12 +85,7 @@ export interface TerminalEntry { prompt: string; cmd: string; lines: string[] }
 export interface TerminalSession { entries: TerminalEntry[]; history: string[] }
 export const EMPTY_TERMINAL: TerminalSession = { entries: [], history: [] };
 
-export interface LastTest {
-  sourceVmId: string;
-  destinationIp: string;
-  label: string;
-  trace: Trace;
-}
+export type { LastTest };
 
 const Ctx = createContext<Store | null>(null);
 const KEY = "packetwalk.topology.v1";
@@ -353,9 +350,9 @@ export function useStore(): Store {
   return s;
 }
 
-/** Tiny hash router: #/vnets/vnet-hub/subnets → ["vnets", "vnet-hub", "subnets"]. */
+/** Tiny hash router: #/azure/vnets/vnet-hub/subnets → ["vnets", "vnet-hub", "subnets"]. */
 export function useRoute(): string[] {
-  const read = () => window.location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
+  const read = () => routeOf(window.location.hash);
   const [parts, setParts] = useState(read);
   useEffect(() => {
     const on = () => setParts(read());
@@ -365,4 +362,4 @@ export function useRoute(): string[] {
   return parts;
 }
 
-export { href } from "./nav";
+export { href, sharedHref } from "./nav";

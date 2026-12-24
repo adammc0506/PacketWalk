@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 0.2 by 429f69 at 2026-12-24T21:42:31Z
+Claim: none
 
 ## Claiming a step
 
@@ -105,7 +105,7 @@ Vendor docs, for every step:
   Hybrid, Delivery, Governance, Identity, Code. The current page's group opens; opened groups are remembered (try/catch storage).
   Buttons with `aria-expanded`. Addresses don't change.
   Done when: all of today's links are still reachable by keyboard and on a phone; smoke check covers opening a group.
-- [ ] **0.2 Azure under `#/azure/`.** `href()` writes `#/azure/...`; a second helper writes shared addresses (`labs`, `welcome`,
+- [x] **0.2 Azure under `#/azure/`.** `href()` writes `#/azure/...`; a second helper writes shared addresses (`labs`, `welcome`,
   later `compare`). Every old address redirects with `location.replace`, tab and encoded ids kept. Page code and lab marks keep
   seeing the route without `azure/`, so half-finished labs still tick. Search splits addresses by position: fix it.
   Done when: tests cover the redirect function; smoke check opens five old addresses; a lab half done before the change completes.
@@ -232,3 +232,13 @@ lab started, "Peer two VNets" played in full, and two saves loaded. No app or en
   page was visited stays open until a reload, and isn't saved. "About PacketWalk" stays below the groups, always visible.
 - Smoke check covers opening, remembering, and reaching all 35 links with Tab and Enter. No addresses changed. No vendor rules in this step.
 - For 0.2: menu links are built when `menu.ts` loads, through `href()` in `nav.ts`; the menu test already accepts `#/azure/`.
+
+**0.2 Azure under `#/azure/` (2026-12-24).** `apps/web/src/nav.ts`, no imports: `href()` (Azure), `sharedHref()` (`labs`, `welcome`), `routeOf()` (the
+route without `azure/`, used by `useRoute`) and `redirectFor()` (old address to new, or null). Tests: `packages/engine/test/nav.test.ts`.
+- `App` in `main.tsx` does the redirect in an effect: the page shows at once, then `location.replace` corrects the address. `#/` goes to `#/azure`,
+  also under the first-visit welcome page. Marks and saves hold routes without `azure/`, exactly as before.
+- For 0.4: `redirectFor` already leaves `#/aws...` alone and `routeOf` returns it as `["aws", ...]`, which shows Azure Home until the AWS shell exists. Give
+  AWS its own link helper. For 0.5: add `compare` to `SHARED` in `nav.ts`.
+- Search results carry `kind` and `id` instead of reading them out of the address. `LastTest` moved to `lastTest.ts` so tests can import `labs.ts`.
+- Smoke check adds six addresses, Back, search and a first visit; those address checks were seen to fail on the old build. `regression.cjs` unchanged. No vendor
+  rules in this step.

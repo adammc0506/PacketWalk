@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useStartLab, useProgress } from "../guide";
 import { catalogueEntry, groupOfLab, LAB_GROUPS, LAB_LEVELS, LAB_ORDER, nextLab, type LabLevel } from "../labCatalogue";
 import { LABS } from "../labs";
-import { href, useStore } from "../store";
+import { href, sharedHref, useStore } from "../store";
 import { Blade, Empty } from "../ui";
 
 const lab = (id: string) => LABS.find((l) => l.id === id)!;
@@ -107,7 +107,7 @@ export function LabStrip() {
     <div className="lab-strip">
       {g && <span className="lab-strip-where"><span className={`res-icon small ${g.icon}`} aria-hidden />{g.title}, lab {g.labs.findIndex((l) => l.id === labId) + 1} of {g.labs.length}</span>}
       {e && <LevelTag level={e.level} />}
-      <a className="cmd lab-strip-all" href={href("labs")}>All {LABS.length} labs{labsDone.length ? ` (${labsDone.length} finished)` : ""}</a>
+      <a className="cmd lab-strip-all" href={sharedHref("labs")}>All {LABS.length} labs{labsDone.length ? ` (${labsDone.length} finished)` : ""}</a>
     </div>
   );
 }

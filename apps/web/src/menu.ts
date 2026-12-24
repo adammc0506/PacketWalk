@@ -1,16 +1,16 @@
 // The side menu: which group each page sits in, and which groups are open.
 // Data and pure functions only, so the engine's tests can check them.
-import { href } from "./nav";
+import { href, sharedHref } from "./nav";
 
 export interface MenuLink { to: string; label: string; icon: string; /** First part of the address: "" is Home. */ key: string }
 export interface MenuGroup { id: string; label: string; links: MenuLink[] }
 
-const link = (key: string, label: string, icon: string): MenuLink => ({ to: key ? href(key) : href(), label, icon, key });
+const link = (key: string, label: string, icon: string, to = key ? href(key) : href()): MenuLink => ({ to, label, icon, key });
 
 export const AZURE_MENU: MenuGroup[] = [
   { id: "start", label: "Start", links: [
     link("", "Home", "i-home"),
-    link("labs", "Labs", "i-lab"),
+    link("labs", "Labs", "i-lab", sharedHref("labs")),
     link("landingzones", "Landing zones explained", "i-lz"),
     link("topology", "Topology", "i-map"),
     link("all", "All resources", "i-all"),

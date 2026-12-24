@@ -31,6 +31,7 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
 
 - `packages/engine`: model (`types.ts`), IP maths, NSGs, effective routes, packet walk (`walk.ts`),
   validation, Bicep/Terraform export (`iac.ts`). Unit tests in `packages/engine/test`.
+- Addresses (`apps/web/src/nav.ts`): Azure pages at `#/azure/...` via `href()`, shared pages at `#/labs`, `#/welcome` via `sharedHref()`. Old addresses redirect.
 - `apps/web`: React + Vite portal-style UI. `store.tsx` (topology in localStorage), `pages/*`,
   `guide.tsx` + `labs.ts` (guided labs), `pages/topology.tsx` (SVG map).
 

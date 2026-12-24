@@ -2,7 +2,7 @@
 // PacketWalk's own branding only: no Microsoft logos or claims of affiliation.
 
 import { useEffect } from "react";
-import { href, useStore } from "../store";
+import { href, sharedHref, useStore } from "../store";
 import { LAB_GROUPS } from "../labCatalogue";
 import { LABS } from "../labs";
 import { useReducedMotion } from "../ui";
@@ -113,7 +113,7 @@ export function LandingPage({ onEnter }: { onEnter: () => void }) {
   return (
     <div className="lp">
       <header className="lp-nav">
-        <a className="lp-brand" href={href("welcome")}><span className="logo" aria-hidden />PacketWalk</a>
+        <a className="lp-brand" href={sharedHref("welcome")}><span className="logo" aria-hidden />PacketWalk</a>
         <nav aria-label="Welcome page">
           <a href="#lp-features" onClick={(e) => { e.preventDefault(); document.getElementById("lp-features")?.scrollIntoView({ behavior: "smooth" }); }}>Features</a>
           <a href="#lp-labs" onClick={(e) => { e.preventDefault(); document.getElementById("lp-labs")?.scrollIntoView({ behavior: "smooth" }); }}>Labs</a>

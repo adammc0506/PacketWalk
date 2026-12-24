@@ -1,6 +1,6 @@
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { href, StoreProvider, useRoute, useStore } from "./store";
+import { href, sharedHref, StoreProvider, useRoute, useStore } from "./store";
 import { HomePage, ListPage, TYPES, type TypeKey } from "./pages/lists";
 import { VnetPage } from "./pages/vnet";
 import { VmPage } from "./pages/vm";
@@ -30,6 +30,7 @@ import { LandingZonesPage } from "./pages/landingZones";
 import { PolicyPage } from "./pages/policy";
 import { FIRST_VISIT, LandingPage } from "./pages/landing";
 import { AZURE_MENU } from "./menu";
+import { redirectFor } from "./nav";
 import { SideMenu } from "./sideMenu";
 import "./styles.css";
 
@@ -77,39 +78,39 @@ function Search() {
   const { topology: t, canSee } = useStore();
   const [q, setQ] = useState("");
   const every = [
-    ...t.vnets.map((v) => ({ to: href("vnets", v.id), name: v.name, type: "Virtual network" })),
-    ...t.vms.map((v) => ({ to: href("vms", v.id), name: v.name, type: "Virtual machine" })),
-    ...t.nsgs.map((v) => ({ to: href("nsgs", v.id), name: v.name, type: "Network security group" })),
-    ...t.routeTables.map((v) => ({ to: href("routetables", v.id), name: v.name, type: "Route table" })),
-    ...(t.firewalls ?? []).map((v) => ({ to: href("firewalls", v.id), name: v.name, type: "Firewall" })),
-    ...(t.firewallPolicies ?? []).map((v) => ({ to: href("fwpolicies", v.id), name: v.name, type: "Firewall policy" })),
-    ...(t.privateDnsZones ?? []).map((v) => ({ to: href("dnszones", v.id), name: v.name, type: "Private DNS zone" })),
-    ...(t.storageAccounts ?? []).map((v) => ({ to: href("storage", v.id), name: v.name, type: "Storage account" })),
-    ...(t.privateEndpoints ?? []).map((v) => ({ to: href("privateendpoints", v.id), name: v.name, type: "Private endpoint" })),
-    ...(t.loadBalancers ?? []).map((v) => ({ to: href("loadbalancers", v.id), name: v.name, type: "Load balancer" })),
-    ...(t.natGateways ?? []).map((v) => ({ to: href("natgateways", v.id), name: v.name, type: "NAT gateway" })),
-    ...(t.appGateways ?? []).map((v) => ({ to: href("appgateways", v.id), name: v.name, type: "Application gateway" })),
-    ...(t.wafPolicies ?? []).map((v) => ({ to: href("wafpolicies", v.id), name: v.name, type: "WAF policy" })),
-    ...(t.dnsResolvers ?? []).map((v) => ({ to: href("dnsresolvers", v.id), name: v.name, type: "DNS private resolver" })),
-    ...(t.dnsForwardingRulesets ?? []).map((v) => ({ to: href("dnsrulesets", v.id), name: v.name, type: "DNS forwarding ruleset" })),
-    ...(t.routeServers ?? []).map((v) => ({ to: href("routeservers", v.id), name: v.name, type: "Route Server" })),
-    ...(t.vpnGateways ?? []).map((v) => ({ to: href("vpngateways", v.id), name: v.name, type: "Virtual network gateway" })),
-    ...(t.localNetworkGateways ?? []).map((v) => ({ to: href("localgateways", v.id), name: v.name, type: "Local network gateway" })),
-    ...(t.vpnConnections ?? []).map((v) => ({ to: href("connections", v.id), name: v.name, type: "Connection" })),
-    ...(t.erGateways ?? []).map((v) => ({ to: href("vpngateways", v.id), name: v.name, type: "Virtual network gateway" })),
-    ...(t.erConnections ?? []).map((v) => ({ to: href("connections", v.id), name: v.name, type: "Connection" })),
-    ...(t.erCircuits ?? []).map((v) => ({ to: href("ercircuits", v.id), name: v.name, type: "ExpressRoute circuit" })),
-    ...(t.frontDoors ?? []).map((v) => ({ to: href("frontdoors", v.id), name: v.name, type: "Front Door profile" })),
+    ...t.vnets.map((v) => ({ kind: "vnets", id: v.id, name: v.name, type: "Virtual network" })),
+    ...t.vms.map((v) => ({ kind: "vms", id: v.id, name: v.name, type: "Virtual machine" })),
+    ...t.nsgs.map((v) => ({ kind: "nsgs", id: v.id, name: v.name, type: "Network security group" })),
+    ...t.routeTables.map((v) => ({ kind: "routetables", id: v.id, name: v.name, type: "Route table" })),
+    ...(t.firewalls ?? []).map((v) => ({ kind: "firewalls", id: v.id, name: v.name, type: "Firewall" })),
+    ...(t.firewallPolicies ?? []).map((v) => ({ kind: "fwpolicies", id: v.id, name: v.name, type: "Firewall policy" })),
+    ...(t.privateDnsZones ?? []).map((v) => ({ kind: "dnszones", id: v.id, name: v.name, type: "Private DNS zone" })),
+    ...(t.storageAccounts ?? []).map((v) => ({ kind: "storage", id: v.id, name: v.name, type: "Storage account" })),
+    ...(t.privateEndpoints ?? []).map((v) => ({ kind: "privateendpoints", id: v.id, name: v.name, type: "Private endpoint" })),
+    ...(t.loadBalancers ?? []).map((v) => ({ kind: "loadbalancers", id: v.id, name: v.name, type: "Load balancer" })),
+    ...(t.natGateways ?? []).map((v) => ({ kind: "natgateways", id: v.id, name: v.name, type: "NAT gateway" })),
+    ...(t.appGateways ?? []).map((v) => ({ kind: "appgateways", id: v.id, name: v.name, type: "Application gateway" })),
+    ...(t.wafPolicies ?? []).map((v) => ({ kind: "wafpolicies", id: v.id, name: v.name, type: "WAF policy" })),
+    ...(t.dnsResolvers ?? []).map((v) => ({ kind: "dnsresolvers", id: v.id, name: v.name, type: "DNS private resolver" })),
+    ...(t.dnsForwardingRulesets ?? []).map((v) => ({ kind: "dnsrulesets", id: v.id, name: v.name, type: "DNS forwarding ruleset" })),
+    ...(t.routeServers ?? []).map((v) => ({ kind: "routeservers", id: v.id, name: v.name, type: "Route Server" })),
+    ...(t.vpnGateways ?? []).map((v) => ({ kind: "vpngateways", id: v.id, name: v.name, type: "Virtual network gateway" })),
+    ...(t.localNetworkGateways ?? []).map((v) => ({ kind: "localgateways", id: v.id, name: v.name, type: "Local network gateway" })),
+    ...(t.vpnConnections ?? []).map((v) => ({ kind: "connections", id: v.id, name: v.name, type: "Connection" })),
+    ...(t.erGateways ?? []).map((v) => ({ kind: "vpngateways", id: v.id, name: v.name, type: "Virtual network gateway" })),
+    ...(t.erConnections ?? []).map((v) => ({ kind: "connections", id: v.id, name: v.name, type: "Connection" })),
+    ...(t.erCircuits ?? []).map((v) => ({ kind: "ercircuits", id: v.id, name: v.name, type: "ExpressRoute circuit" })),
+    ...(t.frontDoors ?? []).map((v) => ({ kind: "frontdoors", id: v.id, name: v.name, type: "Front Door profile" })),
   ];
   // Search only finds what the signed-in user can read.
-  const all = every.filter((r) => { const [, kind, id] = r.to.split("/"); return canSee(kind as TypeKey, id); });
+  const all = every.filter((r) => canSee(r.kind as TypeKey, r.id));
   const hits = q ? all.filter((r) => r.name.toLowerCase().includes(q.toLowerCase())).slice(0, 8) : [];
   return (
     <div className="search">
       <input type="search" placeholder="Search resources" aria-label="Search resources" value={q} onChange={(e) => setQ(e.target.value)} />
       {hits.length > 0 && (
         <ul className="search-results">
-          {hits.map((h) => <li key={h.to}><a href={h.to} onClick={() => setQ("")}>{h.name}<span>{h.type}</span></a></li>)}
+          {hits.map((h) => <li key={`${h.kind}/${h.id}`}><a href={href(h.kind, h.id)} onClick={() => setQ("")}>{h.name}<span>{h.type}</span></a></li>)}
         </ul>
       )}
     </div>
@@ -118,6 +119,12 @@ function Search() {
 
 function App() {
   const route = useRoute();
+  // Addresses from before #/azure/ (bookmarks, shared links): the page shows at once, then the address is corrected.
+  // replace() leaves no history entry, so Back doesn't land on the old address again.
+  useEffect(() => {
+    const to = redirectFor(window.location.hash);
+    if (to) window.location.replace(to);
+  }, [route]);
   const [entered, setEntered] = useState(!FIRST_VISIT);
   // Someone who arrived on a deep link has already entered: Home should be Home, not the welcome page.
   const deep = route.length > 0 && route[0] !== "welcome";
@@ -147,7 +154,7 @@ function Shell() {
       <div className="frame">
         <nav className={open ? "sidenav open" : "sidenav"} aria-label="Main">
           <SideMenu menu={AZURE_MENU} current={route[0] ?? ""} storageKey="packetwalk.menu.v1" />
-          <a href={href("welcome")} className={route[0] === "welcome" ? "active" : ""}><span className="res-icon small i-home" aria-hidden />About PacketWalk</a>
+          <a href={sharedHref("welcome")} className={route[0] === "welcome" ? "active" : ""}><span className="res-icon small i-home" aria-hidden />About PacketWalk</a>
           <p className="nav-note">Simulated in your browser. Not affiliated with Microsoft.</p>
         </nav>
         <main className="main" id="main" tabIndex={-1}>

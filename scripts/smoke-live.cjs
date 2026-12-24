@@ -51,6 +51,43 @@ async function menuScrolls(page, label) {
   check(inView, `${label}: last menu link reachable by scrolling the menu`);
 }
 
+/** Addresses from before pages moved under #/azure/ go to the same page and tab, and search finds pages at the new ones. */
+async function addresses(page) {
+  const at = () => page.evaluate(() => window.location.hash);
+  const title = async () => ((await page.locator("h1").first().textContent({ timeout: 5000 }).catch(() => "")) ?? "").trim();
+  const settled = async (hash, heading) => {
+    for (let i = 0; i < 50; i++) { if ((await at()) === hash && (await title()) === heading) return true; await page.waitForTimeout(100); }
+    return false;
+  };
+  // An id with an encoded slash in it, as the resource group list links to it.
+  await page.goto(base + "#/azure/resourcegroup");
+  await page.locator('main a[href*="%2F"]').first().waitFor({ timeout: 10000 }).catch(() => {});
+  const rg = ((await page.locator('main a[href*="%2F"]').first().getAttribute("href").catch(() => "")) ?? "").replace("#/azure/resourcegroup/", "").replace("/overview", "");
+  check(/%2F/.test(rg), `old addresses: found an encoded id (${rg})`);
+  const old = [
+    ["#/", "#/azure", "PacketWalk labs"],
+    ["#/vnets/vnet-a/peerings", "#/azure/vnets/vnet-a/peerings", "vnet-a | Peerings"],
+    [`#/resourcegroup/${rg}/iam`, `#/azure/resourcegroup/${rg}/iam`, `${rg.split("%2F").pop()} | Access control (IAM)`],
+    ["#/topology", "#/azure/topology", "Topology"],
+    ["#/azure/labs", "#/labs", "Labs"],
+    ["#/labs", "#/labs", "Labs"],
+  ];
+  for (const [from, to, heading] of old) {
+    // Opened as a bookmark would be: a fresh load, not a change inside the running app.
+    await page.goto("about:blank");
+    await page.goto(base + from);
+    check(await settled(to, heading), `old address ${from} opens ${to} (at ${await at()}, "${await title()}")`);
+  }
+  // Inside the running app, and Back skips the old address.
+  await page.evaluate(() => { window.location.hash = "#/nsgs"; });
+  check(await settled("#/azure/nsgs", "Network security groups"), "old address inside the app: corrected");
+  await page.goBack();
+  check(await settled("#/labs", "Labs"), "old address inside the app: Back goes to the page before it");
+  await page.getByRole("searchbox", { name: "Search resources" }).fill("vnet-a");
+  await page.locator(".search-results a").first().click();
+  check(await settled("#/azure/vnets/vnet-a", "vnet-a | Overview"), `search: opens the resource (at ${await at()}, "${await title()}")`);
+}
+
 (async () => {
   const browser = await chromium.launch();
 
@@ -75,6 +112,7 @@ async function menuScrolls(page, label) {
   const desk = await open(browser, { viewport: { width: 1280, height: 600 } }, "#/vnets");
   check((await desk.page.locator("main h1").count()) > 0, "desktop: page renders");
   await menuScrolls(desk.page, "desktop");
+  await addresses(desk.page);
   // Keyboard: the first Tab stop is the skip link, and it moves focus to <main>.
   // Freshly loaded: the menu clicks above moved the place Tab starts from.
   await desk.page.reload();
@@ -112,6 +150,27 @@ async function menuScrolls(page, label) {
   check(await desk.page.locator(".term-input").evaluate((e) => e === document.activeElement), "desktop: focus stays in the terminal input");
   check(desk.errors.length === 0, `desktop: no console errors ${desk.errors.join(" | ")}`);
   await desk.ctx.close();
+
+  // First visit: the site's own address shows the welcome page, which opens the portal; a shared deep link skips it.
+  const first = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const visit = await first.newPage();
+  const errors = [];
+  visit.on("pageerror", (e) => errors.push(e.message));
+  visit.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+  await visit.goto(base);
+  await visit.getByRole("button", { name: "Open the portal" }).click({ timeout: 10000 }).catch(() => {});
+  await visit.locator("nav.sidenav").waitFor({ timeout: 5000 }).catch(() => {});
+  check((await visit.locator("main h1").first().textContent().catch(() => "")) === "PacketWalk labs", "first visit: welcome page opens the portal");
+  await visit.locator("nav.sidenav").getByRole("link", { name: "About PacketWalk" }).click();
+  await visit.waitForTimeout(400);
+  check((await visit.locator(".lp h1").count()) === 1 && (await visit.evaluate(() => window.location.hash)) === "#/welcome", "first visit: About PacketWalk opens the welcome page");
+  await visit.evaluate(() => localStorage.clear());
+  await visit.goto("about:blank");
+  await visit.goto(base + "#/topology");
+  await visit.locator("main h1").first().waitFor({ timeout: 10000 }).catch(() => {});
+  check((await visit.locator("main h1").first().textContent().catch(() => "")) === "Topology", "first visit: a shared link opens its page, not the welcome page");
+  check(errors.length === 0, `first visit: no console errors ${errors.join(" | ")}`);
+  await first.close();
 
   await browser.close();
   console.log(fails.length ? `\n${fails.length} check(s) failed` : "\nAll live checks passed");
