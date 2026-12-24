@@ -1173,3 +1173,19 @@ export function landingZoneTemplate(): Topology {
   t.directory = d;
   return t;
 }
+
+/**
+ * Lab "Build a spoke in the Corp landing zone": landingZoneTemplate with the Corp subscription empty (only its
+ * resource group rg-corp-app1-network): no vnet-corp-app1, NSG, route table, app01 or hub peerings. afw-hub's
+ * policy already allows 10.20.0.0/16 to reach Identity, so the learner builds the spoke the platform team planned.
+ */
+export function landingZoneLab(): Topology {
+  const t = landingZoneTemplate();
+  const corpIds = new Set(["vnet-corp-app1", "nsg-snet-app", "rt-corp-app1", "vm-app01"]);
+  t.vnets = t.vnets.filter((v) => !corpIds.has(v.id));
+  t.nsgs = t.nsgs.filter((n) => !corpIds.has(n.id));
+  t.routeTables = t.routeTables.filter((r) => !corpIds.has(r.id));
+  t.vms = t.vms.filter((v) => !corpIds.has(v.id));
+  t.peerings = t.peerings.filter((p) => !corpIds.has(p.localVnetId) && !corpIds.has(p.remoteVnetId));
+  return t;
+}

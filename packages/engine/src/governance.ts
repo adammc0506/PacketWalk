@@ -119,6 +119,17 @@ export function placementOf(r: unknown): { subscriptionId: string; resourceGroup
 }
 
 /** Is the resource in the lab's own rg-packetwalk (where pipelines deploy)? */
+/**
+ * A child resource created "with" a virtual network (a VPN or ExpressRoute gateway): the same subscription,
+ * resource group and region. Learn (vpn-gateway/tutorial-create-gateway-portal): "The region for the gateway must
+ * be the same as the virtual network", and the portal offers only the virtual networks of the subscription and
+ * region selected for the gateway. PacketWalk keeps the VNet's resource group too.
+ */
+export function placementLike(r: unknown): { subscriptionId?: string; resourceGroup?: string; location?: string } {
+  const x = (r ?? {}) as Placement & { location?: string };
+  return { ...(x.subscriptionId ? { subscriptionId: x.subscriptionId } : {}), ...(x.resourceGroup ? { resourceGroup: x.resourceGroup } : {}), ...(x.location ? { location: x.location } : {}) };
+}
+
 export function inLabResourceGroup(r: unknown): boolean {
   const p = placementOf(r);
   return lc(p.subscriptionId) === lc(LAB_SUBSCRIPTION_ID) && lc(p.resourceGroup) === lc(LAB_RESOURCE_GROUP);

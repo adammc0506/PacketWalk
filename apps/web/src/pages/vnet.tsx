@@ -1,6 +1,7 @@
 import { AZURE_DNS, DNS_RESOLVER_DELEGATION, inboundEndpointIp, rulesetForVnet, resolverEndpointInSubnet, findSubnet, firewallDns, firewallPrivateIp, peeredVnets, peeringState, resourceScopeByName, validate, vnetByResourceId, type PrivateEndpointNetworkPolicies, type Topology } from "@packetwalk/engine";
 import { href, useStore } from "../store";
 import { newId } from "../templates";
+import { nsgsFor } from "./create";
 import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, Toggle, failTitle } from "../ui";
 import { useState } from "react";
 
@@ -115,6 +116,8 @@ function Subnets({ t, vnetId, update, tryUpdate }: { t: Topology; vnetId: string
   const [errors, setErrors] = useState<string[]>([]);
   const [name, setName] = useState("snet-new");
   const [prefix, setPrefix] = useState("");
+  const [newNsg, setNewNsg] = useState("");
+  const nsgChoices = nsgsFor(t, vnet);
   const setSubnet = (sid: string, field: "nsgId" | "routeTableId", value: string) =>
     update((d) => {
       const s = d.vnets.find((v) => v.id === vnetId)!.subnets.find((x) => x.id === sid)!;
@@ -128,7 +131,7 @@ function Subnets({ t, vnetId, update, tryUpdate }: { t: Topology; vnetId: string
       {adding && (
         <form className="panel" onSubmit={(e) => {
           e.preventDefault();
-          const errs = tryUpdate((d) => { d.vnets.find((v) => v.id === vnetId)!.subnets.push({ id: newId("snet"), name: name.trim(), prefix: prefix.trim() }); });
+          const errs = tryUpdate((d) => { d.vnets.find((v) => v.id === vnetId)!.subnets.push({ id: newId("snet"), name: name.trim(), prefix: prefix.trim(), ...(nsgChoices.some((n) => n.id === newNsg) ? { nsgId: newNsg } : {}) }); });
           setErrors(errs);
           if (!errs.length) setAdding(false);
         }}>
@@ -137,6 +140,7 @@ function Subnets({ t, vnetId, update, tryUpdate }: { t: Topology; vnetId: string
           <p className="hint">Special names: AzureFirewallSubnet (/26 or larger), GatewaySubnet, AzureBastionSubnet (/26), RouteServerSubnet (/26).</p>
           <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
           <label>Subnet address range<input className="mono" placeholder="10.0.2.0/24" value={prefix} onChange={(e) => setPrefix(e.target.value)} required  /></label>
+          <label>Network security group<select value={newNsg} onChange={(e) => setNewNsg(e.target.value)}><option value="">None</option>{nsgChoices.map((n) => <option key={n.id} value={n.id}>{n.name}</option>)}</select></label>
           <div className="actions"><button className="cmd primary" type="submit">Save</button><button className="cmd" type="button" onClick={() => setAdding(false)}>Cancel</button></div>
         </form>
       )}

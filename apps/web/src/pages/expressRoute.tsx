@@ -2,6 +2,7 @@ import {
   circuitEdge, circuitRoutes, circuitServiceKey, edgeRoutes, erCircuits, erConnections, erConnectionStatus, erGatewayRoutes, erGatewayVnet, erGatewayVnets,
   ER_BANDWIDTHS, ER_GATEWAY_SKUS, ER_PEERING_LOCATIONS, ER_PREFIX_LIMIT, ER_PROVIDERS, gatewaySubnet, MICROSOFT_ASN, NEW_ER_SKUS, peeringAddresses,
   type ErCircuitFamily, type ErCircuitTier, type ErConnection, type ErGatewaySku, type ExpressRouteCircuit, type Topology,
+  placementLike,
 } from "@packetwalk/engine";
 import { useState, type ReactNode } from "react";
 import { href, useStore } from "../store";
@@ -279,7 +280,7 @@ export function CreateErGateway({ onClose, typePicker }: { onClose: () => void; 
       const v = d.vnets.find((x) => x.id === vnetId);
       if (!v) return;
       if (!v.subnets.some((x) => x.name === "GatewaySubnet")) v.subnets.push({ id: newId("snet"), name: "GatewaySubnet", prefix: prefix.trim() });
-      (d.erGateways ??= []).push({ id: newId("ergw"), name: name.trim(), vnetId, sku });
+      (d.erGateways ??= []).push({ id: newId("ergw"), name: name.trim(), ...placementLike(v), vnetId, sku });
     })}>
       <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
       {typePicker}

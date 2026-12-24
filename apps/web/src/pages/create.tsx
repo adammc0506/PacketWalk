@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { CreateErCircuit } from "./expressRoute";
 import { CreateFrontDoor } from "./frontDoor";
-import { BLOB_PRIVATELINK_ZONE, inLabResourceGroup, LAB_LOCATION, LOCATIONS, RESOURCE_GROUP, resourceGroupsOf, SPECIAL_SUBNETS, SUBSCRIPTION_ID, subscriptionName, subscriptionsOf } from "@packetwalk/engine";
+import { BLOB_PRIVATELINK_ZONE, inLabResourceGroup, LAB_LOCATION, LOCATIONS, placementOf, RESOURCE_GROUP, resourceGroupsOf, SPECIAL_SUBNETS, SUBSCRIPTION_ID, subscriptionName, subscriptionsOf, type Topology } from "@packetwalk/engine";
 import { failTitle } from "../ui";
 import { useStore } from "../store";
 import { defaultGroups, newId } from "../templates";
@@ -147,6 +147,16 @@ function useRegionAndTag() {
   return { fields, meta, setLocation };
 }
 
+/**
+ * NSGs a subnet of a VNet with this placement and region can use. Learn (virtual-network-manage-subnet, subnet
+ * settings): the network security group must exist "in the same subscription and location as the virtual network".
+ */
+export function nsgsFor(t: Topology, vnet: { subscriptionId?: string; location?: string }) {
+  const sub = placementOf(vnet).subscriptionId;
+  const loc = vnet.location || LAB_LOCATION;
+  return t.nsgs.filter((n) => placementOf(n).subscriptionId === sub && ((n as { location?: string }).location || LAB_LOCATION) === loc);
+}
+
 function CreateVnet({ onClose }: { onClose: () => void }) {
   const rt = useRegionAndTag();
   const { topology: t, tryUpdate } = useStore();
@@ -157,14 +167,23 @@ function CreateVnet({ onClose }: { onClose: () => void }) {
   const [space, setSpace] = useState(`10.${x}.0.0/16`);
   const [subnet, setSubnet] = useState("snet-default");
   const [prefix, setPrefix] = useState(`10.${x}.1.0/24`);
+  const [nsgId, setNsgId] = useState("");
+  const nsgs = nsgsFor(t, rt.meta);
   return (
     <CreatePanel title="Create virtual network" onClose={onClose} apply={() => tryUpdate((d) => {
-      d.vnets.push({ id: newId("vnet"), name: name.trim(), ...rt.meta, addressSpaces: [space.trim()], subnets: subnet ? [{ id: newId("snet"), name: subnet.trim(), prefix: prefix.trim() }] : [] });
+      const nsg = nsgs.some((n) => n.id === nsgId) ? nsgId : undefined;
+      d.vnets.push({ id: newId("vnet"), name: name.trim(), ...rt.meta, addressSpaces: [space.trim()], subnets: subnet ? [{ id: newId("snet"), name: subnet.trim(), prefix: prefix.trim(), ...(nsg ? { nsgId: nsg } : {}) }] : [] });
     })}>
       <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
       <label>IPv4 address space<input className="mono" value={space} onChange={(e) => setSpace(e.target.value)} required /></label>
       <label>First subnet name<input value={subnet} onChange={(e) => setSubnet(e.target.value)} /></label>
       <label>First subnet range<input className="mono" value={prefix} onChange={(e) => setPrefix(e.target.value)} /></label>
+      {subnet && <label>First subnet network security group
+        <select value={nsgs.some((n) => n.id === nsgId) ? nsgId : ""} onChange={(e) => setNsgId(e.target.value)}>
+          <option value="">None</option>
+          {nsgs.map((n) => <option key={n.id} value={n.id}>{n.name}</option>)}
+        </select>
+      </label>}
       {rt.fields}
     </CreatePanel>
   );

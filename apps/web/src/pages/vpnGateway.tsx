@@ -2,6 +2,7 @@ import {
   advertisedRoutes, connectionStatus, exchangeForGateway, gatewaySubnet, localNetworkGateways, NEW_VPN_SKUS, nextVpnPublicIp, sharedKeyProblem, tunnelRoutes, usedPublicIps,
   vpnConnections, vpnGatewayAsn, vpnGatewayBgpIps, vpnGatewayVnet, vpnGatewayVnets, vpnLearnedRoutes, VPN_GATEWAY_ASN, VPN_SKUS,
   type LocalNetworkGateway, type Topology, type VpnConnection, type VpnGateway, type VpnGatewaySku,
+  placementLike,
 } from "@packetwalk/engine";
 import { useState } from "react";
 import { href, useStore } from "../store";
@@ -304,7 +305,7 @@ export function CreateVpnGateway({ onClose }: { onClose: () => void }) {
       const ip1 = nextVpnPublicIp(used);
       used.add(ip1);
       const n = Number(asn);
-      (d.vpnGateways ??= []).push({ id: newId("vgw"), name: name.trim(), vnetId, sku, publicIps: activeActive ? [ip1, nextVpnPublicIp(used)] : [ip1], ...(activeActive ? { activeActive } : {}), ...(bgp ? { enableBgp: true } : {}), ...(n !== VPN_GATEWAY_ASN ? { asn: n } : {}) });
+      (d.vpnGateways ??= []).push({ id: newId("vgw"), name: name.trim(), ...placementLike(v), vnetId, sku, publicIps: activeActive ? [ip1, nextVpnPublicIp(used)] : [ip1], ...(activeActive ? { activeActive } : {}), ...(bgp ? { enableBgp: true } : {}), ...(n !== VPN_GATEWAY_ASN ? { asn: n } : {}) });
     })}>
       <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
       {picker}

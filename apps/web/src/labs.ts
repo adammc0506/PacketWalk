@@ -1,7 +1,7 @@
 import { fdEndpointHost, FRONT_DOOR_BACKEND_IP, FRONT_DOOR_IP, frontDoorOriginHealth, circuitEdge, edgeRoutes, peerStatuses, routeExchange, agwBackendHealth, probeInstance, defaultRequest, effectiveWafPolicy, evaluateWaf, automaticSpName, firewallEgress, natGatewayForSubnet, WHATS_MY_IP, deployTemplate, parseNetworkText, repoFile, RG_SCOPE, BLOB_PRIVATELINK_ZONE, securityVerdict, checkAccess, firewallDns, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, inboundEndpointIp, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
 import type { LastTest } from "./store";
 import { href } from "./nav";
-import { frontDoorLab, agwLab, wafLab, resolverLab, routeServerLab, vpnLab, branchToBranchLab, erLab, caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbProbeLab, natLab, nsgLab, peeringLab, completeModeLab, pipelineAccessLab, pipelineLab, privateEndpointLab, rbacLab } from "./templates";
+import { frontDoorLab, agwLab, wafLab, resolverLab, routeServerLab, vpnLab, branchToBranchLab, erLab, caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbProbeLab, natLab, nsgLab, peeringLab, completeModeLab, pipelineAccessLab, pipelineLab, privateEndpointLab, rbacLab, landingZoneLab, LZ_SUBS } from "./templates";
 
 export interface LabContext {
   t: Topology;
@@ -2166,7 +2166,92 @@ export const FRONT_DOOR_LAB: Lab = {
   ],
 };
 
-export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, NSG_LAB, LB_PROBE_LAB, NAT_LAB, AGW_LAB, WAF_LAB, RESOLVER_LAB, ROUTE_SERVER_LAB, VPN_LAB, B2B_LAB, ER_LAB, FRONT_DOOR_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB, PIPELINE_LAB, PIPELINE_ACCESS_LAB, COMPLETE_MODE_LAB];
+// ---- Governance: build a spoke in the Corp landing zone ----
+
+const SPECIAL_SUBNETS_LZ = ["GatewaySubnet", "AzureFirewallSubnet", "AzureFirewallManagementSubnet", "RouteServerSubnet", "AzureBastionSubnet"];
+/** VNets the learner built in the Corp landing zone's subscription. */
+export const corpVnets = (t: Topology) => t.vnets.filter((v) => v.subscriptionId === LZ_SUBS.corp);
+/** Workload subnets (not gateway/firewall ones) in Corp VNets. */
+const corpWorkloadSubnets = (t: Topology) => corpVnets(t).flatMap((v) => v.subnets.filter((s) => !SPECIAL_SUBNETS_LZ.includes(s.name)));
+const corpPeered = (t: Topology) => corpVnets(t).some((v) => peeringState(t, v.id, "vnet-hub") === "Connected" && link(t, v.id, "vnet-hub")?.allowForwardedTraffic);
+const corpRouted = (t: Topology) => corpWorkloadSubnets(t).some((s) => { const r = lookupRoute(t, s.id, LZ_DC01); return r?.nextHopType === "VirtualAppliance" && r.nextHopIp === "10.0.1.4"; });
+const LZ_DC01 = "10.10.1.4";
+
+export const LANDING_ZONE_LAB: Lab = {
+  id: "landing-zone-corp",
+  title: "Build a spoke in the Corp landing zone",
+  goal: `The platform team has set up Azure landing zones: management groups, a subscription per area and their policies. The app team's subscription sub-corp-app1 sits under Corp and is empty. Build its spoke the way the platform team planned (10.20.0.0/16, peered to the hub, everything through afw-hub) and prove app01 can reach the domain controller dc01 (${LZ_DC01}) in the Identity landing zone.`,
+  hint: "Policies assigned to a management group apply to every subscription under it. Read what Corp inherits before you build, and expect Azure to refuse anything that breaks those rules.",
+  doneText: "Azure landing zones put guardrails at the management groups, so every application landing zone gets them without asking: Landing zones refuses subnets without an NSG, and Corp refuses its own VPN, ExpressRoute or Virtual WAN gateways, so Corp workloads reach on-premises and each other only through the platform team's hub. The app team still builds its own spoke, but inside those rules, and the hub's firewall decides what crosses between landing zones.",
+  template: landingZoneLab,
+  steps: [
+    {
+      id: "read-rules",
+      title: "Read what Corp inherits",
+      todo: "Open the Corp management group's Policies tab and read the assignments, including the ones inherited from Landing zones.",
+      why: "Azure Policy assignments are inherited down the management group tree. Corp gets Deny-Subnet-Without-Nsg from Landing zones and has its own Deny-HybridNetworking. Both have the Deny effect, so Azure refuses a request that breaks them before the resource is created.",
+      link: href("managementgroups", "corp", "policies"),
+      linkLabel: "Open Corp's policies",
+      done: (c) => c.visited.includes("managementgroups/corp/policies"),
+    },
+    {
+      id: "denied-nsg",
+      title: "Try a subnet without an NSG",
+      todo: "Create virtual network vnet-corp-app1 in sub-corp-app1 / rg-corp-app1-network: address space 10.20.0.0/16, first subnet snet-app 10.20.1.0/24, and leave its network security group empty.",
+      why: "Azure answers with RequestDisallowedByPolicy and names the assignment and definition: Subnets should have a Network Security Group. Nothing was created. The policy checks every subnet in the request, including the ones inside a new virtual network.",
+      link: href("vnets"),
+      linkLabel: "Open virtual networks (+ Create)",
+      done: (c) => c.visited.includes("policy-denied:Deny-Subnet-Without-Nsg") || corpWorkloadSubnets(c.t).some((s) => s.nsgId),
+    },
+    {
+      id: "build-vnet",
+      title: "Build the spoke with an NSG",
+      todo: "Create network security group nsg-snet-app in sub-corp-app1 / rg-corp-app1-network, then create vnet-corp-app1 again with snet-app using it.",
+      why: "An NSG must be in the same subscription and region as the virtual network it protects. With the NSG on the subnet, the request meets the policy and goes through. The landing zone didn't stop the app team building: it made the safe way the only way.",
+      link: href("nsgs"),
+      linkLabel: "Open network security groups (+ Create)",
+      done: (c) => corpWorkloadSubnets(c.t).some((s) => s.nsgId),
+    },
+    {
+      id: "denied-vpn",
+      title: "Try your own VPN gateway",
+      todo: "The app team wants a VPN of its own to the office. Create a virtual network gateway (VPN) in vnet-corp-app1, with a GatewaySubnet such as 10.20.255.0/27.",
+      why: "Deny-HybridNetworking lists virtual network gateways, ExpressRoute and Virtual WAN resources as not allowed types in Corp. Corp landing zones reach on-premises through the connectivity hub's gateways, which the platform team runs, so routing and inspection stay in one place.",
+      link: href("vpngateways"),
+      linkLabel: "Open virtual network gateways (+ Create)",
+      done: (c) => c.visited.includes("policy-denied:Deny-HybridNetworking"),
+    },
+    {
+      id: "peer",
+      title: "Peer the spoke to the hub",
+      todo: "On vnet-hub's Peerings tab, add a peering with vnet-corp-app1 (it creates both links). Allow forwarded traffic on vnet-corp-app1's link: the firewall forwards dc01's replies into the spoke.",
+      why: "The hub is in another subscription (sub-connectivity). Peering across subscriptions works the same way: each side needs its own link, and you need rights on both virtual networks. Lab Admin is Owner at the Azure Landing Zones group, so both are in reach.",
+      link: href("vnets", "vnet-hub", "peerings"),
+      linkLabel: "Open vnet-hub's peerings",
+      done: (c) => corpPeered(c.t),
+    },
+    {
+      id: "route",
+      title: "Send the spoke's traffic through afw-hub",
+      todo: "Create a route table in sub-corp-app1 / rg-corp-app1-network with 0.0.0.0/0 to virtual appliance 10.0.1.4, and attach it to snet-app.",
+      why: `Peering alone would send traffic for dc01 nowhere: Identity is a different spoke, and peering isn't transitive. The default route makes afw-hub the next hop for everything, the hub-and-spoke pattern every landing zone uses, and the firewall's policy already allows 10.20.0.0/16 to reach Identity.`,
+      link: href("routetables"),
+      linkLabel: "Open route tables (+ Create)",
+      done: (c) => corpRouted(c.t),
+    },
+    {
+      id: "prove-it",
+      title: "Ping dc01 from app01",
+      todo: `Create Linux VM app01 in vnet-corp-app1 / snet-app, open its terminal and run ping ${LZ_DC01}.`,
+      why: "The ping leaves the Corp landing zone through afw-hub, which allows it, and reaches dc01 in the Identity landing zone, whose own spoke default-routes the reply back through the firewall. Three subscriptions, one path, and the platform team controls the middle of it.",
+      link: href("vms"),
+      linkLabel: "Open virtual machines",
+      done: (c) => c.t.vms.some((v) => corpWorkloadSubnets(c.t).some((s) => s.id === v.subnetId) && c.visited.includes(`pass-via:afw-hub:${v.id}:${LZ_DC01}`)),
+    },
+  ],
+};
+
+export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, NSG_LAB, LB_PROBE_LAB, NAT_LAB, AGW_LAB, WAF_LAB, RESOLVER_LAB, ROUTE_SERVER_LAB, VPN_LAB, B2B_LAB, ER_LAB, FRONT_DOOR_LAB, LANDING_ZONE_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB, PIPELINE_LAB, PIPELINE_ACCESS_LAB, COMPLETE_MODE_LAB];
 export const labById = (id: string | undefined) => LABS.find((l) => l.id === id) ?? LABS[0];
 
 export function progress(lab: Lab, c: LabContext) {
