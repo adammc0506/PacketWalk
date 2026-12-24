@@ -993,18 +993,30 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   (rulesets follow their resolver), Route Server, NAT gateway created with subnets (Learn manage-subnet). The resource
   group picker only shows when there is more than one group. smoke-live.cjs waits up to 10 s for the first heading.
 
+- Governance: Azure Policy initiatives (policy.ts; Learn concepts/initiative-definition-structure). A `PolicyDefinition`
+  with `members` ({ referenceId, definitionId, parameter mapping }) is an initiative (no effects of its own); an
+  assignment's `definitionId` may name one. `memberAssignments(a)` expands it into one evaluated assignment per member
+  (initiative parameters or their defaults passed through, `setId` / `referenceId`); `evaluateRequest` evaluates
+  members (Deny identifiers add `policySetDefinition` + `policyDefinitionReferenceId`, audits name the reference id),
+  `assignmentCompliance` combines members (non-compliant if any is), `effectiveEffect` = first non-Disabled member,
+  `policyIssues` refuses `effect` on an initiative and values outside a parameter's `allowedValues`. ARM id
+  `.../policySetDefinitions/<name>` at the root group (IaC export/import already generic). Simulated: Enforce-ALZ-Sandbox
+  1.1.0 (SandboxNotAllowed = Not allowed resource types, SandboxDenyVnetPeering = new custom definition
+  Deny-VNET-Peer-Cross-Sub: remote VNet not in allowedVnets and not in the peering's own subscription), assigned in
+  the landing zone starter at Sandbox as "Enforce ALZ Sandbox Guardrails" with `ALZ_SANDBOX_NOT_ALLOWED` (ALZ library).
+  UI: definitions list members, assign form and assignment blade have selects for `allowedValues` parameters,
+  effect columns read "Initiative (Deny, Deny)". Engine tests initiative.test.ts. Governance is done.
+
 ## Next, in order
 
 1. The v2 roadmap from the requirements doc is complete (Load Balancer, NAT Gateway, Application Gateway/WAF, Private
    Resolver, Route Server, VPN/ExpressRoute, Front Door, governance/landing zone, each with a lab and gallery template).
    Don't invent large new scope: do polish, accessibility and mobile checks (polish 1 and 2 done: axe clean, no phone
    sideways scroll, keyboard walk, terminal/map screen-reader support). Optional later, smallest first:
-   - Governance: the sandbox Enforce-ALZ-Sandbox initiative (initiatives aren't simulated). Moving resources and
-     placement on every create form are done.
    - Route Server: `vtysh -c "show ip bgp summary"` in the terminal, an RS device on the map.
    - Load Balancer: public frontends on the map, outbound rules, inbound NAT rules, VM-to-public-frontend hairpin.
    Adam's decision (2026-12-24): stop after the Load Balancer item. ExpressRoute and Front Door extras are out of
-   scope. When the Governance, Route Server and Load Balancer items above are all done, the build is finished:
+   scope. Governance is done (2026-12-24). When the Route Server and Load Balancer items above are done, the build is finished:
    remove this list, say so here, and future runs only check that main builds and the live site passes smoke-live.cjs.
 
 ## Needs a human
