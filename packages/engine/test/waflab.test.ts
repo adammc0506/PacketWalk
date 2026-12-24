@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { evaluateWaf, runCommand, toBicep, parseBicep, validate, wafTestMarks, type Topology } from "../src/index";
 // The web app's real lab templates.
-import { wafLab, wafTunedTemplate } from "../../../apps/web/src/templates";
+import { wafLab, wafTunedTemplate } from "../../../apps/web/src/azure/templates";
 
 const errors = (t: Topology) => validate(t).filter((i) => i.severity === "error").map((i) => i.message);
 const ATTACK = `curl "http://10.80.0.10/product?id=1' or '1'='1"`;

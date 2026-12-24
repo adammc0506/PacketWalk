@@ -22,7 +22,7 @@
 // Templates (`template:` steps/jobs/stages, `extends`) aren't simulated: they're reported as errors
 // so nothing is silently skipped.
 
-import { parseYaml, YamlError, type YamlEntry, type YamlNode } from "./yaml";
+import { parseYaml, YamlError, type YamlEntry, type YamlNode } from "../shared/yaml";
 
 export interface PipelineIssue { line: number; col: number; message: string }
 

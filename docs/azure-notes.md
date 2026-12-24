@@ -2,7 +2,7 @@
 
 Reference notes, moved out of CLAUDE.md on 2026-12-24 so every session doesn't load them. Search this file for the
 feature you are touching (or mirroring on AWS) instead of reading it all. File paths are from before the AWS build:
-step 0.3 of docs/aws-build.md moves the engine files into `src/azure` and `src/shared`.
+engine and web files now sit in `src/azure`, except a few in `src/shared` (ip, yaml, hcl; nav, menu, labCatalogue).
 
 ## Done
 

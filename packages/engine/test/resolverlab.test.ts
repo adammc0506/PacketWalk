@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { inboundEndpointIp, resolveForVnet, runCommand, validate, type Topology } from "../src/index";
 // The web app's real lab templates.
-import { resolverLab, resolverTemplate } from "../../../apps/web/src/templates";
+import { resolverLab, resolverTemplate } from "../../../apps/web/src/azure/templates";
 
 const issues = (t: Topology, sev: "error" | "warning") => validate(t).filter((i) => i.severity === sev).map((i) => `${i.resource}: ${i.message}`);
 const API = "api.internal.contoso.com";

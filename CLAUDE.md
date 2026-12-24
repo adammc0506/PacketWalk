@@ -29,11 +29,13 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
 
 ## Layout
 
-- `packages/engine`: model (`types.ts`), IP maths, NSGs, effective routes, packet walk (`walk.ts`),
-  validation, Bicep/Terraform export (`iac.ts`). Unit tests in `packages/engine/test`.
-- Addresses (`apps/web/src/nav.ts`): Azure pages at `#/azure/...` via `href()`, shared pages at `#/labs`, `#/welcome` via `sharedHref()`. Old addresses redirect.
-- `apps/web`: React + Vite portal-style UI. `store.tsx` (topology in localStorage), `pages/*`,
-  `guide.tsx` + `labs.ts` (guided labs), `pages/topology.tsx` (SVG map).
+- Three folders in both `packages/engine/src` and `apps/web/src`: `azure`, `aws`, and `shared` for code both clouds need. `azure` and `aws` never import
+  from each other. The engine exports Azure names directly and AWS ones under `aws.`
+- `packages/engine/src/azure`: model (`types.ts`), NSGs, effective routes, packet walk (`walk.ts`), validation, Bicep/Terraform export (`iac.ts`).
+  `shared`: IP maths, YAML and HCL readers. Unit tests in `packages/engine/test`.
+- Addresses (`apps/web/src/shared/nav.ts`): Azure pages at `#/azure/...` via `href()`, shared pages at `#/labs`, `#/welcome` via `sharedHref()`. Old addresses redirect.
+- `apps/web/src`: React + Vite portal-style UI. `main.tsx` (shell), `azure/store.tsx` (topology in localStorage), `azure/pages/*`,
+  `azure/guide.tsx` + `azure/labs.ts` (guided labs), `azure/pages/topology.tsx` (SVG map).
 
 ## Done
 

@@ -12,7 +12,7 @@
 // The walk itself (client leg, backend leg, health) lives in walk.ts.
 
 import { isPrivateIp } from "./firewall";
-import { cidrContains, ipToInt, nextFreeIp, parseCidr } from "./ip";
+import { cidrContains, ipToInt, nextFreeIp, parseCidr } from "../shared/ip";
 import { findSubnet } from "./model";
 import type { AgwBackendSettings, AgwListener, AgwProbe, AgwRule, AppGateway, Nsg, Topology } from "./types";
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { fdEndpointHost, FRONT_DOOR_BACKEND_IP, FRONT_DOOR_IP, frontDoorOriginHealth, INTERNET_SOURCE, parseBicep, parseQuickBuild, parseTerraform, securityVerdict, toBicep, toQuickBuild, toTerraform, validate, walk, type NsgRule, type Topology } from "../src/index";
 // The web app's real lab templates.
-import { frontDoorLab, frontDoorTemplate } from "../../../apps/web/src/templates";
+import { frontDoorLab, frontDoorTemplate } from "../../../apps/web/src/azure/templates";
 
 const errors = (t: Topology) => validate(t).filter((i) => i.severity === "error").map((i) => `${i.resource}: ${i.message}`);
 const host = fdEndpointHost("shop");

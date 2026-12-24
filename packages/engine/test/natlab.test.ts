@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { outboundMethod, runCommand, validate, type Topology } from "../src/index";
 // The web app's real lab templates.
-import { natGatewayTemplate, natLab } from "../../../apps/web/src/templates";
+import { natGatewayTemplate, natLab } from "../../../apps/web/src/azure/templates";
 
 const errors = (t: Topology) => validate(t).filter((i) => i.severity === "error").map((i) => i.message);
 const curl = (t: Topology) => runCommand(t, "vm-app01", "curl ifconfig.me");

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { connectionStatus, lookupRoute, parseBicep, parseQuickBuild, parseTerraform, routeExchange, runCommand, toBicep, toQuickBuild, toTerraform, validate, walk, type Topology } from "../src/index";
 // The web app's real lab templates.
-import { branchToBranchLab, branchToBranchTemplate } from "../../../apps/web/src/templates";
+import { branchToBranchLab, branchToBranchTemplate } from "../../../apps/web/src/azure/templates";
 
 const errors = (t: Topology) => validate(t).filter((i) => i.severity === "error").map((i) => `${i.resource}: ${i.message}`);
 const ping = (t: Topology) => walk(t, { sourceVmId: "vm-branch01", destinationIp: "10.200.1.4", protocol: "Icmp" });

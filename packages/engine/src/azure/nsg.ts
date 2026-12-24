@@ -1,7 +1,7 @@
 // NSG evaluation: Azure's default rules, service tags, port ranges and priority order.
 
 import { FRONT_DOOR_BACKEND_PREFIX } from "./fdNames";
-import { cidrContains } from "./ip";
+import { cidrContains } from "../shared/ip";
 import { findSubnet, peeredVnets, vnetOfIp } from "./model";
 import type { Direction, Nsg, NsgRule, Protocol, Topology } from "./types";
 

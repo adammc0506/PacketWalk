@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { INTERNET_SOURCE, probeInstance, runCommand, securityVerdict, validate, walk, type Topology } from "../src/index";
 // The web app's real lab templates.
-import { lbHealthyTemplate, lbProbeLab, publicLbTemplate } from "../../../apps/web/src/templates";
+import { lbHealthyTemplate, lbProbeLab, publicLbTemplate } from "../../../apps/web/src/azure/templates";
 
 const errors = (t: Topology) => validate(t).filter((i) => i.severity === "error").map((i) => i.message);
 const FE = "10.40.2.10";

@@ -1,7 +1,7 @@
 // Effective routes per subnet: system routes, peering routes and user routes (UDRs),
 // with Azure's selection: longest prefix wins; on an equal prefix, User beats System.
 
-import { cidrContains, parseCidr } from "./ip";
+import { cidrContains, parseCidr } from "../shared/ip";
 import { findSubnet, peeredVnets } from "./model";
 import { endpointPolicies, privateEndpoints } from "./privatelink";
 import { bgpRoutesForSubnet } from "./routeServer";

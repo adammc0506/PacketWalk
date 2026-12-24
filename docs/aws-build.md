@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 0.3 by 21a969 at 2026-12-24T22:12:39Z
+Claim: none
 
 ## Claiming a step
 
@@ -109,7 +109,7 @@ Vendor docs, for every step:
   later `compare`). Every old address redirects with `location.replace`, tab and encoded ids kept. Page code and lab marks keep
   seeing the route without `azure/`, so half-finished labs still tick. Search splits addresses by position: fix it.
   Done when: tests cover the redirect function; smoke check opens five old addresses; a lab half done before the change completes.
-- [ ] **0.3 Engine folders.** `git mv` the engine into `src/azure` and `src/shared` (ip, yaml, hcl first; split others only when AWS
+- [x] **0.3 Engine folders.** `git mv` the engine into `src/azure` and `src/shared` (ip, yaml, hcl first; split others only when AWS
   needs them). `index.ts` exports the same names. Add empty `src/aws`, exported as the namespace `aws` because names such as
   Subnet and RouteTable clash. Same split in `apps/web/src`. No behaviour change.
   Done when: Azure tests pass with only import paths edited.
@@ -244,3 +244,13 @@ route without `azure/`, used by `useRoute`) and `redirectFor()` (old address to 
   rules in this step.
 - Seen twice in the first minutes after the deploy: a live page load stayed blank for 20 s before any app code ran (one `regression.cjs` part stopped on it). Not
   reproduced in 1,000 later live loads or 340 local ones, and `regression.cjs` then passed three times. Cause not proven; if it returns, log unfinished downloads.
+
+**0.3 Engine folders (2026-12-24).** `packages/engine/src`: `shared` (ip, yaml, hcl), `azure` (everything else), `aws` (empty). `index.ts` exports the
+same 780-odd names plus `aws`. `apps/web/src`: `shared` (nav, menu functions, `SideMenu`, `labCatalogue`), `azure` (pages, store, templates, labs, guide,
+ui, `AZURE_MENU`), `main.tsx` and `styles.css` on top. No vendor rules in this step.
+- Checked: an unminified build before and after has the same code; only the order of `types`/`yaml` and the module path comments differ. Tests changed
+  in import paths only (plus the path `catalogue.test.ts` reads `labs.ts` from).
+- Engine tests stay in `packages/engine/test`; put AWS ones in `test/aws`. Create `apps/web/src/aws` in 0.4 with its first file.
+- `nextFreeIp` and `usableAddresses` in `shared/ip.ts` are written to Azure's rules. In 1.1 check them against the AWS subnet page before using them.
+- `azure/ui.tsx` mixes generic parts (`Cmd`, `Empty`, `Toggle`, `Essentials`, `Status`) with Azure ones (`Blade` adds IAM and Tags, checks access). In 0.4
+  move the generic ones to `shared`. The labs and welcome pages stay in `azure` until 0.5 because they use the Azure store.

@@ -1,6 +1,6 @@
 import { fdEndpointHost, FRONT_DOOR_BACKEND_IP, FRONT_DOOR_IP, frontDoorOriginHealth, circuitEdge, edgeRoutes, peerStatuses, routeExchange, agwBackendHealth, probeInstance, defaultRequest, effectiveWafPolicy, evaluateWaf, automaticSpName, firewallEgress, natGatewayForSubnet, WHATS_MY_IP, deployTemplate, parseNetworkText, repoFile, RG_SCOPE, BLOB_PRIVATELINK_ZONE, securityVerdict, checkAccess, firewallDns, lookupRoute, devicesOf, directoryRolesOf, signInLocations, directoryOf, evaluateDevice, evaluatePolicy, evaluateSignIn, portalSignIn, evaluateFirewall, inboundEndpointIp, INTERNET_SOURCE, peeringState, resolveForVnet, resourceScopeByName, storagePublicIp, type Topology } from "@packetwalk/engine";
 import type { LastTest } from "./lastTest";
-import { href } from "./nav";
+import { href } from "../shared/nav";
 import { frontDoorLab, agwLab, wafLab, resolverLab, routeServerLab, vpnLab, branchToBranchLab, erLab, caLab, customDnsLab, dnsLab, entraRolesLab, firewallDnsLab, firewallLab, forcedTunnelLab, fqdnRuleLab, hubAndSpoke, lbProbeLab, natLab, nsgLab, peeringLab, completeModeLab, pipelineAccessLab, pipelineLab, privateEndpointLab, rbacLab, landingZoneLab, LZ_SUBS } from "./templates";
 
 export interface LabContext {

@@ -10,7 +10,7 @@ import { expressRouteIssues } from "./expressRoute";
 import { frontDoorIssues } from "./frontDoor";
 import { appGatewayIssues } from "./appGateway";
 import { wafIssues } from "./waf";
-import { cidrContains, cidrsOverlap, intToIp, parseCidr } from "./ip";
+import { cidrContains, cidrsOverlap, intToIp, parseCidr } from "../shared/ip";
 import { FIREWALL_MAX_DNS_SERVERS, firewalls, isPrivateIp, policies } from "./firewall";
 import { AZURE_DNS, dnsServerAt, dnsZones, isPrivateLinkZone, proxyOffReason, RESERVED_ZONE_NAMES } from "./dns";
 import { findSubnet, link } from "./model";

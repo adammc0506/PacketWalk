@@ -14,7 +14,7 @@
 // Error 4, Warning 3, Notice 2; a score of 5 or more blocks in Prevention mode (mandatory rule 949110)
 // and is only logged in Detection mode. A blocked client gets 403 and the request never reaches a backend.
 
-import { cidrContains } from "./ip";
+import { cidrContains } from "../shared/ip";
 import type { AgwListener, AppGateway, HttpRequest, Topology, WafCustomRule, WafExclusion, WafMatchCondition, WafPolicy, WafRuleSet } from "./types";
 
 export const wafPolicies = (t: Topology): WafPolicy[] => t.wafPolicies ?? [];

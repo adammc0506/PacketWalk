@@ -9,7 +9,7 @@
 // - https://learn.microsoft.com/azure/firewall/firewall-known-issues
 //   Inbound connections to the public IP are SNATed to a firewall private IP (symmetric routing).
 
-import { cidrContains, nextFreeIp } from "./ip";
+import { cidrContains, nextFreeIp } from "../shared/ip";
 import { findSubnet } from "./model";
 import { portMatches, type Flow } from "./nsg";
 import type { Firewall, FirewallPolicy, FirewallRuleCollection, Topology } from "./types";

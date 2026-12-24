@@ -7,7 +7,7 @@
 //   troubleshoot-route-server, route-injection-in-spokes, virtual-networks-udr-overview,
 //   virtual-network-manage-peering.
 
-import { cidrContains, ipToInt, parseCidr } from "./ip";
+import { cidrContains, ipToInt, parseCidr } from "../shared/ip";
 import { findSubnet, link, peeredVnets, vmByIp } from "./model";
 import { securityVerdict } from "./nsg";
 import { effectiveRoutes, type EffectiveRoute } from "./routes";

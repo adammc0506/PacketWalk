@@ -1,7 +1,7 @@
-// IPv4 and CIDR helpers, with Azure subnet rules.
+// IPv4 and CIDR helpers. The two subnet functions at the end follow Azure's rules.
 
-
-import type { Cidr } from "./types";
+/** An address block, such as "10.0.0.0/16". */
+export type Cidr = string;
 
 /** Parse dotted IPv4 to a 32-bit unsigned number. */
 export function ipToInt(ip: string): number {

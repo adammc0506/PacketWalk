@@ -4,7 +4,7 @@
 import { agwFrontendAt, agwInstanceIps, agwPoolTargets, effectiveProbe, routeRequest } from "./appGateway";
 import { inboundEndpointAt } from "./resolver";
 import { evaluateFirewall, isPrivateIp, firewallByPrivateIp, firewallByPublicIp, firewallDns, firewallPrivateIp, firewalls } from "./firewall";
-import { cidrContains } from "./ip";
+import { cidrContains } from "../shared/ip";
 import { balance, hasAnyNsg, lbFrontendAt, lbOutboundFor, lbPublicFrontendAt } from "./loadBalancer";
 import { findSubnet, link, peeredVnets, vnetOfIp } from "./model";
 import { defaultRequest, effectiveWafPolicy, evaluateWaf, splitUri, type WafVerdict } from "./waf";

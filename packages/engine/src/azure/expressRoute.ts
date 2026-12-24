@@ -15,7 +15,7 @@
 // default, Learn: "Virtual network-to-virtual network connectivity over an ExpressRoute circuit is disabled by
 // default"), authorizations across subscriptions, route filters, Route Server route exchange with ExpressRoute.
 
-import { cidrContains, cidrsOverlap, intToIp, parseCidr } from "./ip";
+import { cidrContains, cidrsOverlap, intToIp, parseCidr } from "../shared/ip";
 import { findSubnet, link, peeredVnets } from "./model";
 import type { EffectiveRoute } from "./routes";
 import type { ErConnection, ErGateway, ErGatewaySku, ExpressRouteCircuit, Topology, VNet, Vm } from "./types";

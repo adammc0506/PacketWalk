@@ -1,13 +1,13 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { LAB_ORDER, nextLab } from "../../../apps/web/src/labCatalogue";
-import { lzChildren, lzNode, lzReaches, lzRulesAt, LZ_ASSIGNMENTS, LZ_JOURNEYS, LZ_NODES, LZ_SCENARIOS } from "../../../apps/web/src/landingZoneMap";
-import { landingZoneTemplate } from "../../../apps/web/src/templates";
+import { LAB_ORDER, nextLab } from "../../../apps/web/src/shared/labCatalogue";
+import { lzChildren, lzNode, lzReaches, lzRulesAt, LZ_ASSIGNMENTS, LZ_JOURNEYS, LZ_NODES, LZ_SCENARIOS } from "../../../apps/web/src/azure/landingZoneMap";
+import { landingZoneTemplate } from "../../../apps/web/src/azure/templates";
 
 describe("lab catalogue", () => {
   it("lists every lab in labs.ts exactly once", () => {
     // labs.ts imports the React store, so read its ids from the source.
-    const src = readFileSync(new URL("../../../apps/web/src/labs.ts", import.meta.url), "utf8");
+    const src = readFileSync(new URL("../../../apps/web/src/azure/labs.ts", import.meta.url), "utf8");
     const ids = [...src.matchAll(/^export const \w+: Lab = \{\n {2}id: "([^"]+)"/gm)].map((m) => m[1]);
     expect(ids.length).toBe(/LABS: Lab\[\] = \[(.*?)\]/.exec(src)![1].split(",").length);
     expect([...LAB_ORDER].sort()).toEqual(ids.sort());

@@ -3,7 +3,7 @@ import { armIds, assignIps, ensureConnectionIdentities, withDevOpsProject, runPi
 import { galleryById } from "./gallery";
 import { labById } from "./labs";
 import type { LastTest } from "./lastTest";
-import { routeOf } from "./nav";
+import { routeOf } from "../shared/nav";
 
 interface Store {
   topology: Topology;
@@ -362,4 +362,4 @@ export function useRoute(): string[] {
   return parts;
 }
 
-export { href, sharedHref } from "./nav";
+export { href, sharedHref } from "../shared/nav";

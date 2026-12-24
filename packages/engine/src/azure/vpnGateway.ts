@@ -10,7 +10,7 @@
 // vpn-gateway-vpn-faq (BGP and gateway subnet sections), vpn-gateway-bgp-overview, configure-bgp,
 // virtual-networks-udr-overview, virtual-network-manage-peering.
 
-import { cidrContains, cidrsOverlap, intToIp, parseCidr } from "./ip";
+import { cidrContains, cidrsOverlap, intToIp, parseCidr } from "../shared/ip";
 import { findSubnet, link, peeredVnets } from "./model";
 import type { EffectiveRoute } from "./routes";
 import { exchangeForGateway, programmedRoutes } from "./routeServer";

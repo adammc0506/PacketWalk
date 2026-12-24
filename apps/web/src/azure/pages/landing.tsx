@@ -3,7 +3,7 @@
 
 import { useEffect } from "react";
 import { href, sharedHref, useStore } from "../store";
-import { LAB_GROUPS } from "../labCatalogue";
+import { LAB_GROUPS } from "../../shared/labCatalogue";
 import { LABS } from "../labs";
 import { useReducedMotion } from "../ui";
 

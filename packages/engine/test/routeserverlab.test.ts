@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { lookupRoute, parseBicep, peerStatuses, programmedRoutes, runCommand, toBicep, toQuickBuild, parseQuickBuild, validate, walk, type Topology } from "../src/index";
 // The web app's real lab templates.
-import { routeServerLab, routeServerTemplate } from "../../../apps/web/src/templates";
+import { routeServerLab, routeServerTemplate } from "../../../apps/web/src/azure/templates";
 
 const issues = (t: Topology, sev: "error" | "warning") => validate(t).filter((i) => i.severity === sev).map((i) => `${i.resource}: ${i.message}`);
 const rs = (t: Topology) => t.routeServers![0];

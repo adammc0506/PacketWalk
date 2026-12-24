@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useStartLab, useProgress } from "../guide";
-import { catalogueEntry, groupOfLab, LAB_GROUPS, LAB_LEVELS, LAB_ORDER, nextLab, type LabLevel } from "../labCatalogue";
+import { catalogueEntry, groupOfLab, LAB_GROUPS, LAB_LEVELS, LAB_ORDER, nextLab, type LabLevel } from "../../shared/labCatalogue";
 import { LABS } from "../labs";
 import { href, sharedHref, useStore } from "../store";
 import { Blade, Empty } from "../ui";

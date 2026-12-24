@@ -31,7 +31,7 @@
 // Not modelled yet: custom domains and certificates, caching, rule sets, WAF policies, Private Link origins
 // (Premium), session affinity, HTTPS redirect, origin path, latency.
 
-import { cidrContains } from "./ip";
+import { cidrContains } from "../shared/ip";
 import { fdEndpointHost, FRONT_DOOR_BACKEND_PREFIX } from "./fdNames";
 import { publicDns } from "./privatelink";
 import { splitUri } from "./waf";

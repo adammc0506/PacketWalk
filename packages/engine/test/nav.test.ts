@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { LABS } from "../../../apps/web/src/labs";
-import { AZURE_MENU } from "../../../apps/web/src/menu";
-import { href, redirectFor, routeOf, sharedHref } from "../../../apps/web/src/nav";
+import { LABS } from "../../../apps/web/src/azure/labs";
+import { AZURE_MENU } from "../../../apps/web/src/azure/menu";
+import { href, redirectFor, routeOf, sharedHref } from "../../../apps/web/src/shared/nav";
 
 const fixture = (name: string) => JSON.parse(readFileSync(new URL(`../../../scripts/fixtures/${name}`, import.meta.url), "utf8"));
 

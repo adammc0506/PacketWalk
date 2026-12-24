@@ -1,6 +1,6 @@
 // Lookups over a topology, plus Azure-style IP allocation.
 
-import { cidrContains, nextFreeIp } from "./ip";
+import { cidrContains, nextFreeIp } from "../shared/ip";
 import type { PeeringLink, Subnet, Topology, Vm, VNet } from "./types";
 
 export interface Located {

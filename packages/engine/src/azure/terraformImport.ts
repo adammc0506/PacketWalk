@@ -12,7 +12,7 @@
 // registration_enabled defaults to false; azurerm_storage_account public network access defaults to
 // enabled (public_network_access_enabled in 4.x, public_network_access = "Enabled" later).
 
-import { parseHcl, show, HclSyntaxError, type HclBody, type HclValue } from "./hcl";
+import { parseHcl, show, HclSyntaxError, type HclBody, type HclValue } from "../shared/hcl";
 import { assignIps } from "./model";
 import { nextPublicIp, usedPublicIps } from "./loadBalancer";
 import { nextNatPublicIp } from "./natGateway";

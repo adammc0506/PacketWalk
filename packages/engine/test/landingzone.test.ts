@@ -4,7 +4,7 @@ import {
   toBicep, toGovernanceBicep, toGovernanceTerraform, toTerraform, validate, walk, type Topology,
 } from "../src/index";
 // The web app's real template.
-import { landingZoneTemplate, LZ_SUBS } from "../../../apps/web/src/templates";
+import { landingZoneTemplate, LZ_SUBS } from "../../../apps/web/src/azure/templates";
 
 const errors = (t: Topology) => validate(t).filter((i) => i.severity === "error").map((i) => `${i.resource}: ${i.message}`);
 const lz = () => landingZoneTemplate();

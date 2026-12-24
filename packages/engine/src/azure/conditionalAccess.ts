@@ -33,7 +33,7 @@
 import type { Directory } from "./identity";
 import { principalIds, principalName } from "./identity";
 import { devicesOf, evaluateDevice, type DevicePlatform } from "./devices";
-import { cidrContains, ipToInt } from "./ip";
+import { cidrContains, ipToInt } from "../shared/ip";
 
 export type CaPolicyState = "On" | "Off" | "Report-only";
 export type CaPlatform = DevicePlatform | "Linux";

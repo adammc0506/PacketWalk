@@ -1,7 +1,7 @@
 import { lookupRoute, effectiveRoutes, effectiveSecurityRules, securityVerdict, parseNetworkText, QUICK_BUILD_SYNTAX, toBicep, toQuickBuild, toTerraform, validate } from "@packetwalk/engine";
 import { useEffect, useRef, useState } from "react";
 import { GALLERY, galleryById } from "./gallery";
-import { nextLab } from "./labCatalogue";
+import { nextLab } from "../shared/labCatalogue";
 import { labById, progress } from "./labs";
 import { href, QUICK_BUILD_START, useStore } from "./store";
 

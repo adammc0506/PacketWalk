@@ -36,7 +36,7 @@
 //   instead, so a ruleset linked to it isn't used by its VMs (see resolveDns in dns.ts).
 
 import { findSubnet } from "./model";
-import { cidrContains, intToIp, parseCidr } from "./ip";
+import { cidrContains, intToIp, parseCidr } from "../shared/ip";
 import type { DnsForwardingRule, DnsForwardingRuleset, DnsResolver, ResolverInboundEndpoint, ResolverOutboundEndpoint, Topology } from "./types";
 
 export const DNS_RESOLVER_DELEGATION = "Microsoft.Network/dnsResolvers";

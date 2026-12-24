@@ -4,7 +4,7 @@ import {
   scopeCompliance, toGovernanceBicep, toGovernanceTerraform, validate, type PolicyAssignment, type Topology,
 } from "../src/index";
 // The web app's real template.
-import { landingZoneTemplate, LZ_SUBS } from "../../../apps/web/src/templates";
+import { landingZoneTemplate, LZ_SUBS } from "../../../apps/web/src/azure/templates";
 
 const errors = (t: Topology) => validate(t).filter((i) => i.severity === "error").map((i) => `${i.resource}: ${i.message}`);
 const sandbox = { subscriptionId: LZ_SUBS.sandbox, resourceGroup: "rg-sandbox" };

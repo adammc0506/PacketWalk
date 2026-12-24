@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { assignIps, authorizationErrors, evaluateRequest, lookupRoute, peeringState, validate, walk, type Topology } from "../src/index";
 // The web app's real lab and template.
-import { landingZoneLab, LZ_SUBS } from "../../../apps/web/src/templates";
+import { landingZoneLab, LZ_SUBS } from "../../../apps/web/src/azure/templates";
 
 const errors = (t: Topology) => validate(t).filter((i) => i.severity === "error").map((i) => `${i.resource}: ${i.message}`);
 const corp = { subscriptionId: LZ_SUBS.corp, resourceGroup: "rg-corp-app1-network" };

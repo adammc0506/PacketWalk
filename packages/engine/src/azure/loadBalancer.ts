@@ -6,7 +6,7 @@
 // as the destination (Learn load-balancer-floating-ip: "Azure exposes the VM instances' IP address")
 // and the client's IP as the source, so backend NSGs and replies work as for direct traffic.
 
-import { cidrContains, parseCidr } from "./ip";
+import { cidrContains, parseCidr } from "../shared/ip";
 import { isPrivateIp } from "./firewall";
 import { findSubnet } from "./model";
 import { securityVerdict, type Flow } from "./nsg";

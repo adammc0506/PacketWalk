@@ -1,6 +1,6 @@
 import { outsidePlacements, toBicep, toGovernanceBicep, toGovernanceTerraform, toTerraform } from "@packetwalk/engine";
 import { useState } from "react";
-import { href } from "../nav";
+import { href } from "../../shared/nav";
 import { useStore } from "../store";
 import { Blade, Cmd } from "../ui";
 

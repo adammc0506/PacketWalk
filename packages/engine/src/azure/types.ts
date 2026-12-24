@@ -1,7 +1,8 @@
 // Topology model. Field names follow Azure's where practical so click-ops, IaC and the
 // engine all speak the same language. Everything is plain JSON so it can be saved and shared.
 
-export type Cidr = string;
+import type { Cidr } from "../shared/ip";
+export type { Cidr };
 export type Protocol = "Tcp" | "Udp" | "Icmp";
 export type NsgProtocol = Protocol | "*";
 export type Direction = "Inbound" | "Outbound";

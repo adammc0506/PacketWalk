@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { AZURE_MENU, groupOf, parseOpenGroups, withGroup } from "../../../apps/web/src/menu";
+import { AZURE_MENU } from "../../../apps/web/src/azure/menu";
+import { groupOf, parseOpenGroups, withGroup } from "../../../apps/web/src/shared/menu";
 
 const links = AZURE_MENU.flatMap((g) => g.links);
 
