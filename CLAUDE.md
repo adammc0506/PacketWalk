@@ -1036,13 +1036,33 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   `lbBackendVnet()`) at the bottom of its first backend's VNet card; an LB without backends isn't drawn. Internet tests to
   the public IP draw frontend -> chosen backend. "Map as a list" lists them.
 
+- Load Balancer extra: outbound rules, slice 1 (engine + UI). `LoadBalancer.outboundRules` (optional; `LbOutboundRule`
+  { name, frontends[], backendPool, protocol Tcp/Udp/All, allocatedOutboundPorts (0/absent = default), idleTimeoutMinutes,
+  enableTcpReset }) and `LbRule.disableOutboundSnat` (absent = ARM default false = implicit SNAT). `lbOutboundFor(t, vmId,
+  flow)` (loadBalancer.ts), Learn load-balancer-outbound-connections priority: NAT gateway > (instance public IP, not
+  simulated) > outbound rule (stable hash over its frontends) > a load-balancing rule's implicit SNAT for its own protocol only
+  (outbound-rules scenario 6) > default outbound access; ICMP through a load balancer outbound method fails ("doesn't support
+  ICMP for outbound NAT"); internal LBs give none. Walk's Internet case uses it (step kind "loadbalancer", `egressIp`);
+  `outboundMethod(t, subnet, vmId?)` kind "loadbalancer" (VM Networking row links the LB's Outbound rules tab).
+  `defaultSnatPorts` / `snatPortsPerInstance` (Learn default port allocation table). Validation: public LB only, frontends/pool
+  exist, a rule sharing a frontend with an outbound rule must disable SNAT (ARM
+  LoadBalancingRuleMustDisableSNATSinceSameFrontendIPConfigurationIsReferencedByOutboundRule), ports multiple of 8 and <= 64,000
+  per frontend IP across the pool, idle 4-120, warning when a NAT gateway on the subnet takes precedence. UI: LB blade "Outbound
+  rules" tab (add/delete, ports per instance), "+ Add public frontend", rules "Outbound SNAT" column + toggle, rule form and
+  create blade default to "Use outbound rules (recommended)" like the portal. Engine tests lboutbound.test.ts.
+  Not yet (slice 2): IaC. Bicep/Terraform don't write `disableOutboundSnat` or outbound rules, importers note them, quick-build
+  doesn't know them, and a pipeline deploy (deploy.ts `armResources`) drops them.
+
 ## Next, in order
 
 1. The v2 roadmap from the requirements doc is complete (Load Balancer, NAT Gateway, Application Gateway/WAF, Private
    Resolver, Route Server, VPN/ExpressRoute, Front Door, governance/landing zone, each with a lab and gallery template).
    Don't invent large new scope: do polish, accessibility and mobile checks (polish 1 and 2 done: axe clean, no phone
    sideways scroll, keyboard walk, terminal/map screen-reader support). Optional later, smallest first:
-   - Load Balancer: outbound rules, inbound NAT rules, VM-to-public-frontend hairpin (public frontends on the map are done).
+   - Load Balancer: outbound rules IaC (slice 2: Bicep `outboundRules` + rule `disableOutboundSnat`, Terraform
+     `azurerm_lb_outbound_rule` (allocated_outbound_ports default 1024 in azurerm, so always write it; `tcp_reset_enabled`,
+     importer also reads `enable_tcp_reset`) + `disable_outbound_snat`, importers, quick-build, deploy.ts), then inbound NAT
+     rules, then VM-to-public-frontend hairpin (source = the VM's egress IP from `lbOutboundFor`/NAT/firewall).
    Adam's decision (2026-12-24): stop after the Load Balancer item. ExpressRoute and Front Door extras are out of
    scope. Governance is done (2026-12-24). When the Load Balancer item above is done (Route Server extras are done), the build is finished:
    remove this list, say so here, and future runs only check that main builds and the live site passes smoke-live.cjs.
