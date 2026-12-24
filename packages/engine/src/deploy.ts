@@ -100,6 +100,7 @@ import { nextRouteServerPublicIp } from "./routeServer";
 import { nextVpnPublicIp, vpnGatewayAsn } from "./vpnGateway";
 import { circuitServiceKey } from "./expressRoute";
 import { validate } from "./validate";
+import type { ImportResult } from "./iacImport";
 import type { DnsForwardingRuleset, DnsResolver, Firewall, FirewallPolicy, LoadBalancer, PeeringLink, PrivateDnsZone, RouteServer, Topology, VpnConnection, VpnGateway, LocalNetworkGateway, ErConnection, ErGateway, ExpressRouteCircuit, FrontDoorProfile } from "./types";
 
 export type DeploymentMode = "Incremental" | "Complete";
@@ -506,8 +507,11 @@ function mergeChildren<T>(cur: T[], tp: T[], k: (x: T) => string): T[] {
 }
 
 /** What changes when the template is deployed into the network. `remove` picks resources to delete afterwards. */
-function merge(current: Topology, template: Topology, remove: (armId: string, inTemplate: boolean) => boolean): Topology {
-  const tpl = remap(structuredClone(template), matchIds(current, template));
+type PoolJoins = NonNullable<ImportResult["existingPoolJoins"]>;
+function merge(current: Topology, template: Topology, remove: (armId: string, inTemplate: boolean) => boolean, poolJoins: PoolJoins = []): Topology {
+  const ids = matchIds(current, template);
+  const tpl = remap(structuredClone(template), ids);
+  const joins = remap(structuredClone(poolJoins), ids);
   // Firewalls keep the public IP Azure gave them; DNAT rules that named the template's simulated one follow.
   const pips = new Map<string, string>();
   const usedPips = usedPublicIps(current);
@@ -578,7 +582,7 @@ function merge(current: Topology, template: Topology, remove: (armId: string, in
     privateDnsZones: mergeById<PrivateDnsZone>(current.privateDnsZones, tpl.privateDnsZones, (c, x) => ({ ...x, records: mergeChildren(c.records, x.records, (r) => `${r.type}/${r.name}`), links: mergeChildren(c.links, x.links, (l) => l.name) })),
     storageAccounts: mergeById(current.storageAccounts, tpl.storageAccounts),
     privateEndpoints: mergeById(current.privateEndpoints, tpl.privateEndpoints),
-    loadBalancers: mergeLoadBalancers(current, tpl),
+    loadBalancers: mergeLoadBalancers(current, tpl, joins),
     ...(current.natGateways || tpl.natGateways?.length ? { natGateways: mergeById(current.natGateways, tpl.natGateways) } : {}),
     ...(current.appGateways || tpl.appGateways?.length ? { appGateways: mergeAppGateways(current, tpl) } : {}),
     ...(current.wafPolicies || tpl.wafPolicies?.length ? { wafPolicies: mergeById(current.wafPolicies, tpl.wafPolicies) } : {}),
@@ -618,7 +622,7 @@ function merge(current: Topology, template: Topology, remove: (armId: string, in
  * Load balancers in the template replace the current ones; pool membership is the NICs' to say:
  * VMs the template deploys are in the pools the template puts them in, others stay where they were.
  */
-function mergeLoadBalancers(current: Topology, tpl: Topology): LoadBalancer[] | undefined {
+function mergeLoadBalancers(current: Topology, tpl: Topology, joins: PoolJoins): LoadBalancer[] | undefined {
   if (!current.loadBalancers && !tpl.loadBalancers?.length) return current.loadBalancers;
   const redeployed = new Set(tpl.vms.map((v) => v.id));
   return mergeById<LoadBalancer>(current.loadBalancers, tpl.loadBalancers).map((lb) => {
@@ -626,8 +630,10 @@ function mergeLoadBalancers(current: Topology, tpl: Topology): LoadBalancer[] | 
     const fromTpl = (tpl.loadBalancers ?? []).find((x) => x.id === lb.id);
     return { ...lb, backendPools: lb.backendPools.map((p) => {
       const kept = (cur?.backendPools.find((c) => same(c.name, p.name))?.vmIds ?? []).filter((id) => !redeployed.has(id));
+      // NICs in the template that join a pool of an `existing` load balancer (one the template doesn't deploy).
+      const joined = joins.filter((j) => j.lbId === lb.id && same(j.pool, p.name)).map((j) => j.vmId);
       const given = fromTpl?.backendPools.find((c) => same(c.name, p.name))?.vmIds ?? [];
-      return { ...p, vmIds: [...new Set([...kept, ...given])] };
+      return { ...p, vmIds: [...new Set([...kept, ...given, ...joined])] };
     }) };
   });
 }
@@ -795,7 +801,7 @@ export interface DeploymentResult {
  * resource the template doesn't have; `deleteIds` (ARM ids) deletes just those, if the template
  * doesn't have them (Terraform destroying what left its configuration).
  */
-export function deployTemplate(current: Topology, template: Topology, opts: { mode?: DeploymentMode; deleteIds?: Iterable<string> } = {}): DeploymentResult {
+export function deployTemplate(current: Topology, template: Topology, opts: { mode?: DeploymentMode; deleteIds?: Iterable<string>; existingPoolJoins?: ImportResult["existingPoolJoins"] } = {}): DeploymentResult {
   const del = new Set([...(opts.deleteIds ?? [])].map(key));
   // Complete mode only deletes resources in the deployment's own resource group (Learn deployment-modes: "deletes
   // resources that exist in the resource group but aren't specified in the template"). Pipelines deploy to
@@ -805,7 +811,7 @@ export function deployTemplate(current: Topology, template: Topology, opts: { mo
   const remove = (id: string, inTemplate: boolean) => !inTemplate && !elsewhere.has(top(id)) && ((opts.mode === "Complete" && completeModeDeletes(id)) || del.has(id));
   const clashes = placementClashes(current, template);
   if (clashes.length) return { after: current, changes: [], errors: clashes };
-  const after = merge(current, template, remove);
+  const after = merge(current, template, remove, opts.existingPoolJoins);
   const errors = deploymentErrors(current, after);
   const tplIds = new Set(armIds(template));
   const changes = diffResources(current, after, tplIds);

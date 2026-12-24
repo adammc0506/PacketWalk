@@ -34,7 +34,7 @@ import { LAB_RESOURCE_GROUP, LAB_SUBSCRIPTION_ID, mgScope, placementOf } from ".
 import type { PlacementRef } from "./placementIac";
 
 const samePlacement = (a: PlacementRef, b: PlacementRef) => a.subscriptionId.toLowerCase() === b.subscriptionId.toLowerCase() && a.resourceGroup.toLowerCase() === b.resourceGroup.toLowerCase();
-import type { PolicyAssignment } from "./policy";
+import { policyResources, type PolicyAssignment } from "./policy";
 
 export interface ImportIssue {
   line: number;
@@ -43,6 +43,12 @@ export interface ImportIssue {
 
 export interface ImportResult {
   topology: Topology;
+  /**
+   * Bicep with a `context` only: network interfaces in the file that join a backend pool of a load balancer
+   * declared `existing` (in another resource group). The load balancer isn't part of the deployment, but the
+   * NIC's pool reference is (ARM keeps pool membership on the NIC), so deployTemplate adds these memberships.
+   */
+  existingPoolJoins?: { lbId: string; pool: string; vmId: string }[];
   /** Problems that stop the import (the topology holds whatever mapped cleanly). */
   errors: ImportIssue[];
   /** Things that were read but not imported, or were filled in. */
@@ -81,6 +87,11 @@ class Fail extends Error {
  */
 let consts = new Map<string, BicepValue>();
 
+/** The resource group a resourceId() call names (deref keeps it as `scopedTo`), else the lab's. */
+function resourceIdScope(v: BicepValue): PlacementRef {
+  return (v as { scopedTo?: PlacementRef }).scopedTo ?? { subscriptionId: LAB_SUBSCRIPTION_ID, resourceGroup: LAB_RESOURCE_GROUP };
+}
+
 function deref(v: BicepValue | undefined, seen = 0): BicepValue | undefined {
   if (!v || seen > 20) return v;
   // resourceId('<subscription>', '<resource group>', '<type>', ...) names a resource in another group (the
@@ -89,8 +100,9 @@ function deref(v: BicepValue | undefined, seen = 0): BicepValue | undefined {
     const a0 = deref(v.args[0], seen + 1);
     const a2 = deref(v.args[2], seen + 1);
     const a1 = deref(v.args[1], seen + 1);
-    if (a0?.k === "str" && !a0.v.includes("/") && a2?.k === "str" && a2.v.includes("/")) return { ...v, args: v.args.slice(2) };
-    if (a0?.k === "str" && !a0.v.includes("/") && a1?.k === "str" && a1.v.includes("/")) return { ...v, args: v.args.slice(1) };
+    // The resource group is kept aside (`scopedTo`) for lookups in the network the file is deployed into.
+    if (a0?.k === "str" && !a0.v.includes("/") && a2?.k === "str" && a2.v.includes("/") && a1?.k === "str") return Object.assign({ ...v, args: v.args.slice(2) }, { scopedTo: { subscriptionId: a0.v, resourceGroup: a1.v } });
+    if (a0?.k === "str" && !a0.v.includes("/") && a1?.k === "str" && a1.v.includes("/")) return Object.assign({ ...v, args: v.args.slice(1) }, { scopedTo: { subscriptionId: LAB_SUBSCRIPTION_ID, resourceGroup: a0.v } });
   }
   if (v.k === "ref" && v.path.length === 1 && consts.has(String(v.path[0]))) return deref(consts.get(String(v.path[0])), seen + 1);
   if (v.k === "str" && v.interpolated) {
@@ -298,7 +310,8 @@ function mapBicep(file: BicepFile, ctx?: Topology): ImportResult {
     const vals = a.map((x) => (x as { v: string }).v);
     return vals.length === 1 ? { subscriptionId: LAB_SUBSCRIPTION_ID, resourceGroup: vals[0] } : { subscriptionId: vals[0], resourceGroup: vals[1] };
   };
-  const adopt = <T extends { id: string; name: string }>(ty: string, list: () => T[], from: (c: Topology) => T[] | undefined, map: Map<string, T>) => {
+  /** Each `existing` resource of type `ty`: `find` looks it up by name and placement and handles it (false = not found). */
+  const eachExisting = (ty: string, find: (r: BicepResource, name: string, sc: PlacementRef) => boolean) => {
     if (!ctx) return;
     for (const r of file.resources) {
       if (!r.existing || typeOf(r) !== ty || !r.body) continue;
@@ -307,18 +320,36 @@ function mapBicep(file: BicepFile, ctx?: Topology): ImportResult {
         const name = nameOf(r, r.body);
         const sc = scopeOf(r);
         if (!sc) throw new Fail("scope must be resourceGroup('<name>') or resourceGroup('<subscription id>', '<name>') with literal values.", r.line);
-        const found = (from(ctx) ?? []).find((x) => x.name.toLowerCase() === name.toLowerCase() && samePlacement(placementOf(x), sc));
-        if (!found) throw new Fail(`ResourceNotFound: The Resource '${r.type}/${name}' under resource group '${sc.resourceGroup}' was not found.`, r.line);
-        const c = structuredClone(found);
-        list().push(c);
-        map.set(r.symbol, c);
-        adopted.add(c.id);
+        if (!find(r, name, sc)) throw new Fail(`ResourceNotFound: The Resource '${r.type}/${name}' under resource group '${sc.resourceGroup}' was not found.`, r.line);
       } catch (e) {
         if (e instanceof Fail) errors.push({ line: e.line, message: `${r.symbol}: ${e.message}` });
         else throw e;
       }
     }
   };
+  /** Look one up in `from(context)`; a copy joins `list()` (for references by name) and `map` (by symbol). */
+  const lookIn = <T extends { id: string; name: string }>(r: BicepResource, name: string, sc: PlacementRef, list: () => T[], from: (c: Topology) => T[] | undefined, map: Map<string, T>) => {
+    const found = (from(ctx!) ?? []).find((x) => x.name.toLowerCase() === name.toLowerCase() && samePlacement(placementOf(x), sc));
+    if (!found) return false;
+    const c = structuredClone(found);
+    list().push(c);
+    map.set(r.symbol, c);
+    adopted.add(c.id);
+    return true;
+  };
+  const adopt = <T extends { id: string; name: string }>(ty: string, list: () => T[], from: (c: Topology) => T[] | undefined, map: Map<string, T>) =>
+    eachExisting(ty, (r, name, sc) => lookIn(r, name, sc, list, from, map));
+  // Existing public IPs: the simulated address of whatever owns one with that name (exports name them
+  // <firewall>-pip, <lb>-<frontend>-pip, <gateway>-pip1 ...: policyResources), so `pip.properties.ipAddress` resolves.
+  const existingPip = new Map<string, string>();
+  eachExisting(TYPES.pip, (r, name, sc) => {
+    const ip = existingPublicIp(ctx!, name, sc);
+    if (ip) existingPip.set(r.symbol, ip);
+    return !!ip;
+  });
+  // Simulated addresses for the file's own public IPs stay clear of the existing ones it refers to, so a
+  // reference by address (DNAT destination, LNG gatewayIpAddress) can't be mistaken for one of the file's.
+  const usedIps = (x: Topology) => new Set([...usedPublicIps(x), ...existingPip.values()]);
 
   // NSGs
   const nsgBySym = new Map<string, Nsg>();
@@ -581,7 +612,7 @@ function mapBicep(file: BicepFile, ctx?: Topology): ImportResult {
             destinationAddress: "", destinationPort: num(firstItem(get(x, "destinationPorts")), `${rn} destinationPorts`, x.line),
             translatedAddress: str(get(x, "translatedAddress"), `${rn} translatedAddress`, x.line), translatedPort: num(get(x, "translatedPort"), `${rn} translatedPort`, x.line),
           };
-          if (destItem.k === "ref" && pips.has(String(destItem.path[0]))) {
+          if (destItem.k === "ref" && (pips.has(String(destItem.path[0])) || existingPip.has(String(destItem.path[0])))) {
             const list = dnatDest.get(String(destItem.path[0])) ?? [];
             list.push({ policy: parent, rule, pipSym: String(destItem.path[0]) });
             dnatDest.set(String(destItem.path[0]), list);
@@ -635,7 +666,7 @@ function mapBicep(file: BicepFile, ctx?: Topology): ImportResult {
     const loc = subnetRef(get(cfgs[0], "properties", "subnet", "id"), `firewall ${name} subnet`, r.line);
     const pipRef = get(cfgs[0], "properties", "publicIPAddress", "id");
     const pipSym = pipRef ? refTo(pipRef, TYPES.pip, `firewall ${name} publicIPAddress`, r.line).symbol : undefined;
-    const fw: Firewall = { id: `bi-afw-${slug(name)}`, name, subnetId: loc.subnet.id, publicIp: `203.0.113.${nextPip++}` };
+    const fw: Firewall = { id: `bi-afw-${slug(name)}`, name, subnetId: loc.subnet.id, publicIp: (() => { while (usedIps(t).has(`203.0.113.${nextPip}`)) nextPip++; return `203.0.113.${nextPip++}`; })() };
     const pol = get(body, "properties", "firewallPolicy", "id");
     if (pol) fw.policyId = policyBySym.get(refTo(pol, TYPES.policy, `firewall ${name} firewallPolicy`, r.line).symbol)?.id;
     else notes.push(`Firewall ${name} has no firewall policy (classic rules aren't simulated), so it denies everything.`);
@@ -643,8 +674,9 @@ function mapBicep(file: BicepFile, ctx?: Topology): ImportResult {
     t.firewalls!.push(fw);
   });
   if (t.firewalls!.length) notes.push(`Azure assigns public IPs at deployment, so the firewall(s) got simulated ones: ${t.firewalls!.map((f) => `${f.name} ${f.publicIp}`).join(", ")}.`);
+  adopt(TYPES.fw, () => t.firewalls!, (c) => c.firewalls, new Map<string, Firewall>());
   for (const [pipSym, list] of dnatDest) {
-    const ip = pipFor.get(pipSym);
+    const ip = pipFor.get(pipSym) ?? existingPip.get(pipSym);
     for (const x of list) {
       if (ip) x.rule.destinationAddress = ip;
       else errors.push({ line: bySym.get(pipSym)!.line, message: `DNAT rule ${x.rule.name} in ${x.policy.name} points at public IP ${pipSym}, which no firewall in this file uses.` });
@@ -735,6 +767,16 @@ function mapBicep(file: BicepFile, ctx?: Topology): ImportResult {
       else {
         const lbName = str(lbArg, `${what} load balancer name`, line);
         lb = self && self.name.toLowerCase() === lbName.toLowerCase() ? self : t.loadBalancers!.find((x) => x.name.toLowerCase() === lbName.toLowerCase());
+        // resourceId('<sub>', '<group>', ...) names one in another resource group (exports write it for NICs whose
+        // load balancer is elsewhere): with a context, it's looked up there like an `existing` resource.
+        const sc = resourceIdScope(v);
+        if (!lb && ctx) {
+          const found = (ctx.loadBalancers ?? []).find((x) => x.name.toLowerCase() === lbName.toLowerCase() && samePlacement(placementOf(x), sc));
+          if (!found) throw new Fail(`ResourceNotFound: The Resource 'Microsoft.Network/loadBalancers/${lbName}' under resource group '${sc.resourceGroup}' was not found.`, v.line);
+          lb = structuredClone(found);
+          t.loadBalancers!.push(lb);
+          adopted.add(lb.id);
+        }
         if (!lb) throw new Fail(`${what}: load balancer ${lbName} isn't in this file.`, v.line);
       }
       const name = str(v.args[2], `${what} name`, line);
@@ -763,7 +805,7 @@ function mapBicep(file: BicepFile, ctx?: Topology): ImportResult {
       const pipRef = get(fp, "publicIPAddress", "id");
       if (pipRef) {
         const pipSym = refTo(pipRef, TYPES.pip, `frontend ${fname} publicIPAddress`, f.line).symbol;
-        const used = usedPublicIps(t);
+        const used = usedIps(t);
         lb.frontends.forEach((x) => x.publicIp && used.add(x.publicIp));
         lb.frontends.push({ name: fname, publicIp: nextPublicIp(used) });
         pipFor.set(pipSym, lb.frontends[lb.frontends.length - 1].publicIp!);
@@ -813,7 +855,9 @@ function mapBicep(file: BicepFile, ctx?: Topology): ImportResult {
     if (pubs.length) notes.push(`Azure assigns public IPs at deployment, so ${name}'s public frontend(s) got simulated ones: ${pubs.map((x) => `${x.name} ${x.publicIp}`).join(", ")}.`);
     lbBySym.set(r.symbol, lb);
   });
+  adopt(TYPES.lb, () => t.loadBalancers!, (c) => c.loadBalancers, lbBySym);
   // NIC pool memberships, now the load balancers exist.
+  const poolJoins: { lbId: string; pool: string; vmId: string }[] = [];
   for (const [sym, nic] of nicBySym) {
     const vm = vmByNic.get(sym);
     if (!vm) continue;
@@ -822,6 +866,7 @@ function mapBicep(file: BicepFile, ctx?: Topology): ImportResult {
         const { lb, name } = lbChild(v, "backendAddressPools", `network interface ${nic.name} loadBalancerBackendAddressPools`, v.line);
         const pool = lb.backendPools.find((p) => p.name === name)!;
         if (!pool.vmIds.includes(vm.id)) pool.vmIds.push(vm.id);
+        if (adopted.has(lb.id)) poolJoins.push({ lbId: lb.id, pool: pool.name, vmId: vm.id });
       } catch (e) {
         if (e instanceof Fail) errors.push({ line: e.line, message: `${sym}: ${e.message}` });
         else throw e;
@@ -977,7 +1022,7 @@ function mapBicep(file: BicepFile, ctx?: Topology): ImportResult {
       if (pipRef) {
         const pipSym = refTo(pipRef, TYPES.pip, `frontend ${fname} publicIPAddress`, f.line).symbol;
         if (gw.publicIp) throw new Fail(`frontend ${fname}: an application gateway has one public frontend IP.`, f.line);
-        gw.publicIp = nextPublicIp(usedPublicIps(t), 60);
+        gw.publicIp = nextPublicIp(usedIps(t), 60);
         pipFor.set(pipSym, gw.publicIp);
         fe.set(fname.toLowerCase(), "Public");
         continue;
@@ -1081,7 +1126,7 @@ function mapBicep(file: BicepFile, ctx?: Topology): ImportResult {
     if (idle) ng.idleTimeoutMinutes = num(idle, "idleTimeoutInMinutes", r.line);
     for (const o of objs(get(props as Obj, "publicIpAddresses"), "publicIpAddresses")) {
       refTo(get(o, "id"), TYPES.pip, `${name} publicIpAddresses`, o.line);
-      const used = usedPublicIps(t);
+      const used = usedIps(t);
       ng.publicIps.forEach((x) => used.add(x));
       ng.publicIps.push(nextNatPublicIp(used));
     }
@@ -1201,7 +1246,7 @@ function mapBicep(file: BicepFile, ctx?: Topology): ImportResult {
   for (const x of rsList) {
     const { hasIp, line, ...rs } = x;
     if (!hasIp) { errors.push({ line, message: `${rs.name}: a Route Server needs a virtualHubs/ipConfigurations child in RouteServerSubnet (subnet and publicIPAddress).` }); continue; }
-    rs.publicIp = nextRouteServerPublicIp(usedPublicIps({ ...t, routeServers: keptRs }));
+    rs.publicIp = nextRouteServerPublicIp(usedIps({ ...t, routeServers: keptRs }));
     notes.push(`Azure assigns public IPs at deployment, so ${rs.name} got a simulated one: ${rs.publicIp}.`);
     keptRs.push(rs);
   }
@@ -1297,7 +1342,7 @@ function mapBicep(file: BicepFile, ctx?: Topology): ImportResult {
       const loc = subnetRef(get(c, "properties", "subnet", "id"), `${name} ipConfigurations subnet`, c.line);
       if (vnetId && loc.vnet.id !== vnetId) throw new Fail(`${name}: every IP configuration must be in the same GatewaySubnet.`, c.line);
       vnetId = loc.vnet.id;
-      const ip = nextVpnPublicIp(new Set([...usedPublicIps({ ...t, vpnGateways: gws }), ...publicIps]));
+      const ip = nextVpnPublicIp(new Set([...usedIps({ ...t, vpnGateways: gws }), ...publicIps]));
       publicIps.push(ip);
       const pipRef = get(c, "properties", "publicIPAddress", "id");
       if (pipRef) vpnPip.set(refTo(pipRef, TYPES.pip, `${name} publicIPAddress`, c.line).symbol, ip);
@@ -1315,6 +1360,10 @@ function mapBicep(file: BicepFile, ctx?: Topology): ImportResult {
   });
   if (gws.length) t.vpnGateways = gws;
   if (erGws.length) t.erGateways = erGws;
+  // An existing virtualNetworkGateways resource is a VPN or an ExpressRoute gateway, whichever has that name.
+  eachExisting(TYPES.vgw, (r, name, sc) =>
+    lookIn(r, name, sc, () => (t.vpnGateways ??= []), (c) => c.vpnGateways, vgwBySym)
+    || lookIn(r, name, sc, () => (t.erGateways ??= []), (c) => c.erGateways, ergwBySym));
   const lgwBySym = new Map<string, LocalNetworkGateway>();
   const lgws: LocalNetworkGateway[] = [];
   each(TYPES.lgw, (r, body) => {
@@ -1326,7 +1375,7 @@ function mapBicep(file: BicepFile, ctx?: Topology): ImportResult {
     let gatewayIp: string;
     if (ipv?.k === "ref" && ipv.path.length === 3 && String(ipv.path[1]).toLowerCase() === "properties" && String(ipv.path[2]).toLowerCase() === "ipaddress") {
       const sym = refTo({ ...ipv, path: [ipv.path[0]] }, TYPES.pip, `${name} gatewayIpAddress`, r.line).symbol;
-      const ip = vpnPip.get(sym);
+      const ip = vpnPip.get(sym) ?? existingPip.get(sym);
       if (!ip) throw new Fail(`${name}: gatewayIpAddress points at public IP ${sym}, which no VPN gateway in this file uses.`, r.line);
       gatewayIp = ip;
     } else gatewayIp = str(ipv, `${name} gatewayIpAddress`, r.line);
@@ -1442,7 +1491,7 @@ function mapBicep(file: BicepFile, ctx?: Topology): ImportResult {
       const v = deref(v0);
       if (v?.k === "ref" && v.path.length === 3 && String(v.path[1]).toLowerCase() === "properties" && String(v.path[2]).toLowerCase() === "ipaddress") {
         const sym = refTo({ ...v, path: [v.path[0]] }, TYPES.pip, what, r.line).symbol;
-        const ip = pipFor.get(sym);
+        const ip = pipFor.get(sym) ?? existingPip.get(sym);
         if (!ip) throw new Fail(`${what} points at public IP ${sym}, which no load balancer, application gateway or firewall in this file uses.`, r.line);
         return ip;
       }
@@ -1585,5 +1634,23 @@ function mapBicep(file: BicepFile, ctx?: Topology): ImportResult {
     const rec = t as unknown as Record<string, unknown>;
     for (const [k, v] of Object.entries(rec)) if (Array.isArray(v)) rec[k] = v.filter((x: { id?: string }) => !(x && typeof x === "object" && x.id && adopted.has(x.id)));
   }
-  return { topology: assignIps(t), errors: errors.sort((a, b) => a.line - b.line), notes };
+  return { topology: assignIps(t), errors: errors.sort((a, b) => a.line - b.line), notes, ...(poolJoins.length ? { existingPoolJoins: poolJoins } : {}) };
+}
+
+/** The simulated address of a public IP named as exports name them, owned by a resource at that placement. */
+function existingPublicIp(t: Topology, name: string, sc: PlacementRef): string | undefined {
+  const r = policyResources(t).find((x) => x.type === "Microsoft.Network/publicIPAddresses" && x.name.toLowerCase() === name.toLowerCase());
+  if (!r?.link) return undefined;
+  const [kind, id] = r.link;
+  const i = Number(r.key.split(":").pop());
+  const own = (list: { id: string }[] | undefined) => (list ?? []).find((x) => x.id === id);
+  const owner = own(({ firewalls: t.firewalls, appgateways: t.appGateways, routeservers: t.routeServers, loadbalancers: t.loadBalancers, natgateways: t.natGateways, vpngateways: t.vpnGateways } as Record<string, { id: string }[] | undefined>)[kind]);
+  if (!owner || !samePlacement(placementOf(owner), sc)) return undefined;
+  if (kind === "firewalls") return (owner as Firewall).publicIp;
+  if (kind === "appgateways") return (owner as AppGateway).publicIp;
+  if (kind === "routeservers") return (owner as RouteServer).publicIp;
+  if (kind === "loadbalancers") return (owner as LoadBalancer).frontends[i]?.publicIp;
+  if (kind === "natgateways") return (owner as NatGateway).publicIps[i];
+  if (kind === "vpngateways") return (owner as VpnGateway).publicIps?.[i];
+  return undefined;
 }

@@ -175,7 +175,7 @@ function runCommand(ctx: Ctx, ws: JobWs, c: PipelineCommand, as: SignedIn | null
     if (!file) { log.push("ERROR: one of the arguments --template-file --template-uri --template-spec is required"); return false; }
     const tpl = readTemplate(ctx, file, log);
     if (!tpl) return false;
-    const r = deployTemplate(ctx.net, tpl.topology, { mode: c.mode });
+    const r = deployTemplate(ctx.net, tpl.topology, { mode: c.mode, existingPoolJoins: tpl.existingPoolJoins });
     // The deployment itself is an ARM operation on Microsoft.Resources/deployments.
     const depName = x(c.name) ?? file.replace(/\.bicep$/, "");
     const depAction = c.action === "what-if" ? "Microsoft.Resources/deployments/whatIf/action" : c.action === "validate" ? "Microsoft.Resources/deployments/validate/action" : "Microsoft.Resources/deployments/write";
