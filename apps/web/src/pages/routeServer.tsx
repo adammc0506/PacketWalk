@@ -2,7 +2,7 @@ import { findSubnet, nextRouteServerPublicIp, peerStatuses, programmedRoutes, RO
 import { useState } from "react";
 import { href, useStore } from "../store";
 import { newId } from "../templates";
-import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, Toggle, failTitle } from "../ui";
+import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, Toggle, failTitle , NotFound } from "../ui";
 import { CreatePanel } from "./create";
 
 const MENU = [
@@ -17,7 +17,7 @@ export function RouteServerPage({ id, tab = "overview" }: { id: string; tab?: st
   const { topology: t, update, tryUpdate } = useStore();
   const rs = (t.routeServers ?? []).find((x) => x.id === id);
   const [errors, setErrors] = useState<string[]>([]);
-  if (!rs) return <Empty>Route Server not found.</Empty>;
+  if (!rs) return <NotFound>Route Server not found.</NotFound>;
   const edit = (fn: (x: RouteServer) => void) => {
     const errs = tryUpdate((d) => fn(d.routeServers!.find((x) => x.id === id)!));
     setErrors(errs);
@@ -56,7 +56,7 @@ export function RouteServerPage({ id, tab = "overview" }: { id: string; tab?: st
         <>
           {banner}
           <div className="grid-wrap"><table className="grid">
-            <thead><tr><th>Name</th><th>ASN</th><th>IPv4 address</th><th>VM</th>{ips.map((ip) => <th key={ip}>Session with {ip}</th>)}<th /></tr></thead>
+            <thead><tr><th>Name</th><th>ASN</th><th>IPv4 address</th><th>VM</th>{ips.map((ip) => <th key={ip}>Session with {ip}</th>)}<th><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>{statuses.map((p) => (
               <tr key={p.peer.name}>
                 <td>{p.peer.name}</td><td>{p.peer.peerAsn}</td><td className="mono">{p.peer.peerIp}</td><td>{vmLink(p.peer.peerIp)}</td>

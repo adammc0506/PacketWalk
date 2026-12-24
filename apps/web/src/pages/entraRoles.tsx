@@ -80,7 +80,7 @@ function RoleDetail({ role, onAdd, onRemove }: { role: DirectoryRoleDefinition; 
       {list.length === 0 && <Empty>No assignments.</Empty>}
       {list.length > 0 && (
         <div className="grid-wrap"><table className="grid">
-          <thead><tr><th>Name</th><th>Type</th><th>Scope</th><th /></tr></thead>
+          <thead><tr><th>Name</th><th>Type</th><th>Scope</th><th><span className="sr-only">Actions</span></th></tr></thead>
           <tbody>{list.map((a) => {
             const group = d.groups.find((g) => g.id === a.principalId);
             const isUser = d.users.some((u) => u.id === a.principalId);

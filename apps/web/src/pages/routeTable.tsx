@@ -1,7 +1,7 @@
 import type { NextHopType, Route } from "@packetwalk/engine";
 import { useState } from "react";
 import { href, useStore } from "../store";
-import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, failTitle } from "../ui";
+import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, failTitle , NotFound } from "../ui";
 
 const MENU = [
   { key: "overview", label: "Overview" },
@@ -15,7 +15,7 @@ export function RouteTablePage({ id, tab = "overview" }: { id: string; tab?: str
   const [routeErrors, setRouteErrors] = useState<string[]>([]);
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
-  if (!rt) return <Empty>Route table not found.</Empty>;
+  if (!rt) return <NotFound>Route table not found.</NotFound>;
   const crumbs = [{ label: "Route tables", to: href("routetables") }, { label: rt.name }];
   const subnets = t.vnets.flatMap((v) => v.subnets.filter((s) => s.routeTableId === id).map((s) => ({ vnet: v, subnet: s })));
 
@@ -46,7 +46,7 @@ export function RouteTablePage({ id, tab = "overview" }: { id: string; tab?: str
           {adding && <RouteForm onCancel={() => { setAdding(false); setRouteErrors([]); }} onSave={(r) => { const errs = tryUpdate((d) => { d.routeTables.find((x) => x.id === id)!.routes.push(r); }); setRouteErrors(errs); if (!errs.length) setAdding(false); }} />}
           <div className="grid-wrap">
             <table className="grid">
-              <thead><tr><th>Name</th><th>Address prefix</th><th>Next hop type</th><th>Next hop IP address</th><th /></tr></thead>
+              <thead><tr><th>Name</th><th>Address prefix</th><th>Next hop type</th><th>Next hop IP address</th><th><span className="sr-only">Actions</span></th></tr></thead>
               <tbody>
                 {rt.routes.map((r) => (
                   <tr key={r.name}>

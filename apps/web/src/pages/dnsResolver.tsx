@@ -2,7 +2,7 @@ import { DNS_RESOLVER_DELEGATION, findSubnet, forwardingRulesets, inboundEndpoin
 import { useState, type ReactNode } from "react";
 import { href, useStore } from "../store";
 import { newId } from "../templates";
-import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, failTitle } from "../ui";
+import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, failTitle , NotFound } from "../ui";
 import { CreatePanel } from "./create";
 
 // Learn: dns-private-resolver-overview, private-resolver-endpoints-rulesets (rules are cited in the
@@ -35,7 +35,7 @@ export function DnsResolverPage({ id, tab = "overview" }: { id: string; tab?: st
   const { topology: t, update, tryUpdate } = useStore();
   const r = (t.dnsResolvers ?? []).find((x) => x.id === id);
   const [errors, setErrors] = useState<string[]>([]);
-  if (!r) return <Empty>DNS private resolver not found.</Empty>;
+  if (!r) return <NotFound>DNS private resolver not found.</NotFound>;
   const vnet = t.vnets.find((v) => v.id === r.vnetId);
   const edit = (fn: (x: DnsResolver, d: Topology) => void) => setErrors(tryUpdate((d) => fn(d.dnsResolvers!.find((x) => x.id === id)!, d)));
   const sets = rulesetsUsing(t, r);
@@ -62,7 +62,7 @@ export function DnsResolverPage({ id, tab = "overview" }: { id: string; tab?: st
         <>
           <Banner errors={errors} />
           <div className="grid-wrap"><table className="grid">
-            <thead><tr><th>Name</th><th>Subnet</th><th>IP address</th><th>Allocation</th><th /></tr></thead>
+            <thead><tr><th>Name</th><th>Subnet</th><th>IP address</th><th>Allocation</th><th><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>{r.inboundEndpoints.map((e) => (
               <tr key={e.id}><td>{e.name}</td><td>{subnetName(e.subnetId)?.name ?? "(deleted)"} <span className="mono">{subnetName(e.subnetId)?.prefix}</span></td><td className="mono">{inboundEndpointIp(t, e)}</td><td>{e.privateIp ? "Static" : "Dynamic"}</td>
                 <td className="row-actions"><button type="button" className="link" onClick={() => { if (confirm(`Delete inbound endpoint ${e.name}?`)) edit((x) => { x.inboundEndpoints = x.inboundEndpoints.filter((y) => y.id !== e.id); }); }}>Delete</button></td></tr>
@@ -77,7 +77,7 @@ export function DnsResolverPage({ id, tab = "overview" }: { id: string; tab?: st
         <>
           <Banner errors={errors} />
           <div className="grid-wrap"><table className="grid">
-            <thead><tr><th>Name</th><th>Subnet</th><th>Used by rulesets</th><th /></tr></thead>
+            <thead><tr><th>Name</th><th>Subnet</th><th>Used by rulesets</th><th><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>{r.outboundEndpoints.map((e) => {
               const using = forwardingRulesets(t).filter((rs) => rs.outboundEndpointIds.includes(e.id));
               return (
@@ -156,7 +156,7 @@ export function DnsRulesetPage({ id, tab = "overview" }: { id: string; tab?: str
   const rs = forwardingRulesets(t).find((x) => x.id === id);
   const [errors, setErrors] = useState<string[]>([]);
   const [editing, setEditing] = useState<{ index: number; rule: DnsForwardingRule } | null>(null);
-  if (!rs) return <Empty>DNS forwarding ruleset not found.</Empty>;
+  if (!rs) return <NotFound>DNS forwarding ruleset not found.</NotFound>;
   const edit = (fn: (x: DnsForwardingRuleset) => void) => { const errs = tryUpdate((d) => fn(d.dnsForwardingRulesets!.find((x) => x.id === id)!)); setErrors(errs); return errs; };
   const obs = rs.outboundEndpointIds.map((oid) => outboundEndpointById(t, oid)).filter((x): x is NonNullable<typeof x> => !!x);
   const warnings = (t: Topology): ReactNode => {
@@ -186,7 +186,7 @@ export function DnsRulesetPage({ id, tab = "overview" }: { id: string; tab?: str
         <>
           <Banner errors={errors} />
           <div className="grid-wrap"><table className="grid">
-            <thead><tr><th>Name</th><th>Domain name</th><th>Destination IP:port</th><th>State</th><th /></tr></thead>
+            <thead><tr><th>Name</th><th>Domain name</th><th>Destination IP:port</th><th>State</th><th><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>{rs.rules.map((r, i) => (
               <tr key={r.name + i}><td>{r.name}</td><td className="mono">{r.domainName}</td><td className="mono">{targets(r)}</td>
                 <td><button type="button" className="link" onClick={() => edit((x) => { x.rules[i].state = (r.state ?? "Enabled") === "Enabled" ? "Disabled" : undefined; })}>{r.state ?? "Enabled"}</button></td>
@@ -206,7 +206,7 @@ export function DnsRulesetPage({ id, tab = "overview" }: { id: string; tab?: str
         <>
           <Banner errors={errors} />
           <div className="grid-wrap"><table className="grid">
-            <thead><tr><th>Link name</th><th>Virtual network</th><th>VNet DNS servers</th><th /></tr></thead>
+            <thead><tr><th>Link name</th><th>Virtual network</th><th>VNet DNS servers</th><th><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>{rs.vnetLinks.map((l) => {
               const v = t.vnets.find((x) => x.id === l.vnetId);
               return <tr key={l.name}><td>{l.name}</td><td>{v ? <a href={href("vnets", v.id, "dns")}>{v.name}</a> : "(deleted)"}</td><td>{v?.dnsServers?.length ? `Custom: ${v.dnsServers.join(", ")} (ruleset not used by its VMs)` : "Azure-provided"}</td>

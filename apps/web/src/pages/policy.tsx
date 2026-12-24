@@ -252,7 +252,7 @@ export function TagsPanel({ kind, id }: { kind: ResourceKind; id: string }) {
     {errors.length > 0 && <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong> Nothing was changed.<ul>{errors.map((e) => <li key={e}>{e}</li>)}</ul></div>}
     {Object.keys(tags).length === 0 ? <p className="hint">No tags.</p> : (
       <div className="grid-wrap"><table className="grid">
-        <thead><tr><th>Name</th><th>Value</th><th /></tr></thead>
+        <thead><tr><th>Name</th><th>Value</th><th><span className="sr-only">Actions</span></th></tr></thead>
         <tbody>{Object.entries(tags).map(([k, v]) => (
           <tr key={k}><td className="mono">{k}</td><td className="mono">{v}</td><td><button type="button" className="link" onClick={() => { const n = { ...tags }; delete n[k]; setTags(n); }}>Delete</button></td></tr>
         ))}</tbody>

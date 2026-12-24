@@ -2,7 +2,7 @@ import { fdEndpointHost, fdOriginEnabled, fdPriority, fdRouteEnabled, fdWeight, 
 import { useState } from "react";
 import { href, useStore } from "../store";
 import { newId } from "../templates";
-import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, failTitle } from "../ui";
+import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, failTitle , NotFound } from "../ui";
 import { CreatePanel } from "./create";
 import { TraceView } from "./troubleshoot";
 
@@ -30,7 +30,7 @@ export function FrontDoorPage({ id, tab = "overview" }: { id: string; tab?: stri
   const { topology: t, update, tryUpdate } = useStore();
   const p = (t.frontDoors ?? []).find((x) => x.id === id);
   const [errors, setErrors] = useState<string[]>([]);
-  if (!p) return <Empty>Front Door profile not found.</Empty>;
+  if (!p) return <NotFound>Front Door profile not found.</NotFound>;
   const edit = (fn: (x: FrontDoorProfile) => void) => {
     const errs = tryUpdate((d) => fn(d.frontDoors!.find((x) => x.id === id)!));
     setErrors(errs);
@@ -60,7 +60,7 @@ export function FrontDoorPage({ id, tab = "overview" }: { id: string; tab?: stri
         <>
           {banner}
           <div className="grid-wrap"><table className="grid">
-            <thead><tr><th>Endpoint</th><th>Host name</th><th>Routes</th><th /></tr></thead>
+            <thead><tr><th>Endpoint</th><th>Host name</th><th>Routes</th><th><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>{p.endpoints.map((e) => (
               <tr key={e.name}><td>{e.name}</td><td className="mono">{fdEndpointHost(e.name)}</td><td>{p.routes.filter((r) => r.endpoint === e.name).map((r) => r.name).join(", ") || "None"}</td>
                 <td className="row-actions"><button type="button" className="link" onClick={() => edit((x) => { x.endpoints = x.endpoints.filter((y) => y.name !== e.name); x.routes = x.routes.filter((r) => r.endpoint !== e.name); })}>Delete</button></td></tr>
@@ -82,7 +82,7 @@ export function FrontDoorPage({ id, tab = "overview" }: { id: string; tab?: stri
         <>
           {banner}
           <div className="grid-wrap"><table className="grid">
-            <thead><tr><th>Route</th><th>Endpoint</th><th>Patterns to match</th><th>Accepted protocols</th><th>Origin group</th><th>Forwarding</th><th>Enabled</th><th /></tr></thead>
+            <thead><tr><th>Route</th><th>Endpoint</th><th>Patterns to match</th><th>Accepted protocols</th><th>Origin group</th><th>Forwarding</th><th>Enabled</th><th><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>{p.routes.map((r) => (
               <tr key={r.name}><td>{r.name}</td><td>{r.endpoint}</td><td className="mono">{r.patterns.join(", ")}</td><td>{r.protocols.map((x) => x.toUpperCase()).join(", ")}</td><td>{r.originGroup}</td><td>{r.forwardingProtocol}</td>
                 <td><input type="checkbox" aria-label={`Route ${r.name} enabled`} checked={fdRouteEnabled(r)} onChange={(e) => edit((x) => { const y = x.routes.find((z) => z.name === r.name)!; y.enabled = e.target.checked ? undefined : false; })} /></td>
@@ -118,7 +118,7 @@ function OriginGroupPanel({ profile, group, edit }: { profile: FrontDoorProfile;
     <div className="panel">
       <h3>{group.name}</h3>
       <div className="grid-wrap"><table className="grid">
-        <thead><tr><th>Origin</th><th>Host name</th><th>Priority</th><th>Weight</th><th>Enabled</th><th>Health</th><th /></tr></thead>
+        <thead><tr><th>Origin</th><th>Host name</th><th>Priority</th><th>Weight</th><th>Enabled</th><th>Health</th><th><span className="sr-only">Actions</span></th></tr></thead>
         <tbody>{group.origins.map((o) => {
           const h = health.find((x) => x.name === o.name);
           return (

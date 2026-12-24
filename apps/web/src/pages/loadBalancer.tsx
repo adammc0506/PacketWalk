@@ -2,7 +2,7 @@ import { findSubnet, frontendIp, isHaPorts, isPublicLb, nextPublicIp, poolHealth
 import { useState, type ReactNode } from "react";
 import { href, useStore } from "../store";
 import { newId } from "../templates";
-import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, failTitle } from "../ui";
+import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, failTitle , NotFound } from "../ui";
 import { CreatePanel } from "./create";
 
 const MENU = [
@@ -40,7 +40,7 @@ export function LoadBalancerPage({ id, tab = "overview" }: { id: string; tab?: s
   const lb = (t.loadBalancers ?? []).find((x) => x.id === id);
   const [errors, setErrors] = useState<string[]>([]);
   const [adding, setAdding] = useState<"probe" | "rule" | null>(null);
-  if (!lb) return <Empty>Load balancer not found.</Empty>;
+  if (!lb) return <NotFound>Load balancer not found.</NotFound>;
   const edit = (fn: (x: LoadBalancer) => void) => {
     const errs = tryUpdate((d) => fn(d.loadBalancers!.find((x) => x.id === id)!));
     setErrors(errs);
@@ -93,7 +93,7 @@ export function LoadBalancerPage({ id, tab = "overview" }: { id: string; tab?: s
               <div className="panel" key={p.name}>
                 <h3>{p.name}</h3>
                 <div className="grid-wrap"><table className="grid">
-                  <thead><tr><th>Virtual machine</th><th>IP address</th>{health.map((h) => <th key={h.probe}>Health ({h.probe})</th>)}<th /></tr></thead>
+                  <thead><tr><th>Virtual machine</th><th>IP address</th>{health.map((h) => <th key={h.probe}>Health ({h.probe})</th>)}<th><span className="sr-only">Actions</span></th></tr></thead>
                   <tbody>{p.vmIds.map((vid) => {
                     const vm = t.vms.find((v) => v.id === vid);
                     return (
@@ -119,7 +119,7 @@ export function LoadBalancerPage({ id, tab = "overview" }: { id: string; tab?: s
           {banner}
           {adding === "probe" && <ProbeForm onCancel={() => setAdding(null)} onSave={(p) => { if (!edit((x) => { x.probes.push(p); }).length) setAdding(null); }} />}
           <div className="grid-wrap"><table className="grid">
-            <thead><tr><th>Name</th><th>Protocol</th><th>Port</th><th>Path</th><th>Used by</th><th /></tr></thead>
+            <thead><tr><th>Name</th><th>Protocol</th><th>Port</th><th>Path</th><th>Used by</th><th><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>{lb.probes.map((p) => {
               const users = lb.rules.filter((r) => r.probe === p.name).map((r) => r.name);
               return (
@@ -136,7 +136,7 @@ export function LoadBalancerPage({ id, tab = "overview" }: { id: string; tab?: s
           {banner}
           {adding === "rule" && <RuleForm lb={lb} onCancel={() => setAdding(null)} onSave={(r) => { if (!edit((x) => { x.rules.push(r); }).length) setAdding(null); }} />}
           <div className="grid-wrap"><table className="grid">
-            <thead><tr><th>Name</th><th>Frontend</th><th>Ports</th><th>Backend pool</th><th>Health probe</th><th /></tr></thead>
+            <thead><tr><th>Name</th><th>Frontend</th><th>Ports</th><th>Backend pool</th><th>Health probe</th><th><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>{lb.rules.map((r) => (
               <tr key={r.name}><td>{r.name}</td><td>{r.frontend}</td><td className="mono">{ruleText(r)}</td><td>{r.backendPool}</td><td>{r.probe}</td>
                 <td className="row-actions"><button type="button" className="link" onClick={() => edit((x) => { x.rules = x.rules.filter((y) => y.name !== r.name); })}>Delete</button></td></tr>

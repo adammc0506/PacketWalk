@@ -41,7 +41,7 @@ export function Troubleshoot({ fixedSource }: { fixedSource?: string }) {
   return (
     <div className="stack">
       <form className="panel" onSubmit={(e) => { e.preventDefault(); run(); }}>
-        <h3>Connection troubleshoot</h3>
+        <h2>Connection troubleshoot</h2>
         <p className="hint">Tests one connection hop by hop and names the rule or route that decides it.{fromInternet ? " From the internet, test a firewall's public IP: only DNAT rules let traffic in." : ""}</p>
         <div className="form-grid">
           {!fixedSource && (

@@ -15,7 +15,7 @@ import {
 } from "@packetwalk/engine";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { href, useStore } from "../store";
-import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, failTitle } from "../ui";
+import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, failTitle , NotFound } from "../ui";
 
 const split = (s: string) => s.split(",").map((x) => x.trim()).filter(Boolean);
 
@@ -35,7 +35,7 @@ export function FirewallPage({ id, tab = "overview" }: { id: string; tab?: strin
   const { topology: t, update, tryUpdate, fwLog } = useStore();
   const fw = t.firewalls?.find((f) => f.id === id);
   const [errors, setErrors] = useState<string[]>([]);
-  if (!fw) return <Empty>Firewall not found.</Empty>;
+  if (!fw) return <NotFound>Firewall not found.</NotFound>;
   const loc = findSubnet(t, fw.subnetId);
   const policy = t.firewallPolicies?.find((p) => p.id === fw.policyId);
   const ip = firewallPrivateIp(t, fw);
@@ -103,7 +103,7 @@ const DEFAULT_GROUP: Record<Kind, string> = { Dnat: "DefaultDnatRuleCollectionGr
 export function FirewallPolicyPage({ id, tab = "overview" }: { id: string; tab?: string }) {
   const { topology: t, update } = useStore();
   const policy = t.firewallPolicies?.find((p) => p.id === id);
-  if (!policy) return <Empty>Firewall policy not found.</Empty>;
+  if (!policy) return <NotFound>Firewall policy not found.</NotFound>;
   const users = (t.firewalls ?? []).filter((f) => f.policyId === id);
   const kind = KIND_OF[tab];
   return (
@@ -242,19 +242,19 @@ function RulesTable({ c, onDelete }: { c: FirewallRuleCollection; onDelete: (nam
       <table className="grid">
         {c.kind === "Network" && (
           <>
-            <thead><tr><th>Name</th><th>Source</th><th>Protocol</th><th>Destination</th><th>Ports</th><th /></tr></thead>
+            <thead><tr><th>Name</th><th>Source</th><th>Protocol</th><th>Destination</th><th>Ports</th><th><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>{c.rules.map((r) => <tr key={r.name}><td>{r.name}</td><td className="mono">{j(r.sourceAddresses)}</td><td>{j(r.protocols)}</td><td className="mono">{j([...r.destinationAddresses, ...(r.destinationFqdns ?? [])])}</td><td className="mono">{j(r.destinationPorts)}</td><td>{del(r.name)}</td></tr>)}</tbody>
           </>
         )}
         {c.kind === "Application" && (
           <>
-            <thead><tr><th>Name</th><th>Source</th><th>Protocol</th><th>Target FQDNs</th><th /></tr></thead>
+            <thead><tr><th>Name</th><th>Source</th><th>Protocol</th><th>Target FQDNs</th><th><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>{c.rules.map((r) => <tr key={r.name}><td>{r.name}</td><td className="mono">{j(r.sourceAddresses)}</td><td>{r.protocols.map((p) => `${p.type}:${p.port}`).join(", ")}</td><td className="mono">{j(r.targetFqdns)}</td><td>{del(r.name)}</td></tr>)}</tbody>
           </>
         )}
         {c.kind === "Dnat" && (
           <>
-            <thead><tr><th>Name</th><th>Source</th><th>Protocol</th><th>Destination</th><th>Translated to</th><th /></tr></thead>
+            <thead><tr><th>Name</th><th>Source</th><th>Protocol</th><th>Destination</th><th>Translated to</th><th><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>{c.rules.map((r) => <tr key={r.name}><td>{r.name}</td><td className="mono">{j(r.sourceAddresses)}</td><td>{j(r.protocols)}</td><td className="mono">{r.destinationAddress}:{r.destinationPort}</td><td className="mono">{r.translatedAddress}:{r.translatedPort}</td><td>{del(r.name)}</td></tr>)}</tbody>
           </>
         )}

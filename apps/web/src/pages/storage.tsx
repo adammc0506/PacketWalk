@@ -1,7 +1,7 @@
 import { blobHost, BLOB_PRIVATELINK_ZONE, endpointPolicies, findSubnet, resolveForVnet, storagePublicIp } from "@packetwalk/engine";
 import { useState } from "react";
 import { href, useStore } from "../store";
-import { Blade, DeleteCmd, Empty, Essentials, Status, failTitle } from "../ui";
+import { Blade, DeleteCmd, Empty, Essentials, Status, failTitle , NotFound } from "../ui";
 
 const ST_MENU = [
   { key: "overview", label: "Overview" },
@@ -38,7 +38,7 @@ function ResolutionTable({ host }: { host: string }) {
 export function StoragePage({ id, tab = "overview" }: { id: string; tab?: string }) {
   const { topology: t, update } = useStore();
   const sa = t.storageAccounts?.find((s) => s.id === id);
-  if (!sa) return <Empty>Storage account not found.</Empty>;
+  if (!sa) return <NotFound>Storage account not found.</NotFound>;
   const pes = (t.privateEndpoints ?? []).filter((p) => p.storageAccountId === id);
   const host = blobHost(sa);
   const sampleVm = t.vms[0];
@@ -111,7 +111,7 @@ export function PrivateEndpointPage({ id, tab = "overview" }: { id: string; tab?
   const pe = t.privateEndpoints?.find((p) => p.id === id);
   const [errors, setErrors] = useState<string[]>([]);
   const [zoneId, setZoneId] = useState("");
-  if (!pe) return <Empty>Private endpoint not found.</Empty>;
+  if (!pe) return <NotFound>Private endpoint not found.</NotFound>;
   const loc = findSubnet(t, pe.subnetId);
   const sa = t.storageAccounts?.find((s) => s.id === pe.storageAccountId);
   const zones = t.privateDnsZones ?? [];
@@ -159,7 +159,7 @@ export function PrivateEndpointPage({ id, tab = "overview" }: { id: string; tab?
           {inGroup.length ? (
             <div className="grid-wrap">
               <table className="grid">
-                <thead><tr><th>Private DNS zone</th><th>Record</th><th>Linked to</th><th /></tr></thead>
+                <thead><tr><th>Private DNS zone</th><th>Record</th><th>Linked to</th><th><span className="sr-only">Actions</span></th></tr></thead>
                 <tbody>
                   {inGroup.map((z) => (
                     <tr key={z.id}>

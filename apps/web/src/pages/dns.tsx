@@ -1,7 +1,7 @@
 import { findSubnet, isPrivateLinkZone, zoneRecords, type DnsRecordSet, type DnsRecordType, type PrivateDnsVnetLink } from "@packetwalk/engine";
 import { useState } from "react";
 import { href, useStore } from "../store";
-import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, failTitle } from "../ui";
+import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, failTitle , NotFound } from "../ui";
 
 const MENU = [
   { key: "overview", label: "Overview" },
@@ -20,7 +20,7 @@ export function DnsZonePage({ id, tab = "overview" }: { id: string; tab?: string
   const [errors, setErrors] = useState<string[]>([]);
   const [form, setForm] = useState<null | "add" | { edit: string }>(null);
   const [linking, setLinking] = useState(false);
-  if (!zone) return <Empty>Private DNS zone not found.</Empty>;
+  if (!zone) return <NotFound>Private DNS zone not found.</NotFound>;
   const records = zoneRecords(t, zone);
   const vnetName = (vid: string) => t.vnets.find((v) => v.id === vid)?.name ?? "(deleted)";
   const edit = (fn: (z: NonNullable<typeof zone>) => void) => tryUpdate((d) => fn(d.privateDnsZones!.find((z) => z.id === id)!));
@@ -75,7 +75,7 @@ export function DnsZonePage({ id, tab = "overview" }: { id: string; tab?: string
           })()}
           <div className="grid-wrap">
             <table className="grid">
-              <thead><tr><th>Name</th><th>Type</th><th>TTL</th><th>Value</th><th>Auto registered</th><th /></tr></thead>
+              <thead><tr><th>Name</th><th>Type</th><th>TTL</th><th>Value</th><th>Auto registered</th><th><span className="sr-only">Actions</span></th></tr></thead>
               <tbody>
                 {records.map((r) => (
                   <tr key={`${r.type}:${r.name}:${r.auto ? "a" : "m"}`}>
@@ -104,7 +104,7 @@ export function DnsZonePage({ id, tab = "overview" }: { id: string; tab?: string
           {zone.links.length ? (
             <div className="grid-wrap">
               <table className="grid">
-                <thead><tr><th>Link name</th><th>Virtual network</th><th>Autoregistration</th>{pl && <th>Fallback to internet</th>}<th>Link status</th><th /></tr></thead>
+                <thead><tr><th>Link name</th><th>Virtual network</th><th>Autoregistration</th>{pl && <th>Fallback to internet</th>}<th>Link status</th><th><span className="sr-only">Actions</span></th></tr></thead>
                 <tbody>
                   {zone.links.map((l) => (
                     <tr key={l.name}>

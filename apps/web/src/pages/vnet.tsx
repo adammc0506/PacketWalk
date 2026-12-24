@@ -2,7 +2,7 @@ import { AZURE_DNS, DNS_RESOLVER_DELEGATION, inboundEndpointIp, rulesetForVnet, 
 import { href, useStore } from "../store";
 import { newId } from "../templates";
 import { nsgsFor } from "./create";
-import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, Toggle, failTitle } from "../ui";
+import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, Toggle, failTitle , NotFound } from "../ui";
 import { useState } from "react";
 
 const MENU = [
@@ -18,7 +18,7 @@ export function VnetPage({ id, tab = "overview" }: { id: string; tab?: string })
   const vnet = t.vnets.find((v) => v.id === id);
   const [peering, setPeering] = useState(false);
   const [peerErrs, setPeerErrs] = useState<string[]>([]);
-  if (!vnet) return <Empty>Virtual network not found.</Empty>;
+  if (!vnet) return <NotFound>Virtual network not found.</NotFound>;
   const base = ["vnets", id];
   const crumbs = [{ label: "Virtual networks", to: href("vnets") }, { label: vnet.name }];
   const links = t.peerings.filter((p) => p.localVnetId === id);
@@ -60,7 +60,7 @@ export function VnetPage({ id, tab = "overview" }: { id: string; tab?: string })
           {peerErrs.length > 0 && <div className="banner bad" role="alert"><strong>{failTitle(peerErrs)}</strong><ul>{peerErrs.map((e) => <li key={e}>{e}</li>)}</ul></div>}
           <div className="grid-wrap">
             <table className="grid">
-              <thead><tr><th>Name</th><th>Remote virtual network</th><th>Peering status</th><th>Allow forwarded traffic</th><th>Allow gateway or Route Server transit</th><th>Use remote gateway or Route Server</th><th /></tr></thead>
+              <thead><tr><th>Name</th><th>Remote virtual network</th><th>Peering status</th><th>Allow forwarded traffic</th><th>Allow gateway or Route Server transit</th><th>Use remote gateway or Route Server</th><th><span className="sr-only">Actions</span></th></tr></thead>
               <tbody>
                 {links.map((p) => (
                   <tr key={p.id}>
@@ -147,7 +147,7 @@ function Subnets({ t, vnetId, update, tryUpdate }: { t: Topology; vnetId: string
       {!adding && errors.length > 0 && <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong><ul>{errors.map((x) => <li key={x}>{x}</li>)}</ul></div>}
       <div className="grid-wrap">
         <table className="grid">
-          <thead><tr><th>Name</th><th>IPv4</th><th>Network security group</th><th>Route table</th><th>NAT gateway</th><th>Delegated to</th><th>Private endpoint network policies</th><th /></tr></thead>
+          <thead><tr><th>Name</th><th>IPv4</th><th>Network security group</th><th>Route table</th><th>NAT gateway</th><th>Delegated to</th><th>Private endpoint network policies</th><th><span className="sr-only">Actions</span></th></tr></thead>
           <tbody>
             {vnet.subnets.map((s) => (
               <tr key={s.id}>

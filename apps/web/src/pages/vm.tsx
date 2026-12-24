@@ -1,7 +1,7 @@
 import { AZURE_DNS, ROUTE_SERVER_ASN, routeServerIps, routeServers, type BgpSpeaker, effectiveRoutes, findSubnet, peeredVnets, validate, vmDnsServers, vmDnsSource, type DnsServerRole, type Topology, type Vm, outboundMethod } from "@packetwalk/engine";
 import { useState } from "react";
 import { href, useStore } from "../store";
-import { Blade, DeleteCmd, Empty, Essentials, Status, Toggle, failTitle } from "../ui";
+import { Blade, DeleteCmd, Empty, Essentials, Status, Toggle, failTitle , NotFound } from "../ui";
 import { Troubleshoot } from "./troubleshoot";
 import { Terminal } from "./terminal";
 import { RouteQuestion } from "../guide";
@@ -19,7 +19,7 @@ const MENU = [
 export function VmPage({ id, tab = "overview" }: { id: string; tab?: string }) {
   const { topology: t, update, tryUpdate } = useStore();
   const vm = t.vms.find((v) => v.id === id);
-  if (!vm) return <Empty>Virtual machine not found.</Empty>;
+  if (!vm) return <NotFound>Virtual machine not found.</NotFound>;
   const loc = findSubnet(t, vm.subnetId);
   const crumbs = [{ label: "Virtual machines", to: href("vms") }, { label: vm.name }];
   const set = (edit: (v: NonNullable<typeof vm>) => void) => update((d) => edit(d.vms.find((x) => x.id === id)!));

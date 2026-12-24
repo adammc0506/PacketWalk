@@ -120,6 +120,7 @@ export function LandingPage({ onEnter }: { onEnter: () => void }) {
         </nav>
       </header>
 
+      <main className="lp-main">
       <section className="lp-hero">
         <div className="lp-hero-text">
           <p className="lp-eyebrow"><span className="lp-dot" aria-hidden />Free · runs in your browser</p>
@@ -201,6 +202,7 @@ export function LandingPage({ onEnter }: { onEnter: () => void }) {
           <button type="button" className="lp-btn" onClick={startFirstLab}>Start the first lab <span aria-hidden>→</span></button>
         </div>
       </section>
+      </main>
 
       <footer className="lp-footer">
         <p>PacketWalk is an independent learning tool. Everything is simulated in your browser. Not affiliated with or endorsed by Microsoft; Azure is a trademark of Microsoft.</p>

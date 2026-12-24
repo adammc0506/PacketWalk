@@ -324,7 +324,7 @@ export function TopologyMap({ compact = false }: { compact?: boolean }) {
     <div className={compact ? "topo compact" : "topo"}>
       {!compact && <ZoomBar zoom={zoom} setZoom={setZoom} fitScale={avail ? avail / L.width : 1} />}
       <div className="topo-canvas" ref={canvas}>
-      <svg viewBox={`0 0 ${L.width} ${L.height}`} style={zoom === "fit" ? undefined : { width: L.width * zoom, maxWidth: "none", maxHeight: "none" }} role="img" aria-label="Topology map of the lab's virtual networks, subnets and machines">
+      <svg viewBox={`0 0 ${L.width} ${L.height}`} style={zoom === "fit" ? undefined : { width: L.width * zoom, maxWidth: "none", maxHeight: "none" }} role="group" aria-label="Topology map of the lab's virtual networks, subnets and machines">
         <defs>
           <pattern id="topo-dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r="1.1" className="topo-dot" /></pattern>
           <linearGradient id="topo-vnet-head" x1="0" x2="1"><stop offset="0" className="topo-head-a" /><stop offset="1" className="topo-head-b" /></linearGradient>

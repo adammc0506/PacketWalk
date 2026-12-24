@@ -5,7 +5,7 @@ import {
 import { useState } from "react";
 import { href, useStore } from "../store";
 import { newId } from "../templates";
-import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, failTitle } from "../ui";
+import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, failTitle , NotFound } from "../ui";
 import { CreatePanel } from "./create";
 
 const MENU = [
@@ -29,7 +29,7 @@ export function WafPolicyPage({ id, tab = "overview" }: { id: string; tab?: stri
   const p = (t.wafPolicies ?? []).find((x) => x.id === id);
   const [errors, setErrors] = useState<string[]>([]);
   const [adding, setAdding] = useState(false);
-  if (!p) return <Empty>WAF policy not found.</Empty>;
+  if (!p) return <NotFound>WAF policy not found.</NotFound>;
   const edit = (fn: (x: WafPolicy) => void) => {
     const errs = tryUpdate((d) => fn(d.wafPolicies!.find((x) => x.id === id)!));
     setErrors(errs);
@@ -83,7 +83,7 @@ export function WafPolicyPage({ id, tab = "overview" }: { id: string; tab?: stri
             <p className="hint">{WAF_DEFAULT_RULE_SET} is the recommended rule set for new policies. CRS 3.2 is the legacy OWASP set (it still has the scanner-detection group).</p>
           </div>
           <div className="grid-wrap"><table className="grid">
-            <thead><tr><th>Rule id</th><th>Group</th><th>Description</th><th>Severity</th><th>Status</th><th /></tr></thead>
+            <thead><tr><th>Rule id</th><th>Group</th><th>Description</th><th>Severity</th><th>Status</th><th><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>
               {managedRulesFor(p.ruleSet).map((r) => (
                 <tr key={r.id}><td className="mono">{r.id}</td><td>{r.group}</td><td>{r.description}</td><td>{r.severity} ({SEVERITY_SCORE[r.severity]})</td><td>{disabled.has(r.id) ? "Disabled" : "Enabled"}</td>
@@ -96,7 +96,7 @@ export function WafPolicyPage({ id, tab = "overview" }: { id: string; tab?: stri
           <p className="hint">The real rule sets have hundreds of rules; PacketWalk simulates the {MANAGED_RULES.length} classics above with simplified patterns. To fix a false positive, disable the rule that matched or add an exclusion; rule {WAF_MANDATORY_RULE} only adds up the score.</p>
           <h3 className="section-title">Exclusions</h3>
           <div className="grid-wrap"><table className="grid">
-            <thead><tr><th>Match variable</th><th>Operator</th><th>Selector</th><th /></tr></thead>
+            <thead><tr><th>Match variable</th><th>Operator</th><th>Selector</th><th><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>{(p.exclusions ?? []).map((e, i) => (
               <tr key={i}><td>{e.variable}</td><td>{e.operator}</td><td className="mono">{e.selector || "—"}</td>
                 <td className="row-actions"><button type="button" className="link" onClick={() => edit((x) => { x.exclusions = (x.exclusions ?? []).filter((_, j) => j !== i); if (!x.exclusions.length) x.exclusions = undefined; })}>Remove</button></td></tr>
@@ -111,7 +111,7 @@ export function WafPolicyPage({ id, tab = "overview" }: { id: string; tab?: stri
           {banner}
           {adding && <CustomRuleForm policy={p} onCancel={() => setAdding(false)} onSave={(r) => { if (!edit((x) => { x.customRules.push(r); }).length) setAdding(false); }} />}
           <div className="grid-wrap"><table className="grid">
-            <thead><tr><th>Priority</th><th>Name</th><th>Conditions (all must match)</th><th>Action</th><th>Status</th><th /></tr></thead>
+            <thead><tr><th>Priority</th><th>Name</th><th>Conditions (all must match)</th><th>Action</th><th>Status</th><th><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>{[...p.customRules].sort((a, b) => a.priority - b.priority).map((r) => (
               <tr key={r.name}><td>{r.priority}</td><td>{r.name}</td><td className="mono">{r.conditions.map(condText).join(" AND ")}</td><td>{r.action}</td><td>{r.enabled === false ? "Disabled" : "Enabled"}</td>
                 <td className="row-actions">

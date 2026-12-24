@@ -75,7 +75,7 @@ export function IamPanel({ scope }: { scope: string }) {
       {view === "assignments" && (
         list.length ? (
           <div className="grid-wrap"><table className="grid">
-            <thead><tr><th>Name</th><th>Type</th><th>Role</th><th>Scope</th><th /></tr></thead>
+            <thead><tr><th>Name</th><th>Type</th><th>Role</th><th>Scope</th><th><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>
               {list.map((a) => (
                 <tr key={a.id}>
@@ -433,7 +433,7 @@ function Users() {
       )}
       {errors.length > 0 && <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong><ul>{errors.map((e) => <li key={e}>{e}</li>)}</ul></div>}
       <div className="grid-wrap"><table className="grid">
-        <thead><tr><th>Display name</th><th>User principal name</th><th>Groups</th><th>Microsoft Entra roles</th><th>Direct Azure role assignments</th><th /></tr></thead>
+        <thead><tr><th>Display name</th><th>User principal name</th><th>Groups</th><th>Microsoft Entra roles</th><th>Direct Azure role assignments</th><th><span className="sr-only">Actions</span></th></tr></thead>
         <tbody>
           {d.users.map((u) => (
             <tr key={u.id}>

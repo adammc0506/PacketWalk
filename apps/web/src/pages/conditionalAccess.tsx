@@ -243,7 +243,7 @@ function NamedLocationsInner() {
       {banner}
       {locs.length === 0 ? <Empty>No named locations.</Empty> : (
         <div className="grid-wrap"><table className="grid">
-          <thead><tr><th>Name</th><th>Type</th><th>Ranges or countries</th><th>Trusted</th><th></th></tr></thead>
+          <thead><tr><th>Name</th><th>Type</th><th>Ranges or countries</th><th>Trusted</th><th><span className="sr-only">Actions</span></th></tr></thead>
           <tbody>{locs.map((l) => (
             <tr key={l.id}>
               <td>{l.name}</td>

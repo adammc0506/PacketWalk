@@ -162,3 +162,14 @@ export function useReducedMotion() {
   }, [q]);
   return reduced;
 }
+
+/** A resource page whose id no longer exists (stale link, deleted resource): breadcrumb, heading and message. */
+export function NotFound({ children }: { children: ReactNode }) {
+  return (
+    <div className="blade">
+      <Breadcrumbs items={[]} />
+      <div className="blade-head"><h1>Not found</h1></div>
+      <Empty>{children}</Empty>
+    </div>
+  );
+}

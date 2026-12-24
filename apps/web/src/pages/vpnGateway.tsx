@@ -7,7 +7,7 @@ import {
 import { useState } from "react";
 import { href, useStore } from "../store";
 import { newId } from "../templates";
-import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, Toggle, failTitle } from "../ui";
+import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, Toggle, failTitle , NotFound } from "../ui";
 import { CreatePanel } from "./create";
 import { CreateErConnection, CreateErGateway, ErConnectionPage, ErGatewayPage } from "./expressRoute";
 
@@ -59,7 +59,7 @@ export function VpnGatewayPage({ id, tab = "overview" }: { id: string; tab?: str
   const [errors, setErrors] = useState<string[]>([]);
   const [adding, setAdding] = useState(false);
   if (!gw && (t.erGateways ?? []).some((x) => x.id === id)) return <ErGatewayPage id={id} tab={tab} />;
-  if (!gw) return <Empty>VPN gateway not found.</Empty>;
+  if (!gw) return <NotFound>VPN gateway not found.</NotFound>;
   const edit = (fn: (x: VpnGateway, d: Topology) => void) => {
     const errs = tryUpdate((d) => fn(d.vpnGateways!.find((x) => x.id === id)!, d));
     setErrors(errs);
@@ -178,7 +178,7 @@ export function LocalGatewayPage({ id, tab = "overview" }: { id: string; tab?: s
   const { topology: t, update, tryUpdate } = useStore();
   const lng = localNetworkGateways(t).find((x) => x.id === id);
   const [errors, setErrors] = useState<string[]>([]);
-  if (!lng) return <Empty>Local network gateway not found.</Empty>;
+  if (!lng) return <NotFound>Local network gateway not found.</NotFound>;
   const conns = vpnConnections(t).filter((c) => c.localNetworkGatewayId === id);
   const device = (t.vpnGateways ?? []).find((g) => g.publicIps.includes(lng.gatewayIp));
   return (
@@ -243,7 +243,7 @@ export function ConnectionPage({ id, tab = "overview" }: { id: string; tab?: str
   const [errors, setErrors] = useState<string[]>([]);
   const [key, setKey] = useState(c?.sharedKey ?? "");
   if (!c && (t.erConnections ?? []).some((x) => x.id === id)) return <ErConnectionPage id={id} tab={tab} />;
-  if (!c) return <Empty>Connection not found.</Empty>;
+  if (!c) return <NotFound>Connection not found.</NotFound>;
   const st = connectionStatus(t, c);
   const edit = (fn: (x: VpnConnection) => void) => { const e = tryUpdate((d) => fn(d.vpnConnections!.find((x) => x.id === id)!)); setErrors(e); return e; };
   return (

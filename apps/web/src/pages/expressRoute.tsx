@@ -7,7 +7,7 @@ import {
 import { useState, type ReactNode } from "react";
 import { href, useStore } from "../store";
 import { newId } from "../templates";
-import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, failTitle } from "../ui";
+import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, failTitle , NotFound } from "../ui";
 import { CreatePanel } from "./create";
 
 const Banner = ({ errors }: { errors: string[] }) => errors.length > 0 ? <div className="banner bad" role="alert"><strong>{failTitle(errors)}</strong><ul>{errors.map((e) => <li key={e}>{e}</li>)}</ul></div> : null;
@@ -66,7 +66,7 @@ export function ErCircuitPage({ id, tab = "overview" }: { id: string; tab?: stri
   const c = erCircuits(t).find((x) => x.id === id);
   const [errors, setErrors] = useState<string[]>([]);
   const [adding, setAdding] = useState(false);
-  if (!c) return <Empty>ExpressRoute circuit not found.</Empty>;
+  if (!c) return <NotFound>ExpressRoute circuit not found.</NotFound>;
   const edit = (fn: (x: ExpressRouteCircuit) => void) => { const e = tryUpdate((d) => fn(d.erCircuits!.find((x) => x.id === id)!)); setErrors(e); return e; };
   const conns = erConnections(t).filter((x) => x.circuitId === id);
   const p = c.privatePeering;
@@ -167,7 +167,7 @@ export function ErGatewayPage({ id, tab = "overview" }: { id: string; tab?: stri
   const gw = (t.erGateways ?? []).find((x) => x.id === id);
   const [errors, setErrors] = useState<string[]>([]);
   const [adding, setAdding] = useState(false);
-  if (!gw) return <Empty>Virtual network gateway not found.</Empty>;
+  if (!gw) return <NotFound>Virtual network gateway not found.</NotFound>;
   const vnet = erGatewayVnet(t, gw);
   const sub = gatewaySubnet(t, gw.vnetId);
   const spec = ER_GATEWAY_SKUS[gw.sku];
@@ -227,7 +227,7 @@ export function ErGatewayPage({ id, tab = "overview" }: { id: string; tab?: stri
 export function ErConnectionPage({ id }: { id: string; tab?: string }) {
   const { topology: t, update } = useStore();
   const c = erConnections(t).find((x) => x.id === id);
-  if (!c) return <Empty>Connection not found.</Empty>;
+  if (!c) return <NotFound>Connection not found.</NotFound>;
   return (
     <Blade crumbs={[{ label: "Connections", to: href("connections") }, { label: c.name }]} title={c.name} type="Connection" icon="i-cn" menu={[{ key: "overview", label: "Overview" }]} active="overview" base={["connections", id]}
       commands={<DeleteCmd what={c.name} back={href("connections")} blocker={() => null}

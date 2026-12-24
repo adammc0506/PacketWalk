@@ -44,6 +44,14 @@ async function menuScrolls(page, label) {
   await phone.page.waitForTimeout(300);
   await menuScrolls(phone.page, "phone");
   check(phone.errors.length === 0, `phone: no console errors ${phone.errors.join(" | ")}`);
+  // No page may scroll sideways on a phone (wide tables and the map scroll inside their own boxes).
+  for (const hash of ["#/", "#/vms/vm-a01", "#/topology", "#/managementgroups", "#/directory/users", "#/devops/connections", "#/policy/overview"]) {
+    await phone.page.goto(base + hash);
+    await phone.page.waitForTimeout(400);
+    const w = await phone.page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth }));
+    check(w.scroll <= w.client, `phone: ${hash} has no sideways scroll (${w.scroll}px of ${w.client}px)`);
+  }
+  check(phone.errors.length === 0, `phone: still no console errors ${phone.errors.join(" | ")}`);
   await phone.ctx.close();
 
   // Short desktop window: the menu stays in view and scrolls on its own.

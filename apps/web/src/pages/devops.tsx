@@ -321,7 +321,7 @@ function Connections() {
       )}
       <div className="grid-wrap">
         <table className="grid">
-          <thead><tr><th>Name</th><th>Type</th><th>Scope</th><th>Identity</th><th>Azure roles</th><th /></tr></thead>
+          <thead><tr><th>Name</th><th>Type</th><th>Scope</th><th>Identity</th><th>Azure roles</th><th><span className="sr-only">Actions</span></th></tr></thead>
           <tbody>
             {p.serviceConnections.map((c) => {
               const sp = d.servicePrincipals?.find((x) => x.id === c.principalId);

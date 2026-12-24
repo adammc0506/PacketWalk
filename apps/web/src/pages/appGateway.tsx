@@ -5,7 +5,7 @@ import {
 import { useState } from "react";
 import { href, useStore } from "../store";
 import { newId } from "../templates";
-import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, failTitle } from "../ui";
+import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, failTitle , NotFound } from "../ui";
 import { CreatePanel } from "./create";
 
 const MENU = [
@@ -31,7 +31,7 @@ export function AppGatewayPage({ id, tab = "overview" }: { id: string; tab?: str
   const gw = appGateways(t).find((x) => x.id === id);
   const [errors, setErrors] = useState<string[]>([]);
   const [adding, setAdding] = useState<"listener" | "rule" | "probe" | "settings" | "pool" | null>(null);
-  if (!gw) return <Empty>Application gateway not found.</Empty>;
+  if (!gw) return <NotFound>Application gateway not found.</NotFound>;
   const edit = (fn: (x: AppGateway) => void) => {
     const errs = tryUpdate((d) => fn(d.appGateways!.find((x) => x.id === id)!));
     setErrors(errs);
@@ -97,7 +97,7 @@ export function AppGatewayPage({ id, tab = "overview" }: { id: string; tab?: str
             <div className="panel" key={p.name}>
               <h3>{p.name}</h3>
               <div className="grid-wrap"><table className="grid">
-                <thead><tr><th>Target</th><th>IP address</th><th /></tr></thead>
+                <thead><tr><th>Target</th><th>IP address</th><th><span className="sr-only">Actions</span></th></tr></thead>
                 <tbody>
                   {(p.vmIds ?? []).map((vid) => { const vm = t.vms.find((v) => v.id === vid); return (
                     <tr key={vid}><td>{vm ? <a href={href("vms", vm.id)}>{vm.name}</a> : "(deleted)"} (virtual machine)</td><td className="mono">{vm?.privateIp ?? "—"}</td>
@@ -124,7 +124,7 @@ export function AppGatewayPage({ id, tab = "overview" }: { id: string; tab?: str
           {banner}
           {adding === "settings" && <SettingsForm gw={gw} onCancel={() => setAdding(null)} onSave={(s) => saved(edit((x) => { x.backendSettings.push(s); }))} />}
           <div className="grid-wrap"><table className="grid">
-            <thead><tr><th>Name</th><th>Protocol</th><th>Port</th><th>Health probe</th><th>Used by</th><th /></tr></thead>
+            <thead><tr><th>Name</th><th>Protocol</th><th>Port</th><th>Health probe</th><th>Used by</th><th><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>{gw.backendSettings.map((s) => {
               const users = gw.rules.filter((r) => r.backendSettings === s.name).map((r) => r.name);
               return <tr key={s.name}><td>{s.name}</td><td>{s.protocol.toUpperCase()}</td><td>{s.port}</td><td>{effectiveProbe(gw, s).custom ? effectiveProbe(gw, s).name : "Default probe"}</td><td>{users.join(", ") || "None"}</td>
@@ -140,7 +140,7 @@ export function AppGatewayPage({ id, tab = "overview" }: { id: string; tab?: str
           {banner}
           {adding === "listener" && <ListenerForm gw={gw} onCancel={() => setAdding(null)} onSave={(l) => saved(edit((x) => { x.listeners.push(l); }))} />}
           <div className="grid-wrap"><table className="grid">
-            <thead><tr><th>Name</th><th>Protocol</th><th>Port</th><th>Frontend IP</th><th>Type</th><th>Host names</th><th>Rule</th><th /></tr></thead>
+            <thead><tr><th>Name</th><th>Protocol</th><th>Port</th><th>Frontend IP</th><th>Type</th><th>Host names</th><th>Rule</th><th><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>{gw.listeners.map((l) => {
               const rule = gw.rules.find((r) => r.listener === l.name);
               return <tr key={l.name}><td>{l.name}</td><td>{l.protocol.toUpperCase()}</td><td>{l.port}</td><td>{l.frontend}</td><td>{isBasicListener(l) ? "Basic" : "Multi site"}</td><td className="mono">{(l.hostNames ?? []).join(", ") || "—"}</td><td>{rule?.name ?? "None"}</td>
@@ -156,7 +156,7 @@ export function AppGatewayPage({ id, tab = "overview" }: { id: string; tab?: str
           {banner}
           {adding === "rule" && <RuleForm gw={gw} onCancel={() => setAdding(null)} onSave={(r) => saved(edit((x) => { x.rules.push(r); }))} />}
           <div className="grid-wrap"><table className="grid">
-            <thead><tr><th>Name</th><th>Priority</th><th>Listener</th><th>Backend pool</th><th>Backend setting</th><th /></tr></thead>
+            <thead><tr><th>Name</th><th>Priority</th><th>Listener</th><th>Backend pool</th><th>Backend setting</th><th><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>{[...gw.rules].sort((a, b) => a.priority - b.priority).map((r) => {
               const l = gw.listeners.find((x) => x.name === r.listener);
               return <tr key={r.name}><td>{r.name}</td><td>{r.priority}</td><td>{r.listener}{l ? <span className="hint"> ({listenerText(l)})</span> : null}</td><td>{r.backendPool}</td><td>{r.backendSettings}</td>
@@ -173,7 +173,7 @@ export function AppGatewayPage({ id, tab = "overview" }: { id: string; tab?: str
           {banner}
           {adding === "probe" && <ProbeForm onCancel={() => setAdding(null)} onSave={(p) => saved(edit((x) => { x.probes.push(p); }))} />}
           <div className="grid-wrap"><table className="grid">
-            <thead><tr><th>Name</th><th>Protocol</th><th>Path</th><th>Port</th><th>Used by</th><th /></tr></thead>
+            <thead><tr><th>Name</th><th>Protocol</th><th>Path</th><th>Port</th><th>Used by</th><th><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>{gw.probes.map((p) => {
               const users = gw.backendSettings.filter((s) => s.probe === p.name).map((s) => s.name);
               return <tr key={p.name}><td>{p.name}</td><td>{p.protocol.toUpperCase()}</td><td className="mono">{p.path}</td><td>{p.port ?? "From backend setting"}</td><td>{users.join(", ") || "None"}</td>

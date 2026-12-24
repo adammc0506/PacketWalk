@@ -163,7 +163,7 @@ export function LabCard() {
   return (
     <div className="panel challenge">
       <div className="lab-head">
-        <h3>Lab: {LAB.title}</h3>
+        <h2>Lab: {LAB.title}</h2>
         <div className="segmented" role="group" aria-label="Lab mode">
           <button type="button" aria-pressed={!guided} onClick={() => setGuided(false)}>Challenge</button>
           <button type="button" aria-pressed={guided} onClick={() => setGuided(true)}>Guided</button>

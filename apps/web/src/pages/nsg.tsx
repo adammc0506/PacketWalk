@@ -1,7 +1,7 @@
 import { DEFAULT_RULES, type Direction, type NsgRule } from "@packetwalk/engine";
 import { useState } from "react";
 import { href, useStore } from "../store";
-import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, failTitle } from "../ui";
+import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, failTitle , NotFound } from "../ui";
 
 const MENU = [
   { key: "overview", label: "Overview" },
@@ -13,7 +13,7 @@ const MENU = [
 export function NsgPage({ id, tab = "overview" }: { id: string; tab?: string }) {
   const { topology: t, update } = useStore();
   const nsg = t.nsgs.find((n) => n.id === id);
-  if (!nsg) return <Empty>Network security group not found.</Empty>;
+  if (!nsg) return <NotFound>Network security group not found.</NotFound>;
   const crumbs = [{ label: "Network security groups", to: href("nsgs") }, { label: nsg.name }];
   const subnets = t.vnets.flatMap((v) => v.subnets.filter((s) => s.nsgId === id).map((s) => ({ vnet: v, subnet: s })));
   const nics = t.vms.filter((m) => m.nicNsgId === id);
@@ -77,7 +77,7 @@ function Rules({ id, direction }: { id: string; direction: Direction }) {
         {adding && <RuleForm direction={direction} onCancel={() => { setAdding(false); setErrors([]); }} onSave={(r) => { const errs = tryUpdate((d) => { d.nsgs.find((x) => x.id === id)!.rules.push(r); }); setErrors(errs); if (!errs.length) setAdding(false); }} />}
       <div className="grid-wrap">
         <table className="grid">
-          <thead><tr><th>Priority</th><th>Name</th><th>Port</th><th>Protocol</th><th>Source</th><th>Destination</th><th>Action</th><th /></tr></thead>
+          <thead><tr><th>Priority</th><th>Name</th><th>Port</th><th>Protocol</th><th>Source</th><th>Destination</th><th>Action</th><th><span className="sr-only">Actions</span></th></tr></thead>
           <tbody>{custom.map((r) => row(r, false))}{defaults.map((r) => row(r, true))}</tbody>
         </table>
       </div>

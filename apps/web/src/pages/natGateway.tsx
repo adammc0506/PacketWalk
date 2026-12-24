@@ -2,7 +2,7 @@ import { findSubnet, natGatewaySubnets, NAT_IDLE_TIMEOUT_DEFAULT, NAT_IDLE_TIMEO
 import { useState } from "react";
 import { href, useStore } from "../store";
 import { newId } from "../templates";
-import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, failTitle } from "../ui";
+import { Blade, Cmd, DeleteCmd, Empty, Essentials, Status, failTitle , NotFound } from "../ui";
 import { CreatePanel } from "./create";
 
 const MENU = [
@@ -16,7 +16,7 @@ export function NatGatewayPage({ id, tab = "overview" }: { id: string; tab?: str
   const { topology: t, update, tryUpdate } = useStore();
   const ng = (t.natGateways ?? []).find((x) => x.id === id);
   const [errors, setErrors] = useState<string[]>([]);
-  if (!ng) return <Empty>NAT gateway not found.</Empty>;
+  if (!ng) return <NotFound>NAT gateway not found.</NotFound>;
   const edit = (fn: (x: NatGateway) => void) => {
     const errs = tryUpdate((d) => fn(d.natGateways!.find((x) => x.id === id)!));
     setErrors(errs);
@@ -49,7 +49,7 @@ export function NatGatewayPage({ id, tab = "overview" }: { id: string; tab?: str
         <>
           {banner}
           <div className="grid-wrap"><table className="grid">
-            <thead><tr><th>Public IP address</th><th>Name</th><th /></tr></thead>
+            <thead><tr><th>Public IP address</th><th>Name</th><th><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>{ng.publicIps.map((ip, i) => (
               <tr key={ip}><td className="mono">{ip}</td><td>{`${ng.name}-pip${i ? `-${i + 1}` : ""}`} (Standard, static)</td>
                 <td className="row-actions"><button type="button" className="link" onClick={() => edit((x) => { x.publicIps = x.publicIps.filter((y) => y !== ip); })}>Remove</button></td></tr>
@@ -64,7 +64,7 @@ export function NatGatewayPage({ id, tab = "overview" }: { id: string; tab?: str
         <>
           {banner}
           <div className="grid-wrap"><table className="grid">
-            <thead><tr><th>Virtual network</th><th>Subnet</th><th>Address range</th><th /></tr></thead>
+            <thead><tr><th>Virtual network</th><th>Subnet</th><th>Address range</th><th><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>{subnets.map(({ vnet: v, subnet: s }) => (
               <tr key={s.id}><td><a href={href("vnets", v.id)}>{v.name}</a></td><td>{s.name}</td><td className="mono">{s.prefix}</td>
                 <td className="row-actions"><button type="button" className="link" onClick={() => setErrors(tryUpdate((d) => { const x = findSubnet(d, s.id)?.subnet; if (x) x.natGatewayId = undefined; }))}>Disassociate</button></td></tr>

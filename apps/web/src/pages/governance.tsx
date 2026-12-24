@@ -57,7 +57,7 @@ function ElevateAccess() {
   }));
   return (
     <div className="panel">
-      <h3>Access management for Azure resources</h3>
+      <h2>Access management for Azure resources</h2>
       <p className="hint">
         No one has access to the tenant root group by default. A Global Administrator can elevate themselves to User Access Administrator at root scope (/),
         then assign roles on any management group or subscription. Turn it off again when you're done.
@@ -118,7 +118,7 @@ export function ManagementGroupsPage() {
       {moving && <MoveSubscription id={moving} onClose={() => setMoving(null)} />}
       <p className="hint">Management groups sit above subscriptions. Role assignments made on a group are inherited by every group, subscription, resource group and resource under it.</p>
       <div className="grid-wrap"><table className="grid">
-        <thead><tr><th>Name</th><th>Type</th><th>ID</th><th>Your role</th><th /></tr></thead>
+        <thead><tr><th>Name</th><th>Type</th><th>ID</th><th>Your role</th><th><span className="sr-only">Actions</span></th></tr></thead>
         <tbody>
           {rows.map((r) => (
             <tr key={`${r.kind}:${r.id}`}>
