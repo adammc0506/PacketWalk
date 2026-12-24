@@ -1,6 +1,7 @@
 /* Portal-style layout: dark top bar, left navigation, breadcrumb, resource pages with
    their own menu, command bar, essentials and grids. PacketWalk's own colours and icons. */
 :root {
+  --on-accent: #fff; /* text on an accent background; dark in dark mode, where the accent is lighter */
   --font: "Segoe UI", "Segoe UI Web (West European)", -apple-system, BlinkMacSystemFont, Roboto, "Helvetica Neue", sans-serif;
   --mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
   --bg: #faf9f8;
@@ -28,7 +29,7 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #1b1a19; --surface: #252423; --text: #f3f2f1; --text-2: #c8c6c4; --line: #3b3a39; --line-strong: #605e5c;
-    --accent: #479ef5; --accent-hover: #62abf5; --accent-soft: #082338; --topbar: #11161d;
+    --accent: #479ef5; --accent-hover: #62abf5; --on-accent: #0b1a2b; --accent-soft: #082338; --topbar: #11161d;
     --good: #54b054; --good-soft: #052505; --bad: #f1707b; --bad-soft: #3b0509; --warn: #f2c661; --warn-soft: #463100;
   }
 }
@@ -88,7 +89,7 @@ h1, h2, h3 { font-weight: 600; margin: 0; }
 .commandbar { display: flex; gap: 4px; flex-wrap: wrap; padding: 6px 0; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
 .cmd { font: inherit; background: none; border: 1px solid transparent; color: var(--text); padding: 5px 12px; border-radius: 4px; cursor: pointer; display: inline-block; }
 .cmd:hover { background: var(--accent-soft); text-decoration: none; }
-.cmd.primary { background: var(--accent); color: #fff; }
+.cmd.primary { background: var(--accent); color: var(--on-accent); }
 .cmd.primary:hover { background: var(--accent-hover); }
 button.link { background: none; border: 0; color: var(--accent); cursor: pointer; font: inherit; padding: 0; }
 
@@ -269,7 +270,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 .segmented { display: inline-flex; border: 1px solid var(--line-strong); border-radius: 4px; overflow: hidden; }
 .segmented button { font: inherit; background: var(--surface); color: var(--text); border: 0; padding: 4px 14px; cursor: pointer; }
 .segmented button + button { border-left: 1px solid var(--line-strong); }
-.segmented button[aria-pressed="true"] { background: var(--accent); color: #fff; }
+.segmented button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
 .progress { height: 6px; background: var(--line); border-radius: 3px; margin: 8px 0 14px; overflow: hidden; }
 .progress .bar { height: 100%; background: var(--good); transition: width 0.3s; }
 .steps { list-style: none; margin: 0; padding: 0; }
@@ -359,7 +360,7 @@ fieldset.plain { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wra
 .i-mg { background: #5c4a9e; } .i-mg::before { content: "⌂"; }
 .i-rg { background: #3a6ea5; } .i-rg::before { content: "[ ]"; }
 .i-dir { background: #1f6f43; } .i-dir::before { content: "👤"; font-size: 0.95em; }
-.segmented button.active { background: var(--accent); color: #fff; }
+.segmented button.active { background: var(--accent); color: var(--on-accent); }
 .account { flex: none; }
 .account select { font: inherit; font-size: 13px; background: rgba(255,255,255,0.12); color: #fff; border: 1px solid rgba(255,255,255,0.3); border-radius: 4px; padding: 3px 6px; max-width: 160px; }
 .account option { color: #000; }

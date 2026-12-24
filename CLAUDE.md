@@ -944,11 +944,21 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   region (`placementLike` in governance.ts). Engine tests landingzonelab.test.ts (labs.ts imports the React store, so engine
   tests can't import it: they check the same conditions directly).
 
+- Accessibility + mobile polish 1: an axe-core audit (wcag2a/aa + best-practice, run ad hoc from a scratch folder,
+  not a dependency) over ~40 pages is clean. Map device colours darkened to 4.5:1 with white text; links in running text
+  (`p, dd, .crumbs, .hint, .empty, .steps li`) underlined; landing page `<main>`; topology SVG `role="group"` (it holds
+  links); panel headings that followed the h1 directly are h2 (`.panel h2` styled like h3); every empty `<th>` has an
+  sr-only "Actions"; `NotFound` (ui.tsx) gives stale resource links a heading; global `:focus-visible` outline; `.sr-only`
+  pinned to left/top 0 (an absolute span in a scrolling table had widened the page). smoke-live.cjs also checks seven
+  pages for sideways scroll on an iPhone 13. Phone check: no sideways scroll on 33 pages. Dark mode is axe-clean too:
+  `--on-accent` (white; #0b1a2b in dark mode) is the text colour on accent backgrounds (primary command, segmented).
+
 ## Next, in order
 
 1. The v2 roadmap from the requirements doc is complete (Load Balancer, NAT Gateway, Application Gateway/WAF, Private
    Resolver, Route Server, VPN/ExpressRoute, Front Door, governance/landing zone, each with a lab and gallery template).
-   Don't invent large new scope: do polish, accessibility and mobile checks. Optional later, smallest first:
+   Don't invent large new scope: do polish, accessibility and mobile checks (polish 1 done: axe clean, no phone
+   sideways scroll; still unchecked: keyboard-only walk through a lab, screen-reader pass on the terminal and map). Optional later, smallest first:
    - Governance: `existing` lookups in Bicep import for more kinds (load balancers, firewalls, VPN gateways); moving
      resources between groups/subscriptions (Learn move-limitations); placement pickers on the remaining create forms;
      the sandbox Enforce-ALZ-Sandbox initiative (initiatives aren't simulated).
