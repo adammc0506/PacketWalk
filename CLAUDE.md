@@ -1050,8 +1050,13 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   per frontend IP across the pool, idle 4-120, warning when a NAT gateway on the subnet takes precedence. UI: LB blade "Outbound
   rules" tab (add/delete, ports per instance), "+ Add public frontend", rules "Outbound SNAT" column + toggle, rule form and
   create blade default to "Use outbound rules (recommended)" like the portal. Engine tests lboutbound.test.ts.
-  Not yet (slice 2): IaC. Bicep/Terraform don't write `disableOutboundSnat` or outbound rules, importers note them, quick-build
-  doesn't know them, and a pipeline deploy (deploy.ts `armResources`) drops them.
+- Load Balancer extra: outbound rules, slice 2 (outbound rules are done): IaC. Bicep `outboundRules` (frontendIPConfigurations
+  ids, backendAddressPool, protocol, allocatedOutboundPorts (0 = default), idleTimeoutInMinutes, enableTcpReset) and rule
+  `disableOutboundSnat: true`; Terraform `azurerm_lb_outbound_rule` (frontend_ip_configuration blocks, allocated_outbound_ports
+  always written since azurerm defaults it to 1024, `tcp_reset_enabled`; importer also reads `enable_tcp_reset`) and
+  `disable_outbound_snat`. Both importers read them back. Quick-build `lb ... [nosnat] [outbound tcp|udp|all[/<ports>]]`
+  (outbound rule "outbound" on "fe", implies nosnat); toQuickBuild writes that shape, lists others. deploy.ts `armResources`
+  carries them (pipelines keep them, what-if shows Modify). Tests in lboutbound.test.ts.
 
 ## Next, in order
 
@@ -1059,10 +1064,8 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    Resolver, Route Server, VPN/ExpressRoute, Front Door, governance/landing zone, each with a lab and gallery template).
    Don't invent large new scope: do polish, accessibility and mobile checks (polish 1 and 2 done: axe clean, no phone
    sideways scroll, keyboard walk, terminal/map screen-reader support). Optional later, smallest first:
-   - Load Balancer: outbound rules IaC (slice 2: Bicep `outboundRules` + rule `disableOutboundSnat`, Terraform
-     `azurerm_lb_outbound_rule` (allocated_outbound_ports default 1024 in azurerm, so always write it; `tcp_reset_enabled`,
-     importer also reads `enable_tcp_reset`) + `disable_outbound_snat`, importers, quick-build, deploy.ts), then inbound NAT
-     rules, then VM-to-public-frontend hairpin (source = the VM's egress IP from `lbOutboundFor`/NAT/firewall).
+   - Load Balancer: inbound NAT rules (engine + UI, then IaC), then VM-to-public-frontend hairpin (source = the VM's egress
+     IP from `lbOutboundFor`/NAT/firewall; outbound rules are done).
    Adam's decision (2026-12-24): stop after the Load Balancer item. ExpressRoute and Front Door extras are out of
    scope. Governance is done (2026-12-24). When the Load Balancer item above is done (Route Server extras are done), the build is finished:
    remove this list, say so here, and future runs only check that main builds and the live site passes smoke-live.cjs.
