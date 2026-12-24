@@ -231,6 +231,7 @@ function bicepVm(t: Topology, vm: Vm, NET: string): string[] {
   const nsg = t.nsgs.find((n) => n.id === vm.nicNsgId);
   const nic = ident("nic", vm.name);
   const pools = poolsOf(t, vm);
+  const natRules = natRulesOf(t, vm);
   const agwPools = agwPoolsOf(t, vm);
   const L: string[] = [];
   if (vm.dnsServer) L.push("", `// ${vm.name} runs a DNS server: install the DNS role in the guest and set its forwarders${dnsRoleSummary(vm)}.`);
@@ -238,7 +239,7 @@ function bicepVm(t: Topology, vm: Vm, NET: string): string[] {
   L.push("", `resource ${nic} 'Microsoft.Network/networkInterfaces@${NET}' = {`);
   L.push(`  name: ${q(`${vm.name}-nic`)}`, "  location: location");
   // The pool is named by resourceId (a load balancer can't reference itself), so say what to wait for.
-  const waits = [...new Set([...pools.map((x) => ident("lb", x.lb)), ...agwPools.map((x) => ident("agw", x.gw))])];
+  const waits = [...new Set([...pools.map((x) => ident("lb", x.lb)), ...natRules.map((x) => ident("lb", x.lb)), ...agwPools.map((x) => ident("agw", x.gw))])];
   if (waits.length) L.push(`  dependsOn: [ ${waits.join(", ")} ]`);
   L.push("  properties: {");
   L.push(`    enableIPForwarding: ${vm.ipForwarding ? "true" : "false"}`);
@@ -249,6 +250,7 @@ function bicepVm(t: Topology, vm: Vm, NET: string): string[] {
   if (vm.privateIp) L.push("          privateIPAllocationMethod: 'Static'", `          privateIPAddress: ${q(vm.privateIp)}`);
   else L.push("          privateIPAllocationMethod: 'Dynamic'");
   if (pools.length) L.push(`          loadBalancerBackendAddressPools: [ ${pools.map((x) => `{ id: ${lbChildId("backendAddressPools", x.lb, x.pool)} }`).join(", ")} ]`);
+  if (natRules.length) L.push(`          loadBalancerInboundNatRules: [ ${natRules.map((x) => `{ id: ${lbChildId("inboundNatRules", x.lb, x.rule)} }`).join(", ")} ]`);
   if (agwPools.length) L.push(`          applicationGatewayBackendAddressPools: [ ${agwPools.map((x) => `{ id: ${agwChildId("backendAddressPools", x.gw, x.pool)} }`).join(", ")} ]`);
   L.push("        }", "      }", "    ]", "  }", "}");
   L.push("", `resource ${ident("vm", vm.name)} 'Microsoft.Compute/virtualMachines@2024-07-01' = {`);
@@ -567,6 +569,11 @@ function poolsOf(t: Topology, vm: Vm): { lb: string; pool: string }[] {
   return loadBalancers(t).flatMap((lb) => lb.backendPools.filter((p) => p.vmIds.includes(vm.id)).map((p) => ({ lb: lb.name, pool: p.name })));
 }
 
+/** The single-VM inbound NAT rules that target a VM's NIC. */
+function natRulesOf(t: Topology, vm: Vm): { lb: string; rule: string }[] {
+  return loadBalancers(t).flatMap((lb) => (lb.inboundNatRules ?? []).filter((n) => !n.backendPool && n.vmId === vm.id).map((n) => ({ lb: lb.name, rule: n.name })));
+}
+
 const lbChildId = (child: string, lb: string, name: string) => `resourceId('Microsoft.Network/loadBalancers/${child}', ${q(lb)}, ${q(name)})`;
 
 function bicepLoadBalancers(t: Topology, NET: string): string[] {
@@ -618,8 +625,22 @@ function bicepLoadBalancers(t: Topology, NET: string): string[] {
       }
       L.push("    ]");
     }
+    // Inbound NAT rules (Learn inbound-nat-rules; template reference loadBalancers inboundNatRules): frontendIPConfiguration,
+    // protocol, backendPort, idleTimeoutInMinutes, enableTcpReset; a single-VM rule has frontendPort and is joined from the
+    // NIC's IP configuration (loadBalancerInboundNatRules), a backend pool rule has backendAddressPool and
+    // frontendPortRangeStart/End.
+    const nrules = lb.inboundNatRules ?? [];
+    if (nrules.length) {
+      L.push("    inboundNatRules: [");
+      for (const n of nrules) {
+        L.push("      {", `        name: ${q(n.name)}`, "        properties: {", `          frontendIPConfiguration: { id: ${lbChildId("frontendIPConfigurations", lb.name, n.frontend)} }`, `          protocol: ${q(n.protocol)}`);
+        if (n.backendPool) L.push(`          backendAddressPool: { id: ${lbChildId("backendAddressPools", lb.name, n.backendPool)} }`, `          frontendPortRangeStart: ${n.frontendPortRangeStart ?? 0}`, `          frontendPortRangeEnd: ${n.frontendPortRangeEnd ?? 0}`);
+        else L.push(`          frontendPort: ${n.frontendPort ?? 0}`);
+        L.push(`          backendPort: ${n.backendPort}`, "          enableFloatingIP: false", `          idleTimeoutInMinutes: ${n.idleTimeoutMinutes ?? 4}`, `          enableTcpReset: ${n.enableTcpReset ? "true" : "false"}`, "        }", "      }");
+      }
+      L.push("    ]");
+    }
     L.push("  }", "}");
-    if ((lb.inboundNatRules ?? []).length) L.push(`// Not exported yet: ${lb.name}'s inbound NAT rules (${(lb.inboundNatRules ?? []).map((n) => n.name).join(", ")}).`);
   }
   return L;
 }
@@ -664,8 +685,22 @@ function terraformLoadBalancers(t: Topology, RGL: string[]): string[] {
       if (r.disableOutboundSnat) L.push("  disable_outbound_snat          = true");
       L.push("}");
     }
+    // azurerm_lb_nat_rule (resource_group_name is required there): frontend_port for a single VM, joined by
+    // azurerm_network_interface_nat_rule_association; frontend_port_start/end + backend_address_pool_id for a pool rule.
+    for (const n of lb.inboundNatRules ?? []) {
+      const nsym = ident("lbnat", `${lb.name}_${n.name}`);
+      L.push("", `resource "azurerm_lb_nat_rule" "${nsym}" {`, `  name                           = ${tq(n.name)}`, RGL[0].replace(/^\s*resource_group_name\s*=/, "  resource_group_name            ="), `  loadbalancer_id                = ${ref}`);
+      L.push(`  frontend_ip_configuration_name = ${tq(n.frontend)}`, `  protocol                       = ${tq(n.protocol)}`);
+      if (n.backendPool) L.push(`  frontend_port_start            = ${n.frontendPortRangeStart ?? 0}`, `  frontend_port_end              = ${n.frontendPortRangeEnd ?? 0}`, `  backend_address_pool_id        = azurerm_lb_backend_address_pool.${poolSym(n.backendPool)}.id`);
+      else L.push(`  frontend_port                  = ${n.frontendPort ?? 0}`);
+      L.push(`  backend_port                   = ${n.backendPort}`);
+      if ((n.idleTimeoutMinutes ?? 4) !== 4) L.push(`  idle_timeout_in_minutes        = ${n.idleTimeoutMinutes}`);
+      if (n.enableTcpReset) L.push("  tcp_reset_enabled              = true");
+      L.push("}");
+      const vm = n.vmId && !n.backendPool ? t.vms.find((v) => v.id === n.vmId) : undefined;
+      if (vm) L.push("", `resource "azurerm_network_interface_nat_rule_association" "${ident("lbnatnic", `${vm.name}_${lb.name}_${n.name}`)}" {`, `  network_interface_id  = azurerm_network_interface.${ident("nic", vm.name)}.id`, '  ip_configuration_name = "ipconfig1"', `  nat_rule_id           = azurerm_lb_nat_rule.${nsym}.id`, "}");
+    }
     // azurerm_lb_outbound_rule: allocated_outbound_ports defaults to 1024 in the provider (ARM's 0 = default allocation), so it is always written.
-    if ((lb.inboundNatRules ?? []).length) L.push("", `# Not exported yet: ${lb.name}'s inbound NAT rules (${(lb.inboundNatRules ?? []).map((n) => n.name).join(", ")}).`);
     for (const o of lb.outboundRules ?? []) {
       L.push("", `resource "azurerm_lb_outbound_rule" "${ident("lbout", `${lb.name}_${o.name}`)}" {`, `  name                     = ${tq(o.name)}`, `  loadbalancer_id          = ${ref}`, `  protocol                 = ${tq(o.protocol)}`);
       L.push(`  backend_address_pool_id  = azurerm_lb_backend_address_pool.${poolSym(o.backendPool)}.id`, `  allocated_outbound_ports = ${o.allocatedOutboundPorts ?? 0}`, `  idle_timeout_in_minutes  = ${o.idleTimeoutMinutes ?? 4}`);

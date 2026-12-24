@@ -62,7 +62,7 @@ export const QUICK_BUILD_SYNTAX: { syntax: string; example: string }[] = [
   { syntax: "afdgroup <profile>/<group> [probe http|https[/<path>]] [get] [interval <s>] [noprobe] [samples <n>/<required>] [latency <ms>]", example: "afdgroup afd-shop/og-web probe http/health interval 30" },
   { syntax: "afdorigin <profile>/<group> <name> <host|ip> [priority 1-5] [weight 1-1000] [http <port>] [https <port>] [hostheader <host>] [disabled] (creates the group if needed)", example: "afdorigin afd-shop/og-web lb-uksouth 203.0.113.100 priority 1" },
   { syntax: "afdroute <profile>/<route> <endpoint> <group> [patterns /*,/images/*] [protocols http,https] [forward http|https|match] [disabled]", example: "afdroute afd-shop/route-web shop og-web forward http" },
-  { syntax: "lb <name> <vnet>/<subnet>|public [ip <ip>] backends <vm>,… probe <tcp|http|https>/<port>[/path] rule <tcp|udp>/<port>[:<backend port>]|haports … [nosnat] [outbound tcp|udp|all[/<ports>]]", example: "lb lb-web spoke1/snet-lb backends web01,web02 probe tcp/80 rule tcp/80" },
+  { syntax: "lb <name> <vnet>/<subnet>|public [ip <ip>] backends <vm>,… probe <tcp|http|https>/<port>[/path] rule <tcp|udp>/<port>[:<backend port>]|haports … [nosnat] [outbound tcp|udp|all[/<ports>]] [natrule tcp|udp/<port>[:<backend port>]@<vm>] [natpool tcp|udp/<start>-<end>:<backend port>]", example: "lb lb-web spoke1/snet-lb backends web01,web02 probe tcp/80 rule tcp/80" },
 ];
 
 interface Stmt { line: number; text: string; words: string[] }
@@ -701,7 +701,23 @@ export function parseQuickBuild(text: string): QuickBuildResult {
         lb.outboundRules = [{ name: "outbound", frontends: ["fe"], backendPool: "pool", protocol, ...(m[2] && Number(m[2]) ? { allocatedOutboundPorts: Number(m[2]) } : {}) }];
         nosnat = true;
         i++;
-      } else { err(s, `Unknown load balancer option "${opts[i]}" (use ip, backends, probe, rule, haports, nosnat or outbound).`); bad = true; }
+      } else if (k === "natrule") {
+        // Learn inbound-nat-rules: one frontend port to one VM's backend port (no probe).
+        const m = /^(tcp|udp)\/(\d{1,5})(?::(\d{1,5}))?@(\S+)$/i.exec(v ?? "");
+        if (!m) { err(s, `"natrule" should be tcp|udp/<frontend port>[:<backend port>]@<vm>, e.g. natrule tcp/2201:22@web01.`); bad = true; break; }
+        const vm = t.vms.find((x) => x.name.toLowerCase() === m[4].toLowerCase());
+        if (!vm) { err(s, `No VM called "${m[4]}".`); bad = true; break; }
+        const protocol = m[1].toLowerCase() === "udp" ? "Udp" : "Tcp";
+        (lb.inboundNatRules ??= []).push({ name: `nat-${vm.name}-${m[2]}`, frontend: "fe", protocol, vmId: vm.id, frontendPort: Number(m[2]), backendPort: Number(m[3] ?? m[2]) });
+        i++;
+      } else if (k === "natpool") {
+        // Learn inbound-nat-rules: a frontend port range on the backend pool, one port per VM.
+        const m = /^(tcp|udp)\/(\d{1,5})-(\d{1,5}):(\d{1,5})$/i.exec(v ?? "");
+        if (!m) { err(s, `"natpool" should be tcp|udp/<first port>-<last port>:<backend port>, e.g. natpool tcp/5000-5009:22.`); bad = true; break; }
+        const protocol = m[1].toLowerCase() === "udp" ? "Udp" : "Tcp";
+        (lb.inboundNatRules ??= []).push({ name: `natpool-${m[2]}`, frontend: "fe", protocol, backendPool: "pool", frontendPortRangeStart: Number(m[2]), frontendPortRangeEnd: Number(m[3]), backendPort: Number(m[4]) });
+        i++;
+      } else { err(s, `Unknown load balancer option "${opts[i]}" (use ip, backends, probe, rule, haports, nosnat, outbound, natrule or natpool).`); bad = true; }
     }
     if (bad) continue;
     if (nosnat) lb.rules.forEach((r) => { r.disableOutboundSnat = true; });
@@ -1057,7 +1073,12 @@ export function toQuickBuild(t: Topology): string {
     const outFits = (lb.rules.every((r) => !r.disableOutboundSnat) || snatOff) && outs.length <= 1
       && (!ob || (ob.name === "outbound" && ob.frontends.length === 1 && ob.frontends[0] === fe?.name && ob.backendPool === pool?.name && (ob.idleTimeoutMinutes ?? 4) === 4 && !ob.enableTcpReset && snatOff));
     if (!fits) { skipped.push(`load balancer "${lb.name}" (more than one frontend, pool or probe)`); continue; }
-    if ((lb.inboundNatRules ?? []).length) { skipped.push(`load balancer "${lb.name}" (inbound NAT rules)`); continue; }
+    const nats = lb.inboundNatRules ?? [];
+    const natVm = (id?: string) => t.vms.find((v) => v.id === id)?.name;
+    const natFits = nats.every((n) => n.frontend === fe?.name && (n.idleTimeoutMinutes ?? 4) === 4 && !n.enableTcpReset && (n.backendPool
+      ? n.backendPool === pool?.name && n.name === `natpool-${n.frontendPortRangeStart}`
+      : !!natVm(n.vmId) && NAME_RE.test(natVm(n.vmId)!) && n.name === `nat-${natVm(n.vmId)}-${n.frontendPort}`));
+    if (!natFits) { skipped.push(`load balancer "${lb.name}" (inbound NAT rules quick-build can't write)`); continue; }
     if (!outFits) { skipped.push(`load balancer "${lb.name}" (outbound rules or outbound SNAT settings quick-build can't write)`); continue; }
     const o: string[] = [];
     if (fe.publicIp) o.push(`ip ${fe.publicIp}`);
@@ -1067,6 +1088,9 @@ export function toQuickBuild(t: Topology): string {
     for (const r of lb.rules) o.push(r.protocol === "All" ? "haports" : `rule ${r.protocol.toLowerCase()}/${r.frontendPort}${r.backendPort !== r.frontendPort ? `:${r.backendPort}` : ""}`);
     if (ob) o.push(`outbound ${ob.protocol.toLowerCase()}${ob.allocatedOutboundPorts ? `/${ob.allocatedOutboundPorts}` : ""}`);
     else if (snatOff) o.push("nosnat");
+    for (const n of nats) o.push(n.backendPool
+      ? `natpool ${n.protocol.toLowerCase()}/${n.frontendPortRangeStart}-${n.frontendPortRangeEnd}:${n.backendPort}`
+      : `natrule ${n.protocol.toLowerCase()}/${n.frontendPort}${n.backendPort !== n.frontendPort ? `:${n.backendPort}` : ""}@${natVm(n.vmId)}`);
     lines.push(`lb ${lb.name} ${fe.publicIp ? "public" : `${loc!.v.name}/${loc!.s.name}`} ${o.join(" ")}`);
   }
   for (const ng of t.natGateways ?? []) {

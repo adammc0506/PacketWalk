@@ -22,7 +22,7 @@ import { WAF_ACTIONS, WAF_EXCLUSION_OPERATORS, WAF_EXCLUSION_VARIABLES, WAF_OPER
 import type {
   FdOrigin, FdOriginGroup, FdRoute, FrontDoorProfile,
   WafCustomRule, WafExclusion, WafMatchCondition, WafPolicy,
-  AgwProtocol, AppGateway, DnsRecordSet, Firewall, LbProbeProtocol, LoadBalancer, NatGateway, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
+  AgwProtocol, AppGateway, DnsRecordSet, Firewall, LbInboundNatRule, LbProbeProtocol, LoadBalancer, NatGateway, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
   DnsForwardingRuleset, DnsResolver, ResolverOutboundEndpoint, RouteServer, LocalNetworkGateway, VpnConnection, VpnGateway, VpnGatewaySku,
   ErCircuitFamily, ErCircuitTier, ErConnection, ErGateway, ErGatewaySku, ErPrivatePeering, ExpressRouteCircuit,
   NsgProtocol, NsgRule, PeeringLink, PrivateDnsZone, PrivateEndpoint, PrivateEndpointNetworkPolicies, RouteTable, StorageAccount, Subnet, Topology, Vm, VNet,
@@ -520,7 +520,7 @@ function mapBicep(file: BicepFile, ctx?: Topology): ImportResult {
   };
 
   // NICs and VMs. A NIC on its own isn't a test machine; it becomes one through the VM that uses it.
-  const nicBySym = new Map<string, { name: string; vm: Omit<Vm, "id" | "name">; pools: BicepValue[]; agwPools: BicepValue[] }>();
+  const nicBySym = new Map<string, { name: string; vm: Omit<Vm, "id" | "name">; pools: BicepValue[]; agwPools: BicepValue[]; natRules: BicepValue[] }>();
   each(TYPES.nic, (r, body) => {
     const name = nameOf(r, body);
     const cfgs = objs(get(body, "properties", "ipConfigurations"), "ipConfigurations");
@@ -547,7 +547,13 @@ function mapBicep(file: BicepFile, ctx?: Topology): ImportResult {
       if (x.k !== "obj" || !get(x, "id")) throw new Fail(`network interface ${name}: each application gateway pool needs an id.`, x.line);
       return get(x, "id")!;
     });
-    nicBySym.set(r.symbol, { name, vm, pools, agwPools });
+    const nv = deref(get(ip, "loadBalancerInboundNatRules"));
+    if (nv !== undefined && nv.k !== "arr") throw new Fail(`network interface ${name}: loadBalancerInboundNatRules must be an array.`, nv.line);
+    const natRules = (nv?.k === "arr" ? nv.items : []).map((x) => {
+      if (x.k !== "obj" || !get(x, "id")) throw new Fail(`network interface ${name}: each inbound NAT rule needs an id.`, x.line);
+      return get(x, "id")!;
+    });
+    nicBySym.set(r.symbol, { name, vm, pools, agwPools, natRules });
   });
   const usedNics = new Set<string>();
   const vmByNic = new Map<string, Vm>();
@@ -760,7 +766,7 @@ function mapBicep(file: BicepFile, ctx?: Topology): ImportResult {
   const lbBySym = new Map<string, LoadBalancer>();
   const lbChild = (v0: BicepValue | undefined, child: string, what: string, line: number, self?: LoadBalancer): { lb: LoadBalancer; name: string } => {
     const v = deref(v0);
-    const childList = (lb: LoadBalancer) => (child === "frontendIPConfigurations" ? lb.frontends : child === "backendAddressPools" ? lb.backendPools : lb.probes) as { name: string }[];
+    const childList = (lb: LoadBalancer) => (child === "frontendIPConfigurations" ? lb.frontends : child === "backendAddressPools" ? lb.backendPools : child === "inboundNatRules" ? lb.inboundNatRules ?? [] : lb.probes) as { name: string }[];
     if (v?.k === "call" && v.fn === "resourceId" && v.args.length === 3 && deref(v.args[0])?.k === "str" && (deref(v.args[0]) as { v: string }).v.toLowerCase() === `microsoft.network/loadbalancers/${child.toLowerCase()}`) {
       const lbArg = v.args[1];
       let lb: LoadBalancer | undefined;
@@ -870,7 +876,33 @@ function mapBicep(file: BicepFile, ctx?: Topology): ImportResult {
         ...(bool(get(op, "enableTcpReset"), "enableTcpReset") ? { enableTcpReset: true } : {}),
       });
     }
-    if (get(props as Obj, "inboundNatRules") || get(props as Obj, "inboundNatPools")) notes.push(`${name}: inbound NAT rules aren't simulated yet, so they were left off.`);
+    // Inbound NAT rules (template reference loadBalancers inboundNatRules; idleTimeoutInMinutes default 4). A single-VM rule
+    // gets its target from the NIC that lists it in loadBalancerInboundNatRules (below); a pool rule has backendAddressPool
+    // and frontendPortRangeStart/End.
+    for (const x of objs(get(props as Obj, "inboundNatRules"), "inboundNatRules")) {
+      const nname = str(get(x, "name"), "inbound NAT rule name", x.line);
+      const np = get(x, "properties");
+      if (np?.k !== "obj") throw new Fail(`inbound NAT rule ${nname} has no properties.`, x.line);
+      const proto = str(get(np, "protocol"), `inbound NAT rule ${nname} protocol`, x.line);
+      const protocol = (["Tcp", "Udp"] as const).find((y) => y.toLowerCase() === proto.toLowerCase());
+      if (!protocol) throw new Fail(`inbound NAT rule ${nname}: protocol must be Tcp or Udp in the simulator.`, x.line);
+      if (bool(get(np, "enableFloatingIP"), "enableFloatingIP")) notes.push(`${name}/${nname}: floating IP isn't simulated yet, so it was left off.`);
+      const idle = get(np, "idleTimeoutInMinutes") ? num(get(np, "idleTimeoutInMinutes"), `inbound NAT rule ${nname} idleTimeoutInMinutes`, x.line) : 4;
+      const rule: LbInboundNatRule = {
+        name: nname, protocol,
+        frontend: lbChild(get(np, "frontendIPConfiguration", "id"), "frontendIPConfigurations", `inbound NAT rule ${nname} frontendIPConfiguration`, x.line, lb).name,
+        backendPort: num(get(np, "backendPort"), `inbound NAT rule ${nname} backendPort`, x.line),
+        ...(idle !== 4 ? { idleTimeoutMinutes: idle } : {}),
+        ...(bool(get(np, "enableTcpReset"), "enableTcpReset") ? { enableTcpReset: true } : {}),
+      };
+      if (get(np, "backendAddressPool")) {
+        rule.backendPool = lbChild(get(np, "backendAddressPool", "id"), "backendAddressPools", `inbound NAT rule ${nname} backendAddressPool`, x.line, lb).name;
+        rule.frontendPortRangeStart = num(get(np, "frontendPortRangeStart"), `inbound NAT rule ${nname} frontendPortRangeStart`, x.line);
+        rule.frontendPortRangeEnd = num(get(np, "frontendPortRangeEnd"), `inbound NAT rule ${nname} frontendPortRangeEnd`, x.line);
+      } else rule.frontendPort = num(get(np, "frontendPort"), `inbound NAT rule ${nname} frontendPort`, x.line);
+      (lb.inboundNatRules ??= []).push(rule);
+    }
+    if (get(props as Obj, "inboundNatPools")) notes.push(`${name}: inbound NAT pools (the virtual machine scale set form) aren't simulated, so they were left off.`);
     t.loadBalancers!.push(lb);
     const pubs = lb.frontends.filter((x) => x.publicIp);
     if (pubs.length) notes.push(`Azure assigns public IPs at deployment, so ${name}'s public frontend(s) got simulated ones: ${pubs.map((x) => `${x.name} ${x.publicIp}`).join(", ")}.`);
@@ -893,6 +925,32 @@ function mapBicep(file: BicepFile, ctx?: Topology): ImportResult {
         else throw e;
       }
     }
+  }
+  // Single-VM inbound NAT rules name their VM from its NIC (loadBalancerInboundNatRules).
+  for (const [sym, nic] of nicBySym) {
+    const vm = vmByNic.get(sym);
+    if (!vm) continue;
+    for (const v of nic.natRules) {
+      try {
+        const { lb, name } = lbChild(v, "inboundNatRules", `network interface ${nic.name} loadBalancerInboundNatRules`, v.line);
+        const rule = (lb.inboundNatRules ?? []).find((n) => n.name === name)!;
+        if (rule.backendPool) throw new Fail(`${lb.name}/${name} targets a backend pool, so a network interface can't list it.`, v.line);
+        if (rule.vmId && rule.vmId !== vm.id) throw new Fail(`${lb.name}/${name} already targets another network interface: a single-VM inbound NAT rule has one target.`, v.line);
+        rule.vmId = vm.id;
+        if (adopted.has(lb.id)) notes.push(`${nic.name}: ${lb.name}/${name} belongs to a load balancer this file doesn't deploy, so the NAT rule's target isn't changed.`);
+      } catch (e) {
+        if (e instanceof Fail) errors.push({ line: e.line, message: `${sym}: ${e.message}` });
+        else throw e;
+      }
+    }
+  }
+  // A single-VM rule no NIC lists has no target; in a sandbox it's dropped (a pipeline keeps it for the current target).
+  if (!ctx) for (const lb of t.loadBalancers!) {
+    const orphans = (lb.inboundNatRules ?? []).filter((n) => !n.backendPool && !n.vmId);
+    if (!orphans.length) continue;
+    notes.push(`${lb.name}: no network interface in this file uses inbound NAT rule(s) ${orphans.map((n) => n.name).join(", ")}, so they were left off.`);
+    lb.inboundNatRules = (lb.inboundNatRules ?? []).filter((n) => !orphans.includes(n));
+    if (!lb.inboundNatRules.length) delete lb.inboundNatRules;
   }
 
   // WAF policies (before the gateways that point at them). Only the parts the simulator inspects are kept;

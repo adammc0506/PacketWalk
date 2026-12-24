@@ -25,7 +25,7 @@ import { WAF_ACTIONS, WAF_EXCLUSION_OPERATORS, WAF_EXCLUSION_VARIABLES, WAF_OPER
 import type {
   FdOrigin, FdOriginGroup, FdRoute, FrontDoorProfile,
   WafCustomRule, WafExclusion, WafMatchCondition, WafPolicy,
-  AgwProtocol, AppGateway, DnsRecordSet, Firewall, LbBackendPool, LbProbeProtocol, LoadBalancer, NatGateway, Vm, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
+  AgwProtocol, AppGateway, DnsRecordSet, Firewall, LbBackendPool, LbInboundNatRule, LbProbeProtocol, LoadBalancer, NatGateway, Vm, FirewallApplicationRule, FirewallNatRule, FirewallNetworkRule, FirewallPolicy, FirewallRuleCollection, FwNetProtocol, NextHopType, Nsg,
   DnsForwardingRuleset, DnsResolver, ResolverOutboundEndpoint, RouteServer, LocalNetworkGateway, VpnConnection, VpnGateway, VpnGatewaySku,
   ErCircuitFamily, ErCircuitTier, ErConnection, ErGateway, ErGatewaySku, ExpressRouteCircuit,
   NsgProtocol, NsgRule, PeeringLink, PrivateDnsZone, PrivateEndpoint, PrivateEndpointNetworkPolicies, Route, RouteTable, StorageAccount, Subnet, Topology, VNet,
@@ -605,8 +605,50 @@ export function parseTerraform(text: string): ImportResult {
     const pool = idRef(r.body, "backend_address_pool_id", ["azurerm_lb_backend_address_pool"], poolByKey, r.line);
     if (!pool.vmIds.includes(vm.id)) pool.vmIds.push(vm.id);
   });
-  const lbExtras = ofType("azurerm_lb_nat_rule", "azurerm_lb_nat_pool", "azurerm_lb_backend_address_pool_address").length;
-  if (lbExtras) notes.push(`${lbExtras} load balancer NAT rule or IP-based pool address resource(s) skipped: not simulated yet.`);
+  // azurerm_lb_nat_rule (provider docs: frontend_port for one VM, joined by azurerm_network_interface_nat_rule_association;
+  // frontend_port_start/end + backend_address_pool_id for a pool rule; idle_timeout_in_minutes defaults to 4;
+  // enable_floating_ip / enable_tcp_reset are the deprecated 4.x names).
+  const natByKey = new Map<string, { lb: LoadBalancer; rule: LbInboundNatRule }>();
+  each("azurerm_lb_nat_rule", (r) => {
+    const name = nameOf(r);
+    const lb = lbOf(r.body, r.line);
+    const proto = str(r.body, "protocol", r.line);
+    const protocol = (["Tcp", "Udp"] as const).find((x) => x.toLowerCase() === proto.toLowerCase());
+    if (!protocol) throw new Fail("protocol must be Tcp or Udp in the simulator.", r.line);
+    const fe = str(r.body, "frontend_ip_configuration_name", r.line);
+    if (!lb.frontends.some((f) => f.name === fe)) throw new Fail(`frontend_ip_configuration_name: ${lb.name} has no frontend called ${fe}.`, r.line);
+    if (bool(r.body, "floating_ip_enabled") || bool(r.body, "enable_floating_ip")) notes.push(`${lb.name}/${name}: floating IP isn't simulated yet, so it was left off.`);
+    const idle = r.body.attrs.has("idle_timeout_in_minutes") ? num(r.body, "idle_timeout_in_minutes", r.line) : 4;
+    const rule: LbInboundNatRule = { name, protocol, frontend: fe, backendPort: num(r.body, "backend_port", r.line),
+      ...(idle !== 4 ? { idleTimeoutMinutes: idle } : {}),
+      ...(bool(r.body, "tcp_reset_enabled") || bool(r.body, "enable_tcp_reset") ? { enableTcpReset: true } : {}) };
+    if (r.body.attrs.has("backend_address_pool_id")) {
+      const pool = idRef(r.body, "backend_address_pool_id", ["azurerm_lb_backend_address_pool"], poolByKey, r.line);
+      if (!lb.backendPools.includes(pool)) throw new Fail("backend_address_pool_id: the pool isn't on this load balancer.", r.line);
+      rule.backendPool = pool.name;
+      rule.frontendPortRangeStart = num(r.body, "frontend_port_start", r.line);
+      rule.frontendPortRangeEnd = num(r.body, "frontend_port_end", r.line);
+    } else rule.frontendPort = num(r.body, "frontend_port", r.line);
+    (lb.inboundNatRules ??= []).push(rule);
+    natByKey.set(r.key, { lb, rule });
+  });
+  each("azurerm_network_interface_nat_rule_association", (r) => {
+    const nicRes = refTo(attr(r.body, "network_interface_id"), ["azurerm_network_interface"], "network_interface_id", r.line);
+    const vm = vmByNic.get(nicRes.key);
+    if (!vm) throw new Fail(`network_interface_id: ${nicRes.key} isn't attached to an imported VM.`, r.line);
+    const { lb, rule } = idRef(r.body, "nat_rule_id", ["azurerm_lb_nat_rule"], natByKey, r.line);
+    if (rule.backendPool) throw new Fail(`nat_rule_id: ${lb.name}/${rule.name} targets a backend pool, so a network interface can't be associated with it.`, r.line);
+    if (rule.vmId && rule.vmId !== vm.id) throw new Fail(`nat_rule_id: ${lb.name}/${rule.name} is already associated with another network interface.`, r.line);
+    rule.vmId = vm.id;
+  });
+  for (const { lb, rule } of natByKey.values()) {
+    if (rule.backendPool || rule.vmId) continue;
+    notes.push(`${lb.name}: no network interface is associated with inbound NAT rule ${rule.name}, so it was left off.`);
+    lb.inboundNatRules = (lb.inboundNatRules ?? []).filter((n) => n !== rule);
+    if (!lb.inboundNatRules.length) delete lb.inboundNatRules;
+  }
+  const lbExtras = ofType("azurerm_lb_nat_pool", "azurerm_lb_backend_address_pool_address").length;
+  if (lbExtras) notes.push(`${lbExtras} load balancer NAT pool or IP-based pool address resource(s) skipped: not simulated.`);
 
   // ---- WAF policies (azurerm_web_application_firewall_policy). Defaults from the azurerm docs
   // (website/docs/r/web_application_firewall_policy.html.markdown): policy_settings enabled = true and
@@ -1190,7 +1232,7 @@ export function parseTerraform(text: string): ImportResult {
     "azurerm_firewall_policy", "azurerm_firewall_policy_rule_collection_group", "azurerm_firewall", "azurerm_private_dns_zone", "azurerm_private_dns_a_record",
     "azurerm_private_dns_cname_record", "azurerm_private_dns_zone_virtual_network_link", "azurerm_storage_account", "azurerm_private_endpoint", "azurerm_role_assignment",
     "azurerm_lb", "azurerm_lb_backend_address_pool", "azurerm_lb_probe", "azurerm_lb_rule", "azurerm_network_interface_backend_address_pool_association",
-    "azurerm_lb_nat_rule", "azurerm_lb_outbound_rule", "azurerm_lb_nat_pool", "azurerm_lb_backend_address_pool_address",
+    "azurerm_lb_nat_rule", "azurerm_network_interface_nat_rule_association", "azurerm_lb_outbound_rule", "azurerm_lb_nat_pool", "azurerm_lb_backend_address_pool_address",
     "azurerm_nat_gateway", "azurerm_nat_gateway_public_ip_association", "azurerm_subnet_nat_gateway_association", "azurerm_nat_gateway_public_ip_prefix_association",
     "azurerm_application_gateway", "azurerm_network_interface_application_gateway_backend_address_pool_association", "azurerm_web_application_firewall_policy",
     "azurerm_private_dns_resolver", "azurerm_private_dns_resolver_inbound_endpoint", "azurerm_private_dns_resolver_outbound_endpoint",

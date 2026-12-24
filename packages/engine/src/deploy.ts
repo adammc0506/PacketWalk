@@ -207,8 +207,9 @@ export function armResources(t: Topology): ArmResource[] {
   for (const vm of t.vms) {
     const pools = lbs.flatMap((lb) => lb.backendPools.filter((p) => p.vmIds.includes(vm.id)).map((p) => `${lb.name}/backendAddressPools/${p.name}`));
     const agwPools = agws.flatMap((g) => g.backendPools.filter((p) => (p.vmIds ?? []).includes(vm.id)).map((p) => `${g.name}/backendAddressPools/${p.name}`));
+    const natRules = lbs.flatMap((lb) => (lb.inboundNatRules ?? []).filter((n) => !n.backendPool && n.vmId === vm.id).map((n) => `${lb.name}/inboundNatRules/${n.name}`));
     add(`${NET}/networkInterfaces`, `${vm.name}-nic`, { properties: {
-      ipConfigurations: [{ name: "ipconfig1", properties: { subnet: ref(subnetRef(vm.subnetId) ?? vm.subnetId), privateIPAddress: vm.privateIp, loadBalancerBackendAddressPools: pools.length ? pools : undefined, applicationGatewayBackendAddressPools: agwPools.length ? agwPools : undefined } }],
+      ipConfigurations: [{ name: "ipconfig1", properties: { subnet: ref(subnetRef(vm.subnetId) ?? vm.subnetId), privateIPAddress: vm.privateIp, loadBalancerBackendAddressPools: pools.length ? pools : undefined, loadBalancerInboundNatRules: natRules.length ? natRules : undefined, applicationGatewayBackendAddressPools: agwPools.length ? agwPools : undefined } }],
       networkSecurityGroup: ref(nsgName(vm.nicNsgId)),
       dnsSettings: { dnsServers: vm.nicDnsServers },
       enableIPForwarding: !!vm.ipForwarding,
@@ -260,6 +261,8 @@ export function armResources(t: Topology): ArmResource[] {
     probes: lb.probes.map((p) => ({ name: p.name, properties: { protocol: p.protocol, port: p.port, requestPath: p.protocol === "Tcp" ? undefined : p.requestPath ?? "/" } })),
     loadBalancingRules: lb.rules.map((r) => ({ name: r.name, properties: { frontendIPConfiguration: r.frontend, backendAddressPool: r.backendPool, probe: r.probe, protocol: r.protocol, frontendPort: r.frontendPort, backendPort: r.backendPort, disableOutboundSnat: r.disableOutboundSnat ? true : undefined } })),
     outboundRules: (lb.outboundRules ?? []).length ? (lb.outboundRules ?? []).map((o) => ({ name: o.name, properties: { frontendIPConfigurations: o.frontends, backendAddressPool: o.backendPool, protocol: o.protocol, allocatedOutboundPorts: o.allocatedOutboundPorts ?? 0, idleTimeoutInMinutes: o.idleTimeoutMinutes ?? 4, enableTcpReset: o.enableTcpReset ? true : undefined } })) : undefined,
+    // A single-VM rule's target is a NIC property (loadBalancerInboundNatRules), as in ARM.
+    inboundNatRules: (lb.inboundNatRules ?? []).length ? (lb.inboundNatRules ?? []).map((n) => ({ name: n.name, properties: { frontendIPConfiguration: n.frontend, protocol: n.protocol, frontendPort: n.backendPool ? undefined : n.frontendPort, backendAddressPool: n.backendPool, frontendPortRangeStart: n.backendPool ? n.frontendPortRangeStart : undefined, frontendPortRangeEnd: n.backendPool ? n.frontendPortRangeEnd : undefined, backendPort: n.backendPort, idleTimeoutInMinutes: n.idleTimeoutMinutes ?? 4, enableTcpReset: n.enableTcpReset ? true : undefined } })) : undefined,
   } });
   const wafName = (id?: string) => (id ? (t.wafPolicies ?? []).find((p) => p.id === id)?.name ?? id : undefined);
   for (const p of t.wafPolicies ?? []) add(`${NET}/ApplicationGatewayWebApplicationFirewallPolicies`, p.name, { properties: {
@@ -629,15 +632,23 @@ function mergeLoadBalancers(current: Topology, tpl: Topology, joins: PoolJoins):
   return mergeById<LoadBalancer>(current.loadBalancers, tpl.loadBalancers).map((lb) => {
     const cur = (current.loadBalancers ?? []).find((x) => x.id === lb.id);
     const fromTpl = (tpl.loadBalancers ?? []).find((x) => x.id === lb.id);
-    // Inbound NAT rules aren't in the IaC export yet: keep the current ones until templates can carry them.
-    const nat = lb.inboundNatRules?.length ? lb.inboundNatRules : cur?.inboundNatRules;
-    return { ...lb, ...(nat?.length ? { inboundNatRules: nat } : {}), backendPools: lb.backendPools.map((p) => {
+    // A single-VM inbound NAT rule's target is the NIC's to say, like pool membership: a redeployed VM is the target
+    // only if the template says so; a rule whose VM the template doesn't deploy keeps its current target.
+    const nat = (lb.inboundNatRules ?? []).map((n) => {
+      if (n.backendPool) return n;
+      const given = fromTpl?.inboundNatRules?.find((c) => same(c.name, n.name))?.vmId;
+      const kept = cur?.inboundNatRules?.find((c) => same(c.name, n.name) && !c.backendPool)?.vmId;
+      const vmId = given ?? (kept && !redeployed.has(kept) ? kept : undefined);
+      return { ...n, vmId };
+    }).filter((n) => n.backendPool || n.vmId);
+    const { inboundNatRules: _drop, ...rest } = lb;
+    return { ...rest, ...(nat.length ? { inboundNatRules: nat } : {}), backendPools: lb.backendPools.map((p) => {
       const kept = (cur?.backendPools.find((c) => same(c.name, p.name))?.vmIds ?? []).filter((id) => !redeployed.has(id));
       // NICs in the template that join a pool of an `existing` load balancer (one the template doesn't deploy).
       const joined = joins.filter((j) => j.lbId === lb.id && same(j.pool, p.name)).map((j) => j.vmId);
       const given = fromTpl?.backendPools.find((c) => same(c.name, p.name))?.vmIds ?? [];
       return { ...p, vmIds: [...new Set([...kept, ...given, ...joined])] };
-    }) };
+    }) } as LoadBalancer;
   });
 }
 
@@ -705,7 +716,11 @@ function removeResources(t: Topology, drop: (armId: string) => boolean): Topolog
           .map((g) => ({ ...g, origins: g.origins.filter((o) => !drop(idOf(`${base}/originGroups/${g.name}/origins`, o.name))) })),
         routes: p.routes.filter((r) => endpoints.some((e) => e.name === r.endpoint) && !drop(idOf(`${base}/afdEndpoints/${r.endpoint}/routes`, r.name))) };
     }) } : {}),
-    ...(t.loadBalancers ? { loadBalancers: t.loadBalancers.filter((l) => !drop(idOf(`${NET}/loadBalancers`, l.name))).map((l) => ({ ...l, backendPools: l.backendPools.map((p) => ({ ...p, vmIds: p.vmIds.filter((id) => vmsLeft.has(id)) })) })) } : {}),
+    ...(t.loadBalancers ? { loadBalancers: t.loadBalancers.filter((l) => !drop(idOf(`${NET}/loadBalancers`, l.name))).map((l) => {
+      const nat = (l.inboundNatRules ?? []).filter((n) => n.backendPool || (n.vmId && vmsLeft.has(n.vmId)));
+      const { inboundNatRules: _n, ...rest } = l;
+      return { ...rest, ...(nat.length ? { inboundNatRules: nat } : {}), backendPools: l.backendPools.map((p) => ({ ...p, vmIds: p.vmIds.filter((id) => vmsLeft.has(id)) })) };
+    }) } : {}),
   };
 }
 

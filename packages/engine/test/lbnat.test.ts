@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { deployTemplate, INTERNET_SOURCE, matchNatRule, natPortMappings, requiredActions, toBicep, toQuickBuild, toTerraform, validate, walk, type LbInboundNatRule, type Topology } from "../src/index";
+import { deployTemplate, INTERNET_SOURCE, parseBicep, parseQuickBuild, parseTerraform, matchNatRule, natPortMappings, requiredActions, toBicep, toQuickBuild, toTerraform, validate, walk, type LbInboundNatRule, type Topology } from "../src/index";
 import { lbLab, publicLbLab } from "./fixtures";
 
 const errors = (t: Topology) => validate(t).filter((i) => i.severity === "error").map((i) => i.message);
@@ -95,15 +95,74 @@ describe("load balancer inbound NAT rules", () => {
     expect(requiredActions(before, sshLab([v2])).map((o) => o.action)).not.toContain("Microsoft.Network/loadBalancers/inboundNatRules/join/action");
   });
 
-  it("isn't exported yet, and pipeline deploys keep the rules", () => {
-    const t = sshLab([v1]);
-    expect(toBicep(t)).toMatch(/Not exported yet: lb-pub's inbound NAT rules \(ssh-web1\)/);
-    expect(toTerraform(t)).toMatch(/Not exported yet: lb-pub's inbound NAT rules/);
-    expect(toQuickBuild(t)).toMatch(/inbound NAT rules/);
-    const tpl = sshLab([]);
-    delete tpl.loadBalancers![0].inboundNatRules;
-    const deployed = deployTemplate(t, tpl, { mode: "Incremental" });
-    expect(deployed.errors).toEqual([]);
-    expect(deployed.after.loadBalancers?.[0].inboundNatRules?.map((n) => n.name)).toEqual(["ssh-web1"]);
+  it("exports both rule kinds to Bicep and Terraform and imports them back", () => {
+    const t = sshLab([{ ...v1, idleTimeoutMinutes: 15, enableTcpReset: true }, v2]);
+    expect(errors(t)).toEqual([]);
+    const bicep = toBicep(t);
+    expect(bicep).not.toMatch(/Not exported yet/);
+    expect(bicep).toMatch(/inboundNatRules: \[\n\s+\{\n\s+name: 'ssh-web1'/);
+    expect(bicep).toMatch(/frontendPort: 2201\n\s+backendPort: 22\n\s+enableFloatingIP: false\n\s+idleTimeoutInMinutes: 15\n\s+enableTcpReset: true/);
+    expect(bicep).toMatch(/backendAddressPool: \{ id: resourceId\('Microsoft.Network\/loadBalancers\/backendAddressPools', 'lb-pub', 'pool-web'\) \}\n\s+frontendPortRangeStart: 5000\n\s+frontendPortRangeEnd: 5009/);
+    expect(bicep).toContain("loadBalancerInboundNatRules: [ { id: resourceId('Microsoft.Network/loadBalancers/inboundNatRules', 'lb-pub', 'ssh-web1') } ]");
+    const tf = toTerraform(t);
+    expect(tf).not.toMatch(/Not exported yet/);
+    expect(tf).toMatch(/resource "azurerm_lb_nat_rule" "\w+" \{\n\s+name\s+= "ssh-web1"\n\s+resource_group_name\s+= azurerm_resource_group.lab.name/);
+    expect(tf).toMatch(/frontend_port_start\s+= 5000\n\s+frontend_port_end\s+= 5009\n\s+backend_address_pool_id/);
+    expect(tf).toContain('resource "azurerm_network_interface_nat_rule_association"');
+    for (const back of [parseBicep(bicep), parseTerraform(tf)]) {
+      expect(back.errors).toEqual([]);
+      expect(back.notes.some((n) => /NAT rule/i.test(n))).toBe(false);
+      const b = back.topology!;
+      const rules = b.loadBalancers![0].inboundNatRules!;
+      expect(rules.map((n) => ({ ...n, vmId: n.vmId ? b.vms.find((v) => v.id === n.vmId)?.name : undefined }))).toEqual([
+        { name: "ssh-web1", frontend: "fe-pub", protocol: "Tcp", vmId: "web1", frontendPort: 2201, backendPort: 22, idleTimeoutMinutes: 15, enableTcpReset: true },
+        { name: "ssh-pool", frontend: "fe-pub", protocol: "Tcp", vmId: undefined, backendPool: "pool-web", frontendPortRangeStart: 5000, frontendPortRangeEnd: 5009, backendPort: 22 },
+      ]);
+      expect(errors(b)).toEqual([]);
+      // Listeners are guest settings, so they aren't in templates.
+      for (const vm of b.vms) vm.listeners = [{ protocol: "Tcp", port: 22 }];
+      expect(fromInternet(b, 2201).ok).toBe(true);
+    }
+    // A single-VM rule no network interface uses has no target: dropped with a note.
+    const orphan = parseBicep(bicep.replace(/\n\s+loadBalancerInboundNatRules: .*\n/, "\n"));
+    expect(orphan.topology!.loadBalancers![0].inboundNatRules!.map((n) => n.name)).toEqual(["ssh-pool"]);
+    expect(orphan.notes.some((n) => /ssh-web1/.test(n))).toBe(true);
+    const tfOrphan = parseTerraform(tf.replace(/resource "azurerm_network_interface_nat_rule_association"[^}]*\}/, ""));
+    expect(tfOrphan.topology!.loadBalancers![0].inboundNatRules!.map((n) => n.name)).toEqual(["ssh-pool"]);
+  });
+
+  it("pipeline deploys carry the rules: same template = no change, the NIC decides a single-VM rule's target", () => {
+    const t = sshLab([v1, v2]);
+    const same = deployTemplate(t, parseBicep(toBicep(t)).topology!, { mode: "Incremental" });
+    expect(same.errors).toEqual([]);
+    expect(same.changes.filter((c) => c.change !== "NoChange" && c.change !== "Ignore")).toEqual([]);
+    expect(same.after.loadBalancers![0].inboundNatRules!.map((n) => `${n.name}:${n.vmId ?? n.backendPool}`)).toEqual(["ssh-web1:web1", "ssh-pool:pool-web"]);
+    // A template without the rules removes them (load balancer properties are replaced), and what-if says Modify.
+    const gone = deployTemplate(t, parseBicep(toBicep(sshLab([]))).topology!, { mode: "Incremental" });
+    expect(gone.errors).toEqual([]);
+    expect(gone.changes.some((c) => c.change === "Modify" && c.name === "lb-pub")).toBe(true);
+    expect(gone.after.loadBalancers![0].inboundNatRules).toBeUndefined();
+    // Retargeting ssh-web1 to web2 from the template: web2's NIC lists it, web1's doesn't.
+    const moved = sshLab([{ ...v1, vmId: "web2" }]);
+    const r = deployTemplate(t, parseBicep(toBicep(moved)).topology!, { mode: "Incremental" });
+    expect(r.errors).toEqual([]);
+    expect(r.after.loadBalancers![0].inboundNatRules![0].vmId).toBe("web2");
+    expect(r.changes.some((c) => c.change === "Modify" && c.name === "web1-nic")).toBe(true);
+  });
+
+  it("quick-build writes and reads natrule and natpool", () => {
+    const text = "vnet v 10.1.0.0/16\nsubnet v/s 10.1.1.0/24 nsg n\nnsg n\nvm v/s w1 listen tcp/80\nvm v/s w2 listen tcp/80\nlb lbp public backends w1,w2 probe tcp/80 rule tcp/80 natrule tcp/2201:22@w1 natpool tcp/5000-5009:22";
+    const r = parseQuickBuild(text);
+    expect(r.errors).toEqual([]);
+    const lb = r.topology.loadBalancers![0];
+    expect(lb.inboundNatRules).toEqual([
+      { name: "nat-w1-2201", frontend: "fe", protocol: "Tcp", vmId: r.topology.vms[0].id, frontendPort: 2201, backendPort: 22 },
+      { name: "natpool-5000", frontend: "fe", protocol: "Tcp", backendPool: "pool", frontendPortRangeStart: 5000, frontendPortRangeEnd: 5009, backendPort: 22 },
+    ]);
+    expect(errors(r.topology)).toEqual([]);
+    expect(toQuickBuild(r.topology)).toMatch(/rule tcp\/80 natrule tcp\/2201:22@w1 natpool tcp\/5000-5009:22/);
+    expect(parseQuickBuild(text.replace("@w1", "@nobody")).errors[0].message).toMatch(/No VM called "nobody"/);
+    // Rules quick-build can't name are listed instead.
+    expect(toQuickBuild(sshLab([v1]))).toMatch(/load balancer "lb-pub" \(inbound NAT rules/);
   });
 });
