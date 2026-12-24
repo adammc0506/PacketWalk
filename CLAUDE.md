@@ -968,6 +968,9 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
   them, `usedIps`). NIC pool references to a load balancer in another group (scoped `resourceId`, which deref keeps as
   `scopedTo`) adopt it; `ImportResult.existingPoolJoins` -> `deployTemplate(..., { existingPoolJoins })` (pipelineRun passes
   it) so redeployed NICs stay in the pool. Engine tests existingiac.test.ts.
+- Governance: NIC pool references to an application gateway in another group (Bicep import with a context:
+  `agwChild` looks the gateway up like `lbChild` does, `existingPoolJoins` entries carry `agwId`,
+  `mergeAppGateways` adds them; `existing` applicationGateways are adopted). Tests in existingiac.test.ts.
 
 ## Next, in order
 
@@ -975,8 +978,7 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
    Resolver, Route Server, VPN/ExpressRoute, Front Door, governance/landing zone, each with a lab and gallery template).
    Don't invent large new scope: do polish, accessibility and mobile checks (polish 1 and 2 done: axe clean, no phone
    sideways scroll, keyboard walk, terminal/map screen-reader support). Optional later, smallest first:
-   - Governance: NIC pool references to an application gateway in another group (same as load balancers:
-     `agwPools` + `mergeAppGateways`); moving
+   - Governance: moving
      resources between groups/subscriptions (Learn move-limitations); placement pickers on the remaining create forms;
      the sandbox Enforce-ALZ-Sandbox initiative (initiatives aren't simulated).
    - Route Server: `vtysh -c "show ip bgp summary"` in the terminal, an RS device on the map.
