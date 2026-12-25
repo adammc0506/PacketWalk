@@ -1,22 +1,31 @@
-// Application Load Balancers, their listeners and rules, and target groups: making and changing them. What they do with a request is in loadBalancing.ts.
+// Application and Network Load Balancers, their listeners and rules, and target groups: making and changing them. What they do with a request or connection is in loadBalancing.ts.
 // Pages without a full address are in https://docs.aws.amazon.com/elasticloadbalancing/latest/application/, and those that start with API_ in https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/
+// Pages that start with network/ are in https://docs.aws.amazon.com/elasticloadbalancing/latest/
 import { cidrContains, nextFreeIp } from "../shared/ip";
 import { nameTag, noInstance, noLoadBalancer, noSubnet, noTargetGroup, noVpc, QUOTAS, replace, tagProblem } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
 import { availableAddresses, freePublicIp, groupsProblem, privateIpProblem, subnetOf, usedIps } from "./instances";
 import { gatewayOf } from "./internetGateways";
 import { isPublicSubnet } from "./routes";
-import { labelOf, REGION, type AwsTopology, type HealthCheck, type Listener, type ListenerAction, type ListenerRule, type LoadBalancer, type Subnet, type TargetGroup } from "./topology";
+import { labelOf, REGION, type AwsTopology, type HealthCheck, type Listener, type ListenerAction, type ListenerRule, type LoadBalancer, type NetworkProtocol, type Subnet, type TargetGroup } from "./topology";
+
+export const isNetwork = (l: LoadBalancer): boolean => l.type === "network";
+const TYPE_NAMES = { application: "Application Load Balancer", network: "Network Load Balancer" };
+export const typeName = (l: LoadBalancer): string => TYPE_NAMES[l.type];
 
 /** The last part of an ARN, such as 50dc6c495c0c9188 in "loadbalancer/app/my-load-balancer/50dc6c495c0c9188" (API_CreateLoadBalancer.html, "Examples"). */
 const newArnId = (): string => Array.from({ length: 16 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
 /** The account number of AWS's own examples: PacketWalk has no accounts yet. */
 const arn = (rest: string) => `arn:aws:elasticloadbalancing:${REGION.code}:123456789012:${rest}`;
-export const loadBalancerArn = (l: LoadBalancer): string => arn(`loadbalancer/app/${l.name}/${l.id}`);
+/** "loadbalancer/net/my-network-load-balancer/5d1b75f4f1cee11e": https://docs.aws.amazon.com/cli/latest/reference/elbv2/create-load-balancer.html (its example 3) */
+export const loadBalancerArn = (l: LoadBalancer): string => arn(`loadbalancer/${isNetwork(l) ? "net" : "app"}/${l.name}/${l.id}`);
 export const targetGroupArn = (g: TargetGroup): string => arn(`targetgroup/${g.name}/${g.id}`);
 
-/** "my-load-balancer-424835706.us-west-2.elb.amazonaws.com" (API_CreateLoadBalancer.html). The number is AWS's own: here it's made from the id, so it needs no place in a save. */
+/** "my-load-balancer-424835706.us-west-2.elb.amazonaws.com" (API_CreateLoadBalancer.html). The number is AWS's own: here it's made from the id, so it needs no place in a save.
+ * A Network Load Balancer's has another syntax: "`name`-`id`.elb.`region`.amazonaws.com" (network/network-load-balancers.html, "DNS name"), which the page gives for both schemes.
+ */
 export function loadBalancerDnsName(l: LoadBalancer): string {
+  if (isNetwork(l)) return `${l.name}-${l.id}.elb.${REGION.code}.amazonaws.com`;
   const number = parseInt(l.id.replace(/[^0-9a-f]/g, "").slice(-8) || "0", 16);
   return `${l.scheme === "internal" ? "internal-" : ""}${l.name}-${number}.${REGION.code}.elb.amazonaws.com`;
 }
@@ -26,7 +35,8 @@ export const loadBalancerSubnets = (t: AwsTopology, l: LoadBalancer): Subnet[] =
 /** Every action of a load balancer, with the listener it belongs to. A default rule has no `rule`. */
 export const actionsOf = (l: LoadBalancer): { listener: Listener; rule?: ListenerRule; action: ListenerAction }[] =>
   l.listeners.flatMap((listener) => [{ listener, action: listener.defaultAction }, ...listener.rules.map((rule) => ({ listener, rule, action: rule.action }))]);
-const groupsUsed = (l: LoadBalancer): string[] => [...new Set(actionsOf(l).flatMap(({ action }) => (action.type === "forward" ? [action.targetGroupId] : [])))];
+/** The target groups its actions name. */
+export const groupsUsed = (l: LoadBalancer): string[] => [...new Set(actionsOf(l).flatMap(({ action }) => (action.type === "forward" ? [action.targetGroupId] : [])))];
 /** The load balancer whose listeners forward to a target group. There's at most one: "Load balancers per target group: 1" (load-balancer-limits.html). */
 export const balancerOf = (t: AwsTopology, targetGroupId: string): LoadBalancer | undefined => t.loadBalancers.find((l) => groupsUsed(l).includes(targetGroupId));
 
@@ -46,8 +56,11 @@ function nameProblem(kind: "load balancer" | "target group", name: string, other
 
 // -- Load balancers
 
-/** "You must select at least two Availability Zone subnets. [...] Each subnet must be from a different Availability Zone" (application-load-balancers.html). */
-function subnetsProblem(t: AwsTopology, vpcId: string, subnetIds: string[]): AwsError | null {
+/**
+ * "You must select at least two Availability Zone subnets. [...] Each subnet must be from a different Availability Zone" (application-load-balancers.html).
+ * For a Network Load Balancer: "select at least one Availability Zone, and select one subnet per zone" (network/create-network-load-balancer.html).
+ */
+function subnetsProblem(t: AwsTopology, type: LoadBalancer["type"], vpcId: string, subnetIds: string[]): AwsError | null {
   const zones = new Map<string, string>();
   for (const id of subnetIds) {
     const s = t.subnets.find((x) => x.id === id);
@@ -56,23 +69,39 @@ function subnetsProblem(t: AwsTopology, vpcId: string, subnetIds: string[]): Aws
     if (zones.has(s.az)) return badConfig(`A load balancer cannot be attached to multiple subnets in the same Availability Zone: ${zones.get(s.az)} and ${id} are both in ${s.az}.`);
     zones.set(s.az, id);
   }
+  if (type === "network") return zones.size ? null : badConfig("At least one subnet must be specified for a Network Load Balancer.");
   return zones.size < 2 ? badConfig("At least two subnets in two different Availability Zones must be specified for an Application Load Balancer.") : null;
 }
 
 /**
  * "Elastic Load Balancing creates a load balancer node in each zone that you specify" (application-load-balancers.html). "The nodes of an internet-facing load balancer have public IP addresses", those of an internal one "have only private IP addresses":
  * https://docs.aws.amazon.com/elasticloadbalancing/latest/userguide/how-elastic-load-balancing-works.html. Nodes that are there already stay as they are.
+ * `asked`: "You can specify one Elastic IP address per subnet if you need static IP addresses for your internet-facing load balancer. For internal load balancers, you can specify one private IP address per subnet" (SubnetMappings in API_CreateLoadBalancer.html, Network Load
+ * Balancers only). Without them AWS picks both, and they're just as static ("uses it to get a static IP address": how-elastic-load-balancing-works.html).
  */
-function nodesIn(t: AwsTopology, scheme: LoadBalancer["scheme"], subnetIds: string[], old: LoadBalancer["interfaces"] = []): { interfaces: LoadBalancer["interfaces"] } | { error: AwsError } {
+function nodesIn(t: AwsTopology, scheme: LoadBalancer["scheme"], subnetIds: string[], asked: StaticAddresses = {}, old: LoadBalancer["interfaces"] = []): { interfaces: LoadBalancer["interfaces"] } | { error: AwsError } {
   const interfaces: LoadBalancer["interfaces"] = [];
   const taken = new Set(old.map((n) => n.publicIp));
   for (const subnetId of subnetIds) {
     const kept = old.find((n) => n.subnetId === subnetId);
     if (kept) { interfaces.push(kept); continue; }
-    const privateIp = nextFreeIp(t.subnets.find((s) => s.id === subnetId)!.cidr, usedIps(t, subnetId));
+    const subnet = t.subnets.find((s) => s.id === subnetId)!;
+    const wanted = asked.privateIps?.[subnetId]?.trim();
+    const problem = wanted ? (scheme === "internal" ? privateIpProblem(wanted, subnet, usedIps(t, subnetId)) : badConfig("Only an internal load balancer can be given private addresses.")) : null;
+    if (problem) return { error: problem };
+    const privateIp = wanted || nextFreeIp(subnet.cidr, usedIps(t, subnetId));
     // "InvalidSubnet: The specified subnet is out of available addresses" (API_CreateLoadBalancer.html).
     if (!privateIp) return refuse("InvalidSubnet", `${subnetId} is out of available addresses.`);
     let publicIp: string | undefined;
+    const allocationId = asked.allocationIds?.[subnetId];
+    if (allocationId) {
+      const eip = t.elasticIps.find((e) => e.id === allocationId);
+      if (!eip) return refuse("AllocationIdNotFound", `The allocation ID '${allocationId}' does not exist`);
+      if (scheme === "internal") return { error: badConfig("An internal load balancer can't have Elastic IP addresses.") };
+      if (eip.instanceId || eip.natGatewayId || eip.loadBalancerId || interfaces.some((n) => n.publicIp === eip.publicIp)) return refuse("ResourceInUse", `The Elastic IP address ${eip.publicIp} (${eip.id}) is in use.`);
+      interfaces.push({ subnetId, id: `eni-0${newArnId()}`, privateIp, publicIp: eip.publicIp });
+      continue;
+    }
     if (scheme === "internet-facing") {
       // One at a time, each as if the nodes before it were there.
       publicIp = freePublicIp({ ...t, loadBalancers: [...t.loadBalancers, { interfaces } as LoadBalancer] });
@@ -83,64 +112,102 @@ function nodesIn(t: AwsTopology, scheme: LoadBalancer["scheme"], subnetIds: stri
   return { interfaces };
 }
 
-export interface LoadBalancerInput {
+/** By subnet: the allocation ID of an Elastic IP address, or a private address. For Network Load Balancers. */
+export interface StaticAddresses { allocationIds?: Record<string, string>; privateIps?: Record<string, string> }
+/** Tells each Elastic IP address whose it is, by the nodes that carry it. */
+const withElasticIps = (t: AwsTopology, l: Pick<LoadBalancer, "id" | "interfaces">, allocationIds: string[] = []): AwsTopology => ({ ...t, elasticIps: t.elasticIps.map((e) => {
+  const { loadBalancerId, ...rest } = e;
+  if (allocationIds.includes(e.id) && l.interfaces.some((n) => n.publicIp === e.publicIp)) return { ...rest, loadBalancerId: l.id };
+  return loadBalancerId === l.id && !l.interfaces.some((n) => n.publicIp === e.publicIp) ? rest : e;
+}) });
+
+export interface LoadBalancerInput extends StaticAddresses {
+  /** "The default is `application`" (API_CreateLoadBalancer.html). */
+  type?: LoadBalancer["type"];
   name: string; vpcId: string; subnetIds: string[];
   /** "The default is an Internet-facing load balancer" (API_CreateLoadBalancer.html). */
   scheme?: LoadBalancer["scheme"];
-  /** None: the VPC's default group, which the console preselects (create-application-load-balancer.html). */
+  /** Absent: the VPC's default group, which the console preselects (create-application-load-balancer.html and network/create-network-load-balancer.html). Only a Network Load Balancer can do with an empty list. */
   securityGroupIds?: string[];
   /** The first listener, as the console asks for one. Without it the load balancer takes no connections yet. */
-  listener?: { port: number; targetGroupId: string };
+  listener?: { port: number; targetGroupId: string; protocol?: Listener["protocol"] };
 }
+const some = (r?: Record<string, string>) => Object.values(r ?? {}).some(Boolean);
 
 export function createLoadBalancer(t: AwsTopology, input: LoadBalancerInput): Result {
-  const { vpcId, scheme = "internet-facing" } = input;
+  const { vpcId, scheme = "internet-facing", type = "application" } = input;
+  const network = type === "network";
   if (!t.vpcs.some((v) => v.id === vpcId)) return noVpc(vpcId);
-  if (t.loadBalancers.length >= QUOTAS.loadBalancersPerRegion) return refuse("TooManyLoadBalancers", `You've reached the default quota of ${QUOTAS.loadBalancersPerRegion} Application Load Balancers per Region.`);
+  if (t.loadBalancers.filter((l) => l.type === type).length >= QUOTAS.loadBalancersPerRegion) return refuse("TooManyLoadBalancers", `You've reached the default quota of ${QUOTAS.loadBalancersPerRegion} ${TYPE_NAMES[type]}s per Region.`);
   const name = input.name.trim();
   const subnetIds = [...new Set(input.subnetIds)];
   const fallback = t.securityGroups.find((g) => g.vpcId === vpcId && g.name === "default");
-  const securityGroupIds = input.securityGroupIds?.length ? [...new Set(input.securityGroupIds)] : fallback ? [fallback.id] : [];
-  const problem = nameProblem("load balancer", name, t.loadBalancers.map((l) => l.name)) ?? subnetsProblem(t, vpcId, subnetIds) ?? groupsProblem(t, vpcId, securityGroupIds);
+  const securityGroupIds = input.securityGroupIds?.length || (network && input.securityGroupIds) ? [...new Set(input.securityGroupIds)] : fallback ? [fallback.id] : [];
+  const problem = nameProblem("load balancer", name, t.loadBalancers.map((l) => l.name)) ?? subnetsProblem(t, type, vpcId, subnetIds) ?? (network && !securityGroupIds.length ? null : groupsProblem(t, vpcId, securityGroupIds));
   if (problem) return { error: problem };
   // "With an internet-facing load balancer, only VPCs with an internet gateway are available for selection" (create-application-load-balancer.html).
   if (scheme === "internet-facing" && !gatewayOf(t, vpcId)) return refuse("InvalidSubnet", `VPC ${vpcId} has no internet gateway. An internet-facing load balancer needs one. Attach one, or make the load balancer internal.`);
-  const made = nodesIn(t, scheme, subnetIds);
+  if (!network && (some(input.allocationIds) || some(input.privateIps))) return { error: badConfig("You can't pick the addresses of an Application Load Balancer.") };
+  const made = nodesIn(t, scheme, subnetIds, input);
   if ("error" in made) return made;
-  const l: LoadBalancer = { id: newArnId(), tags: [], name, type: "application", scheme, vpcId, interfaces: made.interfaces, securityGroupIds, listeners: [] };
-  const topology = { ...t, loadBalancers: [...t.loadBalancers, l] };
+  const l: LoadBalancer = { id: newArnId(), tags: [], name, type, scheme, vpcId, interfaces: made.interfaces, securityGroupIds, listeners: [] };
+  const topology = withElasticIps({ ...t, loadBalancers: [...t.loadBalancers, l] }, l, Object.values(input.allocationIds ?? {}));
   if (!input.listener) return { topology, id: l.id };
-  const listening = createListener(topology, l.id, { port: input.listener.port, action: { type: "forward", targetGroupId: input.listener.targetGroupId } });
+  const listening = createListener(topology, l.id, { port: input.listener.port, protocol: input.listener.protocol, action: { type: "forward", targetGroupId: input.listener.targetGroupId } });
   return listening.error ? listening : { topology: listening.topology, id: l.id };
 }
 
 const change = (t: AwsTopology, id: string, to: Partial<LoadBalancer>, made?: string): Result => ({ topology: { ...t, loadBalancers: replace(t.loadBalancers, id, to) }, id: made });
+const ok = (r: Result): AwsTopology => { if (r.error) throw new Error(r.error.message); return r.topology; };
 const byId = (t: AwsTopology, id: string) => t.loadBalancers.find((l) => l.id === id);
 
-/** "Edit subnets" (load-balancer-subnets.html). Two zones have to stay (API_CreateLoadBalancer.html). */
-export function setLoadBalancerSubnets(t: AwsTopology, id: string, subnetIds: string[]): Result {
+/**
+ * "Edit subnets" (load-balancer-subnets.html). Two zones have to stay (API_CreateLoadBalancer.html), or one for a Network Load Balancer. There, "Subnet changes within the same Availability Zone must be independent actions. You first complete removing the
+ * existing subnet, then you can add the new subnet" (network/availability-zones.html).
+ */
+export function setLoadBalancerSubnets(t: AwsTopology, id: string, subnetIds: string[], asked: StaticAddresses = {}): Result {
   const l = byId(t, id);
   if (!l) return noLoadBalancer(id);
   const ids = [...new Set(subnetIds)];
-  const problem = subnetsProblem(t, l.vpcId, ids);
+  const problem = subnetsProblem(t, l.type, l.vpcId, ids);
   if (problem) return { error: problem };
-  const made = nodesIn(t, l.scheme, ids, l.interfaces);
-  return "error" in made ? made : change(t, id, made);
+  if (!isNetwork(l) && (some(asked.allocationIds) || some(asked.privateIps))) return { error: badConfig("You can't pick the addresses of an Application Load Balancer.") };
+  const zoneOf = (x: string) => t.subnets.find((s) => s.id === x)?.az;
+  const swapped = isNetwork(l) ? l.interfaces.find((n) => !ids.includes(n.subnetId) && ids.some((x) => zoneOf(x) === zoneOf(n.subnetId))) : undefined;
+  if (swapped) return { error: badConfig(`${swapped.subnetId} can't be replaced by another subnet in ${zoneOf(swapped.subnetId)} in one go. Disable that zone first, then enable it with the other subnet.`) };
+  const made = nodesIn(t, l.scheme, ids, asked, l.interfaces);
+  if ("error" in made) return made;
+  return { topology: withElasticIps(ok(change(t, id, made)), { id, ...made }, Object.values(asked.allocationIds ?? {})) };
 }
 
-/** load-balancer-update-security-groups.html */
+/**
+ * load-balancer-update-security-groups.html. "If you create a Network Load Balancer without associating any security groups, you can't associate them with the Network Load Balancer later on" (network/load-balancer-security-groups.html), and one created with them
+ * must have "at least one security group associated with it at all times" (network/load-balancer-troubleshooting.html).
+ */
 export function setLoadBalancerSecurityGroups(t: AwsTopology, id: string, groupIds: string[]): Result {
   const l = byId(t, id);
   if (!l) return noLoadBalancer(id);
   const securityGroupIds = [...new Set(groupIds)];
+  if (isNetwork(l) && !l.securityGroupIds.length) return { error: badConfig("This Network Load Balancer was created without security groups, so it can't get any later. Create a new one with security groups.") };
   const problem = groupsProblem(t, l.vpcId, securityGroupIds);
   return problem ? { error: problem } : change(t, id, { securityGroupIds });
 }
 
 /** "Deleting a load balancer also deletes its listeners", and "does not affect its registered targets": https://docs.aws.amazon.com/cli/latest/reference/elbv2/delete-load-balancer.html. Deletion protection, off by default, isn't simulated. */
 export function deleteLoadBalancer(t: AwsTopology, id: string): Result {
-  return byId(t, id) ? { topology: { ...t, loadBalancers: t.loadBalancers.filter((l) => l.id !== id) } } : noLoadBalancer(id);
+  return byId(t, id) ? { topology: withElasticIps({ ...t, loadBalancers: t.loadBalancers.filter((l) => l.id !== id) }, { id, interfaces: [] }) } : noLoadBalancer(id);
 }
+
+/** "The default for Network Load Balancers and Gateway Load Balancers is `false`. The default for Application Load Balancers is `true`, and can't be changed" (API_LoadBalancerAttribute.html). */
+export function setLoadBalancerCrossZone(t: AwsTopology, id: string, on: boolean): Result {
+  const l = byId(t, id);
+  if (!l) return noLoadBalancer(id);
+  if (!isNetwork(l)) return on ? { topology: t } : { error: badConfig("Cross-zone load balancing is always on for an Application Load Balancer. Turn it off for a target group instead.") };
+  const { crossZone: _was, ...rest } = l;
+  return { topology: { ...t, loadBalancers: t.loadBalancers.map((x) => (x.id === id ? { ...rest, ...(on ? { crossZone: true } : {}) } : x)) } };
+}
+/** "The target group setting determines the load balancing behavior for the target group" (network/edit-target-group-attributes.html). */
+export const crossesZones = (l: LoadBalancer, g: TargetGroup): boolean => g.crossZone ?? (!isNetwork(l) || !!l.crossZone);
 
 /** What works against a load balancer without AWS refusing it, for its page. */
 export function loadBalancerWarnings(t: AwsTopology, l: LoadBalancer): string[] {
@@ -148,20 +215,33 @@ export function loadBalancerWarnings(t: AwsTopology, l: LoadBalancer): string[] 
   // "You must specify public subnets for your load balancer" (load-balancer-troubleshooting.html, "Clients cannot connect to an internet-facing load balancer").
   const hidden = l.scheme === "internet-facing" ? subnets.filter((s) => !isPublicSubnet(t, s)) : [];
   // "at least a `/27` bitmask [...] and at least eight free IP addresses per subnet" (application-load-balancers.html).
-  const small = subnets.filter((s) => Number(s.cidr.split("/")[1]) > 27);
-  const full = subnets.filter((s) => !small.includes(s) && availableAddresses(t, s) < 8);
+  // The page is about Application Load Balancers: the guide for the other kind has no such rule.
+  const small = isNetwork(l) ? [] : subnets.filter((s) => Number(s.cidr.split("/")[1]) > 27);
+  const full = isNetwork(l) ? [] : subnets.filter((s) => !small.includes(s) && availableAddresses(t, s) < 8);
   return [
     ...(l.listeners.length ? [] : ["It has no listener yet, so it takes no connections."]),
     ...hidden.map((s) => `It's internet-facing, but ${labelOf(s)} is a private subnet: its route table has no route to an internet gateway. Clients on the internet get no answer from the node there.`),
     ...small.map((s) => `${labelOf(s)} is smaller than a /27. AWS asks for at least that, with eight free addresses, so that the load balancer can scale.`),
     ...full.map((s) => `${labelOf(s)} has fewer than eight free addresses, which AWS asks for so that the load balancer can scale.`),
+    // "ensure that all target groups participate in the same Availability Zones. An empty Availability Zone is considered unhealthy" (network/edit-target-group-attributes.html), and for the other kind an empty zone "triggers a 503 error" (edit-target-group-attributes.html).
+    ...t.targetGroups.filter((g) => groupsUsed(l).includes(g.id) && !crossesZones(l, g) && g.targets.length).flatMap((g) => {
+      const zones = g.targets.map((x) => targetZone(t, g, x));
+      const empty = subnets.filter((s) => !zones.includes(s.az) && !zones.includes(undefined));
+      return empty.length ? [`Cross-zone load balancing is off for ${g.name}, and it has no targets in ${empty.map((s) => s.az).join(" and ")}. The node there has nothing to send connections to. Register targets in each zone, or turn cross-zone load balancing on.`] : [];
+    }),
   ];
 }
 
 // -- Listeners and rules
 
+/** The target group protocols each listener protocol takes (the table on network/load-balancer-target-groups.html). An Application Load Balancer routes with "HTTP and HTTPS" only (API_CreateTargetGroup.html). */
+export const GROUP_PROTOCOLS: Record<Listener["protocol"], TargetGroup["protocol"][]> = { HTTP: ["HTTP"], TCP: ["TCP", "TCP_UDP"], UDP: ["UDP", "TCP_UDP"], TCP_UDP: ["TCP_UDP"] };
+export const NETWORK_PROTOCOLS: NetworkProtocol[] = ["TCP", "UDP", "TCP_UDP"];
+
 /** An action in its stored form. `l`: the load balancer as it is without the action being replaced. */
-function actionProblem(t: AwsTopology, l: LoadBalancer, action: ListenerAction): AwsError | null {
+function actionProblem(t: AwsTopology, l: LoadBalancer, protocol: Listener["protocol"], action: ListenerAction): AwsError | null {
+  // "The default action forwards requests to the target groups that you specify" (network/load-balancer-listeners.html).
+  if (isNetwork(l) && action.type !== "forward") return refuse("InvalidLoadBalancerAction", "A Network Load Balancer's listener can only forward to a target group.").error;
   if (action.type === "fixed-response") {
     // API_FixedResponseActionConfig.html
     if (!/^[245]\d\d$/.test(action.statusCode)) return invalid(`'${action.statusCode}' isn't a response code for a fixed response. Use a 2XX, 4XX or 5XX code.`);
@@ -171,30 +251,42 @@ function actionProblem(t: AwsTopology, l: LoadBalancer, action: ListenerAction):
   const g = t.targetGroups.find((x) => x.id === action.targetGroupId);
   if (!g) return noTargetGroup(action.targetGroupId).error;
   if (g.vpcId !== l.vpcId) return badConfig(`The target group ${labelOf(g)} is in another VPC than the load balancer ${labelOf(l)}.`);
+  if (!GROUP_PROTOCOLS[protocol].includes(g.protocol)) return refuse("IncompatibleProtocols", `A listener for ${protocol} can't forward to ${labelOf(g)}, whose protocol is ${g.protocol}. It takes a target group for ${GROUP_PROTOCOLS[protocol].join(" or ")}.`).error;
   const other = t.loadBalancers.find((x) => x.id !== l.id && groupsUsed(x).includes(g.id));
   if (other) return refuse("TargetGroupAssociationLimit", `The target group ${labelOf(g)} is already used by the load balancer ${labelOf(other)}. A target group works with one load balancer.`).error;
   const groups = [...new Set([...groupsUsed(l), g.id])];
-  if (groups.length > QUOTAS.targetGroupsPerLoadBalancer) return refuse("TooManyUniqueTargetGroupsPerLoadBalancer", `You've reached the default quota of ${QUOTAS.targetGroupsPerLoadBalancer} target groups per load balancer.`).error;
-  return targetCount(t, groups) > QUOTAS.targetsPerLoadBalancer ? refuse("TooManyTargets", `You've reached the default quota of ${QUOTAS.targetsPerLoadBalancer} targets per load balancer.`).error : null;
+  // Only the page for Application Load Balancers has this quota.
+  if (!isNetwork(l) && groups.length > QUOTAS.targetGroupsPerLoadBalancer) return refuse("TooManyUniqueTargetGroupsPerLoadBalancer", `You've reached the default quota of ${QUOTAS.targetGroupsPerLoadBalancer} target groups per load balancer.`).error;
+  return targetCount(t, groups) > mostTargets(l) ? tooManyTargets(l) : null;
 }
+const mostTargets = (l: LoadBalancer) => (isNetwork(l) ? QUOTAS.targetsPerNetworkLoadBalancer : QUOTAS.targetsPerLoadBalancer);
+const tooManyTargets = (l: LoadBalancer): AwsError => refuse("TooManyTargets", `You've reached the default quota of ${mostTargets(l)} targets per load balancer.`).error;
 export const CONTENT_TYPES = ["text/plain", "text/css", "text/html", "application/javascript", "application/json"];
 const targetCount = (t: AwsTopology, groupIds: string[]) => t.targetGroups.filter((g) => groupIds.includes(g.id)).reduce((n, g) => n + g.targets.length, 0);
 
 const portProblem = (port: number) => (whole(port, 1, 65535) ? null : invalid(`'${port}' isn't a port. Use a whole number from 1 to 65535.`));
 
-/** Ports 1-65535 (load-balancer-listeners.html), each once: "DuplicateListener: A listener with the specified port already exists" (API_CreateListener.html). HTTPS listeners need a certificate, and aren't simulated. */
-export function createListener(t: AwsTopology, loadBalancerId: string, input: { port: number; action: ListenerAction }): Result {
+/** Ports 1-65535 (load-balancer-listeners.html), each once: "DuplicateListener: A listener with the specified port already exists" (API_CreateListener.html). HTTPS listeners need a certificate, and aren't simulated.
+ * On a Network Load Balancer the same: "To support both TCP and UDP on the same port, create a TCP_UDP listener" (network/load-balancer-listeners.html).
+ */
+export function createListener(t: AwsTopology, loadBalancerId: string, input: { port: number; protocol?: Listener["protocol"]; action: ListenerAction }): Result {
   const l = byId(t, loadBalancerId);
   if (!l) return noLoadBalancer(loadBalancerId);
   const port = portProblem(input.port);
   if (port) return { error: port };
+  const protocol = input.protocol ?? (isNetwork(l) ? "TCP" : "HTTP");
+  const fits = protocolProblem(l, protocol);
+  if (fits) return { error: fits };
   if (l.listeners.some((x) => x.port === input.port)) return refuse("DuplicateListener", `A listener already exists on port ${input.port} of this load balancer.`);
   if (l.listeners.length >= QUOTAS.listenersPerLoadBalancer) return refuse("TooManyListeners", `You've reached the default quota of ${QUOTAS.listenersPerLoadBalancer} listeners per load balancer.`);
-  const problem = actionProblem(t, l, input.action);
+  const problem = actionProblem(t, l, protocol, input.action);
   if (problem) return { error: problem };
-  const listener: Listener = { id: newArnId(), protocol: "HTTP", port: input.port, defaultAction: input.action, rules: [] };
+  const listener: Listener = { id: newArnId(), protocol, port: input.port, defaultAction: input.action, rules: [] };
   return change(t, l.id, { listeners: [...l.listeners, listener] }, listener.id);
 }
+
+/** "For Application Load Balancers, the supported protocols are HTTP and HTTPS. For Network Load Balancers, the supported protocols are TCP, TLS, UDP, TCP_UDP, QUIC, and TCP_QUIC" (API_CreateListener.html). */
+const protocolProblem = (l: LoadBalancer, protocol: Listener["protocol"]): AwsError | null => ((protocol === "HTTP") === isNetwork(l) ? refuse("UnsupportedProtocol", `${protocol} listeners aren't supported on ${isNetwork(l) ? "a Network" : "an Application"} Load Balancer.`).error : null);
 
 const noListener = (id: string) => refuse("ListenerNotFound", `The listener '${id}' does not exist`);
 const withListener = (t: AwsTopology, l: LoadBalancer, listenerId: string, to: Partial<Listener>, made?: string): Result => change(t, l.id, { listeners: l.listeners.map((x) => (x.id === listenerId ? { ...x, ...to } : x)) }, made);
@@ -209,9 +301,10 @@ export function deleteListener(t: AwsTopology, loadBalancerId: string, listenerI
 export function setDefaultAction(t: AwsTopology, loadBalancerId: string, listenerId: string, action: ListenerAction): Result {
   const l = byId(t, loadBalancerId);
   if (!l) return noLoadBalancer(loadBalancerId);
-  if (!l.listeners.some((x) => x.id === listenerId)) return noListener(listenerId);
+  const own = l.listeners.find((x) => x.id === listenerId);
+  if (!own) return noListener(listenerId);
   const without = { ...l, listeners: l.listeners.map((x) => (x.id === listenerId ? { ...x, defaultAction: NOTHING } : x)) };
-  const problem = actionProblem(t, without, action);
+  const problem = actionProblem(t, without, own.protocol, action);
   return problem ? { error: problem } : withListener(t, l, listenerId, { defaultAction: action });
 }
 const NOTHING: ListenerAction = { type: "fixed-response", statusCode: "200", contentType: "text/plain", messageBody: "" };
@@ -247,11 +340,13 @@ export function saveListenerRule(t: AwsTopology, loadBalancerId: string, listene
   if (!l) return noLoadBalancer(loadBalancerId);
   const listener = l.listeners.find((x) => x.id === listenerId);
   if (!listener) return noListener(listenerId);
+  // It "selects a target from the target group for the default rule" (how-elastic-load-balancing-works.html, "Routing algorithm").
+  if (isNetwork(l)) return { error: badConfig("A Network Load Balancer's listener has only its default action. Rules by host or path need an Application Load Balancer.") };
   if (ruleId && !listener.rules.some((r) => r.id === ruleId)) return refuse("RuleNotFound", `The rule '${ruleId}' does not exist`);
   const others = listener.rules.filter((r) => r.id !== ruleId);
   const tidy = (list: string[]) => [...new Set(list.map((x) => x.trim()).filter(Boolean))];
   const rule: ListenerRule = { id: ruleId ?? newArnId(), priority: input.priority, hosts: tidy(input.hosts), paths: tidy(input.paths), action: input.action };
-  const problem = ruleProblem(rule, others) ?? actionProblem(t, { ...l, listeners: l.listeners.map((x) => (x.id === listenerId ? { ...x, rules: others } : x)) }, rule.action);
+  const problem = ruleProblem(rule, others) ?? actionProblem(t, { ...l, listeners: l.listeners.map((x) => (x.id === listenerId ? { ...x, rules: others } : x)) }, listener.protocol, rule.action);
   if (problem) return { error: problem };
   if (!ruleId && l.listeners.reduce((n, x) => n + x.rules.length, 0) >= QUOTAS.rulesPerLoadBalancer) return refuse("TooManyRules", `You've reached the default quota of ${QUOTAS.rulesPerLoadBalancer} rules per load balancer.`);
   return withListener(t, l, listenerId, { rules: [...others, rule].sort((a, b) => a.priority - b.priority) }, rule.id);
@@ -275,39 +370,73 @@ export function deleteListenerRule(t: AwsTopology, loadBalancerId: string, liste
 /** The defaults of target-group-health-checks.html for instances and IP addresses. API_CreateTargetGroup.html gives 6 seconds for the timeout instead of 5. */
 export const DEFAULT_HEALTH_CHECK: HealthCheck = { path: "/", matcher: "200", interval: 30, timeout: 5, healthyThreshold: 5, unhealthyThreshold: 2 };
 
-/** "200,202" or "200-299" as ranges, from 200 to 499 (target-group-health-checks.html), or undefined. */
-export function parseMatcher(text: string): [number, number][] | undefined {
+/**
+ * For a target group of a Network Load Balancer: TCP unless told otherwise, a timeout of "6 seconds for HTTP health checks and 10 seconds for TCP", and success codes 200-399 (network/target-group-health-checks.html).
+ */
+export const networkHealthCheck = (protocol: "TCP" | "HTTP" = "TCP"): HealthCheck => ({ protocol, path: "/", matcher: "200-399", interval: 30, timeout: protocol === "TCP" ? 10 : 6, healthyThreshold: 5, unhealthyThreshold: 2 });
+export const defaultHealthCheck = (protocol: TargetGroup["protocol"]): HealthCheck => (protocol === "HTTP" ? DEFAULT_HEALTH_CHECK : networkHealthCheck());
+
+/** "200,202" or "200-299" as ranges, or undefined. From 200 to 499 (target-group-health-checks.html), or to 599 for a Network Load Balancer (network/target-group-health-checks.html). */
+export function parseMatcher(text: string, most = 499): [number, number][] | undefined {
   const parts = text.split(",").map((x) => /^\s*(\d{3})(?:-(\d{3}))?\s*$/.exec(x));
   if (parts.some((m) => !m)) return undefined;
   const ranges = parts.map((m): [number, number] => [Number(m![1]), Number(m![2] ?? m![1])]);
-  return ranges.every(([a, b]) => a >= 200 && b <= 499 && a <= b) ? ranges : undefined;
+  return ranges.every(([a, b]) => a >= 200 && b <= most && a <= b) ? ranges : undefined;
 }
 
 /** The ranges are on target-group-health-checks.html, the path's length on API_CreateTargetGroup.html. Neither says that the timeout has to be shorter than the interval. */
-function healthCheckProblem(h: HealthCheck): AwsError | null {
+function healthCheckProblem(h: HealthCheck, protocol: TargetGroup["protocol"]): AwsError | null {
+  // "The TCP protocol is not supported for health checks if the protocol of the target group is HTTP or HTTPS" (API_CreateTargetGroup.html).
+  if (h.protocol === "TCP" && protocol === "HTTP") return badConfig("Health checks over TCP aren't supported for a target group whose protocol is HTTP.");
+  const most = protocol === "HTTP" ? 499 : 599;
   if (!/^\/[^\s]*$/.test(h.path) || h.path.length > 1024) return invalid(`'${h.path}' isn't a health check path. Start it with a /, without spaces, up to 1,024 characters.`);
   if (h.port !== undefined && !whole(h.port, 1, 65535)) return invalid(`'${h.port}' isn't a health check port. Use 1 to 65535, or leave it empty for the traffic port.`);
-  if (!parseMatcher(h.matcher)) return invalid(`'${h.matcher}' aren't success codes. Use codes from 200 to 499, such as 200,202 or 200-299.`);
+  if (!parseMatcher(h.matcher, most)) return invalid(`'${h.matcher}' aren't success codes. Use codes from 200 to ${most}, such as 200,202 or 200-299.`);
   if (!whole(h.interval, 5, 300)) return invalid("The health check interval must be 5 to 300 seconds.");
   if (!whole(h.timeout, 2, 120)) return invalid("The health check timeout must be 2 to 120 seconds.");
   return whole(h.healthyThreshold, 2, 10) && whole(h.unhealthyThreshold, 2, 10) ? null : invalid("The health check thresholds must be 2 to 10.");
 }
 
-export interface TargetGroupInput { name: string; vpcId: string; targetType?: TargetGroup["targetType"]; port: number; healthCheck?: Partial<HealthCheck> }
+export interface TargetGroupInput { name: string; vpcId: string; targetType?: TargetGroup["targetType"]; protocol?: TargetGroup["protocol"]; port: number; healthCheck?: Partial<HealthCheck> }
 
-/** API_CreateTargetGroup.html. The protocol is HTTP: HTTPS to targets, Lambda functions and gRPC aren't simulated. */
+/** API_CreateTargetGroup.html. HTTPS, TLS and QUIC to targets, Lambda functions, gRPC and a load balancer as a target aren't simulated. */
 export function createTargetGroup(t: AwsTopology, input: TargetGroupInput): Result {
   if (!t.vpcs.some((v) => v.id === input.vpcId)) return noVpc(input.vpcId);
   if (t.targetGroups.length >= QUOTAS.targetGroupsPerRegion) return refuse("TooManyTargetGroups", `You've reached the default quota of ${QUOTAS.targetGroupsPerRegion} target groups per Region.`);
-  const g: TargetGroup = { id: newArnId(), tags: [], name: input.name.trim(), vpcId: input.vpcId, targetType: input.targetType ?? "instance", protocol: "HTTP", port: input.port, healthCheck: { ...DEFAULT_HEALTH_CHECK, ...input.healthCheck }, targets: [] };
-  const problem = nameProblem("target group", g.name, t.targetGroups.map((x) => x.name)) ?? portProblem(g.port) ?? healthCheckProblem(g.healthCheck);
+  const protocol = input.protocol ?? "HTTP";
+  const g: TargetGroup = { id: newArnId(), tags: [], name: input.name.trim(), vpcId: input.vpcId, targetType: input.targetType ?? "instance", protocol, port: input.port, healthCheck: { ...defaultHealthCheck(protocol), ...input.healthCheck }, targets: [] };
+  const problem = nameProblem("target group", g.name, t.targetGroups.map((x) => x.name)) ?? portProblem(g.port) ?? healthCheckProblem(g.healthCheck, protocol);
   return problem ? { error: problem } : { topology: { ...t, targetGroups: [...t.targetGroups, g] }, id: g.id };
 }
 
 export function setHealthCheck(t: AwsTopology, id: string, healthCheck: HealthCheck): Result {
-  if (!t.targetGroups.some((g) => g.id === id)) return noTargetGroup(id);
-  const problem = healthCheckProblem(healthCheck);
+  const g = t.targetGroups.find((x) => x.id === id);
+  if (!g) return noTargetGroup(id);
+  const problem = healthCheckProblem(healthCheck, g.protocol);
   return problem ? { error: problem } : { topology: { ...t, targetGroups: replace(t.targetGroups, id, { healthCheck }) } };
+}
+
+/** Whether the targets see the client's own address. "The default is disabled if the target group type is IP address and the target group protocol is TCP or TLS. Otherwise, the default is enabled" (API_TargetGroupAttribute.html). An Application Load Balancer never preserves it. */
+export const preservesClientIp = (g: TargetGroup): boolean => g.protocol !== "HTTP" && (g.preserveClientIp ?? !(g.targetType === "ip" && g.protocol === "TCP"));
+
+/** The attributes PacketWalk simulates. `undefined` goes back to the default. */
+export interface TargetGroupAttributes { crossZone?: boolean; preserveClientIp?: boolean }
+export function setTargetGroupAttributes(t: AwsTopology, id: string, { crossZone, preserveClientIp }: TargetGroupAttributes): Result {
+  const { crossZone: _zone, preserveClientIp: _client, ...g } = t.targetGroups.find((x) => x.id === id) ?? {} as TargetGroup;
+  if (!g.id) return noTargetGroup(id);
+  const next: TargetGroup = { ...g, ...(crossZone === undefined ? {} : { crossZone }), ...(preserveClientIp === undefined ? {} : { preserveClientIp }) };
+  const problem = attributesProblem(t, next);
+  return problem ? { error: problem } : { topology: { ...t, targetGroups: t.targetGroups.map((x) => (x.id === id ? next : x)) } };
+}
+/**
+ * "Client IP preservation can't be disabled for UDP and TCP_UDP target groups", and only Network Load Balancers have it (API_TargetGroupAttribute.html).
+ * "Attempting to turn off cross-zone load balancing through the ModifyTargetGroupAttributes API if any targets have parameter AvailabilityZone set to all results in an error" (edit-target-group-attributes.html): those are the addresses outside the VPC. The guide for Network Load Balancers doesn't have that sentence.
+ */
+function attributesProblem(t: AwsTopology, g: TargetGroup): AwsError | null {
+  if (g.preserveClientIp !== undefined && g.protocol === "HTTP") return badConfig("Client IP preservation is only for the target groups of Network Load Balancers.");
+  if (g.preserveClientIp === false && g.protocol !== "TCP") return badConfig(`Client IP preservation can't be disabled for a target group whose protocol is ${g.protocol}.`);
+  const outside = g.protocol === "HTTP" && g.crossZone === false && g.targetType === "ip" && t.vpcs.some((v) => v.id === g.vpcId) ? g.targets.find((x) => !targetZone(t, g, x)) : undefined;
+  return outside ? badConfig(`Cross-zone load balancing can't be off while ${outside.id}, an address outside the VPC, is a target: it belongs to no Availability Zone.`) : null;
 }
 
 /** "You can delete a target group if it is not referenced by any actions" (API_DeleteTargetGroup.html). Its targets stay as they are. */
@@ -317,6 +446,12 @@ export function deleteTargetGroup(t: AwsTopology, id: string): Result {
   const user = balancerOf(t, id);
   if (user) return refuse("ResourceInUse", `Target group '${labelOf(g)}' is currently in use by a listener or a rule of ${labelOf(user)}.`);
   return { topology: { ...t, targetGroups: t.targetGroups.filter((x) => x.id !== id) } };
+}
+
+/** The zone a target is in. None for an address outside the VPC: that one gets traffic "from all enabled Availability Zones" (AvailabilityZone in aws-properties-elasticloadbalancingv2-targetgroup-targetdescription.html, CloudFormation). */
+export function targetZone(t: AwsTopology, g: TargetGroup, target: { id: string; port: number }): string | undefined {
+  if (g.targetType === "instance") { const i = t.instances.find((x) => x.id === target.id); return i && subnetOf(t, i)?.az; }
+  return t.subnets.find((s) => s.vpcId === g.vpcId && cidrContains(s.cidr, target.id))?.az;
 }
 
 /** "The subnets of the target group VPC", RFC 1918 and RFC 6598. "You can't specify publicly routable IP addresses" (load-balancer-target-groups.html). */
@@ -358,9 +493,11 @@ export function registerTargets(t: AwsTopology, id: string, targets: { id: strin
     if (!list.some((x) => x.id === target.id && x.port === target.port)) list = [...list, target];
   }
   if (list.length > QUOTAS.targetsPerTargetGroup) return refuse("TooManyTargets", `You've reached the default quota of ${QUOTAS.targetsPerTargetGroup} targets per target group.`);
+  const outside = attributesProblem(t, { ...g, targets: list });
+  if (outside) return { error: outside };
   const user = balancerOf(t, id);
   const topology = { ...t, targetGroups: replace(t.targetGroups, id, { targets: list }) };
-  if (user && targetCount(topology, groupsUsed(user)) > QUOTAS.targetsPerLoadBalancer) return refuse("TooManyTargets", `You've reached the default quota of ${QUOTAS.targetsPerLoadBalancer} targets per load balancer.`);
+  if (user && targetCount(topology, groupsUsed(user)) > mostTargets(user)) return { error: tooManyTargets(user) };
   return { topology };
 }
 
@@ -375,18 +512,18 @@ export function deregisterTarget(t: AwsTopology, id: string, target: { id: strin
 export function loadBalancerProblems(t: AwsTopology): (AwsError | null)[] {
   return [
     ...t.targetGroups.flatMap((g, n) => [
-      nameProblem("target group", g.name, t.targetGroups.slice(0, n).map((x) => x.name)), portProblem(g.port), healthCheckProblem(g.healthCheck),
+      nameProblem("target group", g.name, t.targetGroups.slice(0, n).map((x) => x.name)), portProblem(g.port), healthCheckProblem(g.healthCheck, g.protocol), attributesProblem(t, g),
       ...(t.vpcs.some((v) => v.id === g.vpcId) ? g.targets.filter((x) => g.targetType === "ip" || t.instances.some((i) => i.id === x.id)).map((x) => targetProblem(t, g, x)) : []),
     ]),
     ...t.loadBalancers.flatMap((l, n) => {
       if (!t.vpcs.some((v) => v.id === l.vpcId)) return [noVpc(l.vpcId).error];
       const before = { ...t, loadBalancers: t.loadBalancers.slice(0, n) };
       return [
-        nameProblem("load balancer", l.name, before.loadBalancers.map((x) => x.name)), subnetsProblem(t, l.vpcId, l.interfaces.map((x) => x.subnetId)), groupsProblem(t, l.vpcId, l.securityGroupIds),
+        nameProblem("load balancer", l.name, before.loadBalancers.map((x) => x.name)), subnetsProblem(t, l.type, l.vpcId, l.interfaces.map((x) => x.subnetId)), isNetwork(l) && !l.securityGroupIds.length ? null : groupsProblem(t, l.vpcId, l.securityGroupIds),
         l.scheme === "internet-facing" && !gatewayOf(t, l.vpcId) ? refuse("InvalidSubnet", `VPC ${l.vpcId} has no internet gateway.`).error : null,
         ...l.interfaces.map((x) => { const s = t.subnets.find((y) => y.id === x.subnetId); return s ? privateIpProblem(x.privateIp, s, usedIps(before, s.id)) : null; }),
-        ...l.listeners.flatMap((x, k) => [portProblem(x.port), l.listeners.slice(0, k).some((y) => y.port === x.port) ? refuse("DuplicateListener", `${l.name} has two listeners on port ${x.port}.`).error : null, ...x.rules.map((r, j) => ruleProblem(r, x.rules.slice(0, j)))]),
-        ...actionsOf(l).map(({ action }) => actionProblem(t, l, action)),
+        ...l.listeners.flatMap((x, k) => [portProblem(x.port), protocolProblem(l, x.protocol), isNetwork(l) && x.rules.length ? badConfig(`${l.name} is a Network Load Balancer, whose listeners have no rules.`) : null, l.listeners.slice(0, k).some((y) => y.port === x.port) ? refuse("DuplicateListener", `${l.name} has two listeners on port ${x.port}.`).error : null, ...x.rules.map((r, j) => ruleProblem(r, x.rules.slice(0, j)))]),
+        ...actionsOf(l).map(({ listener, action }) => actionProblem(t, l, listener.protocol, action)),
       ];
     }),
   ];

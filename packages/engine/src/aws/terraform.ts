@@ -4,7 +4,7 @@
 // default_network_acl, ec2_managed_prefix_list, vpc_dhcp_options, vpc_dhcp_options_association, vpc_peering_connection, ec2_transit_gateway, ec2_transit_gateway_vpc_attachment,
 // ec2_transit_gateway_route_table, _route_table_association, _route_table_propagation and _route, route53_zone, route53_record, vpc_endpoint, route53_resolver_endpoint, route53_resolver_rule, route53_resolver_rule_association, lb, lb_target_group, lb_target_group_attachment, lb_listener, lb_listener_rule, s3_bucket, instance and ec2_instance_state), and the data source ec2_managed_prefix_list.
 import { cidrCovers } from "./cidr";
-import { BALANCER_ADDRESS_TEXT, exportedTargetGroups, exportedTargets, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
+import { balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
 import { peeringDns } from "./dns";
 import { vpcsOfZone } from "./hostedZones";
 import { vpcsOfRule } from "./resolver";
@@ -212,7 +212,7 @@ export function toTerraform(topology: AwsTopology): string {
   }
   for (const e of t.elasticIps) {
     const i = t.instances.find((x) => x.id === e.instanceId);
-    const vpcId = i ? t.subnets.find((s) => s.id === i.subnetId)?.vpcId : t.natGateways.find((n) => n.id === e.natGatewayId)?.vpcId;
+    const vpcId = vpcOfAddress(t, e);
     const igw = vpcId ? gatewayOf(t, vpcId) : undefined;
     resource(eip(e), [["domain", str("vpc")], ["instance", i && `${instance(i)}.id`], tagsOf(e.tags), dependsOn(igw && gateway(igw))]);
   }
@@ -288,8 +288,10 @@ export function toTerraform(topology: AwsTopology): string {
     const targets = exportedTargets(t, g), h = g.healthCheck;
     if (targets.length < g.targets.length) comment(GONE_TARGETS_TEXT(g, g.targets.length - targets.length));
     resource(targetGroup(g), [
-      ["name", str(g.name)], ["vpc_id", `${vpcOf(g.vpcId)}.id`], ["target_type", str(g.targetType)], ["protocol", str(g.protocol)], ["port", g.port], tagsOf(g.tags),
-      { block: "health_check", items: [["protocol", str("HTTP")], ["path", str(h.path)], ["port", str(h.port === undefined ? "traffic-port" : String(h.port))], ["matcher", str(h.matcher)], ["interval", h.interval], ["timeout", h.timeout], ["healthy_threshold", h.healthyThreshold], ["unhealthy_threshold", h.unhealthyThreshold]] },
+      ["name", str(g.name)], ["vpc_id", `${vpcOf(g.vpcId)}.id`], ["target_type", str(g.targetType)], ["protocol", str(g.protocol)], ["port", g.port],
+      // Both are strings in the provider.
+      ["load_balancing_cross_zone_enabled", g.crossZone === undefined ? undefined : str(String(g.crossZone))], ["preserve_client_ip", g.preserveClientIp === undefined ? undefined : str(String(g.preserveClientIp))], tagsOf(g.tags),
+      { block: "health_check", items: [["protocol", str(h.protocol ?? "HTTP")], ["path", h.protocol === "TCP" ? undefined : str(h.path)], ["port", str(h.port === undefined ? "traffic-port" : String(h.port))], ["matcher", h.protocol === "TCP" ? undefined : str(h.matcher)], ["interval", h.interval], ["timeout", h.timeout], ["healthy_threshold", h.healthyThreshold], ["unhealthy_threshold", h.unhealthyThreshold]] },
     ]);
     for (const x of targets) {
       const i = t.instances.find((y) => y.id === x.id);
@@ -298,10 +300,13 @@ export function toTerraform(topology: AwsTopology): string {
   }
   const action = (a: ListenerAction): Item[] => (a.type === "forward" ? [["type", str("forward")], ["target_group_arn", `${targetGroup(t.targetGroups.find((g) => g.id === a.targetGroupId)!)}.arn`]]
     : [["type", str("fixed-response")], { block: "fixed_response", items: [["content_type", str(a.contentType)], ["message_body", a.messageBody && str(a.messageBody)], ["status_code", str(a.statusCode)]] }]);
-  if (t.loadBalancers.length) comment(BALANCER_ADDRESS_TEXT);
+  if (t.loadBalancers.length) comment(balancerText(t));
   for (const l of t.loadBalancers) {
     const igw = l.scheme === "internet-facing" ? gatewayOf(t, l.vpcId) : undefined;
-    resource(balancer(l), [["name", str(l.name)], ["load_balancer_type", str(l.type)], ["internal", l.scheme === "internal"], ["subnets", refs(l.interfaces.map((n) => `${subnet(t.subnets.find((s) => s.id === n.subnetId)!)}.id`))], ["security_groups", refs(l.securityGroupIds.map(groupId))], tagsOf(l.tags), dependsOn(igw && gateway(igw))]);
+    const at = (id: string) => `${subnet(t.subnets.find((s) => s.id === id)!)}.id`;
+    const mapped = subnetMappings(t, l);
+    resource(balancer(l), [["name", str(l.name)], ["load_balancer_type", str(l.type)], ["internal", l.scheme === "internal"], ["subnets", mapped ? undefined : refs(l.interfaces.map((n) => at(n.subnetId)))], ["security_groups", l.securityGroupIds.length ? refs(l.securityGroupIds.map(groupId)) : undefined], ["enable_cross_zone_load_balancing", l.crossZone],
+      ...(mapped ?? []).map((m): Item => ({ block: "subnet_mapping", items: [["subnet_id", at(m.subnetId)], ["allocation_id", m.elasticIp && `${eip(m.elasticIp)}.id`], ["private_ipv4_address", m.privateIp && str(m.privateIp)]] })), tagsOf(l.tags), dependsOn(igw && gateway(igw))]);
     for (const x of l.listeners) {
       const at = listener({ id: x.id, tags: [{ key: "Name", value: `${l.name} ${x.port}` }] });
       resource(at, [["load_balancer_arn", `${balancer(l)}.arn`], ["port", x.port], ["protocol", str(x.protocol)], { block: "default_action", items: action(x.defaultAction) }]);

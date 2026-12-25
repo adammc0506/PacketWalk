@@ -12,7 +12,7 @@ import { statusLine, throughLoadBalancer, webBody } from "./loadBalancing";
 import { networkAclFor, networkAclVerdict } from "./networkAcls";
 import { otherVpcId, peeringsOf } from "./peering";
 import { vpcOf } from "./routes";
-import { interfaceEndpoints, nameOf, REGION, type AwsTopology, type Instance, type Subnet } from "./topology";
+import { interfaceEndpoints, nameOf, REGION, type AwsTopology, type Instance, type Listener, type Subnet } from "./topology";
 import { shareTransitGateway } from "./transitGateways";
 import { walk, type AwsTrace, type AwsWalkRequest } from "./walk";
 
@@ -81,7 +81,7 @@ export function runAwsCommand(t: AwsTopology, instanceId: string, line: string, 
     return "address" in answer ? { ip: answer.address } : "failed" in answer ? { lines: [failure, "", note(answer.failed)] } : { lines: "missing" in answer ? [failure, "", note(answer.missing)] : [note(answer.unknown)] };
   };
   const test = (request: AwsWalkRequest) => ({ request, trace: walk(t, request) });
-  const tcp = (destinationIp: string, port: number) => test({ source: i.id, destinationIp, protocol: "tcp", port });
+  const tcp = (destinationIp: string, port: number) => test({ source: i.id, destinationIp, protocol: "tcp", port, ...(turn ? { flow: turn } : {}) });
   const icmp = (destinationIp: string) => test({ source: i.id, destinationIp, protocol: "icmp" });
 
   switch (cmdRaw.toLowerCase()) {
@@ -182,7 +182,8 @@ export function runAwsCommand(t: AwsTopology, instanceId: string, line: string, 
       const status = at ? webStatus(at, c.request.uri) : 200;
       const body = at ? webBody(nameOf(at) || at.id, status) : to.ip === INTERNET_HOSTS[CHECK_IP] ? tr.egressIp! : `Hello from ${c.host} (simulated internet host)`;
       const talk = c.verbose ? [...trying, `* Connected to ${c.host} (${to.ip}) port ${c.port}`, `> ${c.request.method} ${c.request.uri} HTTP/1.1`, `> Host: ${c.host}`, ">", `< HTTP/1.1 ${statusLine(status)}`, "<"] : [];
-      return { test: done, lines: [...talk, body] };
+      const passer = t.loadBalancers.find((l) => l.id === tr.forwarded?.id);
+      return { test: done, ...(passer ? { http: { loadBalancerId: passer.id, status } } : {}), lines: [...talk, body, ...(passer && at ? ["", note(`the Network Load Balancer ${passer.name} passed the connection on to ${nameOf(at) || at.id}, which sees ${tr.delivered!.sourceIp} as the client.`)] : [])] };
     }
 
     case "traceroute":
@@ -349,9 +350,11 @@ export function exampleCommands(t: AwsTopology, i: Instance): string[] {
   const bucket = t.buckets[0]?.id;
   /** An interface endpoint of this VPC, for a service other than S3: by the public name when that leads to it. */
   const endpoint = interfaceEndpoints(t).find((e) => e.vpcId === vpcId && e.service !== "s3");
+  /** curl can't use a listener for UDP. */
+  const speaks = (l: Listener) => l.protocol !== "UDP";
   /** A load balancer in this VPC that listens. */
-  const balancer = vpcId ? loadBalancersInVpc(t, vpcId).find((l) => l.listeners.length) : undefined;
-  const front = balancer && Math.min(...balancer.listeners.map((l) => l.port));
+  const balancer = vpcId ? loadBalancersInVpc(t, vpcId).find((l) => l.listeners.some(speaks)) : undefined;
+  const front = balancer && Math.min(...balancer.listeners.filter(speaks).map((l) => l.port));
   const url = port === 443 ? `https://${ip}/` : port === 80 ? `http://${ip}/` : `http://${ip}:${port}/`;
   return [
     win ? "ipconfig /all" : "ip addr",

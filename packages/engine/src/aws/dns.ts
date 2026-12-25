@@ -6,9 +6,10 @@ import { refuse, type AwsError, type Result } from "./errors";
 import { inDomain, lookInZone, vpcsOfZone, zoneForName, zonesOfVpc } from "./hostedZones";
 import { publicIpOf, subnetOf } from "./instances";
 import { activePeering } from "./peering";
-import { interfaceEndpoints, labelOf, nameOf, newId, REGION, type AwsTopology, type DhcpOptions, type Instance, type ResolverRule, type Vpc, type VpcPeeringConnection } from "./topology";
+import { interfaceEndpoints, labelOf, nameOf, newId, REGION, type AwsTopology, type DhcpOptions, type Instance, type LoadBalancer, type ResolverRule, type Vpc, type VpcPeeringConnection } from "./topology";
 import { endpointDnsNames, endpointNamed } from "./interfaceEndpoints";
-import { loadBalancerDnsName } from "./loadBalancers";
+import { isNetwork, loadBalancerDnsName, loadBalancerSubnets } from "./loadBalancers";
+import { nodesInDns } from "./loadBalancing";
 import { serviceNamed, serviceOf } from "./services";
 import { shareTransitGateway } from "./transitGateways";
 import { rulesFor, rulesOfVpc, specificity } from "./resolver";
@@ -350,6 +351,17 @@ function answer(t: AwsTopology, name: string, asker: Vpc | undefined, path: stri
   return !note ? found : "address" in found ? { ...found, note } : "unknown" in found ? { unknown: `${note} ${found.unknown}` } : found;
 }
 
+/** The nodes with a healthy target, or only that in `zone`: see `nodesInDns`. */
+function balancerAnswer(t: AwsTopology, l: LoadBalancer, zone?: string): DnsAnswer {
+  const azOf = (n: LoadBalancer["interfaces"][number]) => t.subnets.find((s) => s.id === n.subnetId)?.az;
+  const nodes = nodesInDns(t, l);
+  const asked = nodes.filter((n) => !zone || azOf(n) === zone);
+  if (!asked.length) return { missing: `The node of ${l.name} in ${zone} isn't in DNS: it has no healthy target there.` };
+  const found = addressAnswer(asked.map((n) => n.publicIp ?? n.privateIp));
+  const left = zone ? [] : l.interfaces.filter((n) => !nodes.includes(n)).map(azOf);
+  return left.length && "address" in found ? { ...found, note: `${l.name} also has a node in ${left.join(" and ")}, left out because it has no healthy target there.` } : found;
+}
+
 /** Without private hosted zones: instances' names, and public DNS. */
 function regularAnswer(t: AwsTopology, name: string, asker: Vpc | undefined): DnsAnswer {
   if (Object.hasOwn(INTERNET_HOSTS, name)) return { address: INTERNET_HOSTS[name] };
@@ -361,7 +373,11 @@ function regularAnswer(t: AwsTopology, name: string, asker: Vpc | undefined): Dn
   // Also for an internal load balancer: its name "is publicly resolvable to the private IP addresses of the nodes" (https://docs.aws.amazon.com/elasticloadbalancing/latest/userguide/how-elastic-load-balancing-works.html).
   // With an internet-facing one, a VPC's own instances get the public addresses too.
   const balancer = t.loadBalancers.find((l) => loadBalancerDnsName(l).toLowerCase() === name);
-  if (balancer) return addressAnswer(balancer.interfaces.map((n) => n.publicIp ?? n.privateIp));
+  if (balancer) return balancerAnswer(t, balancer);
+  // "You can use DNS names with the following syntax to determine the IP addresses of the Network Load Balancer nodes: `az`.`name`-`id`.elb.`region`.amazonaws.com" (network-load-balancers.html, its guide).
+  const zonal = t.loadBalancers.find((l) => isNetwork(l) && name.endsWith(`.${loadBalancerDnsName(l).toLowerCase()}`));
+  const zone = zonal && name.slice(0, -loadBalancerDnsName(zonal).length - 1);
+  if (zonal && loadBalancerSubnets(t, zonal).some((s) => s.az === zone)) return balancerAnswer(t, zonal, zone);
   const named = serviceNamed(name);
   if (named) return { address: named.service.address };
   const publicIp = PUBLIC_NAME.exec(name)?.[1];

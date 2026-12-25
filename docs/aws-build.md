@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 5.1b by 09840d at 2026-12-25T11:12:51Z
+Claim: none
 
 ## Claiming a step
 
@@ -188,7 +188,7 @@ Vendor docs, for every step:
 
 - [x] **5.1a Target groups and Application Load Balancers.** (5.1 was split.) HTTP listeners with host and path rules, forward and fixed response, health checks with reasons,
   internet-facing and internal, a subnet per zone, 502, 503 and 504 as AWS documents them.
-- [ ] **5.1b Network Load Balancers.** TCP and UDP listeners, static addresses, cross-zone load balancing (off by default there: verify; and the target group setting for both kinds), client IP preservation (verify per target
+- [x] **5.1b Network Load Balancers.** TCP and UDP listeners, static addresses, cross-zone load balancing (off by default there: verify; and the target group setting for both kinds), client IP preservation (verify per target
   type), TCP and HTTP health checks. Set `built` on the `nlb` row of `crosswalk.ts`, and give it the page it ends up on.
   Done when: tests cover a target's security group with preservation on and off, and a zone without a healthy target.
 - [ ] **5.1c Lab.** "Every target is unhealthy behind the ALB", with a gallery network. Pair it with an Azure lab if one is about unhealthy backends.
@@ -610,3 +610,18 @@ Web: `pages/loadBalancers.tsx` with a Test tab (a browser on the internet, or an
   listeners and targets, redirects, weighted forwarding, other rule conditions, transforms, stickiness, Lambda targets, turning cross-zone off, deletion protection, alias records, target group health thresholds, and Reachability Analyzer through a load balancer (AWS supports it).
 - A target by address that isn't an instance (such as an interface endpoint) counts as unhealthy, and a request to it gives 502, both with "Not simulated".
 - `shell.test.ts` expects the two new empty lists, as in earlier steps.
+
+**5.1b Network Load Balancers (2026-12-25).** One list for both kinds, as in AWS's console: `LoadBalancer.type` "network", `Listener.protocol` and `TargetGroup.protocol` "TCP", "UDP" or "TCP_UDP". Engine: `aws/loadBalancers.ts` (`crossesZones`, `preservesClientIp`, `setLoadBalancerCrossZone`, `setTargetGroupAttributes`,
+`networkHealthCheck`), `aws/loadBalancing.ts` (`targetsFor`, what one node can choose from; `nodesInDns`; `connectToLoadBalancer`) and `throughNetworkLoadBalancer` in `walk.ts`. Unlike an ALB it's one walk to the target, with `trace.forwarded`: `Walk.port` changes to the target's port on the way, and a leg with `replyTo` kept the
+client's address. `AwsWalkRequest.flow` counts connections, so that targets take turns. An Elastic IP address on a node has `loadBalancerId`. Tests: `test/aws/networkLoadBalancers.test.ts`. Web: the Test tab for connections, "Attributes" on a target group (cross-zone for both kinds). `regression.cjs`: "aws network load balancer".
+- `DEFAULT_HEALTH_CHECK` and old saves have no `healthCheck.protocol`, which means HTTP. The groups for a Network Load Balancer always say which.
+- For 5.1c: curl through one leaves the same `http:` mark. The Test tab for connections leaves the usual `pass:` and `fail-at:` marks, with the node's address.
+- For 5.3: `Leg.replyTo` is how a reply can go somewhere else than to the address it's for.
+- Pages used (docs.aws.amazon.com): elasticloadbalancing/latest/network introduction, network-load-balancers, availability-zones, load-balancer-security-groups, edit-load-balancer-attributes, create-network-load-balancer, load-balancer-listeners, load-balancer-target-groups (with "Target group health"), target-group-health-checks,
+  target-group-register-targets, edit-target-group-attributes, modify-target-group-health-settings, load-balancer-troubleshooting, load-balancer-limits; elasticloadbalancing/latest/application edit-target-group-attributes; elasticloadbalancing/latest/userguide how-elastic-load-balancing-works; its APIReference CreateLoadBalancer, SetSubnets,
+  CreateListener, CreateTargetGroup, LoadBalancerAttribute, TargetGroupAttribute; CLI elbv2 create-load-balancer; CloudFormation ElasticLoadBalancingV2 LoadBalancer (and SubnetMapping), TargetGroup. Terraform's lb arguments in `@pulumi/aws` 7.58. cfn-lint accepts the export (only W3010).
+  The shell can't reach docs.aws.amazon.com: the pages were read with WebFetch, whose copies were up to two months old. network/target-group-health.html and target-group-cross-zone.html are gone: their text is on load-balancer-target-groups and edit-target-group-attributes.
+- The docs disagree: a stopped target is "unhealthy" in the table of states and `Target.InvalidState`, a reason for "unused", in the same table (unused here); availability-zones.html lets the console pick another subnet for an enabled zone, and says that this takes two separate changes (two changes here).
+- Not settled by the docs: what a client gets from a node without any target (silence here); whether nodes check targets in other zones while cross-zone is off (they don't here); whether network ACLs count when node and target share a subnet and the client's address is preserved (they don't here); the target's own route table when the
+  client's address is preserved (not looked at inside the VPC; to a peered VPC it needs the route back to the node, which the health checks need as well); what AWS says when someone disassociates a node's Elastic IP address (OperationNotPermitted here); whether rules that name the client's own security group match behind it (they don't here).
+- Simplified: targets take turns instead of the flow hash; health settles at once. Not simulated: TLS and QUIC, an ALB or another load balancer as a target, weighted target groups, stickiness, proxy protocol, zonal DNS affinity, health thresholds other than one target, secondary addresses, the quota of 500 targets per zone, PrivateLink endpoint services, IPv6.

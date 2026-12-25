@@ -76,7 +76,7 @@ export function createNatGateway(t: AwsTopology, input: NatGatewayInput): Result
   const eip = t.elasticIps.find((e) => e.id === allocationId);
   if (!isPrivate && !eip) return refuse("InvalidAllocationID.NotFound", `Elastic IP address ${allocationId} could not be associated with this NAT gateway`);
   // "If the Elastic IP address is associated with another resource, you must first disassociate it" (API_CreateNatGateway.html).
-  if (eip?.instanceId || eip?.natGatewayId) return refuse("Resource.AlreadyAssociated", `Elastic IP address ${allocationId} is already associated`);
+  if (eip?.instanceId || eip?.natGatewayId || eip?.loadBalancerId) return refuse("Resource.AlreadyAssociated", `Elastic IP address ${allocationId} is already associated`);
   const used = usedIps(t, subnet.id);
   const asked = input.privateIp?.trim();
   const problem = quotaProblem(t, { az: subnet.az }) ?? (isPrivate ? null : gatewayProblem(t, subnet.vpcId)) ?? (asked ? privateIpProblem(asked, subnet, used) : null);

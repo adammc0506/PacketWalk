@@ -24,7 +24,7 @@ export function ElasticIpsPage() {
                   <td><Name of={e} /></td>
                   <td className="mono"><a href={awsHref("elasticips", e.id)}>{e.publicIp}</a></td>
                   <td className="mono">{e.id}</td>
-                  <td>{e.natGatewayId ? <ResourceLink page="natgateways" of={t.natGateways.find((n) => n.id === e.natGatewayId)} /> : <ResourceLink page="instances" of={t.instances.find((i) => i.id === e.instanceId)} />}</td>
+                  <td>{e.loadBalancerId ? <ResourceLink page="loadbalancers" of={t.loadBalancers.find((l) => l.id === e.loadBalancerId)} /> : e.natGatewayId ? <ResourceLink page="natgateways" of={t.natGateways.find((n) => n.id === e.natGatewayId)} /> : <ResourceLink page="instances" of={t.instances.find((i) => i.id === e.instanceId)} />}</td>
                 </tr>
               ))}
             </tbody>
@@ -57,6 +57,7 @@ export function ElasticIpPage({ id, tab = "details" }: { id: string; tab?: strin
   if (!e) return <AwsNotFound what="Elastic IP address" page="elasticips" list="Elastic IPs" />;
   const instance = t.instances.find((i) => i.id === e.instanceId);
   const nat = t.natGateways.find((n) => n.id === e.natGatewayId);
+  const balancer = t.loadBalancers.find((l) => l.id === e.loadBalancerId);
   const others = t.instances.filter((i) => i.id !== e.instanceId);
   const chosen = others.find((i) => i.id === picked) ?? others[0];
   return (
@@ -71,10 +72,10 @@ export function ElasticIpPage({ id, tab = "details" }: { id: string; tab?: strin
           <Essentials rows={[
             ["Allocated IPv4 address", <span className="mono">{e.publicIp}</span>],
             ["Allocation ID", <span className="mono">{e.id}</span>],
-            nat ? ["Associated NAT gateway", <ResourceLink page="natgateways" of={nat} />] : ["Associated instance", <ResourceLink page="instances" of={instance} />],
-            ["Private IP address", <span className="mono">{(nat?.availabilityMode === "zonal" ? nat.privateIp : instance?.networkInterface.privateIp) ?? "–"}</span>],
+            balancer ? ["Associated load balancer", <ResourceLink page="loadbalancers" of={balancer} />] : nat ? ["Associated NAT gateway", <ResourceLink page="natgateways" of={nat} />] : ["Associated instance", <ResourceLink page="instances" of={instance} />],
+            ["Private IP address", <span className="mono">{(balancer ? balancer.interfaces.find((n) => n.publicIp === e.publicIp)?.privateIp : nat?.availabilityMode === "zonal" ? nat.privateIp : instance?.networkInterface.privateIp) ?? "–"}</span>],
           ]} />
-          {nat ? <p className="aws-after">A NAT gateway keeps this address until it's deleted. After that the address is free to use again.</p> : chosen ? (
+          {balancer ? <p className="aws-after">The load balancer's node keeps this address until you delete the load balancer or disable that Availability Zone. After that the address is free to use again.</p> : nat ? <p className="aws-after">A NAT gateway keeps this address until it's deleted. After that the address is free to use again.</p> : chosen ? (
             <form className="panel aws-after" onSubmit={(x) => { x.preventDefault(); run((d) => aws.associateAddress(d, id, chosen.id)); }}>
               <h2>Associate Elastic IP address</h2>
               <label>Instance<select value={chosen.id} onChange={(x) => setPicked(x.target.value)}>{others.map((i) => <option key={i.id} value={i.id}>{aws.labelOf(i)}</option>)}</select></label>

@@ -1886,14 +1886,13 @@ async function awsResolver(browser) {
   await s.ctx.close();
 }
 
-/** An Application Load Balancer from nothing: target group, load balancer, a failing health check, a rule, the errors, and the map. Starts from a save of step 4.3, which has no load balancers. */
-async function awsLoadBalancers(browser) {
-  const label = (t) => `aws load balancer: ${t}`;
+/** The save of step 4.3 that both load balancer parts start from: "shop", with public and web subnets in two zones, and a web server in each. It has no load balancers in it, not even empty lists. */
+function balancerSave() {
   const all = [{ number: 100, protocol: "-1", cidr: "0.0.0.0/0", action: "allow" }];
   const any = (id) => [{ id, protocol: "-1", peer: { cidr: "0.0.0.0/0" } }];
   const tags = (x) => [{ key: "Name", value: x }];
   const zones = ["a", "b"];
-  const topology = {
+  return {
     region: "eu-west-2", prefixLists: [], dhcpOptions: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayRouteTables: [], natGateways: [], elasticIps: [], vpcEndpoints: [], buckets: [], hostedZones: [], peeringConnections: [], resolverEndpoints: [], resolverRules: [],
     internetGateways: [{ id: "igw-1", tags: tags("igw"), vpcId: "vpc-1" }],
     vpcs: [{ id: "vpc-1", tags: tags("shop"), cidrs: ["10.1.0.0/16"], mainRouteTableId: "rtb-1", defaultNetworkAclId: "acl-1" }],
@@ -1907,6 +1906,12 @@ async function awsLoadBalancers(browser) {
     networkAcls: [{ id: "acl-1", tags: [], vpcId: "vpc-1", inbound: all, outbound: all }],
     instances: zones.map((z, k) => ({ id: `i-${k + 1}`, tags: tags(`web-${k + 1}`), subnetId: `subnet-w${z}`, state: "running", os: "Amazon Linux", listening: [{ protocol: "tcp", port: 80 }], networkInterface: { id: `eni-${k + 1}`, privateIp: `10.1.${k + 11}.10`, securityGroupIds: ["sg-3"], autoAssignPublicIp: false } })),
   };
+}
+
+/** An Application Load Balancer from nothing: target group, load balancer, a failing health check, a rule, the errors, and the map. Starts from a save of step 4.3, which has no load balancers. */
+async function awsLoadBalancers(browser) {
+  const label = (t) => `aws load balancer: ${t}`;
+  const topology = balancerSave();
   const s = await open(browser, { "packetwalk.aws.sandbox.v1": JSON.stringify({ topology, startId: "empty", visited: [] }) });
   const main = s.page.locator("main");
   const submit = (name) => main.locator("form").getByRole("button", { name, exact: true }).click();
@@ -2019,11 +2024,102 @@ async function awsLoadBalancers(browser) {
   await s.ctx.close();
 }
 
+/** A Network Load Balancer from nothing: a TCP target group, an Elastic IP address, a zone each and both, client IP preservation, what a UDP listener is offered, and the map. */
+async function awsNetworkLoadBalancers(browser) {
+  const label = (t) => `aws network load balancer: ${t}`;
+  const topology = balancerSave();
+  topology.elasticIps = [{ id: "eipalloc-1", tags: [{ key: "Name", value: "edge" }], publicIp: "203.0.113.50" }];
+  const s = await open(browser, { "packetwalk.aws.sandbox.v1": JSON.stringify({ topology, startId: "empty", visited: [] }) });
+  const main = s.page.locator("main");
+  const submit = (name) => main.locator("form").getByRole("button", { name, exact: true }).click();
+  const shows = async (text, what) => check(await until(async () => (await main.innerText()).includes(text)), label(what));
+  const pick = (name, value) => main.getByRole("combobox", { name, exact: true }).selectOption(value);
+  const box = (name) => main.getByRole("textbox", { name, exact: true });
+  const idHere = async () => (await s.page.evaluate(() => window.location.hash)).split("/")[3];
+  const result = async (text, what) => { const read = async () => (await main.getByRole("status").innerText().catch(() => "")); check(await until(async () => (await read()).includes(text)), `${label(what)}: "${await read()}"`); };
+
+  await go(s, "#/aws/targetgroups");
+  await main.getByRole("button", { name: "Create target group", exact: true }).first().click();
+  await box("Target group name").fill("web");
+  await pick("Protocol", "TCP");
+  await main.locator("summary", { hasText: "Health checks" }).click();
+  check((await box("Health check path").count()) === 0 && (await box("Timeout (seconds)").inputValue()) === "10", label("a TCP group is checked over TCP, with its own defaults"));
+  await submit("Create target group");
+  await headingIs(s, label("the target group has a page"), (h) => h === "web | Targets", false);
+  const group = await idHere();
+  for (const name of [/web-1/, /web-2/]) await main.getByRole("checkbox", { name }).check();
+  await submit("Register targets");
+
+  await go(s, "#/aws/loadbalancers");
+  await main.getByRole("button", { name: "Create load balancer", exact: true }).first().click();
+  await shows("no free target group for HTTP", "an Application Load Balancer can't have the group");
+  await pick("Load balancer type", "network");
+  await box("Load balancer name").fill("edge");
+  await main.getByRole("checkbox", { name: /default/ }).uncheck();
+  await main.getByRole("checkbox", { name: /front/ }).check();
+  await main.getByRole("group", { name: /Elastic IP addresses/ }).getByRole("combobox").first().selectOption("eipalloc-1");
+  await submit("Create load balancer");
+  await headingIs(s, label("the load balancer has a page"), (h) => h === "edge | Details", false);
+  const id = await idHere();
+  await shows(`edge-${id}.elb.eu-west-2.amazonaws.com`, "it has a DNS name of its own kind");
+  await go(s, "#/aws/elasticips/eipalloc-1");
+  await shows("Associated load balancer", "the Elastic IP address says where it is");
+  await main.getByRole("button", { name: "Release Elastic IP address", exact: true }).click();
+  await shows("InvalidIPAddress.InUse", "and can't be released");
+
+  await go(s, `#/aws/loadbalancers/${id}/test`);
+  await submit("Connect");
+  await result("web-1", "a client reaches the target in the first zone");
+  await result("The target sees 198.51.100.10", "which sees the client's own address");
+  await submit("Connect");
+  await result("web-1", "again the same zone, as cross-zone load balancing is off");
+  await pick("To the node in", "eu-west-2b");
+  await submit("Connect");
+  await result("web-2", "the other node uses its own zone");
+  await go(s, "#/aws/map");
+  check(await until(async () => (await main.locator(".aws-map .balancer-box.on-path.ok").count()) === 1 && (await main.locator(".aws-map .instance-box.on-path.ok").count()) === 1), label("the map draws the connection through one node to one target"));
+
+  await go(s, `#/aws/loadbalancers/${id}/network`);
+  await main.getByRole("checkbox", { name: "Cross-zone load balancing" }).check();
+  await go(s, `#/aws/targetgroups/${group}/attributes`);
+  await shows("Now on (as the load balancer has it)", "the target group follows the load balancer");
+  await pick("Client IP preservation", "off");
+  await go(s, `#/aws/loadbalancers/${id}/test`);
+  await submit("Connect");
+  await result("The target sees 10.1.1.", "without preservation the target sees the node");
+  await submit("Connect");
+  await result("web-2", "with cross-zone on, the targets take turns");
+  await go(s, "#/aws/instances/i-2");
+  await main.getByRole("button", { name: "Stop instance", exact: true }).click();
+  await go(s, `#/aws/targetgroups/${group}/attributes`);
+  await pick("Cross-zone load balancing", "off");
+  await go(s, `#/aws/loadbalancers/${id}/test`);
+  await pick("To the node in", "eu-west-2b");
+  await submit("Connect");
+  await result("no target to send it to in eu-west-2b", "a zone without targets has nowhere to send it");
+
+  await go(s, `#/aws/loadbalancers/${id}/listeners`);
+  await pick("Protocol", "UDP");
+  await box("Port").fill("53");
+  check((await main.getByRole("combobox", { name: "Forward to target group", exact: true }).innerText()).includes("None free"), label("a UDP listener isn't offered a TCP group"));
+  check((await main.getByRole("button", { name: "Add rule", exact: true }).count()) === 0, label("its listeners have no rules"));
+  await everyTab(s, "aws network load balancer", true);
+  await go(s, `#/aws/targetgroups/${group}`);
+  await everyTab(s, "aws tcp target group", true);
+  await go(s, "#/aws/export");
+  for (const text of ["SubnetMappings", "preserve_client_ip.enabled"]) await shows(text, `the export has ${text}`);
+  await s.page.reload();
+  await go(s, `#/aws/loadbalancers/${id}`);
+  await headingIs(s, label("it's still there after a reload"), (h) => h === "edge | Details", false);
+  noErrors(s, "aws network load balancer");
+  await s.ctx.close();
+}
+
 (async () => {
   const started = Date.now();
   const browser = await chromium.launch();
   // Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

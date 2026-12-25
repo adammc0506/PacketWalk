@@ -29,6 +29,8 @@ export const QUOTAS = {
   securityGroupsPerInterface: 5,
   /** https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-limits.html. "Load balancers per target group" is 1: see `actionProblem` in loadBalancers.ts. */
   loadBalancersPerRegion: 50, listenersPerLoadBalancer: 50, rulesPerLoadBalancer: 100, targetGroupsPerLoadBalancer: 100, targetGroupsPerRegion: 3000, targetsPerTargetGroup: 1000, targetsPerLoadBalancer: 1000,
+  /** https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-limits.html. The quotas for load balancers and listeners are the same 50 there, but load balancers of each type are counted apart. */
+  targetsPerNetworkLoadBalancer: 3000,
   prefixListsPerRegion: 100, entriesPerPrefixList: 1000,
 } as const;
 

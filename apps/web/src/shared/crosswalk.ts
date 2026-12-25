@@ -148,7 +148,7 @@ export const CROSSWALK: CrossTopic[] = [
   ] },
   { id: "delivery", title: "Load balancing and web apps", rows: [
     {
-      id: "nlb", azure: { name: "Load balancers", page: "loadbalancers" }, aws: { name: "Network Load Balancers", page: "networkloadbalancers" },
+      id: "nlb", azure: { name: "Load balancers", page: "loadbalancers" }, aws: { name: "Network Load Balancers", page: "loadbalancers", built: true },
       difference: "Azure Load Balancer never terminates the connection. With AWS it depends on the target group: with IP address targets over TCP, the server doesn't see the client's address unless you turn client IP preservation on.",
       sources: [`${LEARN}networking/design-guide/internet-ingress`, `${AWS}elasticloadbalancing/latest/network/edit-target-group-attributes.html`],
     },

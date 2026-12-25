@@ -35,6 +35,7 @@ export function associateAddress(t: AwsTopology, id: string, instanceId: string)
   const instance = t.instances.find((i) => i.id === instanceId);
   if (!instance) return noInstance(instanceId);
   if (eip.natGatewayId) return refuse("Resource.AlreadyAssociated", `${eip.publicIp} is in use by NAT gateway ${eip.natGatewayId}, which keeps it until it's deleted.`);
+  if (eip.loadBalancerId) return refuse("Resource.AlreadyAssociated", `${eip.publicIp} is in use by a load balancer, ${eip.loadBalancerId}.`);
   // Repeating it is fine: "this is an idempotent operation".
   if (eip.instanceId === instanceId) return { topology: t };
   const vpcId = subnetOf(t, instance)?.vpcId;
@@ -57,6 +58,8 @@ export function disassociateAddress(t: AwsTopology, id: string): Result {
   const eip = t.elasticIps.find((e) => e.id === id);
   if (!eip) return noAllocation(id);
   if (eip.natGatewayId) return refuse("OperationNotPermitted", `${eip.publicIp} is the primary address of NAT gateway ${eip.natGatewayId}, so it can't be disassociated. Delete the NAT gateway instead.`);
+  // PacketWalk: how AWS answers for a Network Load Balancer's address isn't documented. It's the address of the node for as long as that's there.
+  if (eip.loadBalancerId) return refuse("OperationNotPermitted", `${eip.publicIp} belongs to a node of the load balancer ${eip.loadBalancerId}. Delete the load balancer, or disable that Availability Zone.`);
   return { topology: readdress({ ...t, elasticIps: t.elasticIps.map((e) => (e.id === id ? without(e) : e)) }, eip.instanceId) };
 }
 
@@ -67,12 +70,14 @@ export function releaseAddress(t: AwsTopology, id: string): Result {
   if (!eip) return refuse("InvalidAddressID.NotFound", `The allocation ID '${id}' does not exist`);
   if (eip.instanceId) return refuse("InvalidIPAddress.InUse", `Address ${eip.publicIp} is in use by ${eip.instanceId}. Disassociate it first.`);
   if (eip.natGatewayId) return refuse("InvalidIPAddress.InUse", `Address ${eip.publicIp} is in use by ${eip.natGatewayId}. Delete that NAT gateway first.`);
+  if (eip.loadBalancerId) return refuse("InvalidIPAddress.InUse", `Address ${eip.publicIp} is in use by the load balancer ${eip.loadBalancerId}. Delete that first, or disable the Availability Zone of its node.`);
   return { topology: { ...t, elasticIps: t.elasticIps.filter((e) => e.id !== id) } };
 }
 
 /** For `validate`: associations with instances or NAT gateways that don't exist or with both, and two addresses on one instance. */
 export function elasticIpProblems(t: AwsTopology): (AwsError | null)[] {
   return t.elasticIps.map((e, n) => {
+    if (e.loadBalancerId) return e.instanceId || e.natGatewayId || !t.loadBalancers.some((l) => l.id === e.loadBalancerId && l.type === "network" && l.interfaces.some((x) => x.publicIp === e.publicIp)) ? refuse("Resource.AlreadyAssociated", `${e.publicIp} isn't on a node of the load balancer ${e.loadBalancerId}, or not only there.`).error : null;
     if (e.natGatewayId) return e.instanceId ? refuse("Resource.AlreadyAssociated", `${e.publicIp} is on both ${e.instanceId} and ${e.natGatewayId}.`).error : natExists(t, e.natGatewayId);
     if (!e.instanceId) return null;
     if (!t.instances.some((i) => i.id === e.instanceId)) return noInstance(e.instanceId).error;

@@ -4,10 +4,10 @@ import { activePeering } from "./peering";
 import { isDefaultGroup, isStaleRule } from "./securityGroups";
 import { gatewayOf } from "./internetGateways";
 import { newDefaultNetworkAcl } from "./defaults";
-import { targetZone } from "./loadBalancing";
+import { isNetwork, targetZone } from "./loadBalancers";
 import { routeState } from "./routes";
 import { AWS_SERVICES, type GatewayAwsService } from "./services";
-import { labelOf, shownName, type AwsTopology, type HostedZone, type Instance, type InterfaceEndpoint, type NetworkAcl, type OperatingSystem, type ResolverRule, type Resource, type Route, type RouteTable, type TargetGroup, type SecurityGroup, type SecurityGroupRule, type TrafficMatch, type TransitGateway, type TransitGatewayRouteTable, type Vpc, type VpcPeeringConnection } from "./topology";
+import { labelOf, shownName, type AwsTopology, type ElasticIp, type HostedZone, type Instance, type InterfaceEndpoint, type LoadBalancer, type NetworkAcl, type OperatingSystem, type ResolverRule, type Resource, type Route, type RouteTable, type TargetGroup, type SecurityGroup, type SecurityGroupRule, type TrafficMatch, type TransitGateway, type TransitGatewayRouteTable, type Vpc, type VpcPeeringConnection } from "./topology";
 
 /**
  * Systems Manager public parameters that always hold the newest image's id. PacketWalk's instances have no image, and an exported one needs one.
@@ -103,6 +103,23 @@ export const ENDPOINT_ADDRESS_TEXT = "AWS picks the interface endpoints' private
 export const exportedRules = (t: AwsTopology): ResolverRule[] => t.resolverRules.filter((r) => r.type === "SYSTEM" || t.resolverEndpoints.some((e) => e.id === r.resolverEndpointId));
 export const LONE_RULE_TEXT = (r: ResolverRule): string => `Left out: the Resolver rule ${commentText(r)}. Its outbound endpoint was deleted.`;
 export const BALANCER_ADDRESS_TEXT = "AWS picks the load balancers' addresses and the number in their DNS names, so they can differ from PacketWalk's.";
+export const NETWORK_BALANCER_TEXT = "AWS picks the last part of the load balancers' DNS names, and every address of theirs that isn't given here, so they can differ from PacketWalk's.";
+/** What the comment above the load balancers says. */
+export const balancerText = (t: AwsTopology): string => (t.loadBalancers.some(isNetwork) ? NETWORK_BALANCER_TEXT : BALANCER_ADDRESS_TEXT);
+/**
+ * The subnet mappings of a Network Load Balancer whose addresses can be given: the Elastic IP address of an internet-facing one, or the private address of an internal one
+ * (https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/aws-properties-elasticloadbalancingv2-loadbalancer-subnetmapping.html). Undefined when a plain list of subnets will do.
+ */
+export function subnetMappings(t: AwsTopology, l: LoadBalancer): { subnetId: string; elasticIp?: ElasticIp; privateIp?: string }[] | undefined {
+  if (!isNetwork(l)) return undefined;
+  const all = l.interfaces.map((n): { subnetId: string; elasticIp?: ElasticIp; privateIp?: string } => ({ subnetId: n.subnetId, ...(l.scheme === "internal" ? { privateIp: n.privateIp } : { elasticIp: t.elasticIps.find((e) => e.loadBalancerId === l.id && e.publicIp === n.publicIp) }) }));
+  return l.scheme === "internal" || all.some((m) => m.elasticIp) ? all : undefined;
+}
+/** The VPC whose internet gateway an Elastic IP address waits for. */
+export const vpcOfAddress = (t: AwsTopology, e: ElasticIp): string | undefined => {
+  const i = t.instances.find((x) => x.id === e.instanceId);
+  return i ? t.subnets.find((s) => s.id === i.subnetId)?.vpcId : (t.natGateways.find((n) => n.id === e.natGatewayId) ?? t.loadBalancers.find((l) => l.id === e.loadBalancerId))?.vpcId;
+};
 /** A target group needs a VPC, and an instance to register has to exist. */
 export const exportedTargetGroups = (t: AwsTopology): TargetGroup[] => t.targetGroups.filter((g) => t.vpcs.some((v) => v.id === g.vpcId));
 export const exportedTargets = (t: AwsTopology, g: TargetGroup) => g.targets.filter((x) => g.targetType === "ip" || t.instances.some((i) => i.id === x.id));

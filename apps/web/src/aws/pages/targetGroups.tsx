@@ -1,4 +1,4 @@
-// Target groups. Names and steps follow https://docs.aws.amazon.com/elasticloadbalancing/latest/application/create-target-group.html, target-group-register-targets.html and target-group-health-checks.html.
+// Target groups. Names and steps follow https://docs.aws.amazon.com/elasticloadbalancing/latest/application/create-target-group.html, target-group-register-targets.html and target-group-health-checks.html, and the same pages in .../latest/network/. Attributes: edit-target-group-attributes.html in both guides.
 import { useState } from "react";
 import { aws } from "@packetwalk/engine";
 import { Equivalent } from "../../shared/equivalent";
@@ -20,7 +20,7 @@ export function TargetGroupsPage() {
   const { topology: t } = useAwsStore();
   const [creating, setCreating] = useState(false);
   return (
-    <BladeLayout home={awsHref()} crumbs={[{ label: "Target groups" }]} title="Target groups" type="Where a load balancer sends requests, and how it checks that the targets are healthy" icon="i-tg"
+    <BladeLayout home={awsHref()} crumbs={[{ label: "Target groups" }]} title="Target groups" type="Where a load balancer sends traffic, and how it checks that the targets are healthy" icon="i-tg"
       commands={<Cmd onClick={() => setCreating(true)}>Create target group</Cmd>}>
       <Equivalent cloud="aws" page="targetgroups" />
       {creating && <CreateTargetGroup onClose={() => setCreating(false)} />}
@@ -52,24 +52,26 @@ function VpcCell({ id }: { id: string }) {
 }
 
 /** The health check's fields, as text while they're edited. */
-type Draft = Record<"path" | "port" | "matcher" | "interval" | "timeout" | "healthyThreshold" | "unhealthyThreshold", string>;
-const draftOf = (h: aws.HealthCheck): Draft => ({ path: h.path, port: h.port ? String(h.port) : "", matcher: h.matcher, interval: String(h.interval), timeout: String(h.timeout), healthyThreshold: String(h.healthyThreshold), unhealthyThreshold: String(h.unhealthyThreshold) });
-const checkOf = (d: Draft): aws.HealthCheck => ({ path: d.path.trim(), ...(d.port.trim() ? { port: Number(d.port) } : {}), matcher: d.matcher.trim(), interval: Number(d.interval), timeout: Number(d.timeout), healthyThreshold: Number(d.healthyThreshold), unhealthyThreshold: Number(d.unhealthyThreshold) });
+type Draft = Record<"protocol" | "path" | "port" | "matcher" | "interval" | "timeout" | "healthyThreshold" | "unhealthyThreshold", string>;
+const draftOf = (h: aws.HealthCheck): Draft => ({ protocol: h.protocol ?? "HTTP", path: h.path, port: h.port ? String(h.port) : "", matcher: h.matcher, interval: String(h.interval), timeout: String(h.timeout), healthyThreshold: String(h.healthyThreshold), unhealthyThreshold: String(h.unhealthyThreshold) });
+const checkOf = (d: Draft, protocol: aws.TargetGroup["protocol"]): aws.HealthCheck => ({ ...(protocol === "HTTP" ? {} : { protocol: d.protocol as "TCP" | "HTTP" }), path: d.path.trim(), ...(d.port.trim() ? { port: Number(d.port) } : {}), matcher: d.matcher.trim(), interval: Number(d.interval), timeout: Number(d.timeout), healthyThreshold: Number(d.healthyThreshold), unhealthyThreshold: Number(d.unhealthyThreshold) });
 
-function HealthFields({ draft, onChange }: { draft: Draft; onChange: (d: Draft) => void }) {
+function HealthFields({ protocol, draft, onChange }: { /** The target group's. */ protocol: aws.TargetGroup["protocol"]; draft: Draft; onChange: (d: Draft) => void }) {
+  const tcp = draft.protocol === "TCP";
   const field = (key: keyof Draft, label: string, placeholder = "") => <label>{label}<input className="mono" value={draft[key]} onChange={(e) => onChange({ ...draft, [key]: e.target.value })} placeholder={placeholder} /></label>;
   return (
     <>
       <div className="form-grid">
-        {field("path", "Health check path", "/")}
+        {protocol !== "HTTP" && <label>Health check protocol<select value={draft.protocol} onChange={(e) => onChange({ ...draftOf(aws.networkHealthCheck(e.target.value as "TCP" | "HTTP")), port: draft.port })}><option>TCP</option><option>HTTP</option></select></label>}
+        {!tcp && field("path", "Health check path", "/")}
         {field("port", "Health check port", "Traffic port")}
-        {field("matcher", "Success codes", "200")}
+        {!tcp && field("matcher", "Success codes", "200")}
         {field("healthyThreshold", "Healthy threshold")}
         {field("unhealthyThreshold", "Unhealthy threshold")}
         {field("timeout", "Timeout (seconds)")}
         {field("interval", "Interval (seconds)")}
       </div>
-      <p className="hint">The load balancer sends an HTTP GET to this path on every target and compares the answer with the success codes, such as 200,202 or 200-299. PacketWalk shows the result at once: the thresholds, timeout and interval are only kept and exported.</p>
+      <p className="hint">{tcp ? "A target is healthy when it accepts a TCP connection on this port." : "The load balancer sends an HTTP GET to this path on every target and compares the answer with the success codes, such as 200,202 or 200-299."}{["UDP", "TCP_UDP"].includes(protocol) && " UDP itself can't be checked: pick a port where the target answers over TCP or HTTP."} PacketWalk shows the result at once: the thresholds, timeout and interval are only kept and exported.</p>
     </>
   );
 }
@@ -80,11 +82,12 @@ function CreateTargetGroup({ onClose }: { onClose: () => void }) {
   const [name, setName] = useState("");
   const [vpcId, setVpc] = useState(t.vpcs[0]?.id ?? "");
   const [targetType, setType] = useState<aws.TargetGroup["targetType"]>("instance");
+  const [protocol, setProtocol] = useState<aws.TargetGroup["protocol"]>("HTTP");
   const [port, setPort] = useState("80");
   const [draft, setDraft] = useState(draftOf(aws.DEFAULT_HEALTH_CHECK));
   if (!t.vpcs.length) return <Empty>A target group belongs to a VPC. <a href={awsHref("vpcs")}>Create a VPC first</a></Empty>;
   const submit = () => {
-    const id = run((d) => aws.createTargetGroup(d, { name, vpcId, targetType, port: Number(port), healthCheck: checkOf(draft) }));
+    const id = run((d) => aws.createTargetGroup(d, { name, vpcId, targetType, protocol, port: Number(port), healthCheck: checkOf(draft, protocol) }));
     if (id) window.location.hash = awsHref("targetgroups", String(id), "targets");
   };
   return (
@@ -94,17 +97,18 @@ function CreateTargetGroup({ onClose }: { onClose: () => void }) {
       <div className="form-grid">
         <label>Target group name<input value={name} onChange={(e) => setName(e.target.value)} placeholder="web" /></label>
         <label>Target type<select value={targetType} onChange={(e) => setType(e.target.value as typeof targetType)}><option value="instance">Instances</option><option value="ip">IP addresses</option></select></label>
+        <label>Protocol<select value={protocol} onChange={(e) => { const p = e.target.value as typeof protocol; setProtocol(p); setDraft(draftOf(aws.defaultHealthCheck(p))); }}><option>HTTP</option>{aws.NETWORK_PROTOCOLS.map((p) => <option key={p}>{p}</option>)}</select></label>
         <label>Port<input className="mono" value={port} onChange={(e) => setPort(e.target.value)} /></label>
         <label>VPC<select value={vpcId} onChange={(e) => setVpc(e.target.value)}>{t.vpcs.map((v) => <option key={v.id} value={v.id}>{aws.labelOf(v)}</option>)}</select></label>
       </div>
-      <p className="hint">The protocol is HTTP. HTTPS between load balancer and targets, Lambda functions and gRPC aren't simulated. The name and target type can't change later.</p>
-      <details className="panel"><summary>Health checks</summary><HealthFields draft={draft} onChange={setDraft} /></details>
+      <p className="hint">HTTP is for an Application Load Balancer; TCP, UDP and TCP_UDP are for a Network Load Balancer. HTTPS, TLS, Lambda functions, gRPC and load balancers as targets aren't simulated. The name, protocol and target type can't change later.</p>
+      <details className="panel"><summary>Health checks</summary><HealthFields protocol={protocol} draft={draft} onChange={setDraft} /></details>
       <div className="actions"><button className="cmd primary" type="submit">Create target group</button><button className="cmd" type="button" onClick={onClose}>Cancel</button></div>
     </form>
   );
 }
 
-const TABS = [{ key: "details", label: "Details" }, { key: "targets", label: "Targets" }, { key: "healthchecks", label: "Health checks" }];
+const TABS = [{ key: "details", label: "Details" }, { key: "targets", label: "Targets" }, { key: "healthchecks", label: "Health checks" }, { key: "attributes", label: "Attributes" }];
 
 export function TargetGroupPage({ id, tab = "details" }: { id: string; tab?: string }) {
   const { topology: t } = useAwsStore();
@@ -125,15 +129,41 @@ export function TargetGroupPage({ id, tab = "details" }: { id: string; tab?: str
             ["VPC", <VpcCell id={g.vpcId} />],
             ["Load balancer", <BalancerLink of={l} />],
             ["Targets", <a href={awsHref("targetgroups", id, "targets")}>{summary(t, g)}</a>],
-            ["Health check", <a href={awsHref("targetgroups", id, "healthchecks")}>GET {g.healthCheck.path} on {g.healthCheck.port ? `port ${g.healthCheck.port}` : "the traffic port"}, {g.healthCheck.matcher}</a>],
-            ["Load balancing algorithm", "Round robin"],
+            ["Health check", <a href={awsHref("targetgroups", id, "healthchecks")}>{g.healthCheck.protocol === "TCP" ? "TCP" : `GET ${g.healthCheck.path}`} on {g.healthCheck.port ? `port ${g.healthCheck.port}` : "the traffic port"}{g.healthCheck.protocol === "TCP" ? "" : `, ${g.healthCheck.matcher}`}</a>],
+            ["Load balancing algorithm", g.protocol === "HTTP" ? "Round robin" : "Flow hash"],
+            ["Attributes", <a href={awsHref("targetgroups", id, "attributes")}>Cross-zone load balancing {crossText(g, l)}{g.protocol === "HTTP" ? "" : `, client IP preservation ${aws.preservesClientIp(g) ? "on" : "off"}`}</a>],
           ]} />
-          <p className="hint">Cross-zone load balancing is on, as it always is by default for an Application Load Balancer: each node uses the healthy targets of every enabled zone. Turning it off, other algorithms, stickiness and slow start aren't simulated.</p>
+          <p className="hint">Other algorithms, stickiness and slow start aren't simulated.</p>
         </>
       )}
       {tab === "targets" && <Targets group={g} />}
       {tab === "healthchecks" && <Checks key={JSON.stringify(g.healthCheck)} group={g} />}
+      {tab === "attributes" && <Attributes group={g} balancer={l} />}
     </AwsBlade>
+  );
+}
+
+/** "on", or "off (as the load balancer has it)". */
+const crossText = (g: aws.TargetGroup, l?: aws.LoadBalancer) => (g.crossZone !== undefined ? (g.crossZone ? "on" : "off") : l ? `${aws.crossesZones(l, g) ? "on" : "off"} (as the load balancer has it)` : "as the load balancer has it");
+
+function Attributes({ group: g, balancer: l }: { group: aws.TargetGroup; balancer?: aws.LoadBalancer }) {
+  const { error, run, clear } = useAction();
+  const text = (on?: boolean) => (on === undefined ? "" : on ? "on" : "off");
+  const value = (s: string) => (s === "" ? undefined : s === "on");
+  const set = (x: aws.TargetGroupAttributes) => run((d) => aws.setTargetGroupAttributes(d, g.id, { crossZone: g.crossZone, preserveClientIp: g.preserveClientIp, ...x }));
+  const byDefault = aws.preservesClientIp({ ...g, preserveClientIp: undefined });
+  return (
+    <section className="panel" aria-label="Attributes">
+      <Refusal error={error} onDismiss={clear} />
+      <label className="aws-pick">Cross-zone load balancing<select value={text(g.crossZone)} onChange={(e) => set({ crossZone: value(e.target.value) })}><option value="">Inherit from the load balancer</option><option value="on">On</option><option value="off">Off</option></select></label>
+      <p className="hint">Now {crossText(g, l)}. On: each node uses the targets in every enabled zone. Off: only those in its own zone. An Application Load Balancer has it on, a Network Load Balancer off unless you turn it on there.</p>
+      {g.protocol !== "HTTP" && (
+        <>
+          <label className="aws-pick">Client IP preservation<select value={text(g.preserveClientIp)} onChange={(e) => set({ preserveClientIp: value(e.target.value) })}><option value="">Default ({byDefault ? "on" : "off"})</option><option value="on">On</option><option value="off">Off</option></select></label>
+          <p className="hint">On: the targets see the client's own address, so that's what their network ACLs and any address rules in their security groups have to allow. Off: they see the load balancer's private address. For UDP and TCP_UDP it can't be turned off. While it's on, a target can't reach itself through the load balancer, and targets behind a transit gateway don't work.</p>
+        </>
+      )}
+    </section>
   );
 }
 
@@ -152,7 +182,7 @@ function Targets({ group: g }: { group: aws.TargetGroup }) {
   return (
     <>
       <Refusal error={error} onDismiss={clear} />
-      {health.length === 0 ? <Empty>No registered targets. Until there's one, the load balancer answers 503 Service Unavailable.</Empty> : (
+      {health.length === 0 ? <Empty>No registered targets. {g.protocol === "HTTP" ? "Until there's one, the load balancer answers 503 Service Unavailable." : "Until there's one, the load balancer has nowhere to send connections."}</Empty> : (
         <div className="grid-wrap"><table className="grid">
           <thead><tr><th>Target</th><th>Port</th><th>Zone</th><th>Health status</th><th>Health status details</th><th><span className="sr-only">Actions</span></th></tr></thead>
           <tbody>{health.map((h) => {
@@ -181,7 +211,7 @@ function Targets({ group: g }: { group: aws.TargetGroup }) {
           </fieldset>
         ) : <label className="aws-pick">IPv4 addresses<textarea className="mono" rows={2} value={addresses} onChange={(e) => setAddresses(e.target.value)} placeholder="10.0.1.10" /></label>}
         <label className="aws-pick">Port for the selected targets<input className="mono" value={port} onChange={(e) => setPort(e.target.value)} /></label>
-        <p className="hint">{g.targetType === "ip" ? "Private addresses only: in this VPC, or in a network connected to it. " : ""}The targets' security groups have to allow the load balancer's security group on this port and on the health check port. Deregistering takes effect at once here, where AWS lets requests in flight finish first.</p>
+        <p className="hint">{g.targetType === "ip" ? "Private addresses only: in this VPC, or in a network connected to it. " : ""}The targets' security groups have to allow the load balancer's security group on this port and on the health check port.{g.protocol !== "HTTP" && " If it has none, they have to allow addresses instead: see the Attributes tab for which."} Deregistering takes effect at once here, where AWS lets requests in flight finish first.</p>
         <div className="actions"><button className="cmd primary" type="submit">Register targets</button></div>
       </form>
     </>
@@ -192,10 +222,10 @@ function Checks({ group: g }: { group: aws.TargetGroup }) {
   const { error, run, clear } = useAction();
   const [draft, setDraft] = useState(draftOf(g.healthCheck));
   return (
-    <form className="panel" onSubmit={(e) => { e.preventDefault(); run((d) => aws.setHealthCheck(d, g.id, checkOf(draft))); }}>
+    <form className="panel" onSubmit={(e) => { e.preventDefault(); run((d) => aws.setHealthCheck(d, g.id, checkOf(draft, g.protocol))); }}>
       <h2>Health check settings</h2>
       <Refusal error={error} onDismiss={clear} />
-      <HealthFields draft={draft} onChange={setDraft} />
+      <HealthFields protocol={g.protocol} draft={draft} onChange={setDraft} />
       <div className="actions"><button className="cmd primary" type="submit">Save changes</button></div>
     </form>
   );

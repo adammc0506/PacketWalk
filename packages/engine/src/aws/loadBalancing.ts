@@ -1,9 +1,8 @@
-// What an Application Load Balancer does: which targets are healthy, which rule a request matches, and what comes back.
-// It ends the client's connection and makes one of its own to a target ("the load balancer maintains two connections": application-load-balancers.html), so each half is a packet walk of its own.
-// Pages without a full address are in https://docs.aws.amazon.com/elasticloadbalancing/latest/application/
-import { cidrContains } from "../shared/ip";
-import { subnetOf, webStatus } from "./instances";
-import { balancerOf, loadBalancerSubnets, parseMatcher } from "./loadBalancers";
+// What load balancers do: which targets are healthy, which rule a request matches, and what comes back.
+// A Network Load Balancer passes the client's connection on to a target, so there it's all one packet walk (`throughNetworkLoadBalancer` in walk.ts), with the target `targetsFor` gives. An Application Load Balancer ends the client's connection and makes one of its own to a target ("the load balancer maintains two connections": application-load-balancers.html), so each half is a packet walk of its own.
+// Pages without a full address are in https://docs.aws.amazon.com/elasticloadbalancing/latest/application/, and those that start with network/ are in https://docs.aws.amazon.com/elasticloadbalancing/latest/
+import { webStatus } from "./instances";
+import { balancerOf, crossesZones, groupsUsed, isNetwork, loadBalancerSubnets, parseMatcher, targetZone } from "./loadBalancers";
 import { labelOf, shownName, type AwsTopology, type Listener, type ListenerAction, type ListenerRule, type LoadBalancer, type TargetGroup } from "./topology";
 import { walk, type AwsTrace, type AwsWalkRequest } from "./walk";
 
@@ -19,18 +18,12 @@ export interface TargetHealth {
   detail: string;
 }
 
-const addressOf = (t: AwsTopology, g: TargetGroup, target: Target): string | undefined => (g.targetType === "ip" ? target.id : t.instances.find((i) => i.id === target.id)?.networkInterface.privateIp);
+export const addressOf = (t: AwsTopology, g: TargetGroup, target: Target): string | undefined => (g.targetType === "ip" ? target.id : t.instances.find((i) => i.id === target.id)?.networkInterface.privateIp);
 /** "web-1 (10.0.1.10:80)", for sentences. */
 export function targetText(t: AwsTopology, g: TargetGroup, target: Target): string {
   const i = t.instances.find((x) => x.id === target.id);
   const ip = addressOf(t, g, target);
   return g.targetType === "ip" ? `${target.id}:${target.port}` : `${i ? shownName(i) || i.id : target.id} (${ip ? `${ip}:` : "port "}${target.port})`;
-}
-
-/** The zone a target is in. None for an address outside the VPC: that one gets traffic "from all enabled Availability Zones" (AvailabilityZone in aws-properties-elasticloadbalancingv2-targetgroup-targetdescription.html, CloudFormation). */
-export function targetZone(t: AwsTopology, g: TargetGroup, target: Target): string | undefined {
-  if (g.targetType === "instance") { const i = t.instances.find((x) => x.id === target.id); return i && subnetOf(t, i)?.az; }
-  return t.subnets.find((s) => s.vpcId === g.vpcId && cidrContains(s.cidr, target.id))?.az;
 }
 
 const reached = (tr: AwsTrace) => tr.ok || tr.symptom === "refused";
@@ -41,6 +34,9 @@ const reached = (tr: AwsTrace) => tr.ok || tr.symptom === "refused";
  * - Target.Timeout: "Request timed out", when a security group, network ACL or route stops the check. Target.FailedHealthChecks: "The load balancer received an error while establishing a connection to the target", so nothing listens there.
  * - Target.ResponseCodeMismatch: "The health checks did not return an expected HTTP code".
  * The page doesn't say what happens when only some of the nodes can reach a target. Here one that can't makes it unhealthy, and the detail says which.
+ * With cross-zone load balancing off, only the node in the target's own zone counts, as no other sends it anything. Neither guide says whether the others check it too.
+ * Behind a Network Load Balancer the only reason for unhealthy is Target.FailedHealthChecks, "Health checks failed" (network/target-group-health-checks.html), and a check over TCP passes once the connection is accepted. That page has a stopped target
+ * both under unhealthy and, as Target.InvalidState, under unused: here it's unused.
  */
 export function targetHealth(t: AwsTopology, g: TargetGroup): TargetHealth[] {
   const l = balancerOf(t, g.id);
@@ -57,18 +53,44 @@ export function targetHealth(t: AwsTopology, g: TargetGroup): TargetHealth[] {
     const balancer = t.loadBalancers.find((x) => x.vpcId === g.vpcId && x.interfaces.some((n) => n.privateIp === ip));
     if (balancer) return unused("Target.IpUnusable", `The IP address cannot be used as a target, as it is in use by a load balancer: ${labelOf(balancer)}.`);
     const port = g.healthCheck.port ?? target.port;
-    for (const n of l.interfaces) {
-      const from = `The node in ${t.subnets.find((s) => s.id === n.subnetId)?.az}`;
+    const network = isNetwork(l);
+    const zoneOf = (subnetId: string) => t.subnets.find((s) => s.id === subnetId)?.az;
+    for (const n of l.interfaces.filter((x) => !zone || crossesZones(l, g) || zoneOf(x.subnetId) === zone)) {
+      const from = `The node in ${zoneOf(n.subnetId)}`;
       const trace = walk(t, { source: n.id, destinationIp: ip, protocol: "tcp", port });
-      if (!reached(trace)) return unhealthy(`Request timed out. ${from} gets no answer on port ${port}: ${trace.summary}`, "Target.Timeout");
+      if (!reached(trace)) return unhealthy(`Request timed out. ${from} gets no answer on port ${port}: ${trace.summary}`, network ? "Target.FailedHealthChecks" : "Target.Timeout");
       if (!trace.ok) return unhealthy(`Health checks failed. Nothing listens on port ${port}, so the connection is refused.`, "Target.FailedHealthChecks");
+      if (g.healthCheck.protocol === "TCP") continue;
       const at = t.instances.find((x) => x.id === trace.delivered?.instanceId);
       if (!at) return unhealthy(`Not simulated: ${ip} isn't an instance, and PacketWalk only knows what instances answer.`);
       const status = webStatus(at, g.healthCheck.path);
-      if (!parseMatcher(g.healthCheck.matcher)?.some(([a, b]) => status >= a && status <= b)) return unhealthy(`Health checks failed with these codes: [${status}]. ${g.healthCheck.path} should give ${g.healthCheck.matcher}.`, "Target.ResponseCodeMismatch");
+      if (!parseMatcher(g.healthCheck.matcher, network ? 599 : 499)?.some(([a, b]) => status >= a && status <= b)) return unhealthy(`Health checks failed with these codes: [${status}]. ${g.healthCheck.path} should give ${g.healthCheck.matcher}.`, network ? "Target.FailedHealthChecks" : "Target.ResponseCodeMismatch");
     }
-    return { target, state: "healthy", detail: `GET ${g.healthCheck.path} on port ${port} is answered as expected.` };
+    return { target, state: "healthy", detail: g.healthCheck.protocol === "TCP" ? `Port ${port} accepts TCP connections.` : `GET ${g.healthCheck.path} on port ${port} is answered as expected.` };
   });
+}
+
+/**
+ * What one node can choose from. With cross-zone load balancing on: the targets in every enabled zone; off: only those in its own (network/edit-target-group-attributes.html, and the same words for the other kind on edit-target-group-attributes.html).
+ * "When the healthy targets in a zone fall below the threshold, the load balancer sends traffic to all targets that are available to the load balancer node, including unhealthy targets". The threshold is one healthy target by default, the only one simulated, and with cross-zone
+ * load balancing off it counts for "each enabled zone separately" (network/load-balancer-target-groups.html, "Target group health").
+ */
+export function targetsFor(t: AwsTopology, l: LoadBalancer, g: TargetGroup, eni: string): { inReach: TargetHealth[]; healthy: TargetHealth[]; pool: TargetHealth[] } {
+  const own = t.subnets.find((s) => s.id === l.interfaces.find((n) => n.id === eni)?.subnetId)?.az;
+  const inReach = targetHealth(t, g).filter((h) => h.state !== "unused" && (crossesZones(l, g) || [own, undefined].includes(targetZone(t, g, h.target))));
+  const healthy = inReach.filter((h) => h.state === "healthy");
+  return { inReach, healthy, pool: healthy.length ? healthy : inReach };
+}
+
+/**
+ * The nodes whose addresses the DNS name gives. A zone without a healthy target is left out, "even if another target group is healthy in that zone"; "if all load balancer zones are considered unhealthy, the load balancer sends traffic to all zones"
+ * (network/load-balancer-target-groups.html). "An empty Availability Zone is considered unhealthy" too (network/edit-target-group-attributes.html). Not so for an Application Load Balancer, which exposes "zonal IP addresses through DNS for the empty subnets", but
+ * also leaves out a zone when "there is at least one target group with all unhealthy targets" (edit-target-group-attributes.html).
+ */
+export function nodesInDns(t: AwsTopology, l: LoadBalancer): LoadBalancer["interfaces"] {
+  const groups = t.targetGroups.filter((g) => groupsUsed(l).includes(g.id));
+  const up = l.interfaces.filter((n) => groups.every((g) => { const { inReach, healthy } = targetsFor(t, l, g, n.id); return healthy.length > 0 || (!isNetwork(l) && !inReach.length); }));
+  return up.length ? up : l.interfaces;
 }
 
 /** `*` matches 0 or more characters and `?` exactly one (rule-condition-types.html). */
@@ -109,11 +131,11 @@ export const webBody = (name: string, status: number): string => (status === 200
 
 /**
  * What a load balancer does with an HTTP request that reached one of its nodes. `turn` counts the requests before this one, for round robin, "the default routing algorithm" (https://docs.aws.amazon.com/elasticloadbalancing/latest/userguide/how-elastic-load-balancing-works.html).
- * Cross-zone load balancing is "always enabled at the load balancer level" (same page), so a node uses the targets in every enabled zone.
+ * Cross-zone load balancing is "always enabled at the load balancer level" (same page), so a node uses the targets in every enabled zone, unless the target group has it off.
  */
 export function answerRequest(t: AwsTopology, eni: string, port: number, { host, uri, turn = 0 }: { host: string; uri: string; turn?: number }): LoadBalancerAnswer | undefined {
   const loadBalancer = t.loadBalancers.find((l) => l.interfaces.some((n) => n.id === eni));
-  const listener = loadBalancer?.listeners.find((x) => x.port === port);
+  const listener = loadBalancer?.listeners.find((x) => x.port === port && x.protocol === "HTTP");
   if (!loadBalancer || !listener) return undefined;
   const rule = matchListenerRule(listener, host, uri);
   const action = rule?.action ?? listener.defaultAction;
@@ -121,12 +143,12 @@ export function answerRequest(t: AwsTopology, eni: string, port: number, { host,
   const own = (status: number, why: string, more: Partial<LoadBalancerAnswer> = {}): LoadBalancerAnswer => ({ loadBalancer, listener, ...(rule ? { rule } : {}), action, status, body: statusLine(status), from: "load balancer", why: `${by} ${why}`, ...more });
   if (action.type === "fixed-response") return own(Number(action.statusCode), "returns a fixed response, without a target.", { body: action.messageBody });
   const g = t.targetGroups.find((x) => x.id === action.targetGroupId)!;
-  const usable = targetHealth(t, g).filter((h) => h.state !== "unused");
+  const { inReach, healthy, pool } = targetsFor(t, loadBalancer, g, eni);
   // "The target groups for the load balancer have no registered targets, or all of the registered targets are in an `unused` state" (load-balancer-troubleshooting.html, "HTTP 503").
-  if (!usable.length) return own(503, `forwards to ${g.name}, which has ${g.targets.length ? "only targets in the unused state" : "no registered targets"}.`);
-  const healthy = usable.filter((h) => h.state === "healthy");
+  // And an empty zone "while cross-zone load balancing is off [...] triggers a 503 error for all HTTP requests that enter the empty Availability Zone" (edit-target-group-attributes.html).
+  if (!inReach.length && !crossesZones(loadBalancer, g) && targetHealth(t, g).some((h) => h.state !== "unused")) return own(503, `forwards to ${g.name}, which has no targets in this node's Availability Zone. Its cross-zone load balancing is off.`);
+  if (!inReach.length) return own(503, `forwards to ${g.name}, which has ${g.targets.length ? "only targets in the unused state" : "no registered targets"}.`);
   // "If a target group contains only unhealthy registered targets, the load balancer routes requests to all those targets, regardless of their health status" (target-group-health-checks.html).
-  const pool = healthy.length ? healthy : usable;
   const { target } = pool[turn % pool.length];
   const node = loadBalancer.interfaces.find((n) => n.id === eni)!;
   const request: AwsWalkRequest = { source: eni, destinationIp: addressOf(t, g, target)!, protocol: "tcp", port: target.port };
@@ -156,9 +178,19 @@ export function throughLoadBalancer(t: AwsTopology, request: AwsWalkRequest, tra
   return answer ? { trace: answer.backend ? joined(trace, answer.backend.trace) : trace, answer } : { trace };
 }
 
-/** A request sent straight to a load balancer's first node, from an instance or from `INTERNET`: what a browser would do with its DNS name. */
-export function requestToLoadBalancer(t: AwsTopology, l: LoadBalancer, { source, port, ...http }: { source: string; port: number; host: string; uri: string; turn?: number }): { request: AwsWalkRequest; trace: AwsTrace; answer?: LoadBalancerAnswer } {
-  const [node] = l.interfaces;
+/** The node a client connects to: the first one the DNS name gives, or the one in `zone`. */
+const nodeFor = (t: AwsTopology, l: LoadBalancer, zone?: string) => (zone && l.interfaces.find((n) => t.subnets.find((s) => s.id === n.subnetId)?.az === zone)) || nodesInDns(t, l)[0];
+
+/** A connection to a Network Load Balancer, from an instance or from `INTERNET`. `flow` counts the ones before it (see `AwsWalkRequest`). */
+export function connectToLoadBalancer(t: AwsTopology, l: LoadBalancer, { source, protocol, port, zone, flow = 0 }: { source: string; protocol: "tcp" | "udp"; port: number; zone?: string; flow?: number }): { request: AwsWalkRequest; trace: AwsTrace } {
+  const node = nodeFor(t, l, zone);
+  const request: AwsWalkRequest = { source, destinationIp: node.publicIp ?? node.privateIp, protocol, port, ...(flow ? { flow } : {}) };
+  return { request, trace: walk(t, request) };
+}
+
+/** An HTTP request to an Application Load Balancer, from an instance or from `INTERNET`: what a browser would do with its DNS name. */
+export function requestToLoadBalancer(t: AwsTopology, l: LoadBalancer, { source, port, zone, ...http }: { source: string; port: number; zone?: string; host: string; uri: string; turn?: number }): { request: AwsWalkRequest; trace: AwsTrace; answer?: LoadBalancerAnswer } {
+  const node = nodeFor(t, l, zone);
   const request: AwsWalkRequest = { source, destinationIp: node.publicIp ?? node.privateIp, protocol: "tcp", port };
   return { request, ...throughLoadBalancer(t, request, walk(t, request), http) };
 }

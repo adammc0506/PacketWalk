@@ -269,6 +269,8 @@ export interface ElasticIp extends Resource {
   instanceId?: string;
   /** The zonal NAT gateway it belongs to. Never set together with `instanceId`. */
   natGatewayId?: string;
+  /** The Network Load Balancer that has it on one of its nodes (the one with this `publicIp`). Never set together with the other two. */
+  loadBalancerId?: string;
 }
 
 /** Route 53 VPC Resolver's way into a VPC's DNS (inbound), or out of it to other DNS servers (outbound). Rules: resolver.ts. */
@@ -298,6 +300,8 @@ export interface ResolverRule extends Resource {
 
 /** How a load balancer checks its targets. PacketWalk settles the result at once: the times and thresholds are only kept and exported. */
 export interface HealthCheck {
+  /** "TCP" only looks whether something accepts a connection: then `path` and `matcher` don't count. Absent means HTTP. */
+  protocol?: "TCP" | "HTTP";
   /** With its query, if any. */
   path: string;
   /** Another port than the one that gets the traffic. */
@@ -310,14 +314,22 @@ export interface HealthCheck {
   unhealthyThreshold: number;
 }
 
+/** What a Network Load Balancer forwards. TLS and QUIC aren't simulated. */
+export type NetworkProtocol = "TCP" | "UDP" | "TCP_UDP";
+
 /** Where a load balancer sends requests. Rules: loadBalancers.ts. Its id is the last part of its ARN. */
 export interface TargetGroup extends Resource {
   name: string;
   vpcId: string;
   targetType: "instance" | "ip";
-  protocol: "HTTP";
+  /** HTTP is for Application Load Balancers, the others are for Network Load Balancers. */
+  protocol: "HTTP" | NetworkProtocol;
   port: number;
   healthCheck: HealthCheck;
+  /** `load_balancing.cross_zone.enabled`. Absent: as the load balancer has it. */
+  crossZone?: boolean;
+  /** `preserve_client_ip.enabled`, for Network Load Balancers. Absent: the default, which depends on the group (see `preservesClientIp`). */
+  preserveClientIp?: boolean;
   /** `id`: an instance's id, which stays when the instance is terminated, or an address. The same one can be there on several ports. */
   targets: { id: string; port: number }[];
 }
@@ -325,18 +337,22 @@ export interface TargetGroup extends Resource {
 export type ListenerAction = { type: "forward"; targetGroupId: string } | { type: "fixed-response"; statusCode: string; contentType: string; messageBody: string };
 /** A rule needs a host or a path pattern, or both. A pattern of each kind has to match. */
 export interface ListenerRule { id: string; priority: number; hosts: string[]; paths: string[]; action: ListenerAction }
-export interface Listener { id: string; protocol: "HTTP"; port: number; defaultAction: ListenerAction; rules: ListenerRule[] }
+/** A Network Load Balancer's listener has no rules, and its default action always forwards. */
+export interface Listener { id: string; protocol: TargetGroup["protocol"]; port: number; defaultAction: ListenerAction; rules: ListenerRule[] }
 
-/** An Application Load Balancer. Its id is the last part of its ARN. */
+/** An Application or a Network Load Balancer. Its id is the last part of its ARN. */
 export interface LoadBalancer extends Resource {
   name: string;
-  type: "application";
+  type: "application" | "network";
   scheme: "internet-facing" | "internal";
   vpcId: string;
   /** Its nodes: one in each enabled Availability Zone, with a public address too when it's internet-facing. */
   interfaces: { subnetId: string; id: string; privateIp: string; publicIp?: string }[];
+  /** A Network Load Balancer may have none, and then never gets any. */
   securityGroupIds: string[];
   listeners: Listener[];
+  /** `load_balancing.cross_zone.enabled` of a Network Load Balancer. Absent means off, its default. For an Application Load Balancer it's always on. */
+  crossZone?: boolean;
 }
 
 export type Direction = "inbound" | "outbound";

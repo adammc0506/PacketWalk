@@ -63,7 +63,7 @@ function CreateNatGateway({ onClose }: { onClose: () => void }) {
   const [picked, setPicked] = useState("");
   const [privateIp, setPrivateIp] = useState("");
   if (!t.vpcs.length) return <div className="panel"><p>A NAT gateway belongs to a VPC. <a href={awsHref("vpcs")}>Create a VPC first</a>.</p><button className="cmd" type="button" onClick={onClose}>Close</button></div>;
-  const free = t.elasticIps.filter((e) => !e.instanceId && !e.natGatewayId);
+  const free = t.elasticIps.filter((e) => !e.instanceId && !e.natGatewayId && !e.loadBalancerId);
   const allocationId = (free.find((e) => e.id === picked) ?? free[0])?.id;
   const subnet = t.subnets.find((s) => s.id === subnetId);
   const submit = () => {

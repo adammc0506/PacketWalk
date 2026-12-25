@@ -10,7 +10,7 @@
 // -listenerrule.html (with aws-properties-elasticloadbalancingv2-listenerrule-rulecondition.html).
 // Functions are written in full (`Ref:`, `Fn::GetAtt:`), not as `!Ref`, because our YAML reader has no tags.
 import { cidrCovers } from "./cidr";
-import { BALANCER_ADDRESS_TEXT, exportedTargetGroups, exportedTargets, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
+import { balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
 import { peeringDns } from "./dns";
 import { vpcsOfZone } from "./hostedZones";
 import { vpcsOfRule } from "./resolver";
@@ -21,7 +21,7 @@ import { isDefaultGroup } from "./securityGroups";
 import { isAwsManagedList, serviceOf } from "./services";
 import { policyDocument } from "./vpcEndpoints";
 import { attachmentBetween } from "./transitGateways";
-import { gatewayEndpoints, interfaceEndpoints, REGION, type AwsTopology, type Direction, type ListenerAction, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Resource, type RulePeer, type SecurityGroup, type SecurityGroupRule, type Tag, type TrafficMatch } from "./topology";
+import { gatewayEndpoints, interfaceEndpoints, REGION, type AwsTopology, type Direction, type ListenerAction, type LoadBalancer, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Resource, type RulePeer, type SecurityGroup, type SecurityGroupRule, type Tag, type TargetGroup, type TrafficMatch } from "./topology";
 
 type Yaml = string | number | boolean | Yaml[] | { [key: string]: Yaml | undefined };
 
@@ -54,6 +54,12 @@ const logicalId = (wish: string): string => wish.replace(/[^A-Za-z0-9]+/g, " ").
 const protocolNumber = (m: TrafficMatch): number => ({ tcp: 6, udp: 17, icmp: 1 }[m.protocol] ?? Number(m.protocol));
 
 const imageParameter = (os: OperatingSystem) => `${logicalId(os)}Image`;
+
+/** Only what was changed from the default. Keys and values: https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_TargetGroupAttribute.html */
+function groupAttributes(g: TargetGroup): Yaml {
+  const list = [["load_balancing.cross_zone.enabled", g.crossZone], ["preserve_client_ip.enabled", g.preserveClientIp]] as const;
+  return list.filter(([, on]) => on !== undefined).map(([Key, on]) => ({ Key, Value: String(on) }));
+}
 
 export function toCloudFormation(topology: AwsTopology): string {
   const t: AwsTopology = { ...topology, securityGroups: topology.securityGroups.map((g) => liveRules(topology, g)) };
@@ -230,7 +236,7 @@ export function toCloudFormation(topology: AwsTopology): string {
   }
   for (const e of t.elasticIps) {
     const i = t.instances.find((x) => x.id === e.instanceId);
-    const vpcId = i ? t.subnets.find((s) => s.id === i.subnetId)?.vpcId : t.natGateways.find((n) => n.id === e.natGatewayId)?.vpcId;
+    const vpcId = vpcOfAddress(t, e);
     resource(eip(e), "EIP", { Domain: "vpc", InstanceId: i && ref(instance(i)), Tags: tagList(e.tags) }, vpcId && attachmentOf(vpcId));
   }
   for (const n of t.natGateways) {
@@ -299,15 +305,17 @@ export function toCloudFormation(topology: AwsTopology): string {
     if (targets.length < g.targets.length) comment(GONE_TARGETS_TEXT(g, g.targets.length - targets.length));
     resource(targetGroup(g), "AWS::ElasticLoadBalancingV2::TargetGroup", {
       Name: g.name, VpcId: vpcRef(g.vpcId), TargetType: g.targetType, Protocol: g.protocol, Port: g.port,
-      HealthCheckProtocol: "HTTP", HealthCheckPath: h.path, HealthCheckPort: h.port === undefined ? "traffic-port" : String(h.port), HealthCheckIntervalSeconds: h.interval, HealthCheckTimeoutSeconds: h.timeout, HealthyThresholdCount: h.healthyThreshold, UnhealthyThresholdCount: h.unhealthyThreshold, Matcher: { HttpCode: h.matcher },
+      HealthCheckProtocol: h.protocol ?? "HTTP", HealthCheckPath: h.protocol === "TCP" ? undefined : h.path, HealthCheckPort: h.port === undefined ? "traffic-port" : String(h.port), HealthCheckIntervalSeconds: h.interval, HealthCheckTimeoutSeconds: h.timeout, HealthyThresholdCount: h.healthyThreshold, UnhealthyThresholdCount: h.unhealthyThreshold, Matcher: h.protocol === "TCP" ? undefined : { HttpCode: h.matcher },
+      TargetGroupAttributes: groupAttributes(g),
       Targets: targets.map((x) => ({ Id: g.targetType === "ip" ? x.id : ref(instance(t.instances.find((i) => i.id === x.id)!)), Port: x.port, AvailabilityZone: targetZoneValue(t, g, x) })), Tags: tagList(g.tags),
     });
   }
+  const addresses = (l: LoadBalancer) => { const list = subnetMappings(t, l); const at = (id: string) => ref(subnet(t.subnets.find((s) => s.id === id)!)); return list ? { SubnetMappings: list.map((m) => ({ SubnetId: at(m.subnetId), AllocationId: m.elasticIp && getAtt(eip(m.elasticIp), "AllocationId"), PrivateIPv4Address: m.privateIp })) } : { Subnets: l.interfaces.map((n) => at(n.subnetId)) }; };
   const action = (a: ListenerAction): Yaml => (a.type === "forward" ? { Type: "forward", TargetGroupArn: ref(targetGroup(t.targetGroups.find((g) => g.id === a.targetGroupId)!)) } : { Type: "fixed-response", FixedResponseConfig: { StatusCode: a.statusCode, ContentType: a.contentType, MessageBody: a.messageBody || undefined } });
-  if (t.loadBalancers.length) comment(BALANCER_ADDRESS_TEXT);
+  if (t.loadBalancers.length) comment(balancerText(t));
   for (const l of t.loadBalancers) {
     // "Elastic Load Balancing load balancers" wait for the gateway attachment too (aws-attribute-dependson.html, as above).
-    resource(balancer(l), "AWS::ElasticLoadBalancingV2::LoadBalancer", { Name: l.name, Type: l.type, Scheme: l.scheme, Subnets: l.interfaces.map((n) => ref(subnet(t.subnets.find((s) => s.id === n.subnetId)!))), SecurityGroups: l.securityGroupIds.map(groupRef), Tags: tagList(l.tags) }, l.scheme === "internet-facing" ? attachmentOf(l.vpcId) : undefined);
+    resource(balancer(l), "AWS::ElasticLoadBalancingV2::LoadBalancer", { Name: l.name, Type: l.type, Scheme: l.scheme, ...addresses(l), SecurityGroups: l.securityGroupIds.length ? l.securityGroupIds.map(groupRef) : undefined, LoadBalancerAttributes: l.crossZone ? [{ Key: "load_balancing.cross_zone.enabled", Value: "true" }] : undefined, Tags: tagList(l.tags) }, l.scheme === "internet-facing" ? attachmentOf(l.vpcId) : undefined);
     for (const x of l.listeners) {
       const at = listener({ id: x.id, tags: [{ key: "Name", value: `${l.name} ${x.port}` }] });
       resource(at, "AWS::ElasticLoadBalancingV2::Listener", { LoadBalancerArn: ref(balancer(l)), Port: x.port, Protocol: x.protocol, DefaultActions: [action(x.defaultAction)] });
