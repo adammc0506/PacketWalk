@@ -3,7 +3,7 @@
 //
 // The other end is the network behind a customer gateway, the simulated one that VPN connections use too (see vpn.ts), so that one site can have both. AWS itself needs no customer gateway for Direct Connect.
 // Simulated as well: the cross connect in the Direct Connect location (`linkUp`), and the BGP session on the site's own router (`bgpUp`), which advertises every block of the site.
-import { cidrsOverlap, intToIp, parseCidr, type Cidr } from "../shared/ip";
+import { cidrContains, cidrsOverlap, intToIp, parseCidr, type Cidr } from "../shared/ip";
 import { canonicalCidr, cidrCovers } from "./cidr";
 import { newUuid, QUOTAS, replace, tagProblem } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
@@ -282,6 +282,30 @@ export function advertisedOver(t: AwsTopology, v: VirtualInterface): AdvertisedR
   if (v.type === "transit") return dxAssociationsOf(t, v.dxGatewayId).flatMap((a) => a.allowedPrefixes.map((destination) => ({ destination, transitGatewayId: a.transitGatewayId, filtered: false })));
   const allowed = (id: string) => t.dxGateways.find((g) => g.id === v.dxGatewayId)?.associations.find((a) => a.vpnGatewayId === id)?.allowedPrefixes;
   return gatewaysOfVif(t, v).flatMap((g) => (t.vpcs.find((x) => x.id === g.vpcId)?.cidrs ?? []).map((destination) => ({ destination, vpnGatewayId: g.id, filtered: !!v.dxGatewayId && !allowed(g.id)?.some((p) => cidrCovers(p, destination)) })));
+}
+
+/**
+ * The VPC an address belongs to when a Direct Connect gateway can send traffic for the site straight back to it. "An exception to this rule, implemented in November 2021, is when a supernet is advertised across two or more VPCs, which have their attached virtual private gateways (VGWs) associated to the same Direct Connect
+ * gateway and on the same virtual interface. In this case, VPCs can communicate with each other via the Direct Connect endpoint", and with transit gateways it "does not prevent traffic from being sent from one gateway association back to the gateway association itself (for example when you have an on-premises supernet
+ * route that contains the prefixes from the gateway association)": https://docs.aws.amazon.com/directconnect/latest/UserGuide/direct-connect-gateways-intro.html. The page virtualgateways.html still says that VPCs can't communicate this way, so the walk says "not simulated".
+ * Not when the site advertises something more specific than the VPC's block: the longest prefix wins (routing-and-bgp.html).
+ */
+export function vpcAcross(t: AwsTopology, v: VirtualInterface, ip: string): { vpcId: string; advertised: Cidr } | undefined {
+  if (!v.dxGatewayId) return undefined;
+  const longest = (list: Cidr[]) => list.filter((c) => cidrContains(c, ip)).sort((a, b) => parseCidr(b).prefix - parseCidr(a).prefix)[0];
+  const advertised = longest(siteCidrsOf(t, v));
+  if (!advertised) return undefined;
+  const vpc = t.vpcs.filter((x) => vpcsBehindLink(t, v).includes(x.id)).find((x) => { const block = longest(x.cidrs); return block && cidrCovers(advertised, block); });
+  return vpc && { vpcId: vpc.id, advertised };
+}
+
+/** What AWS allows, but may surprise. For the page of a Direct Connect gateway: see `vpcAcross`. The advice is from the same page. */
+export function dxGatewayWarnings(t: AwsTopology, g: DxGateway): string[] {
+  return vifsOfDxGateway(t, g.id).flatMap((v) => siteCidrsOf(t, v).flatMap((advertised) => {
+    const inside = t.vpcs.filter((x) => vpcsBehindLink(t, v).includes(x.id) && x.cidrs.some((c) => cidrCovers(advertised, c)));
+    if (inside.length < 2) return [];
+    return [`The network on premises advertises ${advertised} on ${labelOf(v)}, which includes the blocks of ${inside.map(labelOf).join(" and ")}. On AWS these VPCs can then reach each other through this Direct Connect gateway, which PacketWalk doesn't simulate. To keep them apart, advertise more specific blocks that don't overlap with them, ${v.type === "transit" ? "or add blackhole routes to the transit gateway route tables" : "or use a Direct Connect gateway for each VPC"}.`];
+  }));
 }
 
 /** For `validate`: what the actions above would never have made. */

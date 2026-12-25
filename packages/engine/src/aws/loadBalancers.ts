@@ -203,6 +203,8 @@ export function setLoadBalancerCrossZone(t: AwsTopology, id: string, on: boolean
   const l = byId(t, id);
   if (!l) return noLoadBalancer(id);
   if (!isNetwork(l)) return on ? { topology: t } : { error: badConfig("Cross-zone load balancing is always on for an Application Load Balancer. Turn it off for a target group instead.") };
+  const full = on ? targetsProblem(t, { ...l, crossZone: true }, groupsUsed(l)) : null;
+  if (full) return { error: full };
   const { crossZone: _was, ...rest } = l;
   return { topology: { ...t, loadBalancers: t.loadBalancers.map((x) => (x.id === id ? { ...rest, ...(on ? { crossZone: true } : {}) } : x)) } };
 }
@@ -257,10 +259,24 @@ function actionProblem(t: AwsTopology, l: LoadBalancer, protocol: Listener["prot
   const groups = [...new Set([...groupsUsed(l), g.id])];
   // Only the page for Application Load Balancers has this quota.
   if (!isNetwork(l) && groups.length > QUOTAS.targetGroupsPerLoadBalancer) return refuse("TooManyUniqueTargetGroupsPerLoadBalancer", `You've reached the default quota of ${QUOTAS.targetGroupsPerLoadBalancer} target groups per load balancer.`).error;
-  return targetCount(t, groups) > mostTargets(l) ? tooManyTargets(l) : null;
+  return targetsProblem(t, l, groups);
 }
-const mostTargets = (l: LoadBalancer) => (isNetwork(l) ? QUOTAS.targetsPerNetworkLoadBalancer : QUOTAS.targetsPerLoadBalancer);
-const tooManyTargets = (l: LoadBalancer): AwsError => refuse("TooManyTargets", `You've reached the default quota of ${mostTargets(l)} targets per load balancer.`).error;
+/**
+ * The quotas on targets behind one load balancer: 1,000 for an Application Load Balancer (load-balancer-limits.html). For a Network Load Balancer 3,000, and "Targets per Availability Zone per Network Load Balancer: 500"; "if cross-zone load balancing is enabled, the maximum is 500 targets per load balancer,
+ * regardless of the number of Availability Zones" (network/load-balancer-limits.html). "If a target is registered with N target groups, it counts as N targets". Read here as the load balancer's own setting, not a target group's. A target outside the VPC is in no zone.
+ */
+function targetsProblem(t: AwsTopology, l: LoadBalancer, groupIds: string[]): AwsError | null {
+  const tooMany = (most: number, what: string) => refuse("TooManyTargets", `You've reached the default quota of ${most} targets per ${what}.`).error;
+  const count = targetCount(t, groupIds);
+  if (!isNetwork(l)) return count > QUOTAS.targetsPerLoadBalancer ? tooMany(QUOTAS.targetsPerLoadBalancer, "load balancer") : null;
+  const zonal = QUOTAS.targetsPerNetworkLoadBalancerZone;
+  if (count <= zonal) return null;
+  if (l.crossZone) return tooMany(zonal, "Network Load Balancer with cross-zone load balancing on");
+  if (count > QUOTAS.targetsPerNetworkLoadBalancer) return tooMany(QUOTAS.targetsPerNetworkLoadBalancer, "load balancer");
+  const zones = t.targetGroups.filter((g) => groupIds.includes(g.id)).flatMap((g) => g.targets.map((x) => targetZone(t, g, x)));
+  const full = [...new Set(zones)].find((z) => z && zones.filter((x) => x === z).length > zonal);
+  return full ? tooMany(zonal, `Availability Zone for a Network Load Balancer (${full})`) : null;
+}
 export const CONTENT_TYPES = ["text/plain", "text/css", "text/html", "application/javascript", "application/json"];
 const targetCount = (t: AwsTopology, groupIds: string[]) => t.targetGroups.filter((g) => groupIds.includes(g.id)).reduce((n, g) => n + g.targets.length, 0);
 
@@ -511,8 +527,8 @@ export function registerTargets(t: AwsTopology, id: string, targets: { id: strin
   if (outside) return { error: outside };
   const user = balancerOf(t, id);
   const topology = { ...t, targetGroups: replace(t.targetGroups, id, { targets: list }) };
-  if (user && targetCount(topology, groupsUsed(user)) > mostTargets(user)) return { error: tooManyTargets(user) };
-  return { topology };
+  const full = user ? targetsProblem(topology, user, groupsUsed(user)) : null;
+  return full ? { error: full } : { topology };
 }
 
 /** AWS lets requests in flight finish first (`draining`, up to 300 seconds by default). Here the target is gone at once. */

@@ -100,12 +100,26 @@ export function nodesInDns(t: AwsTopology, l: LoadBalancer): LoadBalancer["inter
 export const wildcardMatches = (pattern: string, text: string, anyCase: boolean) => new RegExp(`^${[...pattern].map((c) => (c === "*" ? ".*" : c === "?" ? "." : c.replace(/[\\^$.|+()[\]{}/-]/, "\\$&"))).join("")}$`, anyCase ? "i" : "").test(text);
 
 /**
+ * A path without its `.` and `..` segments (RFC 3986, section 5.2.4). An Application Load Balancer compares path conditions "only after URI normalization occurs" (rule-condition-types.html), which doesn't say what else that takes in: `//` and percent-encoding stay as they are here.
+ * The target still gets the path as it was sent.
+ */
+export function withoutDots(path: string): string {
+  const parts = path.split("/"), out: string[] = [];
+  parts.forEach((p, n) => {
+    if (p === "..") { if (out.length > 1) out.pop(); }
+    else if (p !== ".") { out.push(p); return; }
+    if (n === parts.length - 1) out.push("");
+  });
+  return out.join("/");
+}
+
+/**
  * The rule a request matches, or undefined for the default rule. "It evaluates the request against each rule in priority order, starting with the lowest numbered rule" (listener-rules.html). Host names aren't case-sensitive, paths are, and "the path pattern is applied
- * only to the path of the URL, not to its query parameters". Of a header condition neither the name nor the value is case-sensitive, and it's "satisfied if one of the strings matches the value"; each condition has to be (rule-condition-types.html).
+ * only to the path of the URL, not to its query parameters", and "only after URI normalization occurs": see `withoutDots`. Of a header condition neither the name nor the value is case-sensitive, and it's "satisfied if one of the strings matches the value"; each condition has to be (rule-condition-types.html).
  */
 export function matchListenerRule(listener: Listener, host: string, uri: string, headers: Record<string, string> = {}): ListenerRule | undefined {
   const has = (c: HeaderCondition) => Object.entries(headers).some(([name, value]) => name.trim().toLowerCase() === c.name.toLowerCase() && c.values.some((v) => wildcardMatches(v, value.trim(), true)));
-  const path = uri.split(/[?#]/)[0];
+  const path = withoutDots(uri.split(/[?#]/)[0]);
   return [...listener.rules].sort((a, b) => a.priority - b.priority).find((r) => (!r.hosts.length || r.hosts.some((h) => wildcardMatches(h, host, true))) && (!r.paths.length || r.paths.some((p) => wildcardMatches(p, path, false))) && (r.headers ?? []).every(has));
 }
 

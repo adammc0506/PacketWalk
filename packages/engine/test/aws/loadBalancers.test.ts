@@ -197,6 +197,19 @@ describe("listeners and rules", () => {
   });
 });
 
+// "The rule evaluation is performed only after URI normalization occurs": https://docs.aws.amazon.com/elasticloadbalancing/latest/application/rule-condition-types.html
+describe("path conditions and dots in the path", () => {
+  it("takes out . and .. segments first, as in RFC 3986, section 5.2.4", () => {
+    for (const [path, plain] of [["/a/b/c/./../../g", "/a/g"], ["/images/../admin/", "/admin/"], ["/a/b/..", "/a/"], ["/a/.", "/a/"], ["/../x", "/x"], ["/..", "/"], ["/", "/"], ["/a//b", "/a//b"], ["/a/..b/c.d", "/a/..b/c.d"]]) expect(aws.withoutDots(path), path).toBe(plain);
+  });
+  it("matches what the path comes down to", () => {
+    const rule = { id: "admin", priority: 1, hosts: [], paths: ["/admin/*"], action: { type: "fixed-response" as const, statusCode: "403", contentType: "text/plain", messageBody: "" } };
+    const listener: aws.Listener = { id: "l", protocol: "HTTP", port: 80, defaultAction: rule.action, rules: [rule] };
+    expect(aws.matchListenerRule(listener, "x.example.com", "/images/../admin/users?x=/../")?.id).toBe("admin");
+    expect(aws.matchListenerRule(listener, "x.example.com", "/admin/../images/a.png")).toBeUndefined();
+  });
+});
+
 describe("targets and their health", () => {
   it("only takes running instances of the VPC, or private addresses", () => {
     const n = build();

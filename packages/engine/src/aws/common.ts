@@ -34,8 +34,8 @@ export const QUOTAS = {
   securityGroupsPerInterface: 5,
   /** https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-limits.html. "Load balancers per target group" is 1: see `actionProblem` in loadBalancers.ts. */
   loadBalancersPerRegion: 50, listenersPerLoadBalancer: 50, rulesPerLoadBalancer: 100, targetGroupsPerLoadBalancer: 100, targetGroupsPerRegion: 3000, targetsPerTargetGroup: 1000, targetsPerLoadBalancer: 1000,
-  /** https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-limits.html. The quotas for load balancers and listeners are the same 50 there, but load balancers of each type are counted apart. */
-  targetsPerNetworkLoadBalancer: 3000,
+  /** https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-limits.html. The quotas for load balancers and listeners are the same 50 there, but load balancers of each type are counted apart. With cross-zone load balancing on, the maximum is 500 targets "per load balancer, regardless of the number of Availability Zones": see `targetsProblem` in loadBalancers.ts. */
+  targetsPerNetworkLoadBalancer: 3000, targetsPerNetworkLoadBalancerZone: 500,
   /** https://docs.aws.amazon.com/waf/latest/developerguide/limits.html. The capacity, reference statements, addresses and transformations are fixed quotas. */
   webAclsPerRegion: 100, ipSetsPerRegion: 100, wcusPerWebAcl: 5000, referenceStatementsPerWebAcl: 50, addressesPerIpSet: 10_000, transformationsPerStatement: 10, charactersPerStringMatch: 200,
   /** https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cloudfront-limits.html */

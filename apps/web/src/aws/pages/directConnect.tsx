@@ -304,6 +304,7 @@ export function DxGatewayPage({ id, tab = "details" }: { id: string; tab?: strin
     <AwsBlade page="dxgateways" list="Direct Connect gateways" resource={g} type="Direct Connect gateway" icon="i-dxg" tabs={DXG_TABS} tab={tab}
       actions={<DeleteButton label="Delete Direct Connect gateway" back={awsHref("dxgateways")} run={run} action={(d) => aws.deleteDxGateway(d, id)} confirmText={`Delete ${aws.labelOf(g)}?`} />}>
       <Refusal error={error} onDismiss={clear} />
+      {tab !== "tags" && aws.dxGatewayWarnings(t, g).map((w) => <div key={w} className="banner warn">{w}</div>)}
       {tab === "details" && (
         <>
           <Essentials rows={[
@@ -314,7 +315,7 @@ export function DxGatewayPage({ id, tab = "details" }: { id: string; tab?: strin
             ["Transit gateways", <Links page="transitgateways" of={t.transitGateways.filter((x) => hubs.some((a) => a.transitGatewayId === x.id))} none="None" />],
           ]} />
           {!vgws.length && !hubs.length && <p className="aws-after">No VPC is behind it yet. <a href={awsHref("dxgateways", id, "associations")}>Associate a virtual private gateway or a transit gateway</a></p>}
-          <p className="hint aws-after">It only carries traffic between virtual interfaces and the gateways associated with it: not from one of those gateways to another, and not from one virtual interface to another. It's for virtual private gateways or for transit gateways, not both.</p>
+          <p className="hint aws-after">It carries traffic between virtual interfaces and the gateways associated with it, not from one virtual interface to another. VPCs behind it can't reach each other through it either, unless the network on premises advertises a wide block that includes them. It's for virtual private gateways or for transit gateways, not both.</p>
         </>
       )}
       {tab === "associations" && (

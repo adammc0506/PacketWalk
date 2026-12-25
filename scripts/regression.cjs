@@ -2969,6 +2969,13 @@ async function awsTransitDirectConnect(browser) {
   await everyTab(s, "aws Direct Connect attachment", true);
   await go(s, `#/aws/dxgateways/${dxg}`);
   await everyTab(s, "aws Direct Connect gateway with a transit gateway", true);
+  check((await main.locator(".banner.warn").count()) === 0, label("no warning while the site advertises only its own block"));
+  await go(s, "#/aws/customergateways/cgw-1/site");
+  await main.locator("form textarea").fill("192.168.0.0/16\n10.0.0.0/8");
+  await submit("Save CIDR blocks");
+  await go(s, `#/aws/dxgateways/${dxg}`);
+  await shows("can then reach each other through this Direct Connect gateway", "a block that includes both VPCs gets a warning");
+  await shot("dxt-wide-block");
   await go(s, "#/aws/export");
   await shows("AWS::DirectConnect::TransitVirtualInterface", "the export has it");
   await s.page.reload();

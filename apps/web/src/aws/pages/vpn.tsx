@@ -370,7 +370,7 @@ function CreateVpnConnection({ onClose }: { onClose: () => void }) {
         {fixed && !onTransit && <label>Static IP prefixes<input className="mono" value={routes} onChange={(e) => setRoutes(e.target.value)} placeholder="192.168.0.0/16" /></label>}
       </div>
       <p className="hint">{onTransit ? (fixed ? "The connection gets an attachment to the transit gateway. With static routing nothing is propagated: add a static route for your own network to the transit gateway's route tables afterwards." : "The connection gets an attachment to the transit gateway. The customer gateway device tells AWS its CIDR blocks with BGP, and learns what's in the route table that the attachment is associated with.")
-        : fixed ? "The CIDR blocks of your own network. The virtual private gateway sends on nothing else." : "The customer gateway device tells AWS its CIDR blocks with BGP, and learns the VPC's. Use this when your device supports it."} IPv6, acceleration, certificates and tunnel options aren't simulated.</p>
+        : fixed ? "The CIDR blocks of your own network. The virtual private gateway sends on nothing else." : "The customer gateway device tells AWS its CIDR blocks with BGP, and learns the VPC's. Use this when your device supports it."} IPv6, acceleration, certificates, tunnel options, connections without a gateway, and traffic between two sites (VPN CloudHub) aren't simulated.</p>
       <div className="actions"><button className="cmd primary" type="submit">Create VPN connection</button><button className="cmd" type="button" onClick={onClose}>Cancel</button></div>
     </form>
   );

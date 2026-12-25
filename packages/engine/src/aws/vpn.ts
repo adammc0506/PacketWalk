@@ -213,6 +213,8 @@ export interface VpnConnectionInput { name?: string; customerGatewayId: string; 
  * The Amazon side's ASN "must be different from the ASN that you specified for the customer gateway" (SetUpVPNConnections.html). Checked here, and only for BGP, which is what uses it.
  * A second connection between the same two gateways: InvalidOption.Conflict, on https://docs.aws.amazon.com/AWSEC2/latest/APIReference/errors-overview.html.
  *
+ * AWS also takes neither gateway: with "Not associated" as the target gateway type "you can choose the target gateway type at a later time" (SetUpVPNConnections.html). That isn't simulated.
+ *
  * On a transit gateway instead: "If you specify a transit gateway, you cannot specify a virtual private gateway" (https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateVpnConnection.html).
  * - Static routes go in its route tables: "For a VPN connection on a transit gateway, add, modify, or remove the static routes in the transit gateway route table" (vpn-edit-static-routes.html).
  * - That conflict is only for a virtual private gateway. For more bandwidth, "create another VPN attachment at the transit gateway to the same existing customer gateway": https://aws.amazon.com/blogs/networking-and-content-delivery/scaling-vpn-throughput-using-aws-transit-gateway
@@ -223,7 +225,7 @@ export function createVpnConnection(t: AwsTopology, input: VpnConnectionInput): 
   const cgw = t.customerGateways.find((g) => g.id === input.customerGatewayId);
   if (!cgw) return noCustomerGateway(input.customerGatewayId);
   if (input.vpnGatewayId && input.transitGatewayId) return refuse("InvalidParameterCombination", "Specify a virtual private gateway or a transit gateway, not both.");
-  if (!input.vpnGatewayId && !input.transitGatewayId) return refuse("MissingParameter", "A VPN connection needs a virtual private gateway or a transit gateway.");
+  if (!input.vpnGatewayId && !input.transitGatewayId) return refuse("MissingParameter", "Choose a virtual private gateway or a transit gateway. AWS also has connections that aren't associated with a gateway yet, which PacketWalk doesn't simulate.");
   const tgw = t.transitGateways.find((g) => g.id === input.transitGatewayId);
   if (input.transitGatewayId && !tgw) return noTgw(input.transitGatewayId);
   const vgw = t.vpnGateways.find((g) => g.id === input.vpnGatewayId);
@@ -318,8 +320,8 @@ export function propagatedRoutes(t: AwsTopology, rt: RouteTable): { destination:
 
 /**
  * What the customer gateway device sends into its tunnels, most specific first. With static routing its own routes; with BGP the VPC's blocks, which it receives from the virtual private gateway: the BGP section of Juniper_Troubleshooting.html shows it with a VPC's 10.110.0.0/16.
- * On a transit gateway, "the routes in the route table associated with the VPN attachment [...] are advertised to the customer gateway through BGP" (https://docs.aws.amazon.com/vpc/latest/tgw/how-transit-gateways-work.html), other VPN connections' too (vpn-limits.html). Blackholes aren't counted: no page
- * says whether they're advertised, and nothing gets through one. A device ignores routes that have been through its own AS (RFC 4271, section 9.1.2), such as what it advertised itself.
+ * On a transit gateway, "the routes in the route table associated with the VPN attachment [...] are advertised to the customer gateway through BGP" (https://docs.aws.amazon.com/vpc/latest/tgw/how-transit-gateways-work.html), other VPN connections' too (vpn-limits.html). "Blackhole routes are not propagated to a
+ * Site-to-Site VPN customer gateway via BGP" (vpn-route-priority.html). A device ignores routes that have been through its own AS (RFC 4271, section 9.1.2), such as what it advertised itself.
  * Over a virtual interface it learns what `advertisedOver` says, also when a VPN connection beside it has more specific routes: then those win (https://repost.aws/knowledge-center/dx-configure-dx-and-vpn-failover-tgw). Which way it prefers when both have the same block is up to whoever configures it: here Direct Connect, as AWS advises (a higher local preference for it: https://repost.aws/knowledge-center/direct-connect-asymmetric-routing).
  */
 export function deviceRoutesOf(t: AwsTopology, cgw: CustomerGateway): VpnRoute[] {

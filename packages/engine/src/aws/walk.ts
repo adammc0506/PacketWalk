@@ -20,7 +20,7 @@ import { CLOUDFRONT, SERVICE_PORTS, serviceAt, serviceOf, type AwsService } from
 import { portLabel, protocolLabel, type TrafficSample } from "./rules";
 import { securityGroupVerdict } from "./securityGroups";
 import { interfaceEndpoints, labelOf, shownName, type AnyTgwAttachment, type AwsTopology, type Direction, type CustomerGateway, type EndpointService, type InterfaceEndpoint, type OnPremisesHost, type TransitGatewayDxAttachment, type TransitGatewayRouteTable, type VirtualInterface, type VpnConnection, type VpnGateway, type Instance, type LoadBalancer, type NetworkFirewall, type ResolverEndpoint, type InternetGateway, type NatGateway, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Route, type RouteTarget, type Subnet, type Vpc, type TransitGateway, type TransitGatewayAttachment, type TransitGatewayVpnAttachment, type VpcPeeringConnection, type ZonalNatGateway } from "./topology";
-import { advertisedOver, dxAssociationsOf, dxConnectionOf, hubsOfVif, isVif, siteCidrsOf, siteOf, vifsOfCustomer, vifsOfDxGateway, vifsOfVpnGateway, vifUp, type SiteLink } from "./directConnect";
+import { advertisedOver, dxAssociationsOf, dxConnectionOf, hubsOfVif, isVif, linksOfCustomer, linksOfGateway, linkUp, siteCidrsOf, siteOf, vifsOfCustomer, vifsOfDxGateway, vifsOfVpnGateway, vifUp, vpcAcross, type SiteLink } from "./directConnect";
 import { activeTunnel, connectionsOfCustomer, connectionsOfGateway, connectionUp, customerGatewayOf, deviceRoutesOf, matchVpnRoute, remoteCidrs, siteHosts, tunnelAt, vpnAttachmentOf, vpnGatewayRoutes, type VpnRoute } from "./vpn";
 import { anyAttachment, attachmentBetween, attachmentSubnets, attachmentsOf, connectionOf, dxAttachmentBetween, isDxAttachment, isVpcAttachment, isVpnAttachment, matchTgwRoute, tgwRoutesOf, type TgwRoute } from "./transitGateways";
 
@@ -932,11 +932,36 @@ export class Walk {
   intoSite(vpn: SiteLink, srcIp: string, dstIp: string): void {
     const cgw = siteOf(this.t, vpn)!;
     this.overLink(vpn, cgw, false, true);
+    const across = isVif(vpn) ? vpcAcross(this.t, vpn, dstIp) : undefined;
+    if (across) this.turnedRound(vpn as VirtualInterface, across, dstIp);
     this.goTo(cgw.id);
     const host = cgw.site.hosts.find((h) => h.ip === dstIp);
     if (!host) this.stop("on-premises", dstIp, cgw.site.cidrs.some((c) => cidrContains(c, dstIp)) ? `Nothing in the network behind ${short(cgw)} has the address ${dstIp}.` : `${dstIp} isn't in the network behind ${short(cgw)}: that has ${cgw.site.cidrs.join(", ") || "no CIDR blocks"}.`, `Nothing answers at ${dstIp}.`, { id: cgw.id, code: "NO_PATH" });
     this.goTo(host.id);
     this.onPremises = { host, sourceIp: srcIp };
+  }
+
+  /** From one VPC to another behind the same Direct Connect gateway, by a wide block that the site advertises: see `vpcAcross`. */
+  turnedRound(vif: VirtualInterface, { vpcId, advertised }: { vpcId: string; advertised: string }, dstIp: string): never {
+    const dxg = this.t.dxGateways.find((g) => g.id === vif.dxGatewayId)!, name = short(this.t.vpcs.find((v) => v.id === vpcId)!);
+    return this.stop("direct-connect-gateway", short(dxg), `Not simulated: ${dstIp} is in ${name}, which is behind the same Direct Connect gateway, and the network on premises advertises ${advertised}, which includes it. On AWS two VPCs can reach each other this way, without the traffic going on premises. To keep them apart, advertise more specific blocks that don't overlap with the VPCs.`, `${dstIp} is in another VPC behind the Direct Connect gateway ${short(dxg)}. AWS can let the two talk to each other, which PacketWalk doesn't simulate.`, { id: dxg.id, code: "not-simulated" });
+  }
+
+  /**
+   * Two sites on one virtual private gateway: "This enables your sites to communicate with each other, and not just with the resources in your VPC", with "a unique Border Gateway Protocol (BGP) Autonomous System Number (ASN) for each customer gateway" and dynamic routing. "Sites that use Direct Connect connections to the virtual
+   * private gateway can also be part": https://docs.aws.amazon.com/vpn/latest/s2svpn/VPN_CloudHub.html. Not through a Direct Connect gateway: no "direct communication between the virtual interfaces that are attached to a single Direct Connect gateway and a VPN connection on a virtual private gateway"
+   * (https://docs.aws.amazon.com/directconnect/latest/UserGuide/virtualgateways.html).
+   */
+  cloudHub(cgw: CustomerGateway, dst: string): void {
+    const { t } = this;
+    const straight = (x: SiteLink) => (linkUp(t, x) ? x.vpnGatewayId : undefined);
+    const route = matchVpnRoute(deviceRoutesOf(t, cgw), dst);
+    for (const mine of linksOfCustomer(t, cgw.id)) {
+      const gateway = t.vpnGateways.find((g) => g.id === straight(mine));
+      if (!gateway || (route && route.gatewayId !== gateway.id) || t.vpcs.some((v) => v.id === gateway.vpcId && v.cidrs.some((c) => cidrContains(c, dst)))) continue;
+      const other = linksOfGateway(t, gateway.id).find((x) => straight(x) && siteOf(t, x)?.id !== cgw.id && siteOf(t, x)?.site.cidrs.some((c) => cidrContains(c, dst)));
+      if (other) this.stop("vpn-gateway", short(gateway), `Not simulated: ${dst} is in the network behind ${short(siteOf(t, other)!)}, another site on this virtual private gateway. AWS can carry traffic between the two, which it calls VPN CloudHub. Every VPN connection then needs dynamic routing (BGP), and every customer gateway an ASN of its own.`, "PacketWalk doesn't simulate traffic between two sites on premises.", { id: gateway.id, code: "not-simulated" });
+    }
   }
 
   /**
@@ -1172,7 +1197,7 @@ export class Walk {
 
   /**
    * From a host on premises into AWS. Over a transit gateway, its route tables decide where to: see `transitFromSite`. Over a virtual private gateway only into its VPC: "Virtual private gateways can't accept inbound traffic if the destination address is not the private IP address of a network interface in the VPC with an available attachment" (explanation-codes.html), so nobody gets to a peer VPC,
-   * the internet, the Amazon DNS server or a gateway endpoint through it. "If VPC A has a VPN connection to a corporate network, resources in VPC B can't use the VPN connection" (https://docs.aws.amazon.com/vpc/latest/peering/vpc-peering-basics.html).
+   * the internet, the Amazon DNS server or a gateway endpoint through it. Another site is an exception: see `cloudHub`. "If VPC A has a VPN connection to a corporate network, resources in VPC B can't use the VPN connection" (https://docs.aws.amazon.com/vpc/latest/peering/vpc-peering-basics.html).
    */
   fromSite({ host, at: cgw }: { host: OnPremisesHost; at: CustomerGateway }): void {
     const { t } = this;
@@ -1181,6 +1206,7 @@ export class Walk {
     if (cgw.site.cidrs.some((c) => cidrContains(c, dst))) this.stop("on-premises", host.name, `Not simulated: ${dst} is in the on-premises network itself.`, "PacketWalk doesn't simulate traffic that stays on premises.", { id: host.id, code: "not-simulated" });
     this.step("on-premises", host.name, `Sends ${this.traffic} for ${dst} from ${host.ip} to the customer gateway device.`, "pass", { id: host.id });
     this.goTo(cgw.id);
+    this.cloudHub(cgw, dst);
     const { connection: vpn, gatewayId } = this.deviceRoute(cgw, dst);
     this.overLink(vpn, cgw);
     const hubId = isVif(vpn) ? t.transitGateways.find((g) => g.id === gatewayId)?.id : vpn.transitGatewayId;

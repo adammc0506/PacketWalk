@@ -324,6 +324,37 @@ describe("the packet walk over a VPN connection", () => {
   });
 });
 
+// https://docs.aws.amazon.com/vpn/latest/s2svpn/VPN_CloudHub.html: "This enables your sites to communicate with each other"
+describe("two sites on one virtual private gateway", () => {
+  const branch = (o: ReturnType<typeof office>, up = true) => {
+    const cgw = o.n.go((t) => aws.createCustomerGateway(t, { name: "branch", ipAddress: "198.51.100.88", bgpAsn: 65001, siteCidrs: ["172.20.0.0/16"] }));
+    o.n.go((t) => aws.addSiteHost(t, cgw, { name: "pc-1", ip: "172.20.1.20", listening: [{ protocol: "tcp", port: 443 }] }));
+    const vpn = o.n.go((t) => aws.createVpnConnection(t, { name: "to-branch", customerGatewayId: cgw, vpnGatewayId: o.vgw }));
+    if (up) o.n.go((t) => aws.setTunnels(t, vpn, [true, true]));
+  };
+  it("says that traffic between them isn't simulated, not that it's impossible", () => {
+    const o = office({ bgp: true });
+    branch(o);
+    const tr = o.inn(443, "172.20.1.20");
+    expect(last(tr)).toMatchObject({ kind: "vpn-gateway", code: "not-simulated" });
+    expect(last(tr)?.detail).toContain("CloudHub");
+    expect(o.inn().ok).toBe(true);
+    expect(o.out(443, "172.20.1.20").ok).toBe(true);
+  });
+  it("says so with a static route on the device too", () => {
+    const o = office();
+    branch(o);
+    o.n.go((t) => aws.setDeviceRoutes(t, o.vpn, ["10.1.0.0/16", "172.20.0.0/16"]));
+    expect(last(o.inn(443, "172.20.1.20"))?.code).toBe("not-simulated");
+    expect(last(o.inn(443, "172.21.1.20"))?.code).toBe("NO_ROUTE_TO_DESTINATION");
+  });
+  it("has nothing to do with a site whose tunnels are down", () => {
+    const o = office({ bgp: true });
+    branch(o, false);
+    expect(last(o.inn(443, "172.20.1.20"))).toMatchObject({ kind: "customer-gateway", code: "NO_ROUTE_TO_DESTINATION" });
+  });
+});
+
 describe("saves and exports", () => {
   it("fills in what a save from before 6.1 lacks", () => {
     const { customerGateways: _c, vpnGateways: _g, vpnConnections: _v, ...old } = aws.emptyTopology();

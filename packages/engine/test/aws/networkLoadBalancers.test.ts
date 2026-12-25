@@ -46,6 +46,37 @@ const attributes = (n: Net, x: aws.TargetGroupAttributes, id = n.tg) => { n.t = 
 const health = (n: Net, k = 0) => aws.targetHealth(n.t, n.t.targetGroups[k]).map((h) => [h.state, h.reason]);
 const last = (tr: aws.AwsTrace) => tr.steps.at(-1)!;
 
+// https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-limits.html
+describe("the quotas on targets", () => {
+  /** `count` different ports of one address, web-1's (zone a) unless told otherwise. */
+  const many = (n: Net, count: number, ip = n.t.instances.find((i) => i.id === n.one)!.networkInterface.privateIp, from = 10_000) => Array.from({ length: count }, (_, i) => ({ id: ip, port: from + i }));
+  const setup = () => {
+    const n = build();
+    const tg = n.go((t) => aws.createTargetGroup(t, { name: "many", vpcId: n.vpc, port: 8080, protocol: "TCP", targetType: "ip" }));
+    const id = balancer(n, { listener: { port: 80, targetGroupId: tg } });
+    const other = n.t.instances.find((i) => i.id === n.two)!.networkInterface.privateIp;
+    return { n, tg, id, other };
+  };
+  it("are 500 in one zone, and more over several zones", () => {
+    const { n, tg, other } = setup();
+    n.go((t) => aws.registerTargets(t, tg, many(n, 500)));
+    expect(aws.registerTargets(n.t, tg, many(n, 1, undefined, 20_000)).error).toMatchObject({ code: "TooManyTargets", message: expect.stringContaining("Availability Zone") });
+    n.go((t) => aws.registerTargets(t, tg, many(n, 100, other)));
+    expect(n.t.targetGroups.find((g) => g.id === tg)!.targets).toHaveLength(600);
+    expect(aws.validate(n.t)).toEqual([]);
+  });
+  it("are 500 in all with cross-zone load balancing on", () => {
+    const { n, tg, id, other } = setup();
+    n.go((t) => aws.registerTargets(t, tg, [...many(n, 300), ...many(n, 201, other)]));
+    expect(code(aws.setLoadBalancerCrossZone(n.t, id, true))).toBe("TooManyTargets");
+    n.go((t) => aws.deregisterTarget(t, tg, { id: other, port: 10_000 }));
+    n.go((t) => aws.setLoadBalancerCrossZone(t, id, true));
+    expect(code(aws.registerTargets(n.t, tg, many(n, 1, undefined, 20_000)))).toBe("TooManyTargets");
+    n.go((t) => aws.setLoadBalancerCrossZone(t, id, false));
+    n.go((t) => aws.registerTargets(t, tg, many(n, 1, undefined, 20_000)));
+  });
+});
+
 describe("making a Network Load Balancer", () => {
   it("needs one zone, and has its own DNS name and ARN", () => {
     const n = build();

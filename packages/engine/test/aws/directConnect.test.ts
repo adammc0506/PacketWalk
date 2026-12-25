@@ -283,6 +283,42 @@ describe("with a VPN connection beside it", () => {
   });
 });
 
+// https://docs.aws.amazon.com/directconnect/latest/UserGuide/direct-connect-gateways-intro.html, "An exception to this rule, implemented in November 2021"
+describe("two VPCs behind one Direct Connect gateway", () => {
+  /** app (10.1.0.0/16) and data (10.2.0.0/16), and a data centre that advertises `cidrs`. */
+  const two = (cidrs: string[]) => {
+    const o = dc(), b = vpcWith(o.n, "data", 2);
+    o.n.go((t) => aws.associateDxGateway(t, o.dxg, b.vgw, ["10.2.0.0/16"]));
+    o.n.go((t) => aws.setSiteCidrs(t, o.cgw, cidrs));
+    return { ...o, b, warnings: () => aws.dxGatewayWarnings(o.n.t, o.n.t.dxGateways[0]) };
+  };
+  it("can't reach each other when the site advertises only its own blocks", () => {
+    const o = two(["192.168.0.0/16"]);
+    expect(last(o.out(o.app, "10.2.1.10", 443))).toMatchObject({ kind: "route-table", code: "NO_ROUTE_TO_DESTINATION" });
+    expect(o.warnings()).toEqual([]);
+  });
+  it("can when it advertises a block that includes both, which isn't simulated, and the gateway's page warns", () => {
+    const o = two(["10.0.0.0/8", "192.168.0.0/16"]);
+    const tr = o.out(o.app, "10.2.1.10", 443);
+    expect(last(tr)).toMatchObject({ kind: "direct-connect-gateway", id: o.dxg, code: "not-simulated" });
+    expect(tr.summary).toContain("another VPC behind the Direct Connect gateway");
+    expect(o.warnings()).toHaveLength(1);
+    expect(o.warnings()[0]).toContain("10.0.0.0/8");
+    // The site itself, and an address that no VPC has, are as before.
+    expect(o.out().ok).toBe(true);
+    expect(last(o.out(o.app, "10.9.1.10", 443))).toMatchObject({ kind: "on-premises", code: "NO_PATH" });
+  });
+  it("isn't about a more specific block, or about a virtual interface straight to the virtual private gateway", () => {
+    const o = two(["10.2.1.0/24", "192.168.0.0/16"]);
+    expect(last(o.out(o.app, "10.2.1.10", 443))?.kind).toBe("on-premises");
+    expect(o.warnings()).toEqual([]);
+    const d = dc({ direct: true });
+    vpcWith(d.n, "data", 2);
+    d.n.go((t) => aws.setSiteCidrs(t, d.cgw, ["10.0.0.0/8", "192.168.0.0/16"]));
+    expect(last(d.out(d.app, "10.2.1.10", 443))?.kind).toBe("on-premises");
+  });
+});
+
 describe("saves and exports", () => {
   it("fills in what a save from before 6.2 lacks", () => {
     const { dxConnections: _c, virtualInterfaces: _v, dxGateways: _g, ...old } = aws.emptyTopology();

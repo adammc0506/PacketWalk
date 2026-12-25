@@ -285,6 +285,21 @@ describe("a way through each kind of gateway", () => {
   });
 });
 
+// https://docs.aws.amazon.com/directconnect/latest/UserGuide/direct-connect-gateways-intro.html: it "does not prevent traffic from being sent from one gateway association back to the gateway association itself"
+describe("VPCs kept apart by the transit gateway, and a wide block from on premises", () => {
+  it("can still meet at the Direct Connect gateway, which isn't simulated", () => {
+    const h = hub();
+    h.go((t) => aws.setTgwPropagation(t, h.main, h.data.attachment, false));
+    expect(h.out(h.app.instance, h.data.ip, 443).ok).toBe(false);
+    expect(last(h.out(h.app.instance, h.data.ip, 443))?.code).not.toBe("not-simulated");
+    expect(aws.dxGatewayWarnings(h.t, h.t.dxGateways[0])).toEqual([]);
+    h.go((t) => aws.setSiteCidrs(t, h.cgw, ["10.0.0.0/8", DC]));
+    expect(last(h.out(h.app.instance, h.data.ip, 443))).toMatchObject({ kind: "direct-connect-gateway", code: "not-simulated" });
+    expect(aws.dxGatewayWarnings(h.t, h.t.dxGateways[0])[0]).toContain("blackhole");
+    expect(h.out().ok).toBe(true);
+  });
+});
+
 describe("saves and exports", () => {
   it("fills in what a save from before 6.2b lacks", () => {
     const { transitGatewayDxAttachments: _none, ...old } = aws.emptyTopology();
