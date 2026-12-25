@@ -19,10 +19,11 @@ const inSubnet = (t: aws.AwsTopology, s: aws.Subnet) => t.instances.filter((i) =
 
 const columnX = (n: number) => EDGE + PAD + n * (COL + GAP);
 const natsIn = (t: aws.AwsTopology, s: aws.Subnet) => t.natGateways.flatMap((n) => (n.availabilityMode === "zonal" && n.subnetId === s.id ? [n] : []));
-/** Regional NAT gateways and peering connections are in no subnet: they get rows of their own above the zones, three to a row. A connection has a badge in both its VPCs. */
+/** Regional NAT gateways, peering connections and transit gateways are in no subnet: they get rows of their own above the zones, three to a row. A connection has a badge in both its VPCs, and a transit gateway one in each VPC attached to it. */
 const regionalIn = (t: aws.AwsTopology, v: aws.Vpc) => aws.natGatewaysInVpc(t, v.id).flatMap((n) => (n.availabilityMode === "regional" ? [n] : []));
 const peeringsIn = (t: aws.AwsTopology, v: aws.Vpc) => aws.peeringsOf(t, v.id).filter((p) => p.status !== "failed");
-const headHeight = (t: aws.AwsTopology, v: aws.Vpc) => HEAD + Math.ceil((regionalIn(t, v).length + peeringsIn(t, v).length) / aws.AVAILABILITY_ZONES.length) * BADGE;
+const badgesIn = (t: aws.AwsTopology, v: aws.Vpc) => [...regionalIn(t, v), ...peeringsIn(t, v), ...aws.attachmentsInVpc(t, v.id)];
+const headHeight = (t: aws.AwsTopology, v: aws.Vpc) => HEAD + Math.ceil(badgesIn(t, v).length / aws.AVAILABILITY_ZONES.length) * BADGE;
 
 /** Shorten `text` to `max` characters; the whole of it stays in the tooltip. */
 const fit = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
@@ -77,10 +78,10 @@ export function AwsMap({ vpcs }: { vpcs: aws.Vpc[] }) {
               <text x={EDGE + PAD} y={y + 42} className="vnet-space">{fit(v.cidrs.join(", "), 80)}</text>
             </a>
             <GatewayBadge vpc={v} y={y} />
-            {[...regionalIn(t, v), ...peeringsIn(t, v)].map((r, k) => {
+            {badgesIn(t, v).map((r, k) => {
               const across = aws.AVAILABILITY_ZONES.length;
               const at = { x: EDGE + PAD + (k % across) * (COL + GAP), y: y + HEAD + Math.floor(k / across) * BADGE };
-              return "status" in r ? <PeeringBadge key={r.id} peering={r} vpc={v} {...at} /> : <NatBadge key={r.id} nat={r} {...at} />;
+              return "transitGatewayId" in r ? <TransitBadge key={r.id} attachment={r} {...at} /> : "status" in r ? <PeeringBadge key={r.id} peering={r} vpc={v} {...at} /> : <NatBadge key={r.id} nat={r} {...at} />;
             })}
             {zones.map((subnets, i) => {
               const x = EDGE + PAD + i * (COL + GAP);
@@ -126,7 +127,7 @@ export function AwsMap({ vpcs }: { vpcs: aws.Vpc[] }) {
   );
 }
 
-/** A peering connection's badge in one of its VPCs. */
+/** The badge of a peering connection or a transit gateway in one of its VPCs. */
 const sideOf = (id: string, vpcId: string) => `${id} ${vpcId}`;
 
 type Card = { v: aws.Vpc; zones: aws.Subnet[][]; y: number; head: number };
@@ -140,9 +141,9 @@ function testPath(t: aws.AwsTopology, cards: Card[], ids: string[]) {
     const strip = y + HEAD - 6;
     const igw = aws.gatewayOf(t, v.id);
     if (igw) spots.set(igw.id, { ...corner, vpcId: v.id, strip, bottom: y + 46, y: y + 28 });
-    [...regionalIn(t, v), ...peeringsIn(t, v)].forEach((n, k) => {
+    badgesIn(t, v).forEach((n, k) => {
       const column = k % aws.AVAILABILITY_ZONES.length;
-      spots.set("status" in n ? sideOf(n.id, v.id) : n.id, { in: "column", vpcId: v.id, column, strip, left: columnX(column), right: columnX(column) + COL, y: y + HEAD + Math.floor(k / aws.AVAILABILITY_ZONES.length) * BADGE + 18 });
+      spots.set("transitGatewayId" in n ? sideOf(n.transitGatewayId, v.id) : "status" in n ? sideOf(n.id, v.id) : n.id, { in: "column", vpcId: v.id, column, strip, left: columnX(column), right: columnX(column) + COL, y: y + HEAD + Math.floor(k / aws.AVAILABILITY_ZONES.length) * BADGE + 18 });
     });
     zones.forEach((subnets, column) => {
       let top = y + head + ZONE;
@@ -152,9 +153,14 @@ function testPath(t: aws.AwsTopology, cards: Card[], ids: string[]) {
       }
     });
   }
-  // Over a peering connection the line goes from its badge in one VPC to its badge in the other.
+  // Over a peering connection or a transit gateway the line goes from its badge in one VPC to its badge in the other.
   const stops: string[] = [];
   ids.forEach((id, k) => {
+    if (t.transitGateways.some((g) => g.id === id)) {
+      const [from, to] = [spots.get(stops[stops.length - 1])?.vpcId, spots.get(ids[k + 1])?.vpcId];
+      stops.push(sideOf(id, from ?? ""), ...(to ? [sideOf(id, to)] : []));
+      return;
+    }
     const p = t.peeringConnections.find((x) => x.id === id);
     if (!p) { stops.push(id); return; }
     const from = spots.get(stops[stops.length - 1])?.vpcId ?? p.requesterVpcId;
@@ -215,17 +221,32 @@ function PeeringBadge({ peering: p, vpc, x, y }: { peering: aws.VpcPeeringConnec
   );
 }
 
+function TransitBadge({ attachment: a, x, y }: { attachment: aws.TransitGatewayAttachment; x: number; y: number }) {
+  const { topology: t } = useAwsStore();
+  const tgw = t.transitGateways.find((g) => g.id === a.transitGatewayId);
+  const zones = aws.attachmentSubnets(t, a).map((s) => s.az.slice(-1)).join(", ");
+  return (
+    <a href={awsHref("tgwattachments", a.id)}>
+      <title>{`Transit gateway ${tgw ? aws.labelOf(tgw) : a.transitGatewayId}, attached in ${aws.attachmentSubnets(t, a).map((s) => s.az).join(", ")}`}</title>
+      <rect x={x} y={y} width={COL} height={36} rx="8" className={`tgw-box${useOnPath(a.transitGatewayId)}`} />
+      <text x={x + 10} y={y + 15} className="az-name">✳ Transit gateway ({zones})</text>
+      <text x={x + 10} y={y + 30} className="vm-ip">{tgw ? shown(tgw, 26) : ""}</text>
+    </a>
+  );
+}
+
 function NatRow({ nat, x, y }: { nat: aws.ZonalNatGateway; x: number; y: number }) {
   const { topology: t } = useAwsStore();
   const publicIp = aws.natElasticIp(t, nat)?.publicIp;
-  const stuck = !aws.natWayOut(t, nat);
+  const isPrivate = aws.isPrivateNat(nat);
+  const stuck = !isPrivate && !aws.natWayOut(t, nat);
   return (
     <a href={awsHref("natgateways", nat.id)} className="aws-instance">
-      <title>{`NAT gateway ${aws.labelOf(nat)}: ${nat.privateIp}, public ${publicIp}${stuck ? ", no route to an internet gateway" : ""}`}</title>
+      <title>{`NAT gateway ${aws.labelOf(nat)}: ${nat.privateIp}, ${isPrivate ? "private" : `public ${publicIp}`}${stuck ? ", no route to an internet gateway" : ""}`}</title>
       <rect x={x} y={y} width={COL - 24} height={ROW - 5} rx="6" className={`nat-box${useOnPath(nat.id)}`} />
       <text x={x + 8} y={y + 14} className="az-name">NAT {shown(nat, 20)}</text>
       <text x={x + 8} y={y + 28} className="aws-ips">{nat.privateIp}</text>
-      <text x={x + 8} y={y + 42} className="aws-ips">{stuck ? "no route to the internet" : `public ${publicIp}`}</text>
+      <text x={x + 8} y={y + 42} className="aws-ips">{stuck ? "no route to the internet" : isPrivate ? "private" : `public ${publicIp}`}</text>
     </a>
   );
 }
@@ -251,7 +272,7 @@ export function AwsMapPage() {
     <BladeLayout home={awsHref()} crumbs={[{ label: "Network map" }]} title="Network map" type="Live map of this network: click anything to open it" icon="i-map">
       {t.vpcs.length === 0 ? <Empty>Nothing to draw yet. <a href={awsHref("vpcs")}>Create a VPC</a></Empty> : (
         <>
-          <p className="hint">Each subnet sits in one Availability Zone's column. ⇄ is the route table it uses, ⛨ its network ACL, and ⇌ a peering connection to another VPC. A public subnet is one whose route table has a route to an internet gateway. Test a connection in an instance's Terminal tab, or analyze a path in <a href={awsHref("reachability")}>Reachability Analyzer</a>, and its path appears here: green if it works, red with a cross where it stops.</p>
+          <p className="hint">Each subnet sits in one Availability Zone's column. ⇄ is the route table it uses, ⛨ its network ACL, ⇌ a peering connection to another VPC, and ✳ a transit gateway with the zones it's attached in. A public subnet is one whose route table has a route to an internet gateway. Test a connection in an instance's Terminal tab, or analyze a path in <a href={awsHref("reachability")}>Reachability Analyzer</a>, and its path appears here: green if it works, red with a cross where it stops.</p>
           <AwsMap vpcs={t.vpcs} />
         </>
       )}

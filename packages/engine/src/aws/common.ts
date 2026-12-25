@@ -22,6 +22,8 @@ export const QUOTAS = {
    * you can add to a route table", and all it adds there is a local route. https://docs.aws.amazon.com/vpc/latest/userguide/vpc-cidr-blocks.html
    */
   routesPerRouteTable: 500,
+  /** https://docs.aws.amazon.com/vpc/latest/tgw/transit-gateway-quotas.html. Its other quotas (5,000 attachments, 10,000 routes) are out of reach here. */
+  transitGatewaysPerAccount: 5, transitGatewaysPerVpc: 5, tgwRouteTablesPerTgw: 20,
   securityGroupsPerInterface: 5,
   prefixListsPerRegion: 100, entriesPerPrefixList: 1000,
 } as const;

@@ -26,6 +26,12 @@ export const AWS_MENU: MenuGroup[] = [
     // work-with-cust-managed-prefix-lists.html, in the VPC user guide.
     link("prefixlists", "Managed prefix lists", "i-pl"),
   ] },
+  // "On the navigation pane, choose Transit Gateways", "Transit Gateway Attachments" and "Transit Gateway Route Tables": https://docs.aws.amazon.com/pdfs/vpc/latest/tgw/vpc-tgw.pdf
+  { id: "transitgateways", label: "Transit gateways", links: [
+    link("transitgateways", "Transit gateways", "i-tgw"),
+    link("tgwattachments", "Transit gateway attachments", "i-tgw"),
+    link("tgwroutetables", "Transit gateway route tables", "i-rt"),
+  ] },
   // https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/changing-security-group.html ("In the navigation pane, choose Instances").
   { id: "ec2", label: "EC2", links: [
     link("instances", "Instances", "i-instance"),

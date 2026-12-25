@@ -1,6 +1,7 @@
 // Internet gateways: created on their own, then attached to one VPC. They do nothing until a route points at them.
 import { nameTag, noGateway, noVpc, QUOTAS, replace, tagProblem } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
+import { isPrivateNat } from "./natGateways";
 import { instancesInVpc, publicIpOf } from "./instances";
 import { labelOf, newId, type AwsTopology, type InternetGateway } from "./topology";
 
@@ -33,7 +34,7 @@ export function attachInternetGateway(t: AwsTopology, id: string, vpcId: string)
 /**
  * "The VPC must not contain any running instances with Elastic IP addresses or public IPv4 addresses":
  * https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DetachInternetGateway.html
- * Nor other "resources with associated public IP addresses or Elastic IP addresses", which every NAT gateway here is:
+ * Nor other "resources with associated public IP addresses or Elastic IP addresses", which every public NAT gateway is:
  * https://docs.aws.amazon.com/vpc/latest/userguide/delete-igw.html
  * Routes to it stay, as blackhole routes (see `routeState`).
  */
@@ -43,7 +44,7 @@ export function detachInternetGateway(t: AwsTopology, id: string): Result {
   if (!igw.vpcId) return refuse("Gateway.NotAttached", `${id} is not attached to a VPC.`);
   const mapped = instancesInVpc(t, igw.vpcId).filter((i) => i.state === "running" && publicIpOf(t, i));
   if (mapped.length) return refuse("DependencyViolation", `${igw.vpcId} has running instances with a public address: ${mapped.map(labelOf).join(", ")}. Stop or terminate them, or take the address away, before detaching the gateway.`);
-  const nats = t.natGateways.filter((n) => n.vpcId === igw.vpcId);
+  const nats = t.natGateways.filter((n) => n.vpcId === igw.vpcId && !isPrivateNat(n));
   if (nats.length) return refuse("DependencyViolation", `${igw.vpcId} has NAT gateways, which use public addresses: ${nats.map(labelOf).join(", ")}. Delete them before detaching the gateway.`);
   return { topology: { ...t, internetGateways: t.internetGateways.map((g) => { if (g.id !== id) return g; const { vpcId: _was, ...rest } = g; return rest; }) } };
 }

@@ -1,14 +1,16 @@
 // The network as a CloudFormation template (YAML). Property names, types and what's required come from each type's own page in the template reference:
 // https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-vpc.html, and in the same place -vpccidrblock, -subnet, -routetable, -route,
 // -internetgateway, -vpcgatewayattachment, -eip, -natgateway, -securitygroup, -securitygroupingress, -securitygroupegress, -networkacl, -networkaclentry,
-// -subnetnetworkaclassociation, -subnetroutetableassociation, -prefixlist, -vpcpeeringconnection and -instance.html.
+// -subnetnetworkaclassociation, -subnetroutetableassociation, -prefixlist, -vpcpeeringconnection, -transitgateway,
+// -transitgatewayvpcattachment, -transitgatewayroutetable, -transitgatewayroutetableassociation, -transitgatewayroutetablepropagation, -transitgatewayroute and -instance.html.
 // Functions are written in full (`Ref:`, `Fn::GetAtt:`), not as `!Ref`, because our YAML reader has no tags.
 import { cidrCovers } from "./cidr";
-import { blackholeText, blocksBefore, commentText, exportedPeerings, gatewayForInstance, IMAGE_PARAMETERS, INSTANCE_TYPE, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, uniqueNames } from "./exportCommon";
+import { blackholeText, blocksBefore, commentText, exportedPeerings, gatewayForInstance, goneAttachmentText, IMAGE_PARAMETERS, INSTANCE_TYPE, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
 import { gatewayOf } from "./internetGateways";
 import { networkAclFor } from "./networkAcls";
 import { isMain, routeTableFor } from "./routes";
 import { isDefaultGroup } from "./securityGroups";
+import { attachmentBetween } from "./transitGateways";
 import { REGION, type AwsTopology, type Direction, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Resource, type RulePeer, type SecurityGroup, type SecurityGroupRule, type Tag, type TrafficMatch } from "./topology";
 
 type Yaml = string | number | boolean | Yaml[] | { [key: string]: Yaml | undefined };
@@ -49,7 +51,7 @@ export function toCloudFormation(topology: AwsTopology): string {
   for (const os of Object.keys(IMAGE_PARAMETERS) as OperatingSystem[]) unique(imageParameter(os));
   unique("InstanceType");
   const names = (kind: string) => namesById(unique, (r: Resource) => `${kind} ${nameWords(r)}`);
-  const [vpc, subnet, table, gateway, eip, nat, group, acl, list, instance, peering] = ["Vpc", "Subnet", "RouteTable", "InternetGateway", "ElasticIp", "NatGateway", "SecurityGroup", "NetworkAcl", "PrefixList", "Instance", "Peering"].map(names);
+  const [vpc, subnet, table, gateway, eip, nat, group, acl, list, instance, peering, tgw, tgwAttachment, tgwTable] = ["Vpc", "Subnet", "RouteTable", "InternetGateway", "ElasticIp", "NatGateway", "SecurityGroup", "NetworkAcl", "PrefixList", "Instance", "Peering", "TransitGateway", "TgwAttachment", "TgwRouteTable"].map(names);
 
   const lines: string[] = [];
   const comment = (text: string) => lines.push(`  # ${text}`);
@@ -100,6 +102,32 @@ export function toCloudFormation(topology: AwsTopology): string {
     // Nothing in the subnet's properties says it needs the secondary block first.
     const block = t.vpcs.find((v) => v.id === s.vpcId)!.cidrs.slice(1).find((c) => cidrCovers(c, s.cidr));
     resource(subnet(s), "Subnet", { VpcId: vpcRef(s.vpcId), AvailabilityZone: s.az, CidrBlock: s.cidr, MapPublicIpOnLaunch: !!s.mapPublicIpOnLaunch, Tags: tagList(s.tags) }, block && blocks.get(`${s.vpcId} ${block}`));
+  }
+
+  // -- Transit gateways
+  // A template can't refer to the default route table AWS makes: -transitgateway.html lists only the gateway's own id among the return values. So the defaults are off, and every table,
+  // association and propagation is written out.
+  for (const g of t.transitGateways) {
+    if (g.associationDefaultRouteTableId || g.propagationDefaultRouteTableId) comment(TGW_DEFAULTS_TEXT(g));
+    resource(tgw(g), "TransitGateway", { Description: g.description, DefaultRouteTableAssociation: "disable", DefaultRouteTablePropagation: "disable", Tags: tagList(g.tags) });
+  }
+  for (const a of t.transitGatewayAttachments) resource(tgwAttachment(a), "TransitGatewayVpcAttachment", {
+    TransitGatewayId: ref(tgw(t.transitGateways.find((g) => g.id === a.transitGatewayId)!)), VpcId: vpcRef(a.vpcId), SubnetIds: a.interfaces.map((n) => ref(subnet(t.subnets.find((s) => s.id === n.subnetId)!))),
+    Options: { ApplianceModeSupport: a.applianceMode ? "enable" : "disable" }, Tags: tagList(a.tags),
+  });
+  const attached = (id: string) => t.transitGatewayAttachments.find((a) => a.id === id);
+  for (const r of t.transitGatewayRouteTables) {
+    resource(tgwTable(r), "TransitGatewayRouteTable", { TransitGatewayId: ref(tgw(t.transitGateways.find((g) => g.id === r.transitGatewayId)!)), Tags: tagList(r.tags) });
+    const both = (a: Resource) => ({ TransitGatewayAttachmentId: ref(tgwAttachment(a)), TransitGatewayRouteTableId: ref(tgwTable(r)) });
+    for (const a of t.transitGatewayAttachments) {
+      if (a.routeTableId === r.id) resource(unique(`${tgwAttachment(a)} Association`), "TransitGatewayRouteTableAssociation", both(a));
+      if (r.propagatingIds.includes(a.id)) resource(unique(`${tgwTable(r)} From ${tgwAttachment(a)}`), "TransitGatewayRouteTablePropagation", both(a));
+    }
+    for (const x of r.routes) {
+      const a = x.attachmentId ? attached(x.attachmentId) : undefined;
+      if (x.attachmentId && !a) comment(goneAttachmentText(r, x.destination));
+      resource(unique(`${tgwTable(r)} Route ${x.destination === "0.0.0.0/0" ? "Default" : x.destination}`), "TransitGatewayRoute", { TransitGatewayRouteTableId: ref(tgwTable(r)), DestinationCidrBlock: x.destination, ...(a ? { TransitGatewayAttachmentId: ref(tgwAttachment(a)) } : { Blackhole: true }) });
+    }
   }
 
   // -- Security groups
@@ -184,7 +212,7 @@ export function toCloudFormation(topology: AwsTopology): string {
     }
     const address = t.elasticIps.find((e) => e.natGatewayId === n.id);
     resource(nat(n), "NatGateway", {
-      SubnetId: ref(subnet(t.subnets.find((s) => s.id === n.subnetId)!)), AllocationId: address && getAtt(eip(address), "AllocationId"), PrivateIpAddress: n.privateIp, Tags: tagList(n.tags),
+      SubnetId: ref(subnet(t.subnets.find((s) => s.id === n.subnetId)!)), ConnectivityType: n.connectivityType, AllocationId: address && getAtt(eip(address), "AllocationId"), PrivateIpAddress: n.privateIp, Tags: tagList(n.tags),
     });
   }
 
@@ -197,8 +225,10 @@ export function toCloudFormation(topology: AwsTopology): string {
     for (const r of active) {
       if (r.target.type === "local") continue;
       const { type, id } = r.target;
-      const target = type === "internet-gateway" ? { GatewayId: ref(gateway(t.internetGateways.find((g) => g.id === id)!)) } : type === "vpc-peering-connection" ? { VpcPeeringConnectionId: ref(peering(t.peeringConnections.find((p) => p.id === id)!)) } : { NatGatewayId: ref(nat(t.natGateways.find((n) => n.id === id)!)) };
-      resource(unique(`${table(rt)} Route ${r.destination === "0.0.0.0/0" ? "Default" : r.destination}`), "Route", { RouteTableId: ref(table(rt)), DestinationCidrBlock: r.destination, ...target }, type === "internet-gateway" ? attachments.get(id) : undefined);
+      const target = type === "internet-gateway" ? { GatewayId: ref(gateway(t.internetGateways.find((g) => g.id === id)!)) } : type === "vpc-peering-connection" ? { VpcPeeringConnectionId: ref(peering(t.peeringConnections.find((p) => p.id === id)!)) } : type === "transit-gateway" ? { TransitGatewayId: ref(tgw(t.transitGateways.find((g) => g.id === id)!)) } : { NatGatewayId: ref(nat(t.natGateways.find((n) => n.id === id)!)) };
+      // "You must declare a dependency on the transit gateway attachment" (-route.html).
+      const waitsFor = type === "internet-gateway" ? attachments.get(id) : type === "transit-gateway" ? tgwAttachment(attachmentBetween(t, id, rt.vpcId)!) : undefined;
+      resource(unique(`${table(rt)} Route ${r.destination === "0.0.0.0/0" ? "Default" : r.destination}`), "Route", { RouteTableId: ref(table(rt)), DestinationCidrBlock: r.destination, ...target }, waitsFor);
     }
     for (const r of blackhole) comment(blackholeText(t, r));
   }

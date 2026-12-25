@@ -83,6 +83,7 @@ export function VpcPage({ id, tab = "details" }: { id: string; tab?: string }) {
           ["Internet gateway", aws.gatewayOf(t, id) ? <ResourceLink page="internetgateways" of={aws.gatewayOf(t, id)} /> : "None attached"],
           ["NAT gateways", aws.natGatewaysInVpc(t, id).length ? aws.natGatewaysInVpc(t, id).map((n, i) => <span key={n.id}>{i > 0 && ", "}<ResourceLink page="natgateways" of={n} /></span>) : "None"],
           ["Peering connections", aws.peeringsOf(t, id).length ? aws.peeringsOf(t, id).map((p, i) => <span key={p.id}>{i > 0 && ", "}<ResourceLink page="peerings" of={p} /></span>) : "None"],
+          ["Transit gateway attachments", aws.attachmentsInVpc(t, id).length ? aws.attachmentsInVpc(t, id).map((a, i) => <span key={a.id}>{i > 0 && ", "}<ResourceLink page="tgwattachments" of={a} /></span>) : "None"],
           ["Subnets", <a href={awsHref("vpcs", id, "subnets")}>{subnets.length}</a>],
           ["Route tables", tables.length],
           ["Amazon DNS server", <span className="mono">{aws.dnsServerIp(vpc)}</span>],

@@ -193,7 +193,7 @@ export function LandingPage({ first, labs, onEnter }: { /** The cloud picked to 
           </div>
           {aws ? <>
           <p className="lp-lede">
-            Build VPCs with subnets, routes, internet and NAT gateways, and peering, instances and firewall rules, then test connections and see exactly what stopped them.
+            Build VPCs with subnets, routes, internet and NAT gateways, peering and transit gateways, instances and firewall rules, then test connections and see exactly what stopped them.
             The AWS side is still being built, one page at a time. Know Azure? <a href={sharedHref("compare")} onClick={markWelcomed}>See what each thing is called in AWS</a> and what works differently.
           </p>
           <div className="lp-cta">

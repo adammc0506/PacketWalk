@@ -336,6 +336,21 @@
       "heading": "Managed prefix lists"
     },
     {
+      "label": "Transit gateways",
+      "address": "#/aws/transitgateways",
+      "heading": "Transit gateways"
+    },
+    {
+      "label": "Transit gateway attachments",
+      "address": "#/aws/tgwattachments",
+      "heading": "Transit gateway attachments"
+    },
+    {
+      "label": "Transit gateway route tables",
+      "address": "#/aws/tgwroutetables",
+      "heading": "Transit gateway route tables"
+    },
+    {
       "label": "Instances",
       "address": "#/aws/instances",
       "heading": "Instances"

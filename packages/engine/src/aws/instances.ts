@@ -16,10 +16,12 @@ export const publicIpOf = (t: AwsTopology, i: Instance): string | undefined => t
 /**
  * Private addresses in use in a subnet. A stopped instance keeps its own: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-instance-addressing.html
  * A zonal NAT gateway has one too: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateNatGateway.html
+ * So does a transit gateway in each subnet of an attachment: https://docs.aws.amazon.com/vpc/latest/tgw/how-transit-gateways-work.html
  */
 export const usedIps = (t: AwsTopology, subnetId: string): string[] => [
   ...t.instances.filter((i) => i.subnetId === subnetId).map((i) => i.networkInterface.privateIp),
   ...t.natGateways.flatMap((n) => (n.availabilityMode === "zonal" && n.subnetId === subnetId ? [n.privateIp] : [])),
+  ...t.transitGatewayAttachments.flatMap((a) => a.interfaces.flatMap((n) => (n.subnetId === subnetId ? [n.privateIp] : []))),
 ];
 
 /** The console's "Available IPv4 addresses". */
@@ -181,6 +183,6 @@ export function instanceProblems(t: AwsTopology): (AwsError | null)[] {
     const subnet = subnetOf(t, i);
     if (!subnet) return [noSubnet(i.subnetId).error];
     const { privateIp, securityGroupIds } = i.networkInterface;
-    return [groupsProblem(t, subnet.vpcId, securityGroupIds), privateIpProblem(privateIp, subnet, usedIps({ ...t, instances: t.instances.slice(0, n), natGateways: [] }, subnet.id))];
+    return [groupsProblem(t, subnet.vpcId, securityGroupIds), privateIpProblem(privateIp, subnet, usedIps({ ...t, instances: t.instances.slice(0, n), natGateways: [], transitGatewayAttachments: [] }, subnet.id))];
   });
 }

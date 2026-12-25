@@ -716,8 +716,9 @@ label.check input { width: auto; }
 .i-igw { background: #0b6e8a; } .i-igw::before { content: "⇅"; font-size: 1.15em; }
 .i-instance { background: #b1460e; } .i-instance::before { content: "▣"; font-size: 1.15em; }
 .i-peer { background: #1f6f5c; } .i-peer::before { content: "⇌"; font-size: 1.15em; }
+.i-tgw { background: #7a3e9d; } .i-tgw::before { content: "✳"; font-size: 1.1em; }
 .i-eip { background: #6d5a00; } .i-eip::before { content: "IP"; }
-.igw-box, .nat-box, .peering-box, .instance-box { fill: var(--surface); stroke: var(--line-strong); }
+.igw-box, .nat-box, .peering-box, .tgw-box, .instance-box { fill: var(--surface); stroke: var(--line-strong); }
 .aws-map .on-path { stroke-width: 2; } .aws-map .on-path.ok { stroke: var(--good); } .aws-map .on-path.bad { stroke: var(--bad); }
 .instance-box.stopped, .peering-box.pending { stroke-dasharray: 3 3; }
 .aws-ips { font-size: 10.5px; fill: var(--text-2); font-family: var(--mono); }

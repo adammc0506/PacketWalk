@@ -1,4 +1,4 @@
-// Adding, changing and deleting routes to internet gateways, NAT gateways and VPC peering connections.
+// Adding, changing and deleting routes to internet gateways, NAT gateways, VPC peering connections and transit gateways.
 import type { Cidr } from "../shared/ip";
 import { canonicalCidr, cidrCovers } from "./cidr";
 import { noGateway, noNatGateway, noPeering, noTable, QUOTAS, replace } from "./common";
@@ -8,11 +8,12 @@ import type { AwsTopology, Route, RouteTable, RouteTarget } from "./topology";
 
 /** The API has a parameter per kind of target, and a route has one target: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateRoute.html */
 export type TargetInput =
-  | { gatewayId: string; natGatewayId?: undefined; vpcPeeringConnectionId?: undefined }
-  | { natGatewayId: string; gatewayId?: undefined; vpcPeeringConnectionId?: undefined }
-  | { vpcPeeringConnectionId: string; gatewayId?: undefined; natGatewayId?: undefined };
+  | { gatewayId: string; natGatewayId?: undefined; vpcPeeringConnectionId?: undefined; transitGatewayId?: undefined }
+  | { natGatewayId: string; gatewayId?: undefined; vpcPeeringConnectionId?: undefined; transitGatewayId?: undefined }
+  | { vpcPeeringConnectionId: string; gatewayId?: undefined; natGatewayId?: undefined; transitGatewayId?: undefined }
+  | { transitGatewayId: string; gatewayId?: undefined; natGatewayId?: undefined; vpcPeeringConnectionId?: undefined };
 const targetOf = (x: TargetInput): Exclude<RouteTarget, { type: "local" }> => (x.natGatewayId !== undefined ? { type: "nat-gateway", id: x.natGatewayId }
-  : x.vpcPeeringConnectionId !== undefined ? { type: "vpc-peering-connection", id: x.vpcPeeringConnectionId } : { type: "internet-gateway", id: x.gatewayId });
+  : x.vpcPeeringConnectionId !== undefined ? { type: "vpc-peering-connection", id: x.vpcPeeringConnectionId } : x.transitGatewayId !== undefined ? { type: "transit-gateway", id: x.transitGatewayId } : { type: "internet-gateway", id: x.gatewayId });
 
 /** The gateway must be "attached to your VPC": https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateRoute.html */
 function targetProblem(t: AwsTopology, rt: RouteTable, { type, id }: Exclude<RouteTarget, { type: "local" }>): AwsError | null {
@@ -29,6 +30,12 @@ function targetProblem(t: AwsTopology, rt: RouteTable, { type, id }: Exclude<Rou
     if (!p) return noPeering(id).error;
     if (p.requesterVpcId !== rt.vpcId && p.accepterVpcId !== rt.vpcId) return refuse("InvalidParameterValue", `Route table ${rt.id} is in ${rt.vpcId}, which isn't one of the two VPCs of ${id}.`).error;
     return p.status === "failed" ? refuse("InvalidStateTransition", `${id} is failed, so nothing can be routed to it.`).error : null;
+  }
+  if (type === "transit-gateway") {
+    // "The route table cannot use the transit gateway until it has successfully attached to the VPC":
+    // https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-route.html
+    if (!t.transitGateways.some((g) => g.id === id)) return refuse("InvalidParameterValue", `The transit gateway '${id}' does not exist.`).error;
+    return t.transitGatewayAttachments.some((a) => a.transitGatewayId === id && a.vpcId === rt.vpcId) ? null : refuse("InvalidParameterValue", `${id} has no attachment to ${rt.vpcId}. Attach the VPC first.`).error;
   }
   const igw = t.internetGateways.find((g) => g.id === id);
   if (!igw) return noGateway(id).error;
@@ -52,7 +59,7 @@ function insideVpcProblem(t: AwsTopology, rt: RouteTable, cidr: Cidr, target: Ro
   const local = routesOf(t, rt).find((r) => r.target.type === "local" && r.destination !== cidr && cidrCovers(r.destination, cidr));
   if (!local) return null;
   const bad = (message: string): AwsError => ({ code: "InvalidParameterValue", message: `${cidr} is more specific than the local route ${local.destination}. ${message}` });
-  if (target.type !== "nat-gateway") return bad(`Such a route can't go to ${target.type === "internet-gateway" ? "an internet gateway" : "a VPC peering connection"}: only to a NAT gateway, a network interface or a Gateway Load Balancer endpoint.`);
+  if (target.type !== "nat-gateway") return bad(`Such a route can't go to ${target.type === "internet-gateway" ? "an internet gateway" : target.type === "transit-gateway" ? "a transit gateway" : "a VPC peering connection"}: only to a NAT gateway, a network interface or a Gateway Load Balancer endpoint.`);
   return t.subnets.some((s) => s.vpcId === rt.vpcId && s.cidr === cidr) ? null : bad("Its destination must be the whole CIDR block of one of the VPC's subnets.");
 }
 

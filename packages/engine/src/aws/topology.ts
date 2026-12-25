@@ -41,7 +41,7 @@ export interface Subnet extends Resource {
 }
 
 /** Where a route sends traffic. */
-export type RouteTarget = { type: "local" } | { type: "internet-gateway" | "nat-gateway" | "vpc-peering-connection"; id: string };
+export type RouteTarget = { type: "local" } | { type: "internet-gateway" | "nat-gateway" | "vpc-peering-connection" | "transit-gateway"; id: string };
 export interface Route { destination: Cidr; target: RouteTarget }
 
 export interface RouteTable extends Resource {
@@ -101,9 +101,11 @@ export interface InternetGateway extends Resource {
 }
 
 interface NatGatewayBase extends Resource { vpcId: string }
-/** In one Availability Zone, that of its subnet. Its public address is the Elastic IP address that names it (`natGatewayId`). */
+/** In one Availability Zone, that of its subnet. A public one's public address is the Elastic IP address that names it (`natGatewayId`). */
 export interface ZonalNatGateway extends NatGatewayBase {
   availabilityMode: "zonal";
+  /** Absent on a public one. A private one has no Elastic IP address, and leads to other VPCs through a transit gateway. */
+  connectivityType?: "private";
   subnetId: string;
   /** The interface AWS makes for it in the subnet. */
   networkInterfaceId: string;
@@ -123,6 +125,32 @@ export interface VpcPeeringConnection extends Resource {
   requesterVpcId: string;
   accepterVpcId: string;
   status: "pending-acceptance" | "active" | "failed";
+}
+
+/** A router for VPCs, with route tables of its own. New attachments are associated with the first default table and propagate to the second: both are the same one at first, and either can be off. */
+export interface TransitGateway extends Resource {
+  description?: string;
+  associationDefaultRouteTableId?: string;
+  propagationDefaultRouteTableId?: string;
+}
+
+/** Between a transit gateway and a VPC. Other kinds (VPN, Direct Connect, peering) aren't here yet. The states it passes through (pending, modifying, deleting) are skipped. */
+export interface TransitGatewayAttachment extends Resource {
+  transitGatewayId: string;
+  vpcId: string;
+  /** One subnet per Availability Zone, with the network interface AWS makes in it. */
+  interfaces: { subnetId: string; id: string; privateIp: string }[];
+  applianceMode: boolean;
+  /** The association: the transit gateway route table for what comes from this VPC. */
+  routeTableId?: string;
+}
+
+export interface TransitGatewayRouteTable extends Resource {
+  transitGatewayId: string;
+  /** Attachments that propagate their VPC's CIDR blocks to it. The routes themselves aren't stored: see `tgwRoutesOf`. */
+  propagatingIds: string[];
+  /** Static routes. One without an attachment is a blackhole. */
+  routes: { destination: Cidr; attachmentId?: string }[];
 }
 
 export type OperatingSystem = "Amazon Linux" | "Ubuntu" | "Windows";
@@ -176,11 +204,14 @@ export interface AwsTopology {
   internetGateways: InternetGateway[];
   natGateways: NatGateway[];
   peeringConnections: VpcPeeringConnection[];
+  transitGateways: TransitGateway[];
+  transitGatewayAttachments: TransitGatewayAttachment[];
+  transitGatewayRouteTables: TransitGatewayRouteTable[];
   instances: Instance[];
   elasticIps: ElasticIp[];
 }
 
-export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], internetGateways: [], natGateways: [], peeringConnections: [], instances: [], elasticIps: [] });
+export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayRouteTables: [], instances: [], elasticIps: [] });
 
 /**
  * Fill in what a save from an older version lacks. Everything already in it is kept.
@@ -211,5 +242,5 @@ export const shownName = (r: Resource & { name?: string }): string => r.name || 
 export const labelOf = (r: Resource & { name?: string }): string => (shownName(r) ? `${shownName(r)} (${r.id})` : r.id);
 
 /** A new id in the form AWS uses, such as vpc-010e1791024eb0af9: https://docs.aws.amazon.com/cli/latest/reference/ec2/create-vpc.html */
-export const newId = (prefix: "vpc" | "subnet" | "rtb" | "sg" | "sgr" | "acl" | "pl" | "igw" | "nat" | "pcx" | "i" | "eni" | "eipalloc"): string =>
+export const newId = (prefix: "vpc" | "subnet" | "rtb" | "sg" | "sgr" | "acl" | "pl" | "igw" | "nat" | "pcx" | "tgw" | "tgw-attach" | "tgw-rtb" | "i" | "eni" | "eipalloc"): string =>
   `${prefix}-0${Array.from({ length: 16 }, () => Math.floor(Math.random() * 16).toString(16)).join("")}`;

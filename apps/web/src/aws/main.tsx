@@ -20,6 +20,7 @@ import { ReachabilityPage } from "./pages/reachability";
 import { RouteTablePage, RouteTablesPage } from "./pages/routeTables";
 import { SecurityGroupPage, SecurityGroupsPage } from "./pages/securityGroups";
 import { SubnetPage, SubnetsPage } from "./pages/subnets";
+import { AttachmentPage, AttachmentsPage, TgwRouteTablePage, TgwRouteTablesPage, TransitGatewayPage, TransitGatewaysPage } from "./pages/transitGateways";
 import { VpcPage, VpcsPage } from "./pages/vpcs";
 
 export function AwsSearch() {
@@ -42,6 +43,9 @@ function AwsPage({ route: [kind, id, tab] }: { route: string[] }) {
   if (kind === "internetgateways") return id ? <InternetGatewayPage key={id} id={id} tab={tab} /> : <InternetGatewaysPage />;
   if (kind === "natgateways") return id ? <NatGatewayPage key={id} id={id} tab={tab} /> : <NatGatewaysPage />;
   if (kind === "peerings") return id ? <PeeringPage key={id} id={id} tab={tab} /> : <PeeringsPage />;
+  if (kind === "transitgateways") return id ? <TransitGatewayPage key={id} id={id} tab={tab} /> : <TransitGatewaysPage />;
+  if (kind === "tgwattachments") return id ? <AttachmentPage key={id} id={id} tab={tab} /> : <AttachmentsPage />;
+  if (kind === "tgwroutetables") return id ? <TgwRouteTablePage key={id} id={id} tab={tab} /> : <TgwRouteTablesPage />;
   if (kind === "elasticips") return id ? <ElasticIpPage key={id} id={id} tab={tab} /> : <ElasticIpsPage />;
   if (kind === "instances") return id ? <InstancePage key={id} id={id} tab={tab} /> : <InstancesPage />;
   if (kind === "securitygroups") return id ? <SecurityGroupPage key={id} id={id} tab={tab} /> : <SecurityGroupsPage />;

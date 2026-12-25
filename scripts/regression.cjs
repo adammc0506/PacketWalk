@@ -1078,6 +1078,131 @@ async function awsPeering(browser) {
   await s.ctx.close();
 }
 
+/** Step 3.2: a transit gateway made by hand from a 3.1 save: three VPCs that all talk, then one kept apart with a second route table, the zone rule, and a private NAT gateway. */
+async function awsTransit(browser) {
+  const label = (t) => `aws transit gateway: ${t}`;
+  const all = [{ number: 100, protocol: "-1", cidr: "0.0.0.0/0", action: "allow" }];
+  const open4 = (id) => [{ id, protocol: "-1", peer: { cidr: "0.0.0.0/0" } }];
+  const tags = (x) => [{ key: "Name", value: x }];
+  const make = (n, name) => ({
+    vpcs: [{ id: `vpc-${n}`, tags: tags(name), cidrs: [`10.${n}.0.0/16`], mainRouteTableId: `rtb-${n}`, defaultNetworkAclId: `acl-${n}` }],
+    subnets: [
+      { id: `subnet-${n}`, tags: tags(`${name}-a`), vpcId: `vpc-${n}`, az: "eu-west-2a", cidr: `10.${n}.1.0/24` },
+      { id: `subnet-${n}b`, tags: tags(`${name}-b`), vpcId: `vpc-${n}`, az: "eu-west-2b", cidr: `10.${n}.2.0/24` },
+    ],
+    routeTables: [{ id: `rtb-${n}`, tags: [], vpcId: `vpc-${n}`, routes: [] }],
+    securityGroups: [{ id: `sg-${n}`, tags: [], vpcId: `vpc-${n}`, name: "default", description: "default VPC security group", inbound: open4(`sgr-${n}1`), outbound: open4(`sgr-${n}2`) }],
+    networkAcls: [{ id: `acl-${n}`, tags: [], vpcId: `vpc-${n}`, inbound: all, outbound: all }],
+    instances: [{ id: `i-${n}`, tags: tags(`${name}-1`), subnetId: `subnet-${n}`, state: "running", os: "Ubuntu", listening: [{ protocol: "tcp", port: 80 }], networkInterface: { id: `eni-${n}`, privateIp: `10.${n}.1.10`, securityGroupIds: [`sg-${n}`], autoAssignPublicIp: false } }],
+  });
+  const parts = [make(1, "dev"), make(2, "prod"), make(3, "shared")];
+  // As 3.1 saved it: nothing about transit gateways.
+  const topology = { region: "eu-west-2", prefixLists: [], internetGateways: [], natGateways: [], elasticIps: [], peeringConnections: [], ...Object.fromEntries(Object.keys(parts[0]).map((k) => [k, parts.flatMap((p) => p[k])])) };
+  const s = await open(browser, { "packetwalk.aws.sandbox.v1": JSON.stringify({ topology, startId: "empty", visited: [] }) });
+  const main = s.page.locator("main");
+  const button = (name) => main.getByRole("button", { name, exact: true });
+  const submit = (name) => main.locator("form").getByRole("button", { name, exact: true }).click();
+  const field = (name) => main.getByLabel(name, { exact: true });
+  const select = (name) => main.getByRole("combobox", { name, exact: true });
+  const shows = async (text, what) => check(await until(async () => (await main.innerText()).includes(text)), label(what));
+  const type = async (line) => { await main.locator(".term-input").fill(line); await main.locator(".term-input").press("Enter"); };
+  const log = main.locator('.term [role="log"]');
+  const says = async (text, what) => check(await until(async () => (await log.locator(":scope > div").last().innerText({ timeout: 1000 }).catch(() => "")).includes(text)), label(what));
+  const idHere = async () => (await s.page.evaluate(() => window.location.hash)).split("/")[3];
+
+  await go(s, "#/aws/transitgateways");
+  await shows("No transit gateways yet", "an older save has none");
+  await button("Create transit gateway").first().click();
+  await field("Name tag (optional)").fill("hub");
+  await submit("Create transit gateway");
+  await shows("Nothing is attached yet", "created, and it says what's next");
+  const tgw = await idHere();
+  await everyTab(s, "aws transit gateway");
+  const attachments = [];
+  for (const n of [1, 2, 3]) {
+    await go(s, "#/aws/tgwattachments");
+    await button("Create transit gateway attachment").first().click();
+    check((await select("VPC ID").inputValue()) === `vpc-${n}`, label(`the form suggests VPC ${n}, which isn't attached yet`));
+    if (n === 1) await select("eu-west-2b").selectOption("");
+    await submit("Create transit gateway attachment");
+    await shows(n === 1 ? "eu-west-2a" : "eu-west-2a, eu-west-2b", `VPC ${n} is attached`);
+    attachments.push(await idHere());
+  }
+  await everyTab(s, "aws transit gateway attachment");
+  for (const n of [1, 2, 3]) {
+    await go(s, `#/aws/routetables/rtb-${n}/routes`);
+    await field("Destination").fill("10.0.0.0/8");
+    await submit("Add route");
+    check(await until(async () => (await main.locator("tbody tr", { hasText: tgw }).innerText({ timeout: 1000 }).catch(() => "")).includes("Active")), label(`VPC ${n}: the route is active`));
+  }
+  await go(s, "#/aws/instances/i-1/terminal");
+  await type("nc -zv 10.2.1.10 80");
+  await says("succeeded", "dev reaches prod while all share one table");
+  await go(s, "#/aws/map");
+  check((await main.locator(".aws-map .tgw-box").count()) === 3 && (await main.locator(".aws-map .path.ok .path-line").count()) === 1 && (await main.locator(".aws-map .on-path.ok").count()) >= 4, label("the map draws the path through the transit gateway's badges"));
+
+  await go(s, "#/aws/tgwroutetables");
+  await main.locator("tbody a[href^='#/aws/tgwroutetables/']").first().click();
+  await until(async () => (await idHere())?.startsWith("tgw-rtb-"));
+  const shared = await idHere();
+  await everyTab(s, "aws transit gateway route table");
+  await go(s, `#/aws/tgwroutetables/${shared}/routes`);
+  await shows("Propagated", "its routes came by propagation");
+  await go(s, `#/aws/tgwroutetables/${shared}/associations`);
+  await button("Delete the association of dev, 10.1.0.0/16").click();
+  await go(s, "#/aws/tgwroutetables");
+  await button("Create transit gateway route table").first().click();
+  await field("Name tag (optional)").fill("dev-only");
+  await submit("Create transit gateway route table");
+  await shows("Nothing is associated with this table", "a second table starts empty");
+  const own = await idHere();
+  await select("Choose attachment").selectOption(attachments[1]);
+  await submit("Create association");
+  await shows("Resource.AlreadyAssociated", "an attachment has one association at a time");
+  await select("Choose attachment").selectOption(attachments[0]);
+  await submit("Create association");
+  await go(s, `#/aws/tgwroutetables/${own}/propagations`);
+  await select("Choose attachment").selectOption(attachments[2]);
+  await submit("Create propagation");
+  await go(s, "#/aws/instances/i-1/terminal");
+  await type("nc -zv 10.3.1.10 80");
+  await says("succeeded", "dev reaches shared by the new table");
+  await type("nc -zv 10.2.1.10 80");
+  await says("timed out", "and not prod any more");
+  await go(s, `#/aws/tgwroutetables/${own}/routes`);
+  await field("CIDR").fill("10.3.0.0/16");
+  await select("Choose attachment").selectOption("blackhole");
+  await submit("Create static route");
+  await shows("Blackhole", "a static blackhole takes the propagated route's place");
+  await button("Delete the static route to 10.3.0.0/16").click();
+  await shows("Propagated", "which comes back when it's deleted");
+  await go(s, "#/aws/reachability");
+  await select("Destination").selectOption("i-3");
+  await submit("Create and analyze path");
+  await shows("Transit gateway route table tgw-rtb-", "Reachability Analyzer lists the route table");
+  await go(s, "#/aws/export");
+  await shows("AWS::EC2::TransitGatewayRouteTablePropagation", "the export has it");
+
+  await go(s, "#/aws/natgateways");
+  await button("Create NAT gateway").first().click();
+  await select("Connectivity type").selectOption("private");
+  await submit("Create NAT gateway");
+  await shows("through a transit gateway", "a private NAT gateway needs no address or internet gateway");
+  await go(s, "#/aws/vpcs/vpc-1");
+  check((await main.locator(`a[href="#/aws/tgwattachments/${attachments[0]}"]`).count()) === 1, label("the VPC's page links to its attachment"));
+  await s.page.reload();
+  await go(s, `#/aws/transitgateways/${tgw}`);
+  await button("Delete transit gateway").click();
+  await shows("DependencyViolation", "it can't be deleted while VPCs are attached");
+  await go(s, `#/aws/tgwattachments/${attachments[2]}`);
+  await button("Delete transit gateway attachment").click();
+  await headingIs(s, label("an attachment can"), (h) => h === "Transit gateway attachments", false);
+  await go(s, "#/aws/routetables/rtb-3/routes");
+  await shows("Blackhole", "and the VPC's route becomes a blackhole");
+  noErrors(s, "aws transit gateway");
+  await s.ctx.close();
+}
+
 /** Step 2.4: every AWS lab played from the Labs page, following each step's own link, then the sandbox's gallery. Azure's own labs stay as they were. */
 async function awsLabs(browser) {
   const s = await open(browser, fixture("save-lab-half-done.json"));
@@ -1207,7 +1332,7 @@ async function awsLabs(browser) {
   const started = Date.now();
   const browser = await chromium.launch();
   // Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

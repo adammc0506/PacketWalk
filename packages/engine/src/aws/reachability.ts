@@ -10,6 +10,7 @@
 // - It stops at an internet gateway, which can be the source or the destination but not a component in between (IGW_NAT_REFLECTION).
 import { publicIpOf } from "./instances";
 import { activePeering } from "./peering";
+import { shareTransitGateway } from "./transitGateways";
 import { reservedAddresses } from "./cidr";
 import { cidrContains } from "../shared/ip";
 import type { AwsTopology, Direction, Instance, InternetGateway, NatGateway, NetworkAcl } from "./topology";
@@ -32,7 +33,7 @@ export interface AnalysisRequest {
   port: number;
 }
 
-export type PathComponentKind = "instance" | "network-interface" | "security-group" | "network-acl" | "route-table" | "nat-gateway" | "vpc-peering-connection" | "internet-gateway";
+export type PathComponentKind = "instance" | "network-interface" | "security-group" | "network-acl" | "route-table" | "nat-gateway" | "vpc-peering-connection" | "transit-gateway-attachment" | "transit-gateway-route-table" | "internet-gateway";
 export interface PathComponent { kind: PathComponentKind; id: string; detail?: string }
 
 export interface Explanation {
@@ -79,6 +80,10 @@ export const EXPLANATIONS: Record<Explanation["code"], string> = {
   PCX_REQUIRES_ADDRESS_IN_VPC_CIDR: "A VPC peering connection only carries traffic to and from addresses of the two VPCs it connects.",
   REGIONAL_NGW_ROUTE_AZ_RESTRICTION: "The regional NAT gateway doesn't cover the Availability Zone the traffic comes from.",
   SUBNET_ACL_RESTRICTION: "The subnet's network ACL doesn't let this traffic in or out.",
+  TGW_ATTACH_MISSING_TGW_RTB_ASSOCIATION: "The transit gateway attachment isn't associated with a transit gateway route table.",
+  TGW_ROUTE_AZ_RESTRICTION: "The transit gateway's attachment has no subnet in the Availability Zone the traffic comes from.",
+  TGW_RTB_BAD_STATE_ROUTE: "The transit gateway route table has a route to the destination, but it doesn't work: it's a blackhole.",
+  TGW_RTB_NO_ROUTE_TO_TGW_ATTACHMENT: "The transit gateway route table has no route that leads to the destination's attachment.",
   UNASSOCIATED_COMPONENT: "The component isn't associated with a VPC.",
 };
 
@@ -100,7 +105,7 @@ function labelAt(t: AwsTopology, id: string): string {
   const end = endAt(t, id);
   return !end ? id : "igw" in end ? short(end.igw) : end.eni ? `${short(end.instance)}'s network interface` : short(end.instance);
 }
-const KINDS: Partial<Record<AwsStepKind, PathComponentKind>> = { "security-group": "security-group", "network-acl": "network-acl", "route-table": "route-table", "nat-gateway": "nat-gateway", "vpc-peering-connection": "vpc-peering-connection", "internet-gateway": "internet-gateway", instance: "instance" };
+const KINDS: Partial<Record<AwsStepKind, PathComponentKind>> = { "security-group": "security-group", "network-acl": "network-acl", "route-table": "route-table", "nat-gateway": "nat-gateway", "vpc-peering-connection": "vpc-peering-connection", "transit-gateway-attachment": "transit-gateway-attachment", "transit-gateway-route-table": "transit-gateway-route-table", "internet-gateway": "internet-gateway", instance: "instance" };
 
 class AnalysisWalk extends Walk {
   forward: PathComponent[] = [];
@@ -188,7 +193,7 @@ class AnalysisWalk extends Walk {
     const vpcId = vpcOfEnd(from);
     // "The source and destination resources must be in the same VPC or in VPCs that are connected through a VPC peering connection or a transit gateway"
     // (how-reachability-analyzer-works.html).
-    if (to && vpcOfEnd(to) !== vpcId && !activePeering(t, vpcId, vpcOfEnd(to))) this.refuse("DISCONNECTED_VPCS", `${labelAt(t, source)} is in ${vpcId}, and ${labelAt(t, destination)} is in ${vpcOfEnd(to)}. Nothing connects the two.`);
+    if (to && vpcOfEnd(to) !== vpcId && !activePeering(t, vpcId, vpcOfEnd(to)) && !shareTransitGateway(t, vpcId, vpcOfEnd(to))) this.refuse("DISCONNECTED_VPCS", `${labelAt(t, source)} is in ${vpcId}, and ${labelAt(t, destination)} is in ${vpcOfEnd(to)}. Nothing connects the two.`);
 
     if ("igw" in from) this.fromGateway(from.igw, vpcId, to);
     else {

@@ -45,7 +45,7 @@ export const CROSSWALK: CrossTopic[] = [
       sources: [`${LEARN}virtual-network/virtual-network-peering-overview`, `${LEARN}virtual-network/virtual-networks-faq`, `${AWS}vpc/latest/peering/vpc-peering-basics.html`],
     },
     {
-      id: "transit-gateway", azure: { name: "Virtual WAN, or a hub VNet you build" }, aws: { name: "Transit gateways", page: "transitgateways" },
+      id: "transit-gateway", azure: { name: "Virtual WAN, or a hub VNet you build" }, aws: { name: "Transit gateways", page: "transitgateways", built: true },
       difference: "A transit gateway has route tables of its own. Each attachment is associated with one of them, and each VPC subnet still needs a route pointing at the transit gateway.",
       sources: [`${LEARN}architecture/aws-professional/networking`, `${AWS}vpc/latest/tgw/how-transit-gateways-work.html`],
     },

@@ -1,5 +1,5 @@
 // NAT gateways: a way out for private subnets, and no way in. Zonal ones sit in a subnet; regional ones belong to the whole VPC.
-// Public connectivity only. Private connectivity needs a transit gateway or virtual private gateway to be useful, and neither exists here yet.
+// Public ones reach the internet, and zonal ones can be private: those reach other VPCs through a transit gateway.
 import { nextFreeIp } from "../shared/ip";
 import { nameTag, noNatGateway, noSubnet, noVpc, QUOTAS, tagProblem } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
@@ -12,11 +12,14 @@ export const natSubnetOf = (t: AwsTopology, nat: ZonalNatGateway) => t.subnets.f
 export const natGatewaysInVpc = (t: AwsTopology, vpcId: string): NatGateway[] => t.natGateways.filter((n) => n.vpcId === vpcId);
 export const natElasticIp = (t: AwsTopology, nat: NatGateway): ElasticIp | undefined => t.elasticIps.find((e) => e.natGatewayId === nat.id);
 
+/** "Private – Instances in private subnets can connect to other VPCs or your on-premises network": https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html */
+export const isPrivateNat = (n: NatGateway): boolean => n.availabilityMode === "zonal" && n.connectivityType === "private";
+
 const zonal = (n: NatGateway): n is ZonalNatGateway => n.availabilityMode === "zonal";
 
 /** `subnetId` and `allocationId` for a zonal one, `vpcId` for a regional one. */
 export type NatGatewayInput =
-  | { availabilityMode?: "zonal"; name?: string; subnetId: string; allocationId?: string; privateIp?: string }
+  | { availabilityMode?: "zonal"; connectivityType?: "public" | "private"; name?: string; subnetId: string; allocationId?: string; privateIp?: string }
   | { availabilityMode: "regional"; name?: string; vpcId: string };
 
 /**
@@ -42,7 +45,7 @@ function quotaProblem(t: AwsTopology, where: { az: string } | { vpcId: string })
 }
 
 /**
- * Zonal is the default, and public the only connectivity here: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateNatGateway.html
+ * Zonal and public are the defaults. "Regional NAT gateways do not support private NAT" (nat-gateways-regional.html): https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateNatGateway.html
  * The subnet may be a private one. AWS doesn't refuse that, but the gateway then has no way out (see `natHasWayOut`).
  */
 export function createNatGateway(t: AwsTopology, input: NatGatewayInput): Result {
@@ -65,22 +68,25 @@ export function createNatGateway(t: AwsTopology, input: NatGatewayInput): Result
   if (!subnet) return refuse("InvalidSubnetID.NotFound", `The specified subnet ${input.subnetId} does not exist or could not be found.`);
   // "If you create a public NAT gateway, you must specify an elastic IP address":
   // https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-natgateway.html
+  // "You can't associate an Elastic IP address with a private NAT gateway" (vpc-nat-gateway.html), which needs no internet gateway either: that one would only drop its traffic.
+  const isPrivate = input.connectivityType === "private";
   const allocationId = input.allocationId;
-  if (!allocationId) return refuse("MissingParameter", "A zonal public NAT gateway needs an Elastic IP address: the parameter AllocationId is missing.");
+  if (isPrivate && allocationId) return refuse("InvalidParameterValue", "A private NAT gateway can't have an Elastic IP address.");
+  if (!isPrivate && !allocationId) return refuse("MissingParameter", "A zonal public NAT gateway needs an Elastic IP address: the parameter AllocationId is missing.");
   const eip = t.elasticIps.find((e) => e.id === allocationId);
-  if (!eip) return refuse("InvalidAllocationID.NotFound", `Elastic IP address ${allocationId} could not be associated with this NAT gateway`);
+  if (!isPrivate && !eip) return refuse("InvalidAllocationID.NotFound", `Elastic IP address ${allocationId} could not be associated with this NAT gateway`);
   // "If the Elastic IP address is associated with another resource, you must first disassociate it" (API_CreateNatGateway.html).
-  if (eip.instanceId || eip.natGatewayId) return refuse("Resource.AlreadyAssociated", `Elastic IP address ${allocationId} is already associated`);
+  if (eip?.instanceId || eip?.natGatewayId) return refuse("Resource.AlreadyAssociated", `Elastic IP address ${allocationId} is already associated`);
   const used = usedIps(t, subnet.id);
   const asked = input.privateIp?.trim();
-  const problem = quotaProblem(t, { az: subnet.az }) ?? gatewayProblem(t, subnet.vpcId) ?? (asked ? privateIpProblem(asked, subnet, used) : null);
+  const problem = quotaProblem(t, { az: subnet.az }) ?? (isPrivate ? null : gatewayProblem(t, subnet.vpcId)) ?? (asked ? privateIpProblem(asked, subnet, used) : null);
   if (problem) return { error: problem };
   const privateIp = asked || nextFreeIp(subnet.cidr, used);
   if (!privateIp) return refuse("InsufficientFreeAddressesInSubnet", "Subnet has insufficient free addresses to create this NAT gateway");
-  const nat: ZonalNatGateway = { id, tags: nameTag(input.name), vpcId: subnet.vpcId, availabilityMode: "zonal", subnetId: subnet.id, networkInterfaceId: newId("eni"), privateIp };
+  const nat: ZonalNatGateway = { id, tags: nameTag(input.name), vpcId: subnet.vpcId, availabilityMode: "zonal", ...(isPrivate ? { connectivityType: "private" as const } : {}), subnetId: subnet.id, networkInterfaceId: newId("eni"), privateIp };
   return { topology: {
     ...t, natGateways: [...t.natGateways, nat],
-    elasticIps: t.elasticIps.map((e) => (e.id === eip.id ? { ...e, natGatewayId: id } : e)),
+    elasticIps: t.elasticIps.map((e) => (e.id === eip?.id ? { ...e, natGatewayId: id } : e)),
   }, id };
 }
 
@@ -106,17 +112,19 @@ export function coveredZones(t: AwsTopology, nat: RegionalNatGateway): { az: str
   const busy = new Set([
     ...instancesInVpc(t, nat.vpcId).map((i) => subnetOf(t, i)?.az),
     ...natGatewaysInVpc(t, nat.vpcId).filter(zonal).map((n) => natSubnetOf(t, n)?.az),
+    ...t.transitGatewayAttachments.filter((a) => a.vpcId === nat.vpcId).flatMap((a) => a.interfaces.map((n) => t.subnets.find((s) => s.id === n.subnetId)?.az)),
   ]);
   return AVAILABILITY_ZONES.filter((az) => busy.has(az) && nat.zoneIps[az]).map((az) => ({ az, publicIp: nat.zoneIps[az] }));
 }
 
 /**
- * The internet gateway a NAT gateway's own traffic goes to, or undefined when it has no way out.
+ * The internet gateway a NAT gateway's own traffic goes to, or undefined when it has no way out, as a private one never has.
  * Zonal: its subnet's route table must have the route ("in a public subnet"): https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html
  * Regional: it comes with a route table of its own, whose default route to the VPC's internet gateway AWS adds. The table: nat-gateways-regional.html; the
  * route: https://aws.amazon.com/blogs/networking-and-content-delivery/introducing-amazon-vpc-regional-nat-gateway/
  */
 export function natWayOut(t: AwsTopology, nat: NatGateway): InternetGateway | undefined {
+  if (isPrivateNat(nat)) return undefined;
   const subnet = zonal(nat) ? natSubnetOf(t, nat) : undefined;
   return !zonal(nat) || (subnet && isPublicSubnet(t, subnet)) ? gatewayOf(t, nat.vpcId) : undefined;
 }
@@ -131,8 +139,8 @@ export function natGatewayProblems(t: AwsTopology): (AwsError | null)[] {
     if (!subnet || subnet.vpcId !== n.vpcId) return [noSubnet(n.subnetId).error];
     const eips = t.elasticIps.filter((e) => e.natGatewayId === n.id).length;
     return [
-      quotaProblem(before, { az: subnet.az }), gatewayProblem(t, n.vpcId), privateIpProblem(n.privateIp, subnet, usedIps(before, subnet.id)),
-      eips === 1 ? null : refuse(eips ? "InvalidParameterValue" : "MissingParameter", `${n.id} needs one Elastic IP address, but has ${eips}.`).error,
+      quotaProblem(before, { az: subnet.az }), isPrivateNat(n) ? null : gatewayProblem(t, n.vpcId), privateIpProblem(n.privateIp, subnet, usedIps({ ...before, transitGatewayAttachments: [] }, subnet.id)),
+      isPrivateNat(n) ? (eips ? refuse("InvalidParameterValue", `${n.id} is private, so it can't have an Elastic IP address.`).error : null) : eips === 1 ? null : refuse(eips ? "InvalidParameterValue" : "MissingParameter", `${n.id} needs one Elastic IP address, but has ${eips}.`).error,
     ];
   });
 }

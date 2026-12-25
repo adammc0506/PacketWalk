@@ -4,7 +4,7 @@ import { isDefaultGroup, isStaleRule } from "./securityGroups";
 import { gatewayOf } from "./internetGateways";
 import { newDefaultNetworkAcl } from "./defaults";
 import { routeState } from "./routes";
-import { labelOf, shownName, type AwsTopology, type Instance, type NetworkAcl, type OperatingSystem, type Resource, type Route, type RouteTable, type SecurityGroup, type SecurityGroupRule, type TrafficMatch, type VpcPeeringConnection } from "./topology";
+import { labelOf, shownName, type AwsTopology, type Instance, type NetworkAcl, type OperatingSystem, type Resource, type Route, type RouteTable, type SecurityGroup, type SecurityGroupRule, type TrafficMatch, type TransitGateway, type TransitGatewayRouteTable, type VpcPeeringConnection } from "./topology";
 
 /**
  * Systems Manager public parameters that always hold the newest image's id. PacketWalk's instances have no image, and an exported one needs one.
@@ -54,6 +54,9 @@ export function blackholeText(t: AwsTopology, { destination, target }: Route, wh
   const pending = t.peeringConnections.some((p) => target.type !== "local" && p.id === target.id && p.status === "pending-acceptance");
   return `Left out: the blackhole route for ${destination}${where}. Its target, ${target.type === "local" ? "" : target.id}, ${pending ? "isn't accepted yet" : "is gone or detached"}.`;
 }
+
+export const TGW_DEFAULTS_TEXT = (g: TransitGateway): string => `${commentText(g)}: AWS's automatic default route table is switched off, and its associations and propagations are written out below. New attachments won't get theirs by themselves.`;
+export const goneAttachmentText = (r: TransitGatewayRouteTable, destination: string): string => `The attachment of the route to ${destination} in ${commentText(r)} is gone. It's written as the blackhole it has become.`;
 
 /** Connections that can be deployed: a failed one can't. */
 export const exportedPeerings = (t: AwsTopology): VpcPeeringConnection[] => t.peeringConnections.filter((p) => p.status !== "failed");

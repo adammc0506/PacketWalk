@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 3.2 by 5c7d10 at 2026-12-25T05:42:40Z
+Claim: none
 
 ## Claiming a step
 
@@ -163,7 +163,7 @@ Vendor docs, for every step:
 
 - [x] **3.1 VPC peering.** Request and accept, routes on both sides, overlap refusal, no transitive or edge-to-edge use, security group
   references across it. Lab "Peer two VPCs" (pairs with "Peer two VNets").
-- [ ] **3.2 Transit Gateway.** Attachments with one subnet per AZ, default association and propagation, several TGW route tables, static and
+- [x] **3.2 Transit Gateway.** Attachments with one subnet per AZ, default association and propagation, several TGW route tables, static and
   blackhole routes, the AZ rule, appliance mode (verify). Walk goes through it. Private NAT gateways,
   left out of 1.3b, belong here: they only lead to a transit gateway or virtual private gateway.
 - [ ] **3.3 Lab.** "Keep dev apart from prod" with two TGW route tables and shared services both can reach.
@@ -431,3 +431,22 @@ has a new part, "aws labs", which plays them in the browser and starts every gal
   (it doesn't here). Messages are our wording.
 - Simplified, and said on screen: a rejected or deleted connection disappears at once, a failed one when you skip its two hours, and requests don't expire. No other accounts or Regions. A peering connection can't be an end of an analysis, though AWS allows it. The quotas (50 active, 25 outstanding) can't be reached with five VPCs.
 - `shell.test.ts` expects the new empty list, as in earlier steps. Unlike CloudFormation, which accepts a request by itself, the Terraform export keeps a pending one pending.
+
+**3.2 Transit gateways (2026-12-25).** Engine, `packages/engine/src/aws/transitGateways.ts`: create and delete for gateways, VPC attachments and route tables, `modifyVpcAttachment`, association, `setTgwPropagation`, static and blackhole routes, `tgwRoutesOf`, `propagationBlocked`. In `walk.ts`: `throughTransit` (both directions), `outOfTransit`,
+`transitZone`, `replyAcross`. Private NAT gateways: `connectivityType: "private"` on a zonal one. Tests: `test/aws/transitGateways.test.ts`, with 250 random networks where the walk and the analyzer must agree, and the guide's shared services, central egress and overlapping networks examples. Web: `pages/transitGateways.tsx`, three menu links in a
+group of their own, a badge per attached VPC on the map. `regression.cjs` has a new part, "aws transit gateway", which starts from a 3.1 save.
+- For 3.3: everything the lab needs is there. The regression part plays nearly the same steps by hand (dev moved to a table of its own, shared propagated into it). There's no gallery network with a transit gateway yet.
+- For 5.3: the attachment subnet's own route table decides what happens next in a VPC (`outOfTransit`): add the firewall endpoint there. Appliance mode is stored and shown, but nothing passes through a VPC and out again yet, so it only changes the wording of the zone step. A route back to the VPC the traffic came from is "not simulated".
+- For 6.1: attachments are VPC ones only. `TransitGatewayAttachment` needs a type then, and `tgwRoutesOf` the documented priority between kinds.
+- Changed for peering too: between two VPCs with both a peering connection and a transit gateway, the reply may take the other one (tgw-best-design-practices calls it "asymmetric traffic"). Before, every such reply counted as lost; no network could have two ways then.
+- Network ACLs (tgw-nacls): into the transit gateway the attachment subnet's inbound rules count, out of it its outbound ones; from it to an instance in the attachment's own subnet none do.
+- Exports switch the default association and propagation off and write every table, association and propagation out, because a template can't refer to the default route table. cfn-lint accepts it (only W3010).
+- Pages used (docs.aws.amazon.com): vpc/latest/tgw how-transit-gateways-work, vpc-tgw.pdf (VPC attachments, appliance mode, creating and deleting), tgw-nacls, tgw-best-design-practices, transit-gateway-quotas, tgw-create-static-route, associate-tgw-route-table, delete-tgw-route-table; vpc/userguide vpc-nat-gateway, nat-gateway-basics,
+  nat-gateway-scenarios, nat-gateways-regional, route-table-options, delete-vpc; vpc/reachability explanation-codes; EC2 API CreateTransitGateway, TransitGatewayRequestOptions, ModifyTransitGatewayOptions, CreateTransitGatewayVpcAttachment, ModifyTransitGatewayVpcAttachment, CreateTransitGatewayRoute, TransitGatewayRoute,
+  AssociateTransitGatewayRouteTable, DeleteTransitGatewayRouteTable; errors-overview; CLI create-transit-gateway-vpc-attachment; CloudFormation TransitGateway, its VpcAttachment (and Options), Route, RouteTable, Association and Propagation, and Route; the multi-VPC whitepaper's using-nat-gateway-for-centralized-egress. Terraform's pages in `@pulumi/aws` 7.58.
+- Not settled by the docs: error codes (errors-overview has none for transit gateways, so general ones are used), that a static route turns into a blackhole when its attachment is deleted, that a deleted transit gateway takes its route tables along, and whether a VPC's routes start to propagate once the one it overlaps is detached (they do here).
+  The guide disagrees with itself on whether only the attachment's subnets or their whole zones can use it: we follow how-transit-gateways-work ("traffic can be routed to all subnets in that Availability Zone").
+- Simplified, and mostly said on screen: where AWS picks a zone at random or by flow hash, PacketWalk takes the sender's zone or else the first. Not simulated: security group referencing (inbound rules only, off by default on the gateway), DNS support, VPN, Direct Connect, peering, Connect and multicast, prefix lists in its tables, changing the default
+  tables or options afterwards, a regional NAT gateway behind a transit gateway (its own route table would need the route back), the transit gateway's interfaces as a destination. A transit gateway or attachment can't be an end of an analysis, though AWS allows it.
+- `shell.test.ts` expects the three new empty lists, as in earlier steps.
+- WebFetch refused docs pages that only this file names ("PROVENANCE_REQUIRED"): run a WebSearch for the page first, then fetch the link it returns. Some pages (delete-vpc) also have a `.md` version that comes back whole.
