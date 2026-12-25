@@ -489,6 +489,11 @@
       "heading": "Users"
     },
     {
+      "label": "Roles",
+      "address": "#/aws/iamroles",
+      "heading": "Roles"
+    },
+    {
       "label": "Policies",
       "address": "#/aws/iampolicies",
       "heading": "Policies"

@@ -16,6 +16,7 @@ export interface RequiredAction { action: string; resources: ActionTarget[]; reg
 const arn = (service: string, rest: string, region: string = REGION.code) => `arn:aws:${service}:${region}:${ACCOUNT_ID}:${rest}`;
 const ec2Arn = (type: string, id: string) => arn("ec2", `${type}/${id}`);
 export const userArn = (name: string): string => arn("iam", `user/${name}`, "");
+export const roleArn = (name: string): string => arn("iam", `role/${name}`, "");
 export const policyArn = (name: string): string => arn("iam", `policy/${name}`, "");
 const wafArn = (kind: "webacl" | "ipset", r: { id: string; name: string; scope?: string }, id = r.id) => (r.scope === "cloudfront" ? arn("wafv2", `global/${kind}/${r.name}/${id}`, US_EAST_1) : arn("wafv2", `regional/${kind}/${r.name}/${id}`));
 const balancerPart = (l: LoadBalancer, id = l.id) => `${l.type === "network" ? "net" : "app"}/${l.name}/${id}`;
@@ -45,6 +46,7 @@ const KINDS: Record<keyof Lists, Kind> = {
   networkFirewalls: other("network-firewall", (r: AwsTopology["networkFirewalls"][number]) => arn("network-firewall", `firewall/${r.name}`)), firewallPolicies: other("network-firewall", (r: AwsTopology["firewallPolicies"][number]) => arn("network-firewall", `firewall-policy/${r.name}`)),
   firewallRuleGroups: other("network-firewall", groupArn),
   iamUsers: other("iam", (r: AwsTopology["iamUsers"][number]) => userArn(r.name), "TagUser", "UntagUser"), iamPolicies: other("iam", (r: AwsTopology["iamPolicies"][number]) => policyArn(r.name), "TagPolicy", "UntagPolicy"),
+  iamRoles: other("iam", (r: AwsTopology["iamRoles"][number]) => roleArn(r.name), "TagRole", "UntagRole"),
 };
 
 /**
@@ -373,6 +375,15 @@ export function requiredActions(before: AwsTopology, after: AwsTopology, apiActi
   for (const { was, now } of users.changed) {
     for (const _ of without(now.policyArns, was.policyArns)) need("iam:AttachUserPolicy", it(now.id));
     for (const _ of without(was.policyArns, now.policyArns)) need("iam:DetachUserPolicy", it(now.id));
+  }
+  // Roles go the same way: https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_manage_delete.html. Switching to one isn't an edit: `assumeRole` checks sts:AssumeRole itself.
+  const roles = list("iamRoles");
+  for (const r of roles.added) { need("iam:CreateRole", it(r.id)); for (const _ of r.policyArns) need("iam:AttachRolePolicy", it(r.id)); }
+  for (const r of roles.removed) { for (const _ of r.policyArns) need("iam:DetachRolePolicy", it(r.id)); need("iam:DeleteRole", it(r.id)); }
+  for (const { was, now } of roles.changed) {
+    if (was.trustPolicy !== now.trustPolicy) need("iam:UpdateAssumeRolePolicy", it(now.id));
+    for (const _ of without(now.policyArns, was.policyArns)) need("iam:AttachRolePolicy", it(now.id));
+    for (const _ of without(was.policyArns, now.policyArns)) need("iam:DetachRolePolicy", it(now.id));
   }
   for (const p of ownPolicies.added) need("iam:CreatePolicy", it(p.id));
   for (const p of ownPolicies.removed) { if (p.versions.length > 1) need("iam:DeletePolicyVersion", it(p.id)); need("iam:DeletePolicy", it(p.id)); }

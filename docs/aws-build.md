@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 7.1b by d80b0792 at 2026-12-25T20:12:46Z
+Claim: none
 
 ## Claiming a step
 
@@ -221,7 +221,7 @@ Vendor docs, for every step:
 
 - [x] **7.1a IAM users and policies.** (7.1 was split.) Users, customer managed policies in JSON with versions, six AWS managed policies, evaluation with explicit deny, a listed few conditions, and a switcher for who is signed in.
   Every edit in the AWS side is refused with AWS's own message when the user's policies don't allow its API actions.
-- [ ] **7.1b IAM roles and export.** Roles with a trust policy (Principal, sts:AssumeRole), switching to a role from the switcher, the role's permissions instead of the user's, and users, roles and policies in the CloudFormation and Terraform exports.
+- [x] **7.1b IAM roles and export.** Roles with a trust policy (Principal, sts:AssumeRole), switching to a role from the switcher, the role's permissions instead of the user's, and users, roles and policies in the CloudFormation and Terraform exports.
   Done when: a user who may assume a role gets its permissions and loses their own; both sides (the user's policy and the trust policy) are tested; the export hint about IAM on the export page is gone, and the crosswalk row says roles again.
 - [ ] **7.2 Organizations.** Accounts, OUs, SCPs (they limit, never grant; the management account is exempt: verify). Resources live in
   accounts; cross-account peering and TGW sharing through RAM.
@@ -833,3 +833,14 @@ In `walk.ts`: `overLink`, `overVif`, `vifDown`, `knownBy`, `oneSite`, and `devic
 - Not simulated, and refused or said on screen: groups, inline policies, permissions boundaries, passwords, access keys, policy variables, other condition operators and keys (`aws:TagKeys`, `aws:SourceIp`, `ec2:Vpc`). Resource-based policies don't grant anyone in the account anything here.
 - For 7.1b: `NamedPolicy` and `decide` take any principal's policies. A trust policy needs a Principal, which `statementProblem` refuses now. For 7.2: `ACCOUNT_ID` is one constant, also written out in `cloudfront.ts` and `loadBalancers.ts`; an SCP is one more list for `evaluatePolicies`. For 7.3's lab: `UnauthorizedOperation` comes back from `attempt`, but leaves no mark yet.
 - In `regression.cjs`: a label around a select has the options' text in its name for Playwright, so use `form select`.
+
+**7.1b IAM roles and export (2026-12-25).** Engine: `iamRoles.ts` (`createRole`, `updateTrustPolicy`, `assumeRole`, `switchBack`, `assumeRoleProblem`, `whoCanAssume`). `iam.ts` has `actorOf` (the user, or the role with its session's ARN), and `decide` takes a user or a role. State: `iamRoles` and `assumedRole` beside `signedInAs`. Web: `pages/iamRoles.tsx`, the switcher in `pages/iam.tsx`, `trustExamples`. Tests: `test/aws/iamRoles.test.ts`.
+- A trust policy is stored with the unique IDs of the users and roles it names, as IAM does; `trustPolicyText` turns them back into ARNs. So a new user with an old name isn't trusted, and `trustPolicy` should never be shown as it is.
+- Switching isn't an edit: `requiredActions` says nothing about it and `assumeRole` checks both policies itself. A role can switch to another one (role chaining); switching back always leads to the user.
+- Exports: the `IAM` parts at the end of `cloudformation.ts` and `terraform.ts`, with `exportedTrust` in `exportCommon.ts`. The account number becomes `${AWS::AccountId}` or `aws_caller_identity`. Left out, with a comment: deleted principals, a link that makes roles trust each other in a circle, older policy versions, and a policy's tags in CloudFormation (the type has no Tags). cfn-lint gave only W3010 and, for a test policy with the old Version on purpose, W2511.
+- Pages used (docs.aws.amazon.com), IAM guide: id_roles, id_roles_use_switch-role-console, -api, id_roles_use_permissions-to-switch, id_roles_create_for-user, id_roles_update-role-trust-policy, id_roles_manage_delete, troubleshoot_roles, troubleshoot_access-denied, reference_policies_elements_principal, reference_policies_variables, reference_identifiers, reference_iam-quotas,
+  reference_policies_evaluation-logic_policy-eval-denyallow, access-analyzer-reference-policy-checks. STS API_AssumeRole; IAM API CreateRole, UpdateAssumeRolePolicy; Service Authorization Reference list_iam, list_sts. CloudFormation: aws-resource-iam-role, -user, -managedpolicy, intrinsic-function-reference-sub, control-access-with-iam; CLI cloudformation deploy. Terraform arguments: `@cdktf/provider-aws` 21.22 and `@pulumi/aws` 7.58, as in 1.4.
+- Not from the documentation: "Invalid principal in policy" and its causes come from AWS's Knowledge Center (repost.aws, linked in the code). `*` as a trust policy's principal is refused because Access Analyzer's page calls it an error.
+- Not settled by the docs, so our choice: the session has the user's name; sts:AssumeRole counts as a request to London (aws:RequestedRegion); white space counts towards the 2,048 characters; a Deny for the account applies to all its users and roles; a role that's deleted while in use gives the user their own permissions back. The console shows its own general message when a switch fails, we show the API's.
+- Simplified, and said on screen: sessions don't end by themselves, only edits are checked. Not simulated: external IDs, MFA, session policies and tags, federation, services that use a role, permissions boundaries, changing a role's description or session length, users and roles of other accounts in a trust policy (the whole account can be named).
+- For 7.2: `names()` in `iamRoles.ts` compares with one `ACCOUNT_ID`; a user of another account needs both policies, also when named directly. An SCP limits roles and users alike, so it belongs in `decide`. For 8.3: a pipeline's role needs a service principal, which no actor matches yet.

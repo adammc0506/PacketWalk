@@ -16,6 +16,7 @@ import { ElasticIpPage, ElasticIpsPage } from "./pages/elasticIps";
 import { AwsExportPage } from "./pages/export";
 import { HostedZonePage, HostedZonesPage } from "./pages/hostedZones";
 import { InstancePage, InstancesPage } from "./pages/instances";
+import { IamRolePage, IamRolesPage } from "./pages/iamRoles";
 import { IamPoliciesPage, IamPolicyPage, IamUserPage, IamUsersPage, UserSwitcher } from "./pages/iam";
 import { InternetGatewayPage, InternetGatewaysPage } from "./pages/internetGateways";
 import { AwsMapPage } from "./pages/map";
@@ -88,6 +89,7 @@ function AwsPage({ route: [kind, id, tab] }: { route: string[] }) {
   if (kind === "resolverendpoints") return id ? <ResolverEndpointPage key={id} id={id} tab={tab} /> : <ResolverEndpointsPage />;
   if (kind === "resolverrules") return id ? <ResolverRulePage key={id} id={id} tab={tab} /> : <ResolverRulesPage />;
   if (kind === "iamusers") return id ? <IamUserPage key={id} id={id} tab={tab} /> : <IamUsersPage />;
+  if (kind === "iamroles") return id ? <IamRolePage key={id} id={id} tab={tab} /> : <IamRolesPage />;
   if (kind === "iampolicies") return id ? <IamPolicyPage key={id} id={id} tab={tab} /> : <IamPoliciesPage />;
   if (kind === "reachability") return <ReachabilityPage />;
   if (kind === "export") return <AwsExportPage />;

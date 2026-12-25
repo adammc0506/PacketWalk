@@ -14,9 +14,10 @@
 // And aws-resource-ec2-customergateway.html, -vpngateway.html, -vpnconnection.html, -vpnconnectionroute.html and -vpngatewayroutepropagation.html.
 // And aws-resource-directconnect-connection.html, -directconnectgateway.html, -directconnectgatewayassociation.html, -privatevirtualinterface.html and -transitvirtualinterface.html, with aws-properties-directconnect-privatevirtualinterface-bgppeer.html.
 // And aws-resource-networkfirewall-rulegroup.html, -firewallpolicy.html (with aws-properties-networkfirewall-firewallpolicy-firewallpolicy.html) and -firewall.html.
+// And aws-resource-iam-managedpolicy.html, aws-resource-iam-user.html and aws-resource-iam-role.html. `Ref` gives a managed policy's ARN, and a user's or role's name.
 // Functions are written in full (`Ref:`, `Fn::GetAtt:`), not as `!Ref`, because our YAML reader has no tags.
 import { cidrCovers } from "./cidr";
-import { DX_ATTACHMENT_TEXT, DX_TEXT, SITE_TEXT, EMPTY_GROUP_TEXT, FIREWALL_TEXT, PROTOCOL_NUMBERS, STATELESS_ACTIONS, EDGE_FILE, EDGE_TEXT, OBJECTS_TEXT, readersOf, goneReaderText, GONE_ORIGIN_TEXT, DISTRIBUTION_TEXT, CLOUDFRONT_POLICIES, balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, wafMetric, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames, VPN_ATTACHMENT_TEXT } from "./exportCommon";
+import { POLICY_VERSIONS_TEXT, POLICY_TAGS_TEXT, POLICY_IDS_TEXT, defaultDocument, policiesNameIds, mapTexts, inThisAccount, exportedTrust, DX_ATTACHMENT_TEXT, DX_TEXT, SITE_TEXT, EMPTY_GROUP_TEXT, FIREWALL_TEXT, PROTOCOL_NUMBERS, STATELESS_ACTIONS, EDGE_FILE, EDGE_TEXT, OBJECTS_TEXT, readersOf, goneReaderText, GONE_ORIGIN_TEXT, DISTRIBUTION_TEXT, CLOUDFRONT_POLICIES, balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, wafMetric, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames, VPN_ATTACHMENT_TEXT } from "./exportCommon";
 import { bucketPolicyFor, originBalancer, originBucket } from "./cloudfront";
 import { allowedMethods } from "./edge";
 import { peeringDns } from "./dns";
@@ -24,6 +25,7 @@ import { vpcsOfZone } from "./hostedZones";
 import { vpcsOfRule } from "./resolver";
 import { firewallEndpoint } from "./networkFirewall";
 import { portBounds } from "./firewallInspection";
+import { ACCOUNT_ID, isRole, policyArn } from "./iam";
 import { gatewayOf } from "./internetGateways";
 import { networkAclFor } from "./networkAcls";
 import { gatewayTableOf, isMain, routeTableFor } from "./routes";
@@ -52,7 +54,9 @@ function toYaml(value: Yaml, indent: number): string[] {
     return [`${pad}- ${first.trimStart()}`, ...rest];
   });
   if (typeof value !== "object") return [pad + scalar(value)];
-  return Object.entries(value).flatMap(([key, v]) => {
+  return Object.entries(value).flatMap(([name, v]) => {
+    // A policy's condition can have a tag's key in it, which can be anything.
+    const key = /^[A-Za-z0-9][A-Za-z0-9:./_-]*$/.test(name) ? name : JSON.stringify(name);
     if (v === NO_ITEMS) return [`${pad}${key}: []`];
     if (v === undefined || (Array.isArray(v) && !v.length)) return [];
     if (typeof v === "object" && !Array.isArray(v) && !Object.keys(v).length) return [`${pad}${key}: {}`];
@@ -545,6 +549,23 @@ export function toCloudFormation(topology: AwsTopology): string {
     if (policy) resource(unique(`${bucket(b)} Policy`), "AWS::S3::BucketPolicy", { Bucket: ref(bucket(b)), PolicyDocument: { ...policy, Statement: policy.Statement.map((s) => ({ ...s, Condition: { StringEquals: { "AWS:SourceArn": { "Fn::Sub": s.Condition.StringEquals["AWS:SourceArn"] } } } })) } });
   }
 
+  // -- IAM. The account number in an ARN becomes that of the account it's deployed in. "${!Literal}" is written for a "${Literal}" of the policy's own: https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/intrinsic-function-reference-sub.html
+  const own = (document: unknown) => mapTexts(document, (s) => (inThisAccount(s) ? { "Fn::Sub": s.replaceAll("${", "${!").replaceAll(ACCOUNT_ID, "${AWS::AccountId}") } : s)) as Yaml;
+  const [iamPolicy, iamUser, iamRole] = ["Policy", "User", "Role"].map(names);
+  if (policiesNameIds(t)) comment(POLICY_IDS_TEXT);
+  for (const p of t.iamPolicies) {
+    if (p.versions.length > 1) comment(POLICY_VERSIONS_TEXT(p));
+    if (p.tags.length) comment(POLICY_TAGS_TEXT(p));
+    resource(iamPolicy(p), "AWS::IAM::ManagedPolicy", { ManagedPolicyName: p.name, Description: p.description, PolicyDocument: own(defaultDocument(p)) });
+  }
+  const attached = (arns: string[]) => arns.map((arn) => { const p = t.iamPolicies.find((x) => policyArn(x.name) === arn); return p ? ref(iamPolicy(p)) : arn; });
+  for (const u of t.iamUsers) resource(iamUser(u), "AWS::IAM::User", { UserName: u.name, ManagedPolicyArns: attached(u.policyArns), Tags: tagList(u.tags) });
+  for (const r of t.iamRoles) {
+    const { document, notes } = exportedTrust(t, r, (x) => getAtt(isRole(x) ? iamRole(x) : iamUser(x), "Arn"));
+    notes.forEach(comment);
+    resource(iamRole(r), "AWS::IAM::Role", { RoleName: r.name, Description: r.description, AssumeRolePolicyDocument: own(document), ManagedPolicyArns: attached(r.policyArns), Tags: tagList(r.tags) });
+  }
+
   const parameters: { [key: string]: Yaml } = {};
   if (t.instances.length) {
     parameters.InstanceType = { Type: "String", Default: INSTANCE_TYPE };
@@ -560,7 +581,8 @@ export function toCloudFormation(topology: AwsTopology): string {
   const hasResources = lines.some((l) => !l.startsWith("  #"));
   return [
     "# Generated by PacketWalk. Deploy with:",
-    `#   aws cloudformation deploy --region ${REGION.code} --stack-name packetwalk --template-file main.yaml${given.length ? ` --parameter-overrides ${given.join(" ")}` : ""}`,
+    `#   aws cloudformation deploy --region ${REGION.code} --stack-name packetwalk --template-file main.yaml${given.length ? ` --parameter-overrides ${given.join(" ")}` : ""}${t.iamPolicies.length + t.iamUsers.length + t.iamRoles.length ? " --capabilities CAPABILITY_NAMED_IAM" : ""}`,
+    // "If you have IAM resources with custom names, you must specify CAPABILITY_NAMED_IAM": https://docs.aws.amazon.com/cli/latest/reference/cloudformation/deploy.html
     // The only valid value: https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/format-version-structure.html
     'AWSTemplateFormatVersion: "2010-09-09"',
     "Description: A network built in PacketWalk",

@@ -222,9 +222,9 @@ export const CROSSWALK: CrossTopic[] = [
       sources: [`${LEARN}architecture/aws-professional/accounts`],
     },
     {
-      id: "identity", azure: { name: "Directory and role assignments", page: "directory" }, aws: { name: "IAM users and policies", page: "iamusers", built: true },
-      difference: "In Azure you assign a role at a scope: management group, subscription, resource group or resource. In AWS, policies on the user, role or resource decide, and one explicit deny beats every allow.",
-      sources: [`${LEARN}architecture/aws-professional/accounts`, `${AWS}IAM/latest/UserGuide/reference_policies_evaluation-logic.html`],
+      id: "identity", azure: { name: "Directory and role assignments", page: "directory" }, aws: { name: "IAM users, roles and policies", page: "iamusers", built: true },
+      difference: "In Azure you assign a role at a scope: management group, subscription, resource group or resource. In AWS, policies on the user, role or resource decide, and one explicit deny beats every allow. An AWS role is also something else than an Azure one: you switch to it, and have its permissions instead of your own until you switch back.",
+      sources: [`${LEARN}architecture/aws-professional/accounts`, `${AWS}IAM/latest/UserGuide/reference_policies_evaluation-logic.html`, `${AWS}IAM/latest/UserGuide/id_roles_use_switch-role-console.html`],
     },
     {
       id: "templates", azure: { name: "Export template (Bicep, Terraform)", page: "export" }, aws: { name: "Export template (CloudFormation, Terraform)", page: "export", built: true },

@@ -389,7 +389,10 @@ fieldset.plain { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wra
 .segmented button.active { background: var(--accent); color: var(--on-accent); }
 .account { flex: none; }
 .account select { font: inherit; font-size: 13px; background: rgba(255,255,255,0.12); color: #fff; border: 1px solid rgba(255,255,255,0.3); border-radius: 4px; padding: 3px 6px; max-width: 160px; }
-.account option { color: #000; }
+.account option, .account optgroup { color: #000; }
+/* A refused switch of role, below the top bar. */
+.account-refusal { position: absolute; top: 100%; right: 8px; width: min(440px, calc(100vw - 16px)); color: var(--text); overflow-wrap: anywhere; box-shadow: 0 4px 16px rgba(0,0,0,0.3); background: var(--bg); }
+.account-refusal .banner { margin: 0; }
 .upn { display: flex; align-items: center; gap: 4px; }
 .upn input { flex: 1; min-width: 0; }
 .inline-label { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 4px 0; }
@@ -553,6 +556,7 @@ fieldset.device-state legend { font-weight: 600; width: 100%; margin-bottom: 4px
 
 /* Azure Policy (pages/policy.tsx) */
 .i-user { background: #6b3f8f; } .i-user::before { content: "☺"; font-size: 1.3em; }
+.i-role { background: #8a5a1f; } .i-role::before { content: "⇄"; }
 .i-policy { background: #2f6f4f; } .i-policy::before { content: "§"; }
 .inline-field { display: inline-flex; align-items: center; gap: 6px; margin: 0 0 10px; }
 .inline-field select { width: auto; }
@@ -752,3 +756,5 @@ label.check input { width: auto; }
 .aws-map svg { min-width: 680px; max-width: 1000px; }
 .az-box { fill: none; stroke: var(--line-strong); stroke-dasharray: 2 4; }
 .az-name { font-size: 11.5px; fill: var(--text-2); }
+/* Long text in a table of the AWS side, such as a refusal. */
+.grid td.aws-long { overflow-wrap: anywhere; min-width: 200px; white-space: normal; }

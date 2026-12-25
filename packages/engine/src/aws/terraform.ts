@@ -3,8 +3,9 @@
 // route_table, default_route_table, route, route_table_association, security_group, default_security_group, vpc_security_group_ingress_rule and _egress_rule, network_acl,
 // default_network_acl, ec2_managed_prefix_list, vpc_dhcp_options, vpc_dhcp_options_association, vpc_peering_connection, ec2_transit_gateway, ec2_transit_gateway_vpc_attachment,
 // ec2_transit_gateway_route_table, _route_table_association, _route_table_propagation and _route, route53_zone, route53_record, vpc_endpoint, route53_resolver_endpoint, route53_resolver_rule, route53_resolver_rule_association, lb, lb_target_group, lb_target_group_attachment, lb_listener, lb_listener_rule, wafv2_ip_set, wafv2_web_acl, wafv2_web_acl_association, s3_bucket, s3_bucket_policy, cloudfront_distribution, cloudfront_origin_access_control, networkfirewall_rule_group, networkfirewall_firewall_policy, networkfirewall_firewall, customer_gateway, vpn_gateway, vpn_connection, vpn_connection_route, vpn_gateway_route_propagation, dx_connection, dx_gateway, dx_gateway_association, dx_private_virtual_interface, instance and ec2_instance_state), and the data source ec2_managed_prefix_list.
+// And iam_policy, iam_user, iam_role, iam_user_policy_attachment and iam_role_policy_attachment, with the data source caller_identity.
 import { cidrCovers } from "./cidr";
-import { SITE_TEXT, DX_TEXT, EMPTY_GROUP_TEXT, FIREWALL_TEXT, PROTOCOL_NUMBERS, STATELESS_ACTIONS, OBJECTS_TEXT, readersOf, goneReaderText, GONE_ORIGIN_TEXT, DISTRIBUTION_TEXT, CLOUDFRONT_POLICIES, balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, wafMetric, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
+import { POLICY_VERSIONS_TEXT, POLICY_IDS_TEXT, defaultDocument, policiesNameIds, mapTexts, inThisAccount, exportedTrust, SITE_TEXT, DX_TEXT, EMPTY_GROUP_TEXT, FIREWALL_TEXT, PROTOCOL_NUMBERS, STATELESS_ACTIONS, OBJECTS_TEXT, readersOf, goneReaderText, GONE_ORIGIN_TEXT, DISTRIBUTION_TEXT, CLOUDFRONT_POLICIES, balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, wafMetric, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
 import { bucketPolicyFor, originBalancer, originBucket } from "./cloudfront";
 import { allowedMethods } from "./edge";
 import { peeringDns } from "./dns";
@@ -12,6 +13,7 @@ import { vpcsOfZone } from "./hostedZones";
 import { vpcsOfRule } from "./resolver";
 import { firewallEndpoint } from "./networkFirewall";
 import { portBounds } from "./firewallInspection";
+import { ACCOUNT_ID, isRole, policyArn } from "./iam";
 import { gatewayOf } from "./internetGateways";
 import { gatewayTableOf, isMain } from "./routes";
 import { isDefaultGroup } from "./securityGroups";
@@ -495,6 +497,36 @@ export function toTerraform(topology: AwsTopology): string {
     if (gone) comment(goneReaderText(b, gone));
     const policy = bucketPolicyFor({ id: b.id, readableBy: readers }, (id) => `\${${distribution(t.distributions.find((d) => d.id === id)!)}.arn}`);
     if (policy) resource(`aws_s3_bucket_policy.${bucket(b).split(".")[1]}`, [["bucket", `${bucket(b)}.id`], ["policy", `jsonencode(${JSON.stringify(policy, null, 2)})`]]);
+  }
+
+  // -- IAM. The account number in an ARN becomes that of the account it's deployed in.
+  const iamPolicy = names("aws_iam_policy", "policy"), iamUser = names("aws_iam_user", "user"), iamRole = names("aws_iam_role", "role");
+  const REFERENCE = "\u0000";
+  /** A policy as an argument. A text that starts with REFERENCE is an expression, not a text. */
+  const json = (document: unknown): string => {
+    const text = JSON.stringify(document, null, 2).replace(/"(?:[^"\\]|\\.)*"/g, (x) => { const s = JSON.parse(x) as string; return s.startsWith(REFERENCE) ? s.slice(1) : str(s).replaceAll(ACCOUNT_ID, "${data.aws_caller_identity.current.account_id}"); });
+    return `jsonencode(${text})`;
+  };
+  const documents: unknown[] = [t.iamPolicies.map(defaultDocument), t.iamRoles.map((r) => exportedTrust(t, r, () => "").document)];
+  let account = false;
+  mapTexts(documents, (s) => { account ||= inThisAccount(s); });
+  if (account) out.push("", 'data "aws_caller_identity" "current" {}');
+  if (policiesNameIds(t)) comment(POLICY_IDS_TEXT);
+  for (const p of t.iamPolicies) {
+    if (p.versions.length > 1) comment(POLICY_VERSIONS_TEXT(p));
+    resource(iamPolicy(p), [["name", str(p.name)], ["description", p.description && str(p.description)], ["policy", json(defaultDocument(p))], tagsOf(p.tags)]);
+  }
+  const policyAttachment = { user: uniqueNames(identifier), role: uniqueNames(identifier) };
+  const attach = (kind: "user" | "role", address: string, arns: string[]) => arns.forEach((arn) => {
+    const p = t.iamPolicies.find((x) => policyArn(x.name) === arn);
+    resource(`aws_iam_${kind}_policy_attachment.${policyAttachment[kind](`${address.split(".")[1]} ${arn.split("/").pop()}`)}`, [[kind, `${address}.name`], ["policy_arn", p ? `${iamPolicy(p)}.arn` : str(arn)]]);
+  });
+  for (const u of t.iamUsers) { resource(iamUser(u), [["name", str(u.name)], tagsOf(u.tags)]); attach("user", iamUser(u), u.policyArns); }
+  for (const r of t.iamRoles) {
+    const { document, notes } = exportedTrust(t, r, (x) => `${REFERENCE}${isRole(x) ? iamRole(x) : iamUser(x)}.arn`);
+    notes.forEach(comment);
+    resource(iamRole(r), [["name", str(r.name)], ["description", r.description && str(r.description)], ["assume_role_policy", json(document)], tagsOf(r.tags)]);
+    attach("role", iamRole(r), r.policyArns);
   }
 
   return [

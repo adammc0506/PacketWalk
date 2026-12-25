@@ -626,6 +626,17 @@ export interface IamPolicy extends Resource {
   defaultVersion: number;
 }
 
+/** An IAM role: permissions that a user or another role can take on for a while. Rules: iamRoles.ts. Its id starts with AROA. */
+export interface IamRole extends Resource {
+  /** Can't be changed. */
+  name: string;
+  description?: string;
+  /** Who may assume it, as JSON. The ARNs of users and roles are kept as their unique IDs, as IAM does: `trustPolicyText` turns them back. */
+  trustPolicy: string;
+  /** The managed policies attached to it: what it may do. */
+  policyArns: string[];
+}
+
 /** Everything in the simulated AWS account. */
 export interface AwsTopology {
   region: string;
@@ -667,11 +678,14 @@ export interface AwsTopology {
   firewallRuleGroups: FirewallRuleGroup[];
   iamUsers: IamUser[];
   iamPolicies: IamPolicy[];
+  iamRoles: IamRole[];
   /** The IAM user who makes the changes, by id. Absent: the account's root user. */
   signedInAs?: string;
+  /** The role that user has switched to, by id. Its permissions count instead of the user's. */
+  assumedRole?: string;
 }
 
-export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayVpnAttachments: [], transitGatewayDxAttachments: [], transitGatewayRouteTables: [], customerGateways: [], vpnGateways: [], vpnConnections: [], dxConnections: [], virtualInterfaces: [], dxGateways: [], instances: [], elasticIps: [], vpcEndpoints: [], buckets: [], resolverEndpoints: [], resolverRules: [], loadBalancers: [], targetGroups: [], webAcls: [], ipSets: [], distributions: [], networkFirewalls: [], firewallPolicies: [], firewallRuleGroups: [], iamUsers: [], iamPolicies: [] });
+export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayVpnAttachments: [], transitGatewayDxAttachments: [], transitGatewayRouteTables: [], customerGateways: [], vpnGateways: [], vpnConnections: [], dxConnections: [], virtualInterfaces: [], dxGateways: [], instances: [], elasticIps: [], vpcEndpoints: [], buckets: [], resolverEndpoints: [], resolverRules: [], loadBalancers: [], targetGroups: [], webAcls: [], ipSets: [], distributions: [], networkFirewalls: [], firewallPolicies: [], firewallRuleGroups: [], iamUsers: [], iamPolicies: [], iamRoles: [] });
 
 /**
  * Fill in what a save from an older version lacks. Everything already in it is kept.

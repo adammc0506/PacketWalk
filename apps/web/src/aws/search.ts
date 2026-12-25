@@ -48,6 +48,7 @@ export function awsSearch(q: string, t: aws.AwsTopology = aws.emptyTopology()): 
     ...resources("resolverendpoints", "Resolver endpoint", t.resolverEndpoints, (e: aws.ResolverEndpoint) => [e.name ?? "", ...e.interfaces.flatMap((n) => [n.id, n.privateIp])]),
     ...resources("resolverrules", "Resolver rule", t.resolverRules, (r: aws.ResolverRule) => [r.name ?? "", r.domain, ...r.targets.map((x) => x.ip)]),
     ...resources("iamusers", "IAM user", t.iamUsers, (u: aws.IamUser) => [u.name]),
+    ...resources("iamroles", "IAM role", t.iamRoles, (r: aws.IamRole) => [r.name, r.description ?? ""]),
     ...resources("iampolicies", "IAM policy", t.iamPolicies, (p: aws.IamPolicy) => [p.name, p.description ?? ""]),
     ...resources("hostedzones", "Hosted zone", t.hostedZones, (z: aws.HostedZone) => [z.name, z.comment ?? "", ...z.records.flatMap((r) => [r.name, ...r.values])]),
   ];

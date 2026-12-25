@@ -7,6 +7,7 @@ function ok(r: aws.Result): aws.AwsTopology {
   return r.topology;
 }
 const ALL = "0.0.0.0/0";
+const trust = (...AWS: string[]) => JSON.stringify({ Version: "2012-10-17", Statement: [{ Effect: "Allow", Principal: { AWS }, Action: "sts:AssumeRole" }] });
 const step = (t: aws.AwsTopology, f: (t: aws.AwsTopology) => aws.Result) => { const r = f(t); return { t: ok(r), id: (r as { id?: string }).id! }; };
 
 /** A VPC on its own: nothing about its defaults has changed. */
@@ -79,6 +80,10 @@ function everything() {
   go((t) => aws.addSecurityGroupRule(t, far, "inbound", { protocol: "tcp", from: 5432, to: 5432, peer: { groupId: db } }));
   const ip = go((t) => aws.allocateAddress(t));
   go((t) => aws.associateAddress(t, ip, server));
+  go((t) => aws.createPolicy(t, { name: "switch", description: "To roles: some", document: JSON.stringify({ Version: "2008-10-17", Statement: { Effect: "Allow", Action: "sts:AssumeRole", Resource: "arn:aws:iam::123456789012:role/*", Condition: { StringEquals: { "aws:ResourceTag/cost center": "${net}" } } } }) }));
+  const sam = go((t) => aws.createUser(t, { name: "sam", policyArns: [aws.policyArn("switch")] }));
+  go((t) => aws.setTags(t, sam, [{ key: "team", value: "net" }]));
+  go((t) => aws.createRole(t, { name: "admin", description: "Everything", trustPolicy: trust("arn:aws:iam::123456789012:root", aws.userArn("sam")), policyArns: ["arn:aws:iam::aws:policy/AdministratorAccess"] }));
   expect(aws.validate(t)).toEqual([]);
   return { t, vpc, main, table, web, db, dflt, gone, pcx, far, data };
 }
@@ -110,6 +115,9 @@ const REFERENCE: Record<string, string> = {
   PrefixList: "AddressFamily! Entries MaxEntries PrefixListName! Tags",
   Instance: "ImageId InstanceType NetworkInterfaces Tags",
   "AWS::Route53::HostedZone": "HostedZoneConfig HostedZoneFeatures HostedZoneTags Name QueryLoggingConfig VPCs",
+  "AWS::IAM::ManagedPolicy": "Description Groups ManagedPolicyName Path PolicyDocument! Roles Users",
+  "AWS::IAM::User": "Groups LoginProfile ManagedPolicyArns Path PermissionsBoundary Policies Tags UserName",
+  "AWS::IAM::Role": "AssumeRolePolicyDocument! Description ManagedPolicyArns MaxSessionDuration Path PermissionsBoundary Policies RoleName Tags",
   "AWS::Route53::RecordSet": "AliasTarget Comment HostedZoneId HostedZoneName Name! ResourceRecords SetIdentifier TTL Type!",
 };
 
@@ -281,6 +289,11 @@ const ARGUMENTS: Record<string, string> = {
   aws_instance: "ami associate_public_ip_address instance_type private_ip subnet_id tags vpc_security_group_ids",
   aws_ec2_instance_state: "instance_id state",
   aws_route53_zone: "comment name tags vpc.vpc_id",
+  aws_iam_policy: "description name policy tags",
+  aws_iam_user: "name tags",
+  aws_iam_role: "assume_role_policy description name tags",
+  aws_iam_user_policy_attachment: "policy_arn user",
+  aws_iam_role_policy_attachment: "policy_arn role",
   aws_route53_record: "name records ttl type zone_id",
 };
 const META = ["depends_on", "lifecycle.ignore_changes"];
@@ -385,5 +398,57 @@ describe("Terraform export", () => {
     const before = JSON.stringify(t);
     aws.toTerraform(t); aws.toCloudFormation(t);
     expect(JSON.stringify(t)).toBe(before);
+  });
+});
+
+describe("IAM in the exports", () => {
+  const go = (t: aws.AwsTopology, f: (t: aws.AwsTopology) => aws.Result) => ok(f(t));
+
+  it("CloudFormation: names, attachments, and the account it's deployed in", () => {
+    const { t } = everything();
+    const text = aws.toCloudFormation(t), r = template(t).Resources;
+    expect(text).toContain("--capabilities CAPABILITY_NAMED_IAM");
+    expect(aws.toCloudFormation(bare())).not.toContain("--capabilities");
+    expect(r.PolicySwitch.Properties).toEqual({ ManagedPolicyName: "switch", Description: "To roles: some", PolicyDocument: { Version: "2008-10-17", Statement: { Effect: "Allow", Action: "sts:AssumeRole", Resource: { "Fn::Sub": "arn:aws:iam::${AWS::AccountId}:role/*" }, Condition: { StringEquals: { "aws:ResourceTag/cost center": "${net}" } } } } });
+    expect(r.UserSam.Properties).toEqual({ UserName: "sam", ManagedPolicyArns: [{ Ref: "PolicySwitch" }], Tags: [{ Key: "team", Value: "net" }] });
+    expect(r.RoleAdmin.Properties).toEqual({ RoleName: "admin", Description: "Everything", ManagedPolicyArns: ["arn:aws:iam::aws:policy/AdministratorAccess"], AssumeRolePolicyDocument: { Version: "2012-10-17", Statement: [{ Effect: "Allow", Action: "sts:AssumeRole", Principal: { AWS: [{ "Fn::Sub": "arn:aws:iam::${AWS::AccountId}:root" }, { "Fn::GetAtt": ["UserSam", "Arn"] }] } }] } });
+    expect(text).not.toContain("123456789012");
+  });
+
+  it("Terraform: the same", () => {
+    const { t } = everything(), tf = config(t), text = aws.toTerraform(t);
+    expect(tf.of("aws_iam_user_policy_attachment")[0].get("policy_arn")).toBe("aws_iam_policy.switch.arn");
+    expect(tf.of("aws_iam_role_policy_attachment")[0].get("role")).toBe("aws_iam_role.admin.name");
+    expect(text).toContain('data "aws_caller_identity" "current" {}');
+    expect(text).toMatch(/"arn:aws:iam::\$\{data\.aws_caller_identity\.current\.account_id\}:root",\n\s+aws_iam_user\.sam\.arn\n/);
+    expect(text).toContain('"aws:ResourceTag/cost center": "$${net}"');
+    expect(text).not.toContain("123456789012");
+    expect(aws.toTerraform(bare())).not.toContain("aws_caller_identity");
+  });
+
+  it("leaves out who was deleted, and roles that go round in a circle", () => {
+    let t = go(aws.emptyTopology(), (t) => aws.createUser(t, { name: "kim" }));
+    const kim = t.iamUsers[0].id;
+    t = go(t, (t) => aws.createRole(t, { name: "a", trustPolicy: trust(aws.userArn("kim")) }));
+    t = go(t, (t) => aws.createRole(t, { name: "b", trustPolicy: trust(aws.roleArn("a")) }));
+    t = go(t, (t) => aws.updateTrustPolicy(t, t.iamRoles[0].id, trust(aws.userArn("kim"), aws.roleArn("b"), aws.roleArn("a"))));
+    const policy = (t: aws.AwsTopology, id: string) => template(t).Resources[id].Properties!.AssumeRolePolicyDocument.Statement[0];
+    // Whichever link was dropped, no circle is left.
+    const refs = (id: string) => refsIn(policy(t, id)).filter((x) => x.startsWith("Role"));
+    expect(refs("RoleA")).not.toContain("RoleA");
+    expect(refs("RoleA").includes("RoleB") && refs("RoleB").includes("RoleA")).toBe(false);
+    for (const text of [aws.toCloudFormation(t), aws.toTerraform(t)]) expect(text).toContain("A role has to exist before it can be named");
+    const cut = go(go(t, (t) => aws.deleteRole(t, t.iamRoles[1].id)), (t) => aws.deleteUser(t, kim));
+    expect(policy(cut, "RoleA")).toEqual({ Effect: "Deny", Principal: { AWS: { "Fn::Sub": "arn:aws:iam::${AWS::AccountId}:root" } }, Action: "sts:AssumeRole" });
+    for (const text of [aws.toCloudFormation(cut), aws.toTerraform(cut)]) { expect(text).toContain(`${kim}, which was deleted.`); expect(text).toContain("Nobody is left who can assume a"); }
+  });
+
+  it("says when a policy names something by an id that will change, and exports the default version", () => {
+    let t = bare();
+    const doc = (Action: string) => JSON.stringify({ Version: "2012-10-17", Statement: [{ Effect: "Allow", Action, Resource: `arn:aws:ec2:*:123456789012:vpc/${t.vpcs[0].id}` }] });
+    expect(aws.toCloudFormation(t)).not.toContain("Policies below");
+    t = go(t, (x) => aws.createPolicy(x, { name: "one", document: doc("ec2:DeleteVpc") }));
+    t = go(t, (x) => aws.editPolicy(x, x.iamPolicies[0].id, doc("ec2:CreateSubnet")));
+    for (const text of [aws.toCloudFormation(t), aws.toTerraform(t)]) { expect(text).toContain("Policies below name resources by the ids they have in PacketWalk"); expect(text).toContain("only the default version, v2"); expect(text).not.toContain("DeleteVpc"); }
   });
 });

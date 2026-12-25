@@ -20,7 +20,7 @@ export function AwsExportPage() {
   const [copied, setCopied] = useState(false);
   const { file, write } = FORMATS[format];
   const code = write(t);
-  const empty = !edge && ![t.vpcs, t.internetGateways, t.elasticIps, t.prefixLists].some((list) => list.length);
+  const empty = !edge && ![t.vpcs, t.internetGateways, t.elasticIps, t.prefixLists, t.iamUsers, t.iamRoles, t.iamPolicies].some((list) => list.length);
 
   const copy = async () => {
     try {
@@ -61,7 +61,7 @@ export function AwsExportPage() {
           PacketWalk's instances have no image or instance type, so the export uses the newest x86 image of each operating system and <code>{aws.INSTANCE_TYPE}</code>, which you can change. Listening ports are simulated and aren't exported, and there's no key pair to sign in with.
           {format === "cloudformation" && t.instances.some((i) => i.state === "stopped") && " Stopped instances will be running after deployment."}
         </p>}
-        {t.iamUsers.length + t.iamPolicies.length > 0 && <p className="hint">IAM users and policies aren't in the template yet.</p>}
+        {t.iamUsers.length + t.iamRoles.length + t.iamPolicies.length > 0 && format !== "edge" && <p className="hint">Users have no password or access key in the template, so nobody can sign in with them yet. {format === "cloudformation" ? <>Because the template names IAM users, roles or policies, you have to say that you know with <code>--capabilities CAPABILITY_NAMED_IAM</code>.</> : <>ARNs in your policies get the number of the account you deploy to.</>}</p>}
         <p className="hint">It hasn't been tested on a real AWS account. Deploying it costs money, above all NAT gateways, instances and public addresses, so delete the {format === "terraform" ? "resources" : "stack"} afterwards.</p>
         <pre className="code" tabIndex={0} aria-label={`${file} contents`}><code>{code}</code></pre>
       </>}

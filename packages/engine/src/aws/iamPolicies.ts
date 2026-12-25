@@ -5,9 +5,13 @@ import type { AwsError } from "./errors";
 import type { Tag } from "./topology";
 
 type OneOrMore = string | string[];
+/** Kinds of principal and their values: https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_principal.html */
+export type IamPrincipal = Record<string, OneOrMore>;
 export interface IamStatement {
   Sid?: string;
   Effect: "Allow" | "Deny";
+  /** In a role's trust policy only. */
+  Principal?: IamPrincipal;
   Action?: OneOrMore;
   NotAction?: OneOrMore;
   Resource?: OneOrMore;
@@ -49,17 +53,46 @@ function repeatedKey(text: string): string | undefined {
 const isObject = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
 const isText = (x: unknown): x is OneOrMore => typeof x === "string" || (Array.isArray(x) && x.length > 0 && x.every((v) => typeof v === "string"));
 
+/** A policy that's attached to users and roles, or the policy of a role that says who may assume it. */
+type PolicyKind = "permissions" | "trust";
+
+/** The principals of a trust policy. Whether the users and roles are there is for `trustPolicyProblem` in iamRoles.ts. */
+function principalProblem(p: unknown): string {
+  // `"Principal:" "*" is not supported in the principal element of a role trust policy`: https://docs.aws.amazon.com/IAM/latest/UserGuide/access-analyzer-reference-policy-checks.html. The principal page says { "AWS": "*" } is equivalent.
+  if (p === "*") return "A trust policy can't have * as its Principal. Name an account, a user or a role.";
+  if (!isObject(p) || !Object.keys(p).length) return 'Principal is an object, such as { "AWS": "arn:aws:iam::123456789012:root" }.';
+  for (const [kind, values] of Object.entries(p)) {
+    if (kind === "Federated") return "PacketWalk doesn't simulate federated principals.";
+    if (kind !== "AWS" && kind !== "Service") return `A Principal has no '${kind}'. Use AWS for accounts, users and roles, or Service for an AWS service.`;
+    if (!isText(values)) return `The values of ${kind} are text, or a list of at least one text.`;
+    for (const v of listOf(values)) {
+      if (v === "*") return `A trust policy can't have * as its Principal. Name ${kind === "AWS" ? "an account, a user or a role" : "the service"}.`;
+      // "You cannot use a wildcard to match part of a principal name or ARN" (the principal page).
+      if (/[*?]/.test(v)) return `'${v}': you can't use a wildcard for part of a principal.`;
+    }
+  }
+  return "";
+}
+
 /** What's wrong with one statement, or "". */
-function statementProblem(s: unknown, variables: boolean): string {
+function statementProblem(s: unknown, variables: boolean, policy: PolicyKind): string {
   if (!isObject(s)) return "A statement is an object, in braces.";
   // The grammar page: the principal block belongs in resource-based policies and trust policies, and not in identity-based ones. The same goes for Id.
-  if ("Principal" in s || "NotPrincipal" in s) return "A policy for users can't have a Principal: it's about whoever it's attached to.";
-  const strange = Object.keys(s).find((k) => !["Sid", "Effect", "Action", "NotAction", "Resource", "NotResource", "Condition"].includes(k));
+  if (policy === "trust") {
+    // Both are errors on https://docs.aws.amazon.com/IAM/latest/UserGuide/access-analyzer-reference-policy-checks.html: "Role trust policies do not support NotPrincipal", and "You cannot specify a Resource or NotResource element in a role trust policy".
+    if ("NotPrincipal" in s) return "A trust policy can't have NotPrincipal. Use Principal.";
+    if ("Resource" in s || "NotResource" in s) return "A trust policy can't have a Resource: it's about the role it's attached to.";
+    if (!("Principal" in s)) return "A trust policy needs a Principal: who may assume the role.";
+    const why = principalProblem(s.Principal);
+    if (why) return why;
+  } else if ("Principal" in s || "NotPrincipal" in s) return "A policy for users and roles can't have a Principal: it's about whoever it's attached to.";
+  const strange = Object.keys(s).find((k) => !["Sid", "Effect", "Principal", "Action", "NotAction", "Resource", "NotResource", "Condition"].includes(k));
   if (strange) return `A statement has no element '${strange}'. Element names are written with a capital letter, such as Effect.`;
   // Letters and numbers only: https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_sid.html
   if (s.Sid !== undefined && (typeof s.Sid !== "string" || !/^[A-Za-z0-9]*$/.test(s.Sid))) return "A Sid has only letters (A-Z, a-z) and numbers.";
   if (s.Effect !== "Allow" && s.Effect !== "Deny") return "Effect has to be Allow or Deny.";
   for (const [one, other] of [["Action", "NotAction"], ["Resource", "NotResource"]] as const) {
+    if (one === "Resource" && policy === "trust") continue;
     if ((one in s) === (other in s)) return `A statement needs either ${one} or ${other}${one in s ? ", not both" : ""}.`;
     if (!isText(s[one] ?? s[other])) return `${one in s ? one : other} is text, or a list of at least one text.`;
   }
@@ -94,7 +127,7 @@ function conditionProblem(c: unknown, variables: boolean): string {
 }
 
 /** Why IAM wouldn't take this document, or null. What IAM would take but PacketWalk doesn't simulate is refused too, and says so. */
-export function policyDocumentProblem(text: string): AwsError | null {
+export function policyDocumentProblem(text: string, policy: PolicyKind = "permissions"): AwsError | null {
   // Name requirements in https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_iam-quotas.html
   const strange = [...text].find((c) => !/[\t\n\r\u0020-\u00ff]/.test(c));
   if (strange) return malformed(`A policy can't have the character '${strange}'.`);
@@ -103,18 +136,24 @@ export function policyDocumentProblem(text: string): AwsError | null {
   if (!isObject(d)) return malformed("A policy is one JSON object, in braces.");
   const twice = repeatedKey(text);
   if (twice !== undefined) return malformed(`'${twice}' is there twice in one element.`);
-  if ("Id" in d) return malformed("A policy for users can't have an Id.");
-  const other = Object.keys(d).find((k) => k !== "Version" && k !== "Statement");
+  if ("Id" in d && policy === "permissions") return malformed("A policy for users and roles can't have an Id.");
+  if ("Id" in d && typeof d.Id !== "string") return malformed("Id is text.");
+  const other = Object.keys(d).find((k) => k !== "Version" && k !== "Statement" && k !== "Id");
   if (other) return malformed(`A policy has no element '${other}'.`);
   if (d.Version !== undefined && d.Version !== "2012-10-17" && d.Version !== "2008-10-17") return malformed("Version has to be 2012-10-17 (or 2008-10-17, the older one). It's the version of the policy language, not of your policy.");
   const statements = listOf(d.Statement);
   if (!statements.length) return malformed("A policy needs a Statement.");
   // "If you don't include the Version element and set it to an appropriate version date, variables [...] are treated as literal strings": https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_variables.html
-  for (const [i, s] of statements.entries()) { const why = statementProblem(s, d.Version === "2012-10-17"); if (why) return malformed(`Statement ${i + 1}: ${why}`); }
+  for (const [i, s] of statements.entries()) { const why = statementProblem(s, d.Version === "2012-10-17", policy); if (why) return malformed(`Statement ${i + 1}: ${why}`); }
   // "In IAM, the Sid value must be unique within a JSON policy" (reference_policies_elements_sid.html).
   const sids = statements.map((s) => (s as IamStatement).Sid).filter(Boolean);
   const same = sids.find((s, i) => sids.indexOf(s) !== i);
   if (same) return malformed(`Two statements have the Sid '${same}'. Each needs its own.`);
+  if (policy === "trust") {
+    // "Role trust policy length: 2048 characters" (reference_iam-quotas.html). That page says for other policies that white space isn't counted, and not for this one.
+    const most = QUOTAS.charactersPerTrustPolicy;
+    return text.length > most ? { code: "LimitExceeded", message: `Cannot exceed quota for ACLSizePerRole: ${most}. This policy has ${text.length} characters.` } : null;
+  }
   // "The size of each managed policy can't exceed 6,144 characters", and "IAM doesn't count white space" (reference_iam-quotas.html).
   const size = text.replace(/\s/g, "").length;
   return size > QUOTAS.charactersPerManagedPolicy ? { code: "LimitExceeded", message: `Cannot exceed quota for PolicySize: ${QUOTAS.charactersPerManagedPolicy}. This policy has ${size} characters without white space.` } : null;
@@ -182,7 +221,8 @@ function conditionsMet(s: IamStatement, context: Map<string, string>): boolean {
 
 export function statementApplies(s: IamStatement, r: IamRequest): boolean {
   const action = s.NotAction ? !listOf(s.NotAction).some((a) => actionMatches(a, r.action)) : listOf(s.Action).some((a) => actionMatches(a, r.action));
-  const resource = () => (s.NotResource ? !listOf(s.NotResource).some((x) => resourceMatches(x, r.resource)) : listOf(s.Resource).some((x) => resourceMatches(x, r.resource)));
+  // A trust policy's statements have neither: they're about the role itself.
+  const resource = () => (!s.Resource && !s.NotResource ? true : s.NotResource ? !listOf(s.NotResource).some((x) => resourceMatches(x, r.resource)) : listOf(s.Resource).some((x) => resourceMatches(x, r.resource)));
   return action && resource() && conditionsMet(s, contextOf(r));
 }
 

@@ -44,7 +44,7 @@ export const QUOTAS = {
   firewallsPerRegion: 5, firewallPoliciesPerRegion: 20, firewallRuleGroupsPerRegion: 50, ruleGroupsPerFirewallPolicy: 20, firewallRuleGroupCapacity: 30_000, rulesPerFirewallPolicy: 30_000,
   prefixListsPerRegion: 100, entriesPerPrefixList: 1000,
   /** https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_iam-quotas.html. The versions are a fixed quota (API_CreatePolicyVersion.html). The number of users has no figure on that page, so it isn't checked. */
-  customerManagedPoliciesPerAccount: 1500, managedPoliciesPerUser: 10, versionsPerManagedPolicy: 5, charactersPerManagedPolicy: 6144,
+  customerManagedPoliciesPerAccount: 1500, managedPoliciesPerUser: 10, versionsPerManagedPolicy: 5, charactersPerManagedPolicy: 6144, rolesPerAccount: 1000, managedPoliciesPerRole: 20, charactersPerTrustPolicy: 2048,
 } as const;
 
 /** A UUID, as in "my-webacl-name|1234a1a-a1b1-12a1-abcd-a123b123456|REGIONAL": https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-wafv2-webacl.html. Network Firewall's ids look the same (FirewallId in API_Firewall.html, https://docs.aws.amazon.com/network-firewall/latest/APIReference/). */

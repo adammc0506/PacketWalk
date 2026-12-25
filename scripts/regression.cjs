@@ -3192,7 +3192,7 @@ async function awsTransitVpn(browser) {
   await s.ctx.close();
 }
 
-/** Step 7.1a: IAM users and policies. A user is refused with AWS's message until a policy allows the edit, and a deny beats an allow. */
+/** Steps 7.1a and 7.1b: IAM users, policies and roles. A user is refused with AWS's message until a policy allows the edit, and a deny beats an allow. */
 async function awsIam(browser) {
   const s = await open(browser);
   const main = s.page.locator("main");
@@ -3261,8 +3261,73 @@ async function awsIam(browser) {
   await go(s, "#/aws/iampolicies/NetworkAdministrator");
   await headingIs(s, "aws iam: an AWS managed policy", (h) => h === "NetworkAdministrator");
   await shot("iam-managed");
+
+  // Step 7.1b: a role that trusts the account. sam's policy has to allow switching too, and then its permissions are the only ones.
+  const top = s.page.locator('header [role="alert"]');
+  await who.selectOption({ label: "Root user" });
+  await go(s, "#/aws/iamroles");
+  await button("Create role").click();
+  await field("Role name").fill("Test-network");
+  const trust = await field("Trust policy (JSON)").inputValue();
+  await field("Trust policy (JSON)").fill(trust.replace(":root", ":user/nobody"));
+  await submit("Create role");
+  await alert("Invalid principal in policy", "a trust policy with an unknown user is refused");
+  await field("Trust policy (JSON)").fill(trust);
+  await main.getByLabel("AmazonVPCFullAccess", { exact: true }).check();
+  await shot("iam-create-role");
+  await submit("Create role");
+  await headingIs(s, "aws iam: the new role opens", (h) => h === "Test-network | Permissions", false);
+  await everyTab(s, "aws iam role", true);
+  await who.selectOption({ label: "sam" });
+  await who.selectOption({ label: "Test-network" });
+  check(await until(async () => (await top.innerText().catch(() => "")).includes("because no identity-based policy allows the sts:AssumeRole action")), label("sam can't switch to a role without a policy that allows it"));
+  await shot("iam-switch-refused");
+  check((await who.locator("option:checked").innerText()) === "sam", label("and is still sam"));
+  await who.selectOption({ label: "Root user" });
+  check(await until(async () => (await top.count()) === 0), label("the refusal goes with the next choice"));
+  await go(s, "#/aws/iampolicies");
+  await button("Create policy").click();
+  await field("Policy name").fill("switchers");
+  await main.getByLabel("Start from an example").selectOption({ label: "Switch to roles whose name starts with Test" });
+  await submit("Create policy");
+  await headingIs(s, "aws iam: the policy for switching opens", (h) => h === "switchers | Permissions", false);
+  await go(s, "#/aws/iamusers");
+  await main.locator("tbody tr", { hasText: "sam" }).locator("a").first().click();
+  await main.locator("form select").selectOption({ label: "switchers" });
+  await submit("Add permissions");
+  await who.selectOption({ label: "sam" });
+  await who.selectOption({ label: "Test-network" });
+  check(await until(async () => (await who.locator("option:checked").innerText()) === "Test-network"), label("with it sam switches"));
+  await go(s, "#/aws/vpcs");
+  await main.locator("table.grid tbody tr a").first().click();
+  await button("Delete VPC").click();
+  check(await until(async () => /^#\/aws\/vpcs$/.test(await s.page.evaluate(() => window.location.hash))), label("the role may delete a VPC, which sam's own policy denies"));
+  await go(s, "#/aws/iampolicies");
+  await button("Create policy").click();
+  await field("Policy name").fill("more");
+  await submit("Create policy");
+  await alert("User: arn:aws:sts::123456789012:assumed-role/Test-network/sam is not authorized to perform: iam:CreatePolicy", "what the role may not do is refused in the role's name");
+  await s.page.reload();
+  check(await until(async () => (await who.locator("option:checked").innerText()) === "Test-network"), label("still that role after a reload"));
+  await go(s, "#/aws/iamroles");
+  await main.locator("tbody a").first().click();
+  await main.getByRole("link", { name: "Who can switch" }).click();
+  check(await until(async () => (await main.locator("tbody tr", { hasText: "sam" }).innerText()).includes("Allow")), label("who can switch lists sam"));
+  await shot("iam-role-who");
+  await button("Switch back").click();
+  check(await until(async () => (await who.locator("option:checked").innerText()) === "sam"), label("switching back"));
+  await go(s, "#/aws/export");
+  const template = await main.locator("pre.code").innerText();
+  check(["AWS::IAM::User", "AWS::IAM::Role", "AWS::IAM::ManagedPolicy", "CAPABILITY_NAMED_IAM"].every((x) => template.includes(x)), label("users, roles and policies are in the template"));
+  check(!(await main.innerText()).includes("aren't in the template yet"), label("and the page doesn't say they're missing"));
   // A phone: the switcher fits in the top bar.
   await s.page.setViewportSize({ width: 375, height: 667 });
+  await who.selectOption({ label: "Test-network" });
+  await who.selectOption({ label: "Root user" });
+  await who.selectOption({ label: "Test-network" });
+  check(await until(async () => { const b = await top.boundingBox().catch(() => null); return !!b && b.x >= 0 && b.x + b.width <= 375 && b.height > 0; }), label("a refused switch is readable on a phone"));
+  await shot("iam-phone-refused");
+  await top.getByRole("button", { name: "Dismiss" }).click();
   await go(s, "#/aws/iamusers");
   check(await s.page.evaluate(() => { const bar = document.querySelector(".topbar"); return bar.scrollWidth <= bar.clientWidth && document.documentElement.scrollWidth <= window.innerWidth; }), label("the top bar fits a phone"));
   await shot("iam-phone");

@@ -316,6 +316,16 @@ describe("the API actions an edit takes", () => {
     n.go("iam:DeletePolicyVersion iam:CreatePolicyVersion", (t) => aws.editPolicy(t, p, document));
     n.go("iam:SetDefaultPolicyVersion", (t) => aws.setDefaultPolicyVersion(t, p, 3));
     n.go(NOTHING, (t) => aws.signIn(t, u));
+    const account = aws.accountTrustPolicy();
+    const r = n.go("iam:CreateRole iam:AttachRolePolicy", (t) => aws.createRole(t, { name: "admin", trustPolicy: account, policyArns: [vpcs] }));
+    n.go("iam:TagRole", (t) => aws.setTags(t, r, [{ key: "team", value: "net" }]));
+    n.go("iam:UntagRole", (t) => aws.setTags(t, r, []));
+    n.go("iam:AttachRolePolicy", (t) => aws.attachRolePolicy(t, r, "arn:aws:iam::aws:policy/AdministratorAccess"));
+    n.go("iam:DetachRolePolicy", (t) => aws.detachRolePolicy(t, r, "arn:aws:iam::aws:policy/AdministratorAccess"));
+    n.go("iam:UpdateAssumeRolePolicy", (t) => aws.updateTrustPolicy(t, r, account.replace("123456789012:root", "123456789012:user/sam")));
+    n.go(NOTHING, (t) => aws.assumeRole(t, r));
+    n.go(NOTHING, aws.switchBack);
+    n.go("iam:DetachRolePolicy iam:DeleteRole", (t) => aws.deleteRole(t, r));
     n.go("iam:DeletePolicyVersion iam:DeletePolicy", (t) => aws.deletePolicy(t, p));
     n.go("iam:DetachUserPolicy iam:DeleteUser", (t) => aws.deleteUser(t, u));
   });
@@ -336,5 +346,6 @@ describe("the API actions an edit takes", () => {
     expect(n.arns((t) => aws.createWebAcl(t, { name: "edge", defaultAction: "allow", scope: "cloudfront" }))).toEqual(["arn:aws:wafv2:us-east-1:123456789012:global/webacl/edge/*"]);
     expect(n.arns((t) => aws.createWebAcl(t, { name: "shop", defaultAction: "allow" }))).toEqual(["arn:aws:wafv2:eu-west-2:123456789012:regional/webacl/shop/*"]);
     expect(n.arns((t) => aws.createUser(t, { name: "sam" }))).toEqual(["arn:aws:iam::123456789012:user/sam"]);
+    expect(n.arns((t) => aws.createRole(t, { name: "admin", trustPolicy: aws.accountTrustPolicy() }))).toEqual(["arn:aws:iam::123456789012:role/admin"]);
   });
 });
