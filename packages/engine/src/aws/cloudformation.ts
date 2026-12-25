@@ -15,7 +15,7 @@
 // And aws-resource-networkfirewall-rulegroup.html, -firewallpolicy.html (with aws-properties-networkfirewall-firewallpolicy-firewallpolicy.html) and -firewall.html.
 // Functions are written in full (`Ref:`, `Fn::GetAtt:`), not as `!Ref`, because our YAML reader has no tags.
 import { cidrCovers } from "./cidr";
-import { SITE_TEXT, EMPTY_GROUP_TEXT, FIREWALL_TEXT, PROTOCOL_NUMBERS, STATELESS_ACTIONS, EDGE_FILE, EDGE_TEXT, OBJECTS_TEXT, readersOf, goneReaderText, GONE_ORIGIN_TEXT, DISTRIBUTION_TEXT, CLOUDFRONT_POLICIES, balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, wafMetric, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
+import { SITE_TEXT, EMPTY_GROUP_TEXT, FIREWALL_TEXT, PROTOCOL_NUMBERS, STATELESS_ACTIONS, EDGE_FILE, EDGE_TEXT, OBJECTS_TEXT, readersOf, goneReaderText, GONE_ORIGIN_TEXT, DISTRIBUTION_TEXT, CLOUDFRONT_POLICIES, balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, wafMetric, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames, VPN_ATTACHMENT_TEXT } from "./exportCommon";
 import { bucketPolicyFor, originBalancer, originBucket } from "./cloudfront";
 import { allowedMethods } from "./edge";
 import { peeringDns } from "./dns";
@@ -29,9 +29,10 @@ import { gatewayTableOf, isMain, routeTableFor } from "./routes";
 import { isDefaultGroup } from "./securityGroups";
 import { isAwsManagedList, serviceOf } from "./services";
 import { policyDocument } from "./vpcEndpoints";
-import { attachmentBetween } from "./transitGateways";
+import { anyAttachment, attachmentBetween } from "./transitGateways";
+import { vpnAttachmentOf } from "./vpn";
 import { CLOUDFRONT_WAF_REGION, scopeOf } from "./waf";
-import { gatewayEndpoints, interfaceEndpoints, REGION, type AwsTopology, type CacheBehavior, type Direction, type Distribution, type DistributionOrigin, type ListenerAction, type LoadBalancer, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Resource, type RulePeer, type SecurityGroup, type SecurityGroupRule, type Tag, type TargetGroup, type TrafficMatch, type WafAction, type WafScope, type WafStatement } from "./topology";
+import { gatewayEndpoints, interfaceEndpoints, REGION, shownName, type AwsTopology, type CacheBehavior, type Direction, type Distribution, type DistributionOrigin, type ListenerAction, type LoadBalancer, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Resource, type RulePeer, type SecurityGroup, type SecurityGroupRule, type Tag, type TargetGroup, type TrafficMatch, type WafAction, type WafScope, type WafStatement } from "./topology";
 
 type Yaml = string | number | boolean | Yaml[] | { [key: string]: Yaml | undefined };
 
@@ -143,10 +144,13 @@ export function toCloudFormation(topology: AwsTopology): string {
   /** The web ACLs that distributions have, by id: they're in the other template. */
   const aclParameters = new Map(t.webAcls.filter((a) => t.distributions.some((d) => d.webAclId === a.id)).map((a) => [a.id, { name: unique(`${webAcl(a)} Arn`), acl: a }]));
 
+  /** The ids of VPN connections' transit gateway attachments, by attachment: see VPN_ATTACHMENT_TEXT. */
+  const vpnAttachments = new Map(t.transitGatewayVpnAttachments.map((a) => { const c = t.vpnConnections.find((x) => x.id === a.vpnConnectionId)!; return [a.id, { name: unique(`${vpnConnection(c)} AttachmentId`), condition: unique(`Has ${vpnConnection(c)} Attachment`), connection: c }]; }));
+
   const lines: string[] = [];
   const comment = (text: string) => lines.push(`  # ${text}`);
-  const resource = (id: string, type: string, properties: { [key: string]: Yaml | undefined }, dependsOn?: string | string[]) =>
-    lines.push(...toYaml({ [id]: { Type: type.includes("::") ? type : `AWS::EC2::${type}`, DependsOn: dependsOn, ...(Object.values(properties).some((p) => p !== undefined && !(Array.isArray(p) && !p.length)) ? { Properties: properties } : {}) } }, 2));
+  const resource = (id: string, type: string, properties: { [key: string]: Yaml | undefined }, dependsOn?: string | string[], condition?: string) =>
+    lines.push(...toYaml({ [id]: { Type: type.includes("::") ? type : `AWS::EC2::${type}`, Condition: condition, DependsOn: dependsOn, ...(Object.values(properties).some((p) => p !== undefined && !(Array.isArray(p) && !p.length)) ? { Properties: properties } : {}) } }, 2));
   const vpcRef = (vpcId: string) => ref(vpc(t.vpcs.find((v) => v.id === vpcId)!));
 
   // An unchanged default group or ACL is the one AWS makes with the VPC. A changed one is exported as a new resource, because a template can add
@@ -218,7 +222,9 @@ export function toCloudFormation(topology: AwsTopology): string {
     resource(attachments.get(g.id)!, "VPCGatewayAttachment", { VpcId: vpcRef(g.vpcId), VpnGatewayId: ref(vpnGateway(g)) });
   }
   for (const c of t.vpnConnections) {
-    resource(vpnConnection(c), "VPNConnection", { Type: "ipsec.1", CustomerGatewayId: ref(customerGateway(t.customerGateways.find((g) => g.id === c.customerGatewayId)!)), VpnGatewayId: ref(vpnGateway(t.vpnGateways.find((g) => g.id === c.vpnGatewayId)!)), StaticRoutesOnly: c.staticRoutesOnly, Tags: tagList(c.tags) });
+    const given = vpnAttachments.get(vpnAttachmentOf(t, c)?.id ?? "");
+    if (given) comment(VPN_ATTACHMENT_TEXT(c, given.name));
+    resource(vpnConnection(c), "VPNConnection", { Type: "ipsec.1", CustomerGatewayId: ref(customerGateway(t.customerGateways.find((g) => g.id === c.customerGatewayId)!)), ...(c.transitGatewayId ? { TransitGatewayId: ref(tgw(t.transitGateways.find((g) => g.id === c.transitGatewayId)!)) } : { VpnGatewayId: ref(vpnGateway(t.vpnGateways.find((g) => g.id === c.vpnGatewayId)!)) }), StaticRoutesOnly: c.staticRoutesOnly, Tags: tagList(c.tags) });
     for (const r of c.staticRoutes) resource(unique(`${vpnConnection(c)} Route ${r === "0.0.0.0/0" ? "Default" : r}`), "VPNConnectionRoute", { VpnConnectionId: ref(vpnConnection(c)), DestinationCidrBlock: r });
   }
 
@@ -233,24 +239,26 @@ export function toCloudFormation(topology: AwsTopology): string {
   // association and propagation is written out.
   for (const g of t.transitGateways) {
     if (g.associationDefaultRouteTableId || g.propagationDefaultRouteTableId) comment(TGW_DEFAULTS_TEXT(g));
-    resource(tgw(g), "TransitGateway", { Description: g.description, DefaultRouteTableAssociation: "disable", DefaultRouteTablePropagation: "disable", Tags: tagList(g.tags) });
+    resource(tgw(g), "TransitGateway", { Description: g.description, DefaultRouteTableAssociation: "disable", DefaultRouteTablePropagation: "disable", VpnEcmpSupport: g.vpnEcmp === false ? "disable" : undefined, Tags: tagList(g.tags) });
   }
   for (const a of t.transitGatewayAttachments) resource(tgwAttachment(a), "TransitGatewayVpcAttachment", {
     TransitGatewayId: ref(tgw(t.transitGateways.find((g) => g.id === a.transitGatewayId)!)), VpcId: vpcRef(a.vpcId), SubnetIds: a.interfaces.map((n) => ref(subnet(t.subnets.find((s) => s.id === n.subnetId)!))),
     Options: { ApplianceModeSupport: a.applianceMode ? "enable" : "disable" }, Tags: tagList(a.tags),
   });
-  const attached = (id: string) => t.transitGatewayAttachments.find((a) => a.id === id);
+  const attachmentRef = (a: Resource): Yaml => ref(vpnAttachments.get(a.id)?.name ?? tgwAttachment(a));
+  const condition = (a: Resource | undefined) => a && vpnAttachments.get(a.id)?.condition;
+  const attachmentName = (a: Resource) => { const given = vpnAttachments.get(a.id); return given ? `${vpnConnection(given.connection)} Attachment` : tgwAttachment(a); };
   for (const r of t.transitGatewayRouteTables) {
     resource(tgwTable(r), "TransitGatewayRouteTable", { TransitGatewayId: ref(tgw(t.transitGateways.find((g) => g.id === r.transitGatewayId)!)), Tags: tagList(r.tags) });
-    const both = (a: Resource) => ({ TransitGatewayAttachmentId: ref(tgwAttachment(a)), TransitGatewayRouteTableId: ref(tgwTable(r)) });
-    for (const a of t.transitGatewayAttachments) {
-      if (a.routeTableId === r.id) resource(unique(`${tgwAttachment(a)} Association`), "TransitGatewayRouteTableAssociation", both(a));
-      if (r.propagatingIds.includes(a.id)) resource(unique(`${tgwTable(r)} From ${tgwAttachment(a)}`), "TransitGatewayRouteTablePropagation", both(a));
+    const both = (a: Resource) => ({ TransitGatewayAttachmentId: attachmentRef(a), TransitGatewayRouteTableId: ref(tgwTable(r)) });
+    for (const a of [...t.transitGatewayAttachments, ...t.transitGatewayVpnAttachments]) {
+      if (a.routeTableId === r.id) resource(unique(`${attachmentName(a)} Association`), "TransitGatewayRouteTableAssociation", both(a), undefined, condition(a));
+      if (r.propagatingIds.includes(a.id)) resource(unique(`${tgwTable(r)} From ${attachmentName(a)}`), "TransitGatewayRouteTablePropagation", both(a), undefined, condition(a));
     }
     for (const x of r.routes) {
-      const a = x.attachmentId ? attached(x.attachmentId) : undefined;
+      const a = anyAttachment(t, x.attachmentId);
       if (x.attachmentId && !a) comment(goneAttachmentText(r, x.destination));
-      resource(unique(`${tgwTable(r)} Route ${x.destination === "0.0.0.0/0" ? "Default" : x.destination}`), "TransitGatewayRoute", { TransitGatewayRouteTableId: ref(tgwTable(r)), DestinationCidrBlock: x.destination, ...(a ? { TransitGatewayAttachmentId: ref(tgwAttachment(a)) } : { Blackhole: true }) });
+      resource(unique(`${tgwTable(r)} Route ${x.destination === "0.0.0.0/0" ? "Default" : x.destination}`), "TransitGatewayRoute", { TransitGatewayRouteTableId: ref(tgwTable(r)), DestinationCidrBlock: x.destination, ...(a ? { TransitGatewayAttachmentId: attachmentRef(a) } : { Blackhole: true }) }, undefined, condition(a));
     }
   }
 
@@ -511,6 +519,9 @@ export function toCloudFormation(topology: AwsTopology): string {
   }
   for (const { name, service } of listParameters.values()) parameters[name] = { Type: "String", Description: `The ID of AWS's own prefix list ${service.serviceName}. To find it: aws ec2 describe-managed-prefix-lists --filters Name=prefix-list-name,Values=${service.serviceName}` };
   for (const { name, acl: a } of aclParameters.values()) parameters[name] = { Type: "String", Description: `The ARN of the web ACL ${a.name}, from the outputs of the stack made with ${EDGE_FILE}` };
+  // Empty the first time: "Has..." below leaves out what needs it.
+  for (const { name, connection } of vpnAttachments.values()) parameters[name] = { Type: "String", Default: "", Description: `The ID of the transit gateway attachment of ${shownName(connection) || "the VPN connection"}, once it's there. To find it: aws ec2 describe-transit-gateway-attachments --filters Name=resource-type,Values=vpn` };
+  const conditions: { [key: string]: Yaml } = Object.fromEntries([...vpnAttachments.values()].map(({ name, condition: has }) => [has, { "Fn::Not": [{ "Fn::Equals": [ref(name), ""] }] }]));
   const given = [...[...listParameters.values()].map((p) => `${p.name}=<pl-...>`), ...[...aclParameters.values()].map((p) => `${p.name}=<arn:aws:wafv2:...>`)];
   const hasResources = lines.some((l) => !l.startsWith("  #"));
   return [
@@ -520,6 +531,7 @@ export function toCloudFormation(topology: AwsTopology): string {
     'AWSTemplateFormatVersion: "2010-09-09"',
     "Description: A network built in PacketWalk",
     ...(Object.keys(parameters).length ? ["Parameters:", ...toYaml(parameters, 2)] : []),
+    ...(Object.keys(conditions).length ? ["Conditions:", ...toYaml(conditions, 2)] : []),
     ...(hasResources ? ["Resources:", ...lines] : ["Resources: {}"]),
     "",
   ].join("\n");

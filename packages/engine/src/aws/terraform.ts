@@ -17,9 +17,10 @@ import { gatewayTableOf, isMain } from "./routes";
 import { isDefaultGroup } from "./securityGroups";
 import { isAwsManagedList, serviceOf } from "./services";
 import { policyDocument } from "./vpcEndpoints";
-import { attachmentBetween } from "./transitGateways";
+import { anyAttachment, attachmentBetween, connectionOf, isVpnAttachment } from "./transitGateways";
+import { vpnAttachmentOf } from "./vpn";
 import { CLOUDFRONT_WAF_REGION, scopeOf } from "./waf";
-import { gatewayEndpoints, interfaceEndpoints, REGION, type AwsTopology, type CacheBehavior, type Direction, type ListenerAction, type NetworkAcl, type NetworkAclEntry, type Resource, type Route, type SecurityGroup, type SecurityGroupRule, type Tag, type WafAction, type WafScope, type WafStatement } from "./topology";
+import { gatewayEndpoints, interfaceEndpoints, REGION, type AnyTgwAttachment, type AwsTopology, type CacheBehavior, type Direction, type ListenerAction, type NetworkAcl, type NetworkAclEntry, type Resource, type Route, type SecurityGroup, type SecurityGroupRule, type Tag, type WafAction, type WafScope, type WafStatement } from "./topology";
 
 /** `${` and `%{` start a template in a quoted string; doubling the first character writes them as they are: https://developer.hashicorp.com/terraform/language/expressions/strings */
 const str = (s: string): string => JSON.stringify(s).replace(/([$%])\{/g, "$1$1{");
@@ -145,9 +146,11 @@ export function toTerraform(topology: AwsTopology): string {
     resource(customerGateway(g), [["type", str("ipsec.1")], ["ip_address", str(g.ipAddress)], [g.bgpAsn > 2147483647 ? "bgp_asn_extended" : "bgp_asn", g.bgpAsn], ["device_name", g.deviceName && str(g.deviceName)], tagsOf(g.tags)]);
   }
   for (const g of t.vpnGateways) resource(vpnGateway(g), [["vpc_id", g.vpcId && `${vpcOf(g.vpcId)}.id`], ["amazon_side_asn", g.amazonSideAsn], tagsOf(g.tags)]);
-  const vpnRoute = uniqueNames(identifier);
+  const vpnRoute = uniqueNames(identifier), vpnTag = uniqueNames(identifier);
   for (const c of t.vpnConnections) {
-    resource(vpnConnection(c), [["type", str("ipsec.1")], ["customer_gateway_id", `${customerGateway(t.customerGateways.find((g) => g.id === c.customerGatewayId)!)}.id`], ["vpn_gateway_id", `${vpnGateway(t.vpnGateways.find((g) => g.id === c.vpnGatewayId)!)}.id`], ["static_routes_only", c.staticRoutesOnly], tagsOf(c.tags)]);
+    resource(vpnConnection(c), [["type", str("ipsec.1")], ["customer_gateway_id", `${customerGateway(t.customerGateways.find((g) => g.id === c.customerGatewayId)!)}.id`], c.transitGatewayId ? ["transit_gateway_id", `${tgw(t.transitGateways.find((g) => g.id === c.transitGatewayId)!)}.id`] : ["vpn_gateway_id", `${vpnGateway(t.vpnGateways.find((g) => g.id === c.vpnGatewayId)!)}.id`], ["static_routes_only", c.staticRoutesOnly], tagsOf(c.tags)]);
+    // The tags of the connection aren't those of its attachment: "When associated with an EC2 Transit Gateway [...], the attachment ID", with aws_ec2_tag for tagging it (aws_vpn_connection page).
+    for (const g of vpnAttachmentOf(t, c)?.tags ?? []) resource(`aws_ec2_tag.${vpnTag(`${vpnConnection(c).split(".")[1]} attachment ${g.key}`)}`, [["resource_id", `${vpnConnection(c)}.transit_gateway_attachment_id`], ["key", str(g.key)], ["value", str(g.value)]]);
     for (const r of c.staticRoutes) resource(`aws_vpn_connection_route.${vpnRoute(`${vpnConnection(c).split(".")[1]} to ${r === "0.0.0.0/0" ? "default" : r}`)}`, [["vpn_connection_id", `${vpnConnection(c)}.id`], ["destination_cidr_block", str(r)]]);
   }
 
@@ -161,24 +164,34 @@ export function toTerraform(topology: AwsTopology): string {
   // propagation in two places, so its two `transit_gateway_default_...` arguments are false.
   for (const g of t.transitGateways) {
     if (g.associationDefaultRouteTableId || g.propagationDefaultRouteTableId) comment(TGW_DEFAULTS_TEXT(g));
-    resource(tgw(g), [["description", g.description && str(g.description)], ["default_route_table_association", str("disable")], ["default_route_table_propagation", str("disable")], tagsOf(g.tags)]);
+    resource(tgw(g), [["description", g.description && str(g.description)], ["default_route_table_association", str("disable")], ["default_route_table_propagation", str("disable")], ["vpn_ecmp_support", g.vpnEcmp === false ? str("disable") : undefined], tagsOf(g.tags)]);
   }
   for (const a of t.transitGatewayAttachments) resource(tgwAttachment(a), [
     ["transit_gateway_id", `${tgw(t.transitGateways.find((g) => g.id === a.transitGatewayId)!)}.id`], ["vpc_id", `${vpcOf(a.vpcId)}.id`], ["subnet_ids", refs(a.interfaces.map((n) => `${subnet(t.subnets.find((s) => s.id === n.subnetId)!)}.id`))],
     ["appliance_mode_support", str(a.applianceMode ? "enable" : "disable")], ["transit_gateway_default_route_table_association", false], ["transit_gateway_default_route_table_propagation", false], tagsOf(a.tags),
   ]);
+  // The names of VPC attachments first: they're unique already.
+  const taken = uniqueNames(identifier), byAttachment = new Map<string, string>();
+  const attachmentNames = (wish: string, id: string) => { if (!byAttachment.has(id)) byAttachment.set(id, taken(wish)); return byAttachment.get(id)!; };
+  for (const a of t.transitGatewayAttachments) attachmentNames(tgwAttachment(a).split(".")[1], a.id);
+  /** Its name, and an expression for its id. A VPN connection's comes with the connection. */
+  const attachmentIn = (a: AnyTgwAttachment): { name: string; id: string } => {
+    const address = isVpnAttachment(a) ? vpnConnection(connectionOf(t, a)!) : tgwAttachment(a);
+    return isVpnAttachment(a) ? { name: attachmentNames(`vpn ${address.split(".")[1]}`, a.id), id: `${address}.transit_gateway_attachment_id` } : { name: attachmentNames(address.split(".")[1], a.id), id: `${address}.id` };
+  };
   for (const r of t.transitGatewayRouteTables) {
     resource(tgwTable(r), [["transit_gateway_id", `${tgw(t.transitGateways.find((g) => g.id === r.transitGatewayId)!)}.id`], tagsOf(r.tags)]);
     const name = tgwTable(r).split(".")[1];
-    for (const a of t.transitGatewayAttachments) {
-      const both: Item[] = [["transit_gateway_attachment_id", `${tgwAttachment(a)}.id`], ["transit_gateway_route_table_id", `${tgwTable(r)}.id`]];
-      if (a.routeTableId === r.id) resource(`aws_ec2_transit_gateway_route_table_association.${tgwAttachment(a).split(".")[1]}`, both);
-      if (r.propagatingIds.includes(a.id)) resource(tgwPart("propagation", `${name} from ${tgwAttachment(a).split(".")[1]}`), both);
+    for (const a of [...t.transitGatewayAttachments, ...t.transitGatewayVpnAttachments]) {
+      const at = attachmentIn(a);
+      const both: Item[] = [["transit_gateway_attachment_id", at.id], ["transit_gateway_route_table_id", `${tgwTable(r)}.id`]];
+      if (a.routeTableId === r.id) resource(`aws_ec2_transit_gateway_route_table_association.${at.name}`, both);
+      if (r.propagatingIds.includes(a.id)) resource(tgwPart("propagation", `${name} from ${at.name}`), both);
     }
     for (const x of r.routes) {
-      const a = t.transitGatewayAttachments.find((y) => y.id === x.attachmentId);
+      const a = anyAttachment(t, x.attachmentId);
       if (x.attachmentId && !a) comment(goneAttachmentText(r, x.destination));
-      resource(tgwPart("route", `${name} to ${x.destination === "0.0.0.0/0" ? "default" : x.destination}`), [["destination_cidr_block", str(x.destination)], ["blackhole", a ? undefined : true], ["transit_gateway_attachment_id", a && `${tgwAttachment(a)}.id`], ["transit_gateway_route_table_id", `${tgwTable(r)}.id`]]);
+      resource(tgwPart("route", `${name} to ${x.destination === "0.0.0.0/0" ? "default" : x.destination}`), [["destination_cidr_block", str(x.destination)], ["blackhole", a ? undefined : true], ["transit_gateway_attachment_id", a && attachmentIn(a).id], ["transit_gateway_route_table_id", `${tgwTable(r)}.id`]]);
     }
   }
 

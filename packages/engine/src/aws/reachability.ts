@@ -15,7 +15,7 @@ import { activePeering } from "./peering";
 import { shareTransitGateway } from "./transitGateways";
 import { reservedAddresses } from "./cidr";
 import { cidrContains } from "../shared/ip";
-import type { AwsTopology, Direction, Instance, InternetGateway, NatGateway, NetworkAcl } from "./topology";
+import type { AwsTopology, Direction, Instance, InternetGateway, NatGateway, NetworkAcl, TransitGateway, TransitGatewayVpnAttachment } from "./topology";
 import { networkAclVerdict } from "./networkAcls";
 import {
   groupIdsOf, hostServiceAt, inAny, INTERNET_CLIENT_IP, isAddress, nodeOf, NOT_HOSTS, isTransit, portEdges, PRIVATE_BLOCKS, privateHolder, publicHolder, short, Stop, vpcIdOf, Walk,
@@ -203,6 +203,10 @@ class AnalysisWalk extends Walk {
   /** Both a VPN connection and a virtual private gateway can be in a path (BAD_STATE_VPN and the VGW_ codes in explanation-codes.html), but the guide doesn't say what the result is for an address on premises. */
   override throughVpn(_from: Node, dstIp: string, _srcIp: string, _ports: Ports, id: string): void {
     this.unsimulated(`The traffic gets as far as the virtual private gateway ${id}. AWS's documentation doesn't say what the result is for ${dstIp}, an address on premises. Test it from the instance's terminal instead.`);
+  }
+
+  override transitToSite(_from: Node, { tgw }: { tgw: TransitGateway }, _target: TransitGatewayVpnAttachment, dstIp: string): void {
+    this.unsimulated(`The traffic gets as far as the transit gateway ${tgw.id}. AWS's documentation doesn't say what the result is for ${dstIp}, an address on premises. Test it from the instance's terminal instead.`);
   }
 
   override refuseAtNat(nat: NatGateway, ip: string): never {

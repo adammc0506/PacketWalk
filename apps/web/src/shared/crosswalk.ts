@@ -191,8 +191,8 @@ export const CROSSWALK: CrossTopic[] = [
     },
     {
       id: "vpn-connection", azure: { name: "Connections", page: "connections" }, aws: { name: "Site-to-Site VPN connections", page: "vpnconnections", built: true },
-      difference: "Every AWS VPN connection comes with two tunnels. An Azure gateway is active-standby unless you choose active-active, where both instances build tunnels.",
-      sources: [`${LEARN}vpn-gateway/vpn-gateway-highlyavailable`, `${AWS}vpn/latest/s2svpn/how_it_works.html`],
+      difference: "Every AWS VPN connection comes with two tunnels. An Azure gateway is active-standby unless you choose active-active, where both instances build tunnels. An AWS connection can end at a transit gateway instead, for many VPCs at once.",
+      sources: [`${LEARN}vpn-gateway/vpn-gateway-highlyavailable`, `${AWS}vpn/latest/s2svpn/how_it_works.html`, `${AWS}vpc/latest/tgw/tgw-vpn-attachments.html`],
     },
     {
       id: "dedicated", azure: { name: "ExpressRoute circuits", page: "ercircuits" }, aws: { name: "Direct Connect connections", page: "directconnect" },

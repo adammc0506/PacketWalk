@@ -1,4 +1,4 @@
-// AWS Site-to-Site VPN over a virtual private gateway: customer gateways, connections with their two tunnels, static or dynamic (BGP) routing, and route propagation into the VPC's route tables.
+// AWS Site-to-Site VPN, to a virtual private gateway or a transit gateway: customer gateways, connections with their two tunnels, static or dynamic (BGP) routing, and route propagation into the VPC's route tables.
 // Pages without a full address are in https://docs.aws.amazon.com/vpn/latest/s2svpn/.
 //
 // PacketWalk has no real on-premises network, so each customer gateway carries a small simulated one, `site`: its CIDR blocks and a few hosts. AWS knows nothing of it. The same goes for what a customer gateway device
@@ -8,7 +8,8 @@ import { canonicalCidr } from "./cidr";
 import { nameTag, noTable, noVpc, QUOTAS, replace, tagProblem } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
 import { freePublicIp, publicIpOf } from "./instances";
-import { labelOf, newId, type AwsTopology, type CustomerGateway, type ListeningPort, type OnPremisesHost, type RouteTable, type VpnConnection, type VpnGateway } from "./topology";
+import { attachmentsOf, connectionOf, isVpnAttachment, anyAttachment, noTgw, TGW_ASN, tgwRoutesOf, vpnAttachmentsOf, withoutVpnAttachment, withVpnAttachment } from "./transitGateways";
+import { labelOf, newId, type AwsTopology, type CustomerGateway, type ListeningPort, type OnPremisesHost, type RouteTable, type TransitGatewayVpnAttachment, type VpnConnection, type VpnGateway } from "./topology";
 
 export const noVpnGateway = (id: string) => refuse("InvalidVpnGatewayID.NotFound", `The vpnGateway ID '${id}' does not exist`);
 export const noCustomerGateway = (id: string) => refuse("InvalidCustomerGatewayID.NotFound", `The customerGateway ID '${id}' does not exist`);
@@ -19,6 +20,10 @@ export const vpnGatewayOf = (t: AwsTopology, vpcId: string): VpnGateway | undefi
 export const connectionsOfGateway = (t: AwsTopology, id: string): VpnConnection[] => t.vpnConnections.filter((c) => c.vpnGatewayId === id);
 export const connectionsOfCustomer = (t: AwsTopology, id: string): VpnConnection[] => t.vpnConnections.filter((c) => c.customerGatewayId === id);
 export const customerGatewayOf = (t: AwsTopology, c: VpnConnection): CustomerGateway | undefined => t.customerGateways.find((g) => g.id === c.customerGatewayId);
+/** The attachment of a connection on a transit gateway. */
+export const vpnAttachmentOf = (t: AwsTopology, c: VpnConnection): TransitGatewayVpnAttachment | undefined => t.transitGatewayVpnAttachments.find((a) => a.vpnConnectionId === c.id);
+/** The VPCs at AWS's end: the one of the virtual private gateway, or all that the transit gateway attaches. Whether routes lead there is another matter. */
+export const vpcsBehind = (t: AwsTopology, c: VpnConnection): string[] => (c.transitGatewayId ? attachmentsOf(t, c.transitGatewayId).map((a) => a.vpcId) : [t.vpnGateways.find((g) => g.id === c.vpnGatewayId)?.vpcId ?? []].flat());
 export const siteHosts = (t: AwsTopology): { host: OnPremisesHost; at: CustomerGateway }[] => t.customerGateways.flatMap((at) => at.site.hosts.map((host) => ({ host, at })));
 
 /** "AWS selects one of the two redundant tunnels as the primary egress path", and "the health of a tunnel endpoint takes precedence over other routing attributes" (vpn-route-priority.html). So one that's up is enough. */
@@ -196,25 +201,37 @@ function cidrListProblem(cidrs: string[], what: string): AwsError | null {
   return cidrs.length > QUOTAS.routesPerVpnConnection ? bad(`A connection has at most ${QUOTAS.routesPerVpnConnection} static routes.`).error : null;
 }
 
-export interface VpnConnectionInput { name?: string; customerGatewayId: string; vpnGatewayId: string; /** "Static". Otherwise "Dynamic (requires BGP)", the default. */ staticRoutesOnly?: boolean; staticRoutes?: string[] }
+export interface VpnConnectionInput { name?: string; customerGatewayId: string; /** One of these two. */ vpnGatewayId?: string; transitGatewayId?: string; /** "Static". Otherwise "Dynamic (requires BGP)", the default. */ staticRoutesOnly?: boolean; staticRoutes?: string[] }
 
 /**
  * Two tunnels, both down: "By default, your customer gateway device must bring up the tunnels" (how_it_works.html), and it has to be configured first. See `setTunnels`.
  * "If you select the option to use BGP advertisement, then you cannot specify static routes" (VPNRoutingTypes.html).
  * The Amazon side's ASN "must be different from the ASN that you specified for the customer gateway" (SetUpVPNConnections.html). Checked here, and only for BGP, which is what uses it.
  * A second connection between the same two gateways: InvalidOption.Conflict, on https://docs.aws.amazon.com/AWSEC2/latest/APIReference/errors-overview.html.
+ *
+ * On a transit gateway instead: "If you specify a transit gateway, you cannot specify a virtual private gateway" (https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateVpnConnection.html).
+ * - Static routes go in its route tables: "For a VPN connection on a transit gateway, add, modify, or remove the static routes in the transit gateway route table" (vpn-edit-static-routes.html).
+ * - That conflict is only for a virtual private gateway. For more bandwidth, "create another VPN attachment at the transit gateway to the same existing customer gateway": https://aws.amazon.com/blogs/networking-and-content-delivery/scaling-vpn-throughput-using-aws-transit-gateway
+ * - No quota but the Region's: "subject to the total transit gateway attachments limit", 5,000 (vpn-limits.html).
+ * - One ASN on both sides isn't settled by the guide for a transit gateway, so it's refused as not simulated.
  */
 export function createVpnConnection(t: AwsTopology, input: VpnConnectionInput): Result {
   const cgw = t.customerGateways.find((g) => g.id === input.customerGatewayId);
   if (!cgw) return noCustomerGateway(input.customerGatewayId);
+  if (input.vpnGatewayId && input.transitGatewayId) return refuse("InvalidParameterCombination", "Specify a virtual private gateway or a transit gateway, not both.");
+  if (!input.vpnGatewayId && !input.transitGatewayId) return refuse("MissingParameter", "A VPN connection needs a virtual private gateway or a transit gateway.");
+  const tgw = t.transitGateways.find((g) => g.id === input.transitGatewayId);
+  if (input.transitGatewayId && !tgw) return noTgw(input.transitGatewayId);
   const vgw = t.vpnGateways.find((g) => g.id === input.vpnGatewayId);
-  if (!vgw) return noVpnGateway(input.vpnGatewayId);
+  if (!tgw && !vgw) return noVpnGateway(input.vpnGatewayId!);
   const routes = input.staticRoutes ?? [], fixed = !!input.staticRoutesOnly;
   if (!fixed && routes.length) return bad("A connection with dynamic routing can't have static routes: the customer gateway device advertises them with BGP.");
-  if (!fixed && cgw.bgpAsn === vgw.amazonSideAsn) return bad(`${cgw.id} and ${vgw.id} have the same ASN, ${cgw.bgpAsn}. With BGP the two sides need different ones.`);
-  const there = connectionsOfGateway(t, vgw.id);
+  if (tgw && routes.length) return bad(`A connection on a transit gateway has no static routes of its own. Create them in the route tables of ${tgw.id}.`);
+  if (tgw && !fixed && cgw.bgpAsn === TGW_ASN) return bad(`Not simulated: ${cgw.id} has the ASN of ${tgw.id}, ${TGW_ASN}. Use another one for BGP.`);
+  if (vgw && !fixed && cgw.bgpAsn === vgw.amazonSideAsn) return bad(`${cgw.id} and ${vgw.id} have the same ASN, ${cgw.bgpAsn}. With BGP the two sides need different ones.`);
+  const there = vgw ? connectionsOfGateway(t, vgw.id) : [];
   const twin = there.find((c) => c.customerGatewayId === cgw.id);
-  if (twin) return refuse("InvalidOption.Conflict", `A VPN connection between ${vgw.id} and ${cgw.id} already exists: ${labelOf(twin)}.`);
+  if (twin) return refuse("InvalidOption.Conflict", `A VPN connection between ${vgw!.id} and ${cgw.id} already exists: ${labelOf(twin)}.`);
   if (t.vpnConnections.length >= QUOTAS.vpnConnectionsPerRegion || there.length >= QUOTAS.vpnConnectionsPerGateway) return refuse("VpnConnectionLimitExceeded", `The default quota of VPN connections has been reached (${QUOTAS.vpnConnectionsPerRegion} per Region, ${QUOTAS.vpnConnectionsPerGateway} per virtual private gateway).`);
   const problem = tagProblem(nameTag(input.name)) ?? cidrListProblem(routes, "static routes");
   if (problem) return { error: problem };
@@ -223,17 +240,20 @@ export function createVpnConnection(t: AwsTopology, input: VpnConnectionInput): 
   if (!second) return refuse("ResourceLimitExceeded", "PacketWalk has no simulated public addresses left for the tunnels.");
   const [a, b] = insideCidrs(t);
   const c: VpnConnection = {
-    id: newId("vpn"), tags: nameTag(input.name), customerGatewayId: cgw.id, vpnGatewayId: vgw.id, staticRoutesOnly: fixed, staticRoutes: routes.map((r) => canonicalCidr(r)!),
+    id: newId("vpn"), tags: nameTag(input.name), customerGatewayId: cgw.id, ...(tgw ? { transitGatewayId: tgw.id } : { vpnGatewayId: vgw!.id }), staticRoutesOnly: fixed, staticRoutes: routes.map((r) => canonicalCidr(r)!),
     tunnels: [{ outsideIp: first, insideCidr: a, up: false }, { outsideIp: second, insideCidr: b, up: false }],
     // The sample configuration can't know the VPC's blocks either, but whoever sets up the device does.
-    deviceRoutes: fixed ? [...(t.vpcs.find((v) => v.id === vgw.vpcId)?.cidrs ?? [])] : [],
+    deviceRoutes: [],
   };
-  return { topology: { ...t, vpnConnections: [...t.vpnConnections, c] }, id: c.id };
+  if (fixed) c.deviceRoutes = [...new Set(t.vpcs.filter((v) => vpcsBehind(t, c).includes(v.id)).flatMap((v) => v.cidrs))].slice(0, QUOTAS.routesPerVpnConnection);
+  const made = { ...t, vpnConnections: [...t.vpnConnections, c] };
+  return { topology: tgw ? withVpnAttachment(made, tgw, c.id) : made, id: c.id };
 }
 
+/** On a transit gateway its attachment goes with it. Static routes to that stay, as blackholes. */
 export function deleteVpnConnection(t: AwsTopology, id: string): Result {
   if (!t.vpnConnections.some((c) => c.id === id)) return noVpnConnection(id);
-  return { topology: { ...t, vpnConnections: t.vpnConnections.filter((c) => c.id !== id) } };
+  return { topology: { ...withoutVpnAttachment(t, id), vpnConnections: t.vpnConnections.filter((c) => c.id !== id) } };
 }
 
 /** "Static IP prefixes". InvalidVpnConnection.InvalidType: "The specified VPN connection does not support static routes" (errors-overview.html, EC2 API reference). */
@@ -241,6 +261,8 @@ export function setVpnStaticRoutes(t: AwsTopology, id: string, cidrs: string[]):
   const c = t.vpnConnections.find((x) => x.id === id);
   if (!c) return noVpnConnection(id);
   if (!c.staticRoutesOnly) return refuse("InvalidVpnConnection.InvalidType", `${id} uses dynamic routing, so it doesn't support static routes.`);
+  // CreateVpnConnectionRoute is for "a VPN connection between an existing virtual private gateway and a VPN customer gateway" (its API page).
+  if (c.transitGatewayId) return bad(`${id} is on a transit gateway. Add the static routes to the route tables of ${c.transitGatewayId} instead.`);
   const problem = cidrListProblem(cidrs, "static routes");
   return problem ? { error: problem } : { topology: { ...t, vpnConnections: replace(t.vpnConnections, id, { staticRoutes: cidrs.map((x) => canonicalCidr(x)!) }) } };
 }
@@ -289,9 +311,19 @@ export function propagatedRoutes(t: AwsTopology, rt: RouteTable): { destination:
 
 /**
  * What the customer gateway device sends into its tunnels, most specific first. With static routing its own routes; with BGP the VPC's blocks, which it receives from the virtual private gateway: the BGP section of Juniper_Troubleshooting.html shows it with a VPC's 10.110.0.0/16.
+ * On a transit gateway, "the routes in the route table associated with the VPN attachment [...] are advertised to the customer gateway through BGP" (https://docs.aws.amazon.com/vpc/latest/tgw/how-transit-gateways-work.html), other VPN connections' too (vpn-limits.html). Blackholes aren't counted: no page
+ * says whether they're advertised, and nothing gets through one. A device ignores routes that have been through its own AS (RFC 4271, section 9.1.2), such as what it advertised itself.
  */
 export function deviceRoutesOf(t: AwsTopology, cgw: CustomerGateway): VpnRoute[] {
+  const advertised = (connection: VpnConnection): Cidr[] => {
+    const table = t.transitGatewayRouteTables.find((r) => r.id === vpnAttachmentOf(t, connection)?.routeTableId);
+    return (table ? tgwRoutesOf(t, table) : []).filter((r) => {
+      const from = anyAttachment(t, r.attachmentId), other = from && isVpnAttachment(from) ? connectionOf(t, from) : undefined;
+      return r.state === "active" && !(other && (other.customerGatewayId === cgw.id || customerGatewayOf(t, other)?.bgpAsn === cgw.bgpAsn));
+    }).map((r) => r.destination);
+  };
   return longestFirst(connectionsOfCustomer(t, cgw.id).filter(connectionUp).flatMap((connection) => {
+    if (connection.transitGatewayId && !connection.staticRoutesOnly) return advertised(connection).map((destination) => ({ destination, connection }));
     const vpcId = t.vpnGateways.find((g) => g.id === connection.vpnGatewayId)?.vpcId;
     return (connection.staticRoutesOnly ? connection.deviceRoutes : t.vpcs.find((v) => v.id === vpcId)?.cidrs ?? []).map((destination) => ({ destination, connection }));
   }));
@@ -319,6 +351,7 @@ export function vpnProblems(t: AwsTopology): (AwsError | null)[] {
       return amazonAsnProblem(g.amazonSideAsn) ?? (vpcId ? attachVpnGateway({ ...t, vpnGateways: [...t.vpnGateways.slice(0, i), detached] }, g.id, vpcId).error ?? null : null);
     }),
     ...t.vpnConnections.map((c, i) => createVpnConnection({ ...t, vpnConnections: t.vpnConnections.slice(0, i) }, c).error
+      ?? (c.transitGatewayId && !vpnAttachmentsOf(t, c.transitGatewayId).some((a) => a.vpnConnectionId === c.id) ? bad(`${c.id} has no attachment to ${c.transitGatewayId}.`).error : null)
       ?? cidrListProblem(c.deviceRoutes, "device's routes")
       ?? (c.tunnels.some((n) => publicIps.has(n.outsideIp) || t.vpnConnections.slice(0, i).some((x) => x.tunnels.some((y) => y.outsideIp === n.outsideIp))) ? bad(`A tunnel of ${c.id} has a public address that's in use.`).error : null)
       ?? (c.tunnels.some((n) => !cidrContains("169.254.0.0/16", n.insideCidr.split("/")[0]) || !n.insideCidr.endsWith("/30") || RESERVED_INSIDE_CIDRS.includes(n.insideCidr)) ? bad(`A tunnel of ${c.id} needs a /30 block of 169.254.0.0/16 that isn't reserved as its inside CIDR.`).error : null)),

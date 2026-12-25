@@ -20,6 +20,7 @@ export function awsSearch(q: string, t: aws.AwsTopology = aws.emptyTopology()): 
     ...resources("peerings", "Peering connection", t.peeringConnections),
     ...resources("transitgateways", "Transit gateway", t.transitGateways, (g: aws.TransitGateway) => [g.description ?? ""]),
     ...resources("tgwattachments", "Transit gateway attachment", t.transitGatewayAttachments, (a: aws.TransitGatewayAttachment) => a.interfaces.flatMap((n) => [n.id, n.privateIp])),
+    ...resources("tgwattachments", "Transit gateway attachment", t.transitGatewayVpnAttachments, (a: aws.TransitGatewayVpnAttachment) => [a.vpnConnectionId, ...t.vpnConnections.filter((c) => c.id === a.vpnConnectionId).map(aws.nameOf)]),
     ...resources("tgwroutetables", "Transit gateway route table", t.transitGatewayRouteTables),
     ...resources("customergateways", "Customer gateway", t.customerGateways, (g: aws.CustomerGateway) => [g.ipAddress, g.deviceName ?? "", ...g.site.cidrs, ...g.site.hosts.flatMap((h) => [h.name, h.ip])]),
     ...resources("vpngateways", "Virtual private gateway", t.vpnGateways),

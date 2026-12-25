@@ -1,6 +1,6 @@
-// Site-to-Site VPN: virtual private gateways, customer gateways and connections. Names and steps follow https://docs.aws.amazon.com/vpn/latest/s2svpn/SetUpVPNConnections.html
+// Site-to-Site VPN: virtual private gateways, customer gateways and connections, which can end at a transit gateway too. Names and steps follow https://docs.aws.amazon.com/vpn/latest/s2svpn/SetUpVPNConnections.html
 // What's on premises is simulated and says so: the network behind a customer gateway, and what its device does.
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { aws } from "@packetwalk/engine";
 import { Equivalent } from "../../shared/equivalent";
 import { awsHref } from "../../shared/nav";
@@ -262,7 +262,7 @@ function SiteTest({ gateway: g }: { gateway: aws.CustomerGateway }) {
   const { hosts } = g.site;
   const [picked, setSource] = useState("");
   // Something in a VPC that a connection of this gateway leads to, if there is anything.
-  const vpcs = aws.connectionsOfCustomer(t, g.id).flatMap((c) => t.vpnGateways.find((x) => x.id === c.vpnGatewayId)?.vpcId ?? []);
+  const vpcs = aws.connectionsOfCustomer(t, g.id).flatMap((c) => aws.vpcsBehind(t, c));
   const near = t.instances.find((i) => vpcs.includes(aws.subnetOf(t, i)?.vpcId ?? "")) ?? t.instances[0];
   const [destination, setDestination] = useState(near?.networkInterface.privateIp ?? "");
   const [protocol, setProtocol] = useState<"tcp" | "udp" | "icmp">("tcp");
@@ -306,14 +306,14 @@ export function VpnConnectionsPage() {
   const { topology: t } = useAwsStore();
   const [creating, setCreating] = useState(false);
   return (
-    <BladeLayout home={awsHref()} crumbs={[{ label: "Site-to-Site VPN connections" }]} title="Site-to-Site VPN connections" type="Encrypted tunnels between a VPC and your own site" icon="i-vpn"
+    <BladeLayout home={awsHref()} crumbs={[{ label: "Site-to-Site VPN connections" }]} title="Site-to-Site VPN connections" type="Encrypted tunnels between AWS and your own site" icon="i-vpn"
       commands={<Cmd onClick={() => setCreating(true)}>Create VPN connection</Cmd>}>
       <Equivalent cloud="aws" page="vpnconnections" />
       {creating && <CreateVpnConnection onClose={() => setCreating(false)} />}
-      {t.vpnConnections.length === 0 ? <Empty>No VPN connections yet. One needs a <a href={awsHref("customergateways")}>customer gateway</a> for your side and a <a href={awsHref("vpngateways")}>virtual private gateway</a> for the VPC's.</Empty> : (
+      {t.vpnConnections.length === 0 ? <Empty>No VPN connections yet. One needs a <a href={awsHref("customergateways")}>customer gateway</a> for your side and a <a href={awsHref("vpngateways")}>virtual private gateway</a> for the VPC's, or a <a href={awsHref("transitgateways")}>transit gateway</a> for many VPCs.</Empty> : (
         <div className="grid-wrap">
           <table className="grid">
-            <thead><tr><th>Name</th><th>VPN ID</th><th>Status</th><th>Virtual private gateway</th><th>Customer gateway</th><th>Routing</th></tr></thead>
+            <thead><tr><th>Name</th><th>VPN ID</th><th>Status</th><th>Virtual private gateway</th><th>Transit gateway</th><th>Customer gateway</th><th>Routing</th></tr></thead>
             <tbody>
               {t.vpnConnections.map((c) => (
                 <tr key={c.id}>
@@ -321,6 +321,7 @@ export function VpnConnectionsPage() {
                   <td className="mono"><a href={awsHref("vpnconnections", c.id)}>{c.id}</a></td>
                   <td>{statusOf(c)}</td>
                   <td><ResourceLink page="vpngateways" of={t.vpnGateways.find((g) => g.id === c.vpnGatewayId)} /></td>
+                  <td><ResourceLink page="transitgateways" of={t.transitGateways.find((g) => g.id === c.transitGatewayId)} /></td>
                   <td><ResourceLink page="customergateways" of={aws.customerGatewayOf(t, c)} /></td>
                   <td>{routing(c)}</td>
                 </tr>
@@ -337,29 +338,35 @@ function CreateVpnConnection({ onClose }: { onClose: () => void }) {
   const { topology: t } = useAwsStore();
   const { error, run } = useAction();
   const [name, setName] = useState("");
+  // "For Target gateway type, choose either Virtual private gateway or Transit gateway": SetUpVPNConnections.html and the pages after it.
+  const [onTransit, setOnTransit] = useState(!t.vpnGateways.length && t.transitGateways.length > 0);
   const [vgw, setVgw] = useState(t.vpnGateways[0]?.id ?? "");
+  const [tgw, setTgw] = useState(t.transitGateways[0]?.id ?? "");
   const [cgw, setCgw] = useState(t.customerGateways[0]?.id ?? "");
   const [fixed, setFixed] = useState(false);
   const [typed, setRoutes] = useState<string>();
-  if (!t.vpnGateways.length || !t.customerGateways.length) return (
+  const noEnd = !t.vpnGateways.length && !t.transitGateways.length;
+  if (noEnd || !t.customerGateways.length) return (
     <div className="panel">
-      <p>A VPN connection joins two gateways. {!t.vpnGateways.length && <><a href={awsHref("vpngateways")}>Create a virtual private gateway</a> for the VPC first. </>}{!t.customerGateways.length && <><a href={awsHref("customergateways")}>Create a customer gateway</a> for your own site first.</>}</p>
+      <p>A VPN connection joins two gateways. {noEnd && <><a href={awsHref("vpngateways")}>Create a virtual private gateway</a> for the VPC first, or a <a href={awsHref("transitgateways")}>transit gateway</a> for many VPCs. </>}{!t.customerGateways.length && <><a href={awsHref("customergateways")}>Create a customer gateway</a> for your own site first.</>}</p>
       <button className="cmd" type="button" onClick={onClose}>Close</button>
     </div>
   );
   const routes = typed ?? t.customerGateways.find((g) => g.id === cgw)?.site.cidrs.join(", ") ?? "";
   return (
-    <form className="panel" onSubmit={(e) => { e.preventDefault(); const id = run((d) => aws.createVpnConnection(d, { name, vpnGatewayId: vgw, customerGatewayId: cgw, staticRoutesOnly: fixed, ...(fixed ? { staticRoutes: blocks(routes) } : {}) })); if (id) window.location.hash = awsHref("vpnconnections", String(id), "tunnels"); }}>
+    <form className="panel" onSubmit={(e) => { e.preventDefault(); const id = run((d) => aws.createVpnConnection(d, { name, ...(onTransit ? { transitGatewayId: tgw } : { vpnGatewayId: vgw }), customerGatewayId: cgw, staticRoutesOnly: fixed, ...(fixed && !onTransit ? { staticRoutes: blocks(routes) } : {}) })); if (id) window.location.hash = awsHref("vpnconnections", String(id), "tunnels"); }}>
       <h2>Create VPN connection</h2>
       <Refusal error={error} />
       <div className="form-grid">
         <label>Name tag (optional)<input value={name} onChange={(e) => setName(e.target.value)} placeholder="my-vpn-connection-01" /></label>
-        <label>Virtual private gateway<select value={vgw} onChange={(e) => setVgw(e.target.value)}>{t.vpnGateways.map((g) => <option key={g.id} value={g.id}>{aws.labelOf(g)}</option>)}</select></label>
+        <label>Target gateway type<select value={onTransit ? "tgw" : "vgw"} onChange={(e) => setOnTransit(e.target.value === "tgw")}><option value="vgw" disabled={!t.vpnGateways.length}>Virtual private gateway</option><option value="tgw" disabled={!t.transitGateways.length}>Transit gateway</option></select></label>
+        {onTransit ? <label>Transit gateway<select value={tgw} onChange={(e) => setTgw(e.target.value)}>{t.transitGateways.map((g) => <option key={g.id} value={g.id}>{aws.labelOf(g)}</option>)}</select></label> : <label>Virtual private gateway<select value={vgw} onChange={(e) => setVgw(e.target.value)}>{t.vpnGateways.map((g) => <option key={g.id} value={g.id}>{aws.labelOf(g)}</option>)}</select></label>}
         <label>Customer gateway ID<select value={cgw} onChange={(e) => setCgw(e.target.value)}>{t.customerGateways.map((g) => <option key={g.id} value={g.id}>{aws.labelOf(g)}</option>)}</select></label>
         <label>Routing options<select value={fixed ? "static" : "dynamic"} onChange={(e) => setFixed(e.target.value === "static")}><option value="dynamic">Dynamic (requires BGP)</option><option value="static">Static</option></select></label>
-        {fixed && <label>Static IP prefixes<input className="mono" value={routes} onChange={(e) => setRoutes(e.target.value)} placeholder="192.168.0.0/16" /></label>}
+        {fixed && !onTransit && <label>Static IP prefixes<input className="mono" value={routes} onChange={(e) => setRoutes(e.target.value)} placeholder="192.168.0.0/16" /></label>}
       </div>
-      <p className="hint">{fixed ? "The CIDR blocks of your own network. The virtual private gateway sends on nothing else." : "The customer gateway device tells AWS its CIDR blocks with BGP, and learns the VPC's. Use this when your device supports it."} A VPN connection to a transit gateway, IPv6, acceleration, certificates and tunnel options aren't simulated.</p>
+      <p className="hint">{onTransit ? (fixed ? "The connection gets an attachment to the transit gateway. With static routing nothing is propagated: add a static route for your own network to the transit gateway's route tables afterwards." : "The connection gets an attachment to the transit gateway. The customer gateway device tells AWS its CIDR blocks with BGP, and learns what's in the route table that the attachment is associated with.")
+        : fixed ? "The CIDR blocks of your own network. The virtual private gateway sends on nothing else." : "The customer gateway device tells AWS its CIDR blocks with BGP, and learns the VPC's. Use this when your device supports it."} IPv6, acceleration, certificates and tunnel options aren't simulated.</p>
       <div className="actions"><button className="cmd primary" type="submit">Create VPN connection</button><button className="cmd" type="button" onClick={onClose}>Cancel</button></div>
     </form>
   );
@@ -375,7 +382,10 @@ export function VpnConnectionPage({ id, tab = "details" }: { id: string; tab?: s
   const vgw = t.vpnGateways.find((g) => g.id === c.vpnGatewayId);
   const cgw = aws.customerGatewayOf(t, c);
   const vpc = t.vpcs.find((v) => v.id === vgw?.vpcId);
+  const tgw = t.transitGateways.find((g) => g.id === c.transitGatewayId);
+  const attachment = aws.vpnAttachmentOf(t, c);
   const up = aws.connectionUp(c);
+  const learned = cgw ? aws.deviceRoutesOf(t, cgw).filter((r) => r.connection.id === c.id).map((r) => r.destination) : [];
   return (
     <AwsBlade page="vpnconnections" list="Site-to-Site VPN connections" resource={c} type="VPN connection" icon="i-vpn" tabs={VPN_TABS} tab={tab}
       actions={<DeleteButton label="Delete VPN connection" back={awsHref("vpnconnections")} run={run} action={(d) => aws.deleteVpnConnection(d, id)} confirmText={`Delete ${aws.labelOf(c)}? A new connection gets other tunnel addresses, so the customer gateway device would have to be configured again.`} />}>
@@ -385,15 +395,16 @@ export function VpnConnectionPage({ id, tab = "details" }: { id: string; tab?: s
           <Essentials rows={[
             ["VPN ID", <span className="mono">{c.id}</span>],
             ["Status", statusOf(c)],
-            ["Virtual private gateway", <ResourceLink page="vpngateways" of={vgw} />],
+            ...(tgw ? [["Transit gateway", <ResourceLink page="transitgateways" of={tgw} />], ["Transit gateway attachment", <ResourceLink page="tgwattachments" of={attachment} />]] as [string, ReactNode][] : [["Virtual private gateway", <ResourceLink page="vpngateways" of={vgw} />]] as [string, ReactNode][]),
             ["Customer gateway", <ResourceLink page="customergateways" of={cgw} />],
             ["Customer gateway address", <span className="mono">{cgw?.ipAddress}</span>],
-            ["VPC", <ResourceLink page="vpcs" of={vpc} />],
+            ...(tgw ? [] : [["VPC", <ResourceLink page="vpcs" of={vpc} />]] as [string, ReactNode][]),
             ["Routing", routing(c)],
             ["Type", "ipsec.1"],
           ]} />
           {!up && <div className="banner aws-after">Both tunnels are down. By default the customer gateway device brings them up, and it isn't configured yet. <a href={awsHref("vpnconnections", id, "tunnels")}>Go to the tunnels</a></div>}
-          {!vpc && <div className="banner aws-after">The virtual private gateway isn't attached to a VPC, so there's nothing at AWS's end. <a href={awsHref("vpngateways", c.vpnGatewayId)}>Attach it</a></div>}
+          {!tgw && !vpc && <div className="banner aws-after">The virtual private gateway isn't attached to a VPC, so there's nothing at AWS's end. <a href={awsHref("vpngateways", c.vpnGatewayId!)}>Attach it</a></div>}
+          {tgw && attachment && !attachment.routeTableId && <div className="banner aws-after">The attachment isn't associated with a transit gateway route table, so whatever comes from on premises is dropped. <a href={awsHref("tgwroutetables")}>Associate it with one</a></div>}
         </>
       )}
       {tab === "tunnels" && (
@@ -413,14 +424,16 @@ export function VpnConnectionPage({ id, tab = "details" }: { id: string; tab?: s
             </table>
           </div>
           {!(c.tunnels[0].up && c.tunnels[1].up) && <div className="actions"><button type="button" className="cmd primary" onClick={() => run((d) => aws.setTunnels(d, id, [true, true]))}>Configure the device for both tunnels</button></div>}
-          <p className="hint aws-after">On AWS you download a configuration file here and set up your own device with it. In PacketWalk ticking a tunnel stands for that, and clearing it for an outage. AWS picks the tunnel it sends through: here it's the first that's up. IKE, pre-shared keys and encryption settings aren't simulated.</p>
+          <p className="hint aws-after">On AWS you download a configuration file here and set up your own device with it. In PacketWalk ticking a tunnel stands for that, and clearing it for an outage. AWS picks the tunnel it sends through: here it's the first that's up.{tgw && !c.staticRoutesOnly && tgw.vpnEcmp !== false ? " With ECMP a transit gateway spreads its connections over both, so your device has to allow asymmetric routing." : ""} IKE, pre-shared keys and encryption settings aren't simulated.</p>
         </>
       )}
-      {tab === "routes" && (c.staticRoutesOnly
+      {tab === "routes" && (tgw ? <Empty>{c.staticRoutesOnly ? <>On a transit gateway the static routes aren't here. Add one for {cgw?.site.cidrs.join(", ") || "your own network"}, to this attachment, in each <a href={awsHref("transitgateways", tgw.id, "routetables")}>route table of the transit gateway</a> that should lead on premises.</> : <>This connection uses dynamic routing. The customer gateway device advertises its blocks with BGP: {aws.remoteCidrs(t, c).join(", ") || "none"}. They appear in the <a href={awsHref("transitgateways", tgw.id, "routetables")}>route tables of the transit gateway</a> that the attachment propagates to.</>}</Empty>
+        : c.staticRoutesOnly
         ? <Cidrs key={c.staticRoutes.join()} title="Edit static routes" label="Static IP prefixes, one on each line" value={c.staticRoutes} run={(cidrs) => run((d) => aws.setVpnStaticRoutes(d, id, cidrs))} hint="The CIDR blocks of your own network. The virtual private gateway sends on nothing else, and route propagation puts them in the VPC's route tables while the connection is up." />
         : <Empty>This connection uses dynamic routing. The customer gateway device advertises its blocks with BGP: {aws.remoteCidrs(t, c).join(", ") || "none"}.</Empty>)}
       {tab === "device" && (c.staticRoutesOnly
         ? <Cidrs key={c.deviceRoutes.join()} title="Routes on the device (simulated)" label="CIDR blocks it sends into the tunnels, one on each line" value={c.deviceRoutes} run={(cidrs) => run((d) => aws.setDeviceRoutes(d, id, cidrs))} hint="With static routing somebody has to tell the device what's in AWS, or nothing from your side, not even a reply, finds its way into a tunnel. AWS can't see or change this." />
+        : tgw ? <Empty>{up ? <>With BGP the device learns what's in the transit gateway route table that this attachment is associated with: {learned.join(", ") || "nothing at the moment"}.</> : "With BGP the device learns its routes from the transit gateway, once a tunnel is up."}</Empty>
         : <Empty>With BGP the device learns the VPC's blocks from the virtual private gateway: {vpc?.cidrs.join(", ") ?? "none, because the gateway isn't attached to a VPC"}.</Empty>)}
     </AwsBlade>
   );

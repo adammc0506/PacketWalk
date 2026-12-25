@@ -2852,12 +2852,109 @@ async function awsVpn(browser) {
   await s.ctx.close();
 }
 
+/** Step 6.1b: a VPN connection as a transit gateway attachment, from a save of before there were any: two VPCs and an office, with BGP and a second connection, tests both ways, route tables, the map and the exports. */
+async function awsTransitVpn(browser) {
+  const label = (t) => `aws transit vpn: ${t}`;
+  const tags = (x) => [{ key: "Name", value: x }];
+  const all = [{ number: 100, protocol: "-1", cidr: "0.0.0.0/0", action: "allow" }];
+  const both = [["app", 1], ["data", 2]];
+  const topology = {
+    region: "eu-west-2",
+    vpcs: both.map(([name, n]) => ({ id: `vpc-${n}`, tags: tags(name), cidrs: [`10.${n}.0.0/16`], mainRouteTableId: `rtb-${n}`, defaultNetworkAclId: `acl-${n}` })),
+    subnets: both.map(([name, n]) => ({ id: `subnet-${n}`, tags: tags(`${name}-a`), vpcId: `vpc-${n}`, az: "eu-west-2a", cidr: `10.${n}.1.0/24` })),
+    routeTables: both.map(([, n]) => ({ id: `rtb-${n}`, tags: [], vpcId: `vpc-${n}`, routes: [{ destination: "0.0.0.0/0", target: { type: "transit-gateway", id: "tgw-1" } }] })),
+    securityGroups: both.map(([, n]) => ({ id: `sg-${n}`, tags: [], vpcId: `vpc-${n}`, name: "default", description: "default VPC security group", inbound: [{ id: `sgr-${n}1`, protocol: "tcp", from: 443, to: 443, peer: { cidr: "192.168.0.0/16" } }], outbound: [{ id: `sgr-${n}2`, protocol: "-1", peer: { cidr: "0.0.0.0/0" } }] })),
+    networkAcls: both.map(([, n]) => ({ id: `acl-${n}`, tags: [], vpcId: `vpc-${n}`, inbound: all, outbound: all })),
+    instances: both.map(([name, n]) => ({ id: `i-${n}`, tags: tags(`${name}-1`), subnetId: `subnet-${n}`, state: "running", os: "Ubuntu", listening: [{ protocol: "tcp", port: 443 }], networkInterface: { id: `eni-${n}`, privateIp: `10.${n}.1.10`, securityGroupIds: [`sg-${n}`], autoAssignPublicIp: false } })),
+    transitGateways: [{ id: "tgw-1", tags: tags("hub"), associationDefaultRouteTableId: "tgw-rtb-1", propagationDefaultRouteTableId: "tgw-rtb-1" }],
+    transitGatewayAttachments: both.map(([name, n]) => ({ id: `tgw-attach-${n}`, tags: tags(name), transitGatewayId: "tgw-1", vpcId: `vpc-${n}`, interfaces: [{ subnetId: `subnet-${n}`, id: `eni-t${n}`, privateIp: `10.${n}.1.4` }], applianceMode: false, routeTableId: "tgw-rtb-1" })),
+    transitGatewayRouteTables: [{ id: "tgw-rtb-1", tags: tags("main"), transitGatewayId: "tgw-1", propagatingIds: ["tgw-attach-1", "tgw-attach-2"], routes: [] }],
+    customerGateways: [{ id: "cgw-1", tags: tags("office"), ipAddress: "198.51.100.77", bgpAsn: 65000, site: { cidrs: ["192.168.0.0/16"], hosts: [{ id: "host-1", name: "files-1", ip: "192.168.1.20", listening: [{ protocol: "tcp", port: 445 }] }] } }],
+  };
+  const s = await open(browser, { "packetwalk.aws.sandbox.v1": JSON.stringify({ topology, startId: "empty", visited: [] }) });
+  const main = s.page.locator("main");
+  const button = (name) => main.getByRole("button", { name, exact: true });
+  const submit = (name) => main.locator("form").getByRole("button", { name, exact: true }).click();
+  const field = (name) => main.getByLabel(name, { exact: true });
+  const pick = (name, value) => main.getByRole("combobox", { name, exact: true }).selectOption(value);
+  const shows = async (text, what) => check(await until(async () => (await main.innerText()).includes(text)), label(what));
+  const shot = async (name) => { if (process.env.SHOTS) await s.page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true }); };
+  const idOf = async (kind) => { await until(async () => (await s.page.evaluate(() => window.location.hash)).startsWith(`#/aws/${kind}/`)); return (await s.page.evaluate(() => window.location.hash)).split("/")[3]; };
+  const connect = async (n, text, what) => {
+    await go(s, `#/aws/instances/i-${n}/terminal`);
+    await main.locator(".term-input").fill("nc -zv 192.168.1.20 445");
+    await main.locator(".term-input").press("Enter");
+    const read = async () => (await main.locator('.term [role="log"]').innerText().catch(() => "")).split("nc -zv 192.168.1.20").pop();
+    check(await until(async () => (await read()).includes(text)), `${label(what)}: "${(await read()).slice(0, 300)}"`);
+  };
+
+  await go(s, "#/aws/vpnconnections");
+  await button("Create VPN connection").first().click();
+  check((await main.getByRole("combobox", { name: "Target gateway type", exact: true }).inputValue()) === "tgw", label("without a virtual private gateway the form offers the transit gateway"));
+  await field("Name tag (optional)").fill("to-office");
+  await submit("Create VPN connection");
+  const vpn = await idOf("vpnconnections");
+  await connect(1, "has no route to 192.168.1.20", "nothing is propagated while the tunnels are down");
+  await go(s, `#/aws/vpnconnections/${vpn}/tunnels`);
+  await button("Configure the device for both tunnels").click();
+  await everyTab(s, "aws vpn connection on a transit gateway", true);
+  await go(s, `#/aws/vpnconnections/${vpn}/device`);
+  await shows("10.1.0.0/16, 10.2.0.0/16", "the device learns both VPCs");
+  await shot("tvpn-device");
+  await connect(1, "succeeded", "app-1 reaches the office");
+  await connect(2, "succeeded", "and so does data-1");
+  await go(s, "#/aws/map");
+  check((await main.locator(".aws-map .path.ok .path-line").count()) === 1 && (await main.locator(".tgw-box.on-path.ok").count()) === 1 && (await main.locator(".aws-site .on-path.ok").count()) === 2, label("the map draws the path from data-1 to the office"));
+  await shot("tvpn-map");
+  await go(s, "#/aws/tgwroutetables/tgw-rtb-1/routes");
+  check((await main.locator("tbody tr", { hasText: "192.168.0.0/16" }).innerText()).includes("Propagated"), label("the office's block is propagated"));
+  await shot("tvpn-routes");
+
+  await go(s, "#/aws/tgwattachments");
+  await shot("tvpn-attachments");
+  await button("Create transit gateway attachment").first().click();
+  await pick("Attachment type", "vpn");
+  await shot("tvpn-create");
+  await submit("Create transit gateway attachment");
+  await until(async () => (await s.page.evaluate(() => window.location.hash)).startsWith("#/aws/vpnconnections/"));
+  await button("Configure the device for both tunnels").click();
+  await go(s, "#/aws/tgwroutetables/tgw-rtb-1/routes");
+  check((await main.locator("tbody tr", { hasText: "192.168.0.0/16" }).innerText()).match(/tgw-attach-/g)?.length === 2, label("a second connection shares the route (ECMP)"));
+  await go(s, "#/aws/customergateways/cgw-1/test");
+  await field("To IP address").fill("10.2.1.10");
+  await submit("Test connection");
+  await shows("Reachable: TCP 443 on data-1", "the office reaches data-1");
+  await shot("tvpn-test");
+  await go(s, "#/aws/map");
+  check((await main.locator(".aws-map .path.ok .path-line").count()) === 1, label("and the map draws that too"));
+
+  await go(s, "#/aws/tgwroutetables/tgw-rtb-1/associations");
+  await button("Delete the association of data, 10.2.0.0/16").click();
+  await connect(2, "isn't associated with a transit gateway route table", "without an association data-1 can't reach the office");
+  await go(s, "#/aws/export");
+  await shows("HasVpnConnectionToOfficeAttachment", "the export takes the attachment's ID as a parameter");
+  await s.page.reload();
+  await go(s, "#/aws/tgwattachments");
+  await main.locator("tbody tr", { hasText: "to-office" }).locator("a").first().click();
+  await idOf("tgwattachments");
+  await everyTab(s, "aws vpn attachment", true);
+  await shot("tvpn-attachment");
+  await go(s, "#/aws/transitgateways/tgw-1");
+  await everyTab(s, "aws transit gateway with a VPN", true);
+  await go(s, `#/aws/vpnconnections/${vpn}`);
+  await button("Delete VPN connection").click();
+  await go(s, "#/aws/tgwattachments");
+  check((await main.locator("tbody tr").count()) === 3, label("the attachment goes with its connection, also after a reload"));
+  noErrors(s, "aws transit vpn");
+  await s.ctx.close();
+}
+
 (async () => {
   const started = Date.now();
   const browser = await chromium.launch();
-  // Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "aws gateway route table": awsGatewayRouteTable, "aws domain lists": awsDomainLists, "aws central inspection": awsInspection, "aws vpn": awsVpn, "shared pages": sharedPages };
-  await Promise.all(Object.entries(parts).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
+  // ONLY="aws vpn" runs one part, while working on it. Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "aws gateway route table": awsGatewayRouteTable, "aws domain lists": awsDomainLists, "aws central inspection": awsInspection, "aws vpn": awsVpn, "aws transit vpn": awsTransitVpn, "shared pages": sharedPages };
+  await Promise.all(Object.entries(parts).filter(([name]) => !process.env.ONLY || process.env.ONLY === name).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);
   console.log(`\n${passed} checks passed in ${Math.round((Date.now() - started) / 1000)} s`);

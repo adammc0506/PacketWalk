@@ -178,9 +178,11 @@ export interface TransitGateway extends Resource {
   description?: string;
   associationDefaultRouteTableId?: string;
   propagationDefaultRouteTableId?: string;
+  /** "VPN ECMP support" turned off. Absent: on, the default. */
+  vpnEcmp?: false;
 }
 
-/** Between a transit gateway and a VPC. Other kinds (VPN, Direct Connect, peering) aren't here yet. The states it passes through (pending, modifying, deleting) are skipped. */
+/** Between a transit gateway and a VPC. VPN connections have an attachment of their own, the next one; other kinds (Direct Connect, peering) aren't here yet. The states it passes through (pending, modifying, deleting) are skipped. */
 export interface TransitGatewayAttachment extends Resource {
   transitGatewayId: string;
   vpcId: string;
@@ -191,9 +193,18 @@ export interface TransitGatewayAttachment extends Resource {
   routeTableId?: string;
 }
 
+/** Between a transit gateway and a VPN connection. It comes and goes with the connection. */
+export interface TransitGatewayVpnAttachment extends Resource {
+  transitGatewayId: string;
+  vpnConnectionId: string;
+  /** The association: the transit gateway route table for what comes from on premises, and the one whose routes BGP advertises there. */
+  routeTableId?: string;
+}
+export type AnyTgwAttachment = TransitGatewayAttachment | TransitGatewayVpnAttachment;
+
 export interface TransitGatewayRouteTable extends Resource {
   transitGatewayId: string;
-  /** Attachments that propagate their VPC's CIDR blocks to it. The routes themselves aren't stored: see `tgwRoutesOf`. */
+  /** Attachments that propagate to it: their VPC's CIDR blocks, or what a VPN connection learns with BGP. The routes themselves aren't stored: see `tgwRoutesOf`. */
   propagatingIds: string[];
   /** Static routes. One without an attachment is a blackhole. */
   routes: { destination: Cidr; attachmentId?: string }[];
@@ -220,13 +231,15 @@ export interface VpnGateway extends Resource {
 }
 
 export interface VpnTunnel { /** AWS's public address of this tunnel. */ outsideIp: string; insideCidr: Cidr; /** The customer gateway device is configured for it. Simulated. */ up: boolean }
-/** A Site-to-Site VPN connection between a customer gateway and a virtual private gateway. Ones on a transit gateway aren't here yet. */
+/** A Site-to-Site VPN connection between a customer gateway and either a virtual private gateway or a transit gateway. */
 export interface VpnConnection extends Resource {
   customerGatewayId: string;
-  vpnGatewayId: string;
+  /** Exactly one of these two is there. */
+  vpnGatewayId?: string;
+  transitGatewayId?: string;
   /** Static routing. Otherwise dynamic, with BGP. */
   staticRoutesOnly: boolean;
-  /** "Static IP prefixes": the on-premises blocks. Always empty with BGP. */
+  /** "Static IP prefixes": the on-premises blocks. Always empty with BGP, and on a transit gateway, whose route tables have them instead. */
   staticRoutes: Cidr[];
   tunnels: [VpnTunnel, VpnTunnel];
   /** What the customer gateway device sends into the tunnels, with static routing. Simulated. */
@@ -566,6 +579,7 @@ export interface AwsTopology {
   peeringConnections: VpcPeeringConnection[];
   transitGateways: TransitGateway[];
   transitGatewayAttachments: TransitGatewayAttachment[];
+  transitGatewayVpnAttachments: TransitGatewayVpnAttachment[];
   transitGatewayRouteTables: TransitGatewayRouteTable[];
   customerGateways: CustomerGateway[];
   vpnGateways: VpnGateway[];
@@ -586,7 +600,7 @@ export interface AwsTopology {
   firewallRuleGroups: FirewallRuleGroup[];
 }
 
-export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayRouteTables: [], customerGateways: [], vpnGateways: [], vpnConnections: [], instances: [], elasticIps: [], vpcEndpoints: [], buckets: [], resolverEndpoints: [], resolverRules: [], loadBalancers: [], targetGroups: [], webAcls: [], ipSets: [], distributions: [], networkFirewalls: [], firewallPolicies: [], firewallRuleGroups: [] });
+export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayVpnAttachments: [], transitGatewayRouteTables: [], customerGateways: [], vpnGateways: [], vpnConnections: [], instances: [], elasticIps: [], vpcEndpoints: [], buckets: [], resolverEndpoints: [], resolverRules: [], loadBalancers: [], targetGroups: [], webAcls: [], ipSets: [], distributions: [], networkFirewalls: [], firewallPolicies: [], firewallRuleGroups: [] });
 
 /**
  * Fill in what a save from an older version lacks. Everything already in it is kept.

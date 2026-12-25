@@ -60,6 +60,8 @@ export function blackholeText(t: AwsTopology, { destination, target }: Route, wh
 
 export const SITE_TEXT = (g: CustomerGateway): string => `${commentText(g)}: the network behind it is simulated in PacketWalk, so it isn't exported. Configure your own device for the tunnels, with the configuration file AWS offers for the VPN connection.`;
 export const TGW_DEFAULTS_TEXT = (g: TransitGateway): string => `${commentText(g)}: AWS's automatic default route table is switched off, and its associations and propagations are written out below. New attachments won't get theirs by themselves.`;
+/** The attachment of a VPN connection in a template. "The following are the available attributes": `VpnConnectionId` only (aws-resource-ec2-vpnconnection.html), so the attachment's own id has to be given. */
+export const VPN_ATTACHMENT_TEXT = (c: Resource, parameter: string): string => `${commentText(c)} is attached to the transit gateway by itself, but a template can't refer to that attachment. Deploy once without ${parameter}, look the ID up, and deploy again with it: then come the association, propagations and routes that need it.`;
 export const goneAttachmentText = (r: TransitGatewayRouteTable, destination: string): string => `The attachment of the route to ${destination} in ${commentText(r)} is gone. It's written as the blackhole it has become.`;
 
 /** Connections that can be deployed: a failed one can't. */

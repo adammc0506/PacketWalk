@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 6.1b by r4e3e83 at 2026-12-25T17:12:48Z
+Claim: none
 
 ## Claiming a step
 
@@ -210,8 +210,7 @@ Vendor docs, for every step:
 
 - [x] **6.1a Site-to-Site VPN on a virtual private gateway.** (6.1 was split.) Customer gateways with a simulated on-premises network, virtual private gateways, connections with two tunnels, static or BGP, route propagation into VPC
   route tables, tests both ways.
-- [ ] **6.1b VPN on a transit gateway.** A VPN connection as a transit gateway attachment: association, propagation (BGP only; static routes by hand: verify), the walk in both directions between on premises and several VPCs, and ECMP (verify).
-  Done when: tests cover static and BGP, two attached VPCs that both reach the office, and one kept away from it by the transit gateway's route tables. Update the hint of the create form in `pages/vpn.tsx` and the one on the Transit gateways page, which say it isn't simulated.
+- [x] **6.1b VPN on a transit gateway.** A VPN connection as a transit gateway attachment: association, propagation (BGP only; static routes by hand), the walk in both directions between on premises and several VPCs, and ECMP.
 - [ ] **6.1c Lab.** "The branch can't reach the VPC" (pairs with the Azure lab `vpn-branch`), with a gallery network.
 - [ ] **6.2 Direct Connect.** Connection, private and transit virtual interfaces, Direct Connect gateway, allowed prefixes, preference over VPN
   (verify). A gallery template with VPN as backup.
@@ -754,3 +753,14 @@ appliance mode scenarios and the propagation rule. The same code handles a firew
 - For 6.1b: `VpnConnection.vpnGatewayId` has to become optional beside a `transitGatewayId`, and `TransitGatewayAttachment.vpcId` is used in many places: a separate kind of attachment is safer than an optional `vpcId`. `VpnPath` is one leg from VPC to site; through a transit gateway the leg has both.
 - For 6.1c: faults that already work: propagation off, a block missing in the static routes, no route on the device, both tunnels down, and a security group without the office's block. `testMarks` gives `pass:<host id>:<address>:tcp-443` from the site's Test tab, and `fail-at:vpn-gateway`, `fail-at:reply-customer-gateway` and so on.
 - docs.aws.amazon.com: a direct fetch asks for permission and times out in a scheduled run. Search for the page first (WebSearch, `allowed_domains`), then fetch the result's link.
+
+**6.1b VPN on a transit gateway (2026-12-25).** `VpnConnection` has a `vpnGatewayId` or a `transitGatewayId`. Its attachment is in a list of its own, `transitGatewayVpnAttachments` (empty for older saves), made and deleted by `vpn.ts`; `allAttachmentsOf`, `anyAttachment` and `isVpnAttachment` cover both kinds, `transitGatewayAttachments` stays VPCs only.
+`tgwRoutesOf` ranks static, VPC, VPN, and has `also` for ECMP. In `walk.ts`: `throughTransit` is split into `intoTransit`, `transitRoute` and `exitTransit`; `transitToSite`, `transitFromSite` and `backOverHub` do the VPN part, with `HubPath` as a leg's `via`. Tests: `test/aws/transitVpn.test.ts`. Web: "Target gateway type" on the VPN form, "Attachment type" on the attachment form, a page for VPN attachments.
+`regression.cjs`: "aws transit vpn"; `ONLY="<part>"` runs one part.
+- Verified: static routing propagates nothing, so its routes go in the transit gateway's route tables; the device learns the routes of the table its attachment is associated with; ECMP needs BGP and one ASN; a second connection between the same two gateways is allowed on a transit gateway.
+- A template can't refer to a VPN connection's attachment, so the CloudFormation export takes its ID as a parameter that's empty at first, with a condition on what needs it. For 8.1: import has to understand that. Terraform has `transit_gateway_attachment_id`. cfn-lint accepts the export (only W3010).
+- Pages used (docs.aws.amazon.com): vpc/latest/tgw how-transit-gateways-work, tgw-vpn-attachments, create-vpn-attachment, delete-vpn-attachment, tgw-create-static-route, transit-gateway-quotas; in the Site-to-Site VPN guide SetUpVPNConnections, create-tgw-cli-api, vpn-edit-static-routes, vpn-limits, vpn-route-priority; EC2 API CreateVpnConnection, CreateVpnConnectionRoute, errors-overview; the CLI's create-transit-gateway;
+  the template reference for VPNConnection and TransitGatewayRouteTablePropagation. Also AWS's blog scaling-vpn-throughput-using-aws-transit-gateway, re:Post transit-gateway-ecmp-multiple-tunnels, and Pulumi's page for Terraform's attribute. Read with WebFetch, from copies up to ten weeks old.
+- Not settled by the docs, so our choice, each with a comment: the zone where traffic from a VPN enters a VPC (the destination's own, if attached there); a static route to a connection that's down shows as a blackhole (from an answer on re:Post); which of two BGP connections with different ASNs wins (the older one); one ASN on both sides (refused as not simulated); whether blackhole routes are advertised (no).
+- Not simulated, and said in the step: traffic between two sites over a transit gateway, a firewall or NAT gateway between a VPN connection and a VPC, ECMP between two customer gateways (they're separate networks here), Reachability Analyzer to an address on premises. Attaching an existing connection to another gateway isn't there either.
+- For 6.1c: besides 6.1a's faults these work: no static route in the transit gateway's route table, no association, no propagation from the VPC into the VPN's table. For 6.2: a Direct Connect gateway attachment ranks between VPC and VPN in `tgwRoutesOf`.

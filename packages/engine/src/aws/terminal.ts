@@ -17,7 +17,7 @@ import { otherVpcId, peeringsOf } from "./peering";
 import { vpcOf } from "./routes";
 import { interfaceEndpoints, nameOf, REGION, type AwsTopology, type Instance, type Listener, type Subnet } from "./topology";
 import { shareTransitGateway } from "./transitGateways";
-import { connectionsOfCustomer, siteHosts, vpnGatewayOf } from "./vpn";
+import { connectionsOfCustomer, siteHosts, vpcsBehind } from "./vpn";
 import { walk, type AwsTrace, type AwsWalkRequest } from "./walk";
 
 export interface AwsCommandResult {
@@ -375,8 +375,7 @@ export function exampleCommands(t: AwsTopology, i: Instance): string[] {
   const bucket = t.buckets[0]?.id;
   /** An interface endpoint of this VPC, for a service other than S3: by the public name when that leads to it. */
   const endpoint = interfaceEndpoints(t).find((e) => e.vpcId === vpcId && e.service !== "s3");
-  const vgw = vpcId ? vpnGatewayOf(t, vpcId) : undefined;
-  const onPremises = vgw && siteHosts(t).find(({ at }) => connectionsOfCustomer(t, at.id).some((c) => c.vpnGatewayId === vgw.id))?.host;
+  const onPremises = vpcId ? siteHosts(t).find(({ at }) => connectionsOfCustomer(t, at.id).some((c) => vpcsBehind(t, c).includes(vpcId)))?.host : undefined;
   const sitePort = onPremises?.listening.find((l) => l.protocol === "tcp")?.port;
   /** curl can't use a listener for UDP. */
   const speaks = (l: Listener) => l.protocol !== "UDP";

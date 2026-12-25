@@ -34,7 +34,7 @@ const badgesIn = (t: aws.AwsTopology, v: aws.Vpc) => [...regionalIn(t, v), ...t.
 const headHeight = (t: aws.AwsTopology, v: aws.Vpc) => HEAD + Math.ceil(badgesIn(t, v).length / aws.AVAILABILITY_ZONES.length) * BADGE;
 
 /** The sites on premises with a VPN connection to one of these VPCs: a card each, under those of the VPCs. */
-const sitesOf = (t: aws.AwsTopology, vpcs: aws.Vpc[]) => t.customerGateways.filter((g) => aws.connectionsOfCustomer(t, g.id).some((c) => vpcs.some((v) => v.id === t.vpnGateways.find((x) => x.id === c.vpnGatewayId)?.vpcId)));
+const sitesOf = (t: aws.AwsTopology, vpcs: aws.Vpc[]) => t.customerGateways.filter((g) => aws.connectionsOfCustomer(t, g.id).some((c) => aws.vpcsBehind(t, c).some((id) => vpcs.some((v) => v.id === id))));
 const siteHeight = (g: aws.CustomerGateway) => HEAD + BADGE + Math.ceil(g.site.hosts.length / aws.AVAILABILITY_ZONES.length) * ROW + 4;
 
 /** Shorten `text` to `max` characters; the whole of it stays in the tooltip. */
@@ -193,7 +193,8 @@ function testPath(t: aws.AwsTopology, cards: Card[], sites: { g: aws.CustomerGat
   ids.forEach((id, k) => {
     if (t.transitGateways.some((g) => g.id === id)) {
       const [from, to] = [spots.get(stops[stops.length - 1])?.vpcId, spots.get(ids[k + 1])?.vpcId];
-      stops.push(sideOf(id, from ?? ""), ...(to ? [sideOf(id, to)] : []));
+      // It has no badge in a card of a site on premises: over a VPN connection there's only the one in the VPC.
+      stops.push(...[from, to].flatMap((v) => (v && !sites.some((s) => s.g.id === v) ? [sideOf(id, v)] : [])));
       return;
     }
     const p = t.peeringConnections.find((x) => x.id === id);
