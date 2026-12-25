@@ -14,15 +14,17 @@ const CORNER_W = 190, CLOUD = 46;
 const WIDTH = 2 * EDGE + 2 * PAD + aws.AVAILABILITY_ZONES.length * COL + (aws.AVAILABILITY_ZONES.length - 1) * GAP;
 
 /** A subnet's height: room for its own lines, then a row per NAT gateway and instance. */
-const subnetHeight = (t: aws.AwsTopology, s: aws.Subnet) => { const n = inSubnet(t, s).length + natsIn(t, s).length; return SUB + (n ? n * ROW + 4 : 0); };
+const subnetHeight = (t: aws.AwsTopology, s: aws.Subnet) => { const n = inSubnet(t, s).length + natsIn(t, s).length + endpointsIn(t, s).length; return SUB + (n ? n * ROW + 4 : 0); };
 const inSubnet = (t: aws.AwsTopology, s: aws.Subnet) => t.instances.filter((i) => i.subnetId === s.id);
 
 const columnX = (n: number) => EDGE + PAD + n * (COL + GAP);
 const natsIn = (t: aws.AwsTopology, s: aws.Subnet) => t.natGateways.flatMap((n) => (n.availabilityMode === "zonal" && n.subnetId === s.id ? [n] : []));
+/** The network interfaces of interface endpoints. */
+const endpointsIn = (t: aws.AwsTopology, s: aws.Subnet) => aws.interfaceEndpoints(t).flatMap((endpoint) => endpoint.interfaces.filter((n) => n.subnetId === s.id).map(({ id, privateIp }) => ({ id, privateIp, endpoint })));
 /** Regional NAT gateways, gateway endpoints, peering connections and transit gateways are in no subnet: they get rows of their own above the zones, three to a row. A connection has a badge in both its VPCs, and a transit gateway or private hosted zone one in each of its VPCs. */
 const regionalIn = (t: aws.AwsTopology, v: aws.Vpc) => aws.natGatewaysInVpc(t, v.id).flatMap((n) => (n.availabilityMode === "regional" ? [n] : []));
 const peeringsIn = (t: aws.AwsTopology, v: aws.Vpc) => aws.peeringsOf(t, v.id).filter((p) => p.status !== "failed");
-const badgesIn = (t: aws.AwsTopology, v: aws.Vpc) => [...regionalIn(t, v), ...peeringsIn(t, v), ...aws.attachmentsInVpc(t, v.id), ...aws.zonesOfVpc(t, v.id), ...aws.endpointsInVpc(t, v.id)];
+const badgesIn = (t: aws.AwsTopology, v: aws.Vpc) => [...regionalIn(t, v), ...peeringsIn(t, v), ...aws.attachmentsInVpc(t, v.id), ...aws.zonesOfVpc(t, v.id), ...aws.gatewayEndpoints(t).filter((e) => e.vpcId === v.id)];
 const headHeight = (t: aws.AwsTopology, v: aws.Vpc) => HEAD + Math.ceil(badgesIn(t, v).length / aws.AVAILABILITY_ZONES.length) * BADGE;
 
 /** Shorten `text` to `max` characters; the whole of it stays in the tooltip. */
@@ -57,7 +59,7 @@ export function AwsMap({ vpcs }: { vpcs: aws.Vpc[] }) {
     y += h + 20;
     return card;
   });
-  const path = lastTest && testPath(t, cards, lastTest.trace.path);
+  const path = lastTest && testPath(t, cards, lastTest.trace.path, lastTest.request.destinationIp);
   return (
     <>
     <div className="topo aws-map">
@@ -106,7 +108,8 @@ export function AwsMap({ vpcs }: { vpcs: aws.Vpc[] }) {
                         <text x={x + 16} y={sy + 71} className="az-name">⛨ {fit(aclText(t, s), 28)}</text>
                       </a>
                       {natsIn(t, s).map((n, k) => <NatRow key={n.id} nat={n} x={x + 12} y={sy + SUB + k * ROW} />)}
-                      {inSubnet(t, s).map((n, k) => <InstanceRow key={n.id} instance={n} x={x + 12} y={sy + SUB + (natsIn(t, s).length + k) * ROW} />)}
+                      {endpointsIn(t, s).map((n, k) => <EndpointRow key={n.id} eni={n} x={x + 12} y={sy + SUB + (natsIn(t, s).length + k) * ROW} />)}
+                      {inSubnet(t, s).map((n, k) => <InstanceRow key={n.id} instance={n} x={x + 12} y={sy + SUB + (natsIn(t, s).length + endpointsIn(t, s).length + k) * ROW} />)}
                       </g>
                     );
                   })}
@@ -133,7 +136,7 @@ const sideOf = (id: string, vpcId: string) => `${id} ${vpcId}`;
 type Card = { v: aws.Vpc; zones: aws.Subnet[][]; y: number; head: number };
 
 /** The last test's line. It stops at the first thing this map doesn't show, such as something deleted since. */
-function testPath(t: aws.AwsTopology, cards: Card[], ids: string[]) {
+function testPath(t: aws.AwsTopology, cards: Card[], ids: string[], destinationIp: string) {
   const spots = new Map<string, Spot>();
   const corner = { in: "corner" as const, x: WIDTH - EDGE - PAD - CORNER_W / 2, right: WIDTH - EDGE - PAD };
   spots.set(aws.INTERNET, { ...corner, bottom: EDGE + 30, y: EDGE + 15 });
@@ -148,7 +151,8 @@ function testPath(t: aws.AwsTopology, cards: Card[], ids: string[]) {
     zones.forEach((subnets, column) => {
       let top = y + head + ZONE;
       for (const s of subnets) {
-        [...natsIn(t, s), ...inSubnet(t, s)].forEach((r, k) => spots.set(r.id, { in: "column", vpcId: v.id, column, strip, left: columnX(column) + 12, right: columnX(column) + COL - 12, y: top + SUB + k * ROW + (ROW - 5) / 2 }));
+        // An interface endpoint is on the path by its own id, at the network interface that had the address.
+        [...natsIn(t, s), ...endpointsIn(t, s).map((n) => (n.privateIp === destinationIp ? n.endpoint : n)), ...inSubnet(t, s)].forEach((r, k) => spots.set(r.id, { in: "column", vpcId: v.id, column, strip, left: columnX(column) + 12, right: columnX(column) + COL - 12, y: top + SUB + k * ROW + (ROW - 5) / 2 }));
         top += subnetHeight(t, s) + GAP;
       }
     });
@@ -251,7 +255,7 @@ function ZoneBadge({ zone: z, vpc, x, y }: { zone: aws.HostedZone; vpc: aws.Vpc;
   );
 }
 
-function EndpointBadge({ endpoint: e, x, y }: { endpoint: aws.VpcEndpoint; x: number; y: number }) {
+function EndpointBadge({ endpoint: e, x, y }: { endpoint: aws.GatewayEndpoint; x: number; y: number }) {
   const unused = e.routeTableIds.length === 0;
   return (
     <a href={awsHref("endpoints", e.id)}>
@@ -259,6 +263,21 @@ function EndpointBadge({ endpoint: e, x, y }: { endpoint: aws.VpcEndpoint; x: nu
       <rect x={x} y={y} width={COL} height={36} rx="8" className={`endpoint-box${unused ? " pending" : ""}${useOnPath(e.id)}`} />
       <text x={x + 10} y={y + 15} className="az-name">⇥ {aws.serviceOf(e.service).label}{unused ? " (no routes)" : ""}</text>
       <text x={x + 10} y={y + 30} className="vm-ip">{shown(e, 26)}</text>
+    </a>
+  );
+}
+
+function EndpointRow({ eni, x, y }: { eni: { id: string; privateIp: string; endpoint: aws.InterfaceEndpoint }; x: number; y: number }) {
+  const { lastTest } = useAwsStore();
+  const onPath = useOnPath(eni.endpoint.id);
+  const { label } = aws.serviceOf(eni.endpoint.service);
+  return (
+    <a href={awsHref("endpoints", eni.endpoint.id)} className="aws-instance">
+      <title>{`Interface endpoint ${aws.labelOf(eni.endpoint)} for ${label}: ${eni.privateIp}`}</title>
+      <rect x={x} y={y} width={COL - 24} height={ROW - 5} rx="6" className={`endpoint-box${lastTest?.request.destinationIp === eni.privateIp ? onPath : ""}`} />
+      <text x={x + 8} y={y + 14} className="az-name">⇥ {shown(eni.endpoint, 20)}</text>
+      <text x={x + 8} y={y + 28} className="aws-ips">{eni.privateIp}</text>
+      <text x={x + 8} y={y + 42} className="aws-ips">to {label}</text>
     </a>
   );
 }
@@ -300,7 +319,7 @@ export function AwsMapPage() {
     <BladeLayout home={awsHref()} crumbs={[{ label: "Network map" }]} title="Network map" type="Live map of this network: click anything to open it" icon="i-map">
       {t.vpcs.length === 0 ? <Empty>Nothing to draw yet. <a href={awsHref("vpcs")}>Create a VPC</a></Empty> : (
         <>
-          <p className="hint">Each subnet sits in one Availability Zone's column. ⇄ is the route table it uses, ⛨ its network ACL, ⇌ a peering connection to another VPC, ✳ a transit gateway with the zones it's attached in, ◎ a private hosted zone, and ⇥ a gateway endpoint to an AWS service. A public subnet is one whose route table has a route to an internet gateway. Test a connection in an instance's Terminal tab, or analyze a path in <a href={awsHref("reachability")}>Reachability Analyzer</a>, and its path appears here: green if it works, red with a cross where it stops.</p>
+          <p className="hint">Each subnet sits in one Availability Zone's column. ⇄ is the route table it uses, ⛨ its network ACL, ⇌ a peering connection to another VPC, ✳ a transit gateway with the zones it's attached in, ◎ a private hosted zone, and ⇥ an endpoint to an AWS service: a gateway endpoint above the zones, an interface endpoint inside its subnets. A public subnet is one whose route table has a route to an internet gateway. Test a connection in an instance's Terminal tab, or analyze a path in <a href={awsHref("reachability")}>Reachability Analyzer</a>, and its path appears here: green if it works, red with a cross where it stops.</p>
           <AwsMap vpcs={t.vpcs} />
         </>
       )}

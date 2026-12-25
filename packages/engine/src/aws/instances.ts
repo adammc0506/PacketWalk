@@ -3,7 +3,7 @@ import { cidrContains, intToIp, ipToInt, nextFreeIp, parseCidr, type Cidr } from
 import { reservedAddresses, usableAddresses } from "./cidr";
 import { nameTag, noGroup, noInstance, noSubnet, QUOTAS, replace, tagProblem } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
-import { newId, type AwsTopology, type Instance, type ListeningPort, type NetworkInterface, type OperatingSystem, type Subnet } from "./topology";
+import { interfaceEndpoints, newId, type AwsTopology, type Instance, type ListeningPort, type NetworkInterface, type OperatingSystem, type Subnet } from "./topology";
 
 export const OPERATING_SYSTEMS: OperatingSystem[] = ["Amazon Linux", "Ubuntu", "Windows"];
 
@@ -17,11 +17,13 @@ export const publicIpOf = (t: AwsTopology, i: Instance): string | undefined => t
  * Private addresses in use in a subnet. A stopped instance keeps its own: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-instance-addressing.html
  * A zonal NAT gateway has one too: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateNatGateway.html
  * So does a transit gateway in each subnet of an attachment: https://docs.aws.amazon.com/vpc/latest/tgw/how-transit-gateways-work.html
+ * And an interface endpoint in each of its subnets: https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-access-aws-services.html ("Subnets and Availability Zones")
  */
 export const usedIps = (t: AwsTopology, subnetId: string): string[] => [
   ...t.instances.filter((i) => i.subnetId === subnetId).map((i) => i.networkInterface.privateIp),
   ...t.natGateways.flatMap((n) => (n.availabilityMode === "zonal" && n.subnetId === subnetId ? [n.privateIp] : [])),
   ...t.transitGatewayAttachments.flatMap((a) => a.interfaces.flatMap((n) => (n.subnetId === subnetId ? [n.privateIp] : []))),
+  ...interfaceEndpoints(t).flatMap((e) => e.interfaces.flatMap((n) => (n.subnetId === subnetId ? [n.privateIp] : []))),
 ];
 
 /** The console's "Available IPv4 addresses". */
@@ -71,11 +73,11 @@ export function parseListening(text: string): ListeningPort[] | undefined {
 export const listeningText = (ports: ListeningPort[]): string => ports.map((p) => (p.protocol === "tcp" ? String(p.port) : `${p.port}/udp`)).join(", ");
 
 /**
- * One to five groups, all in the instance's VPC. "You must specify at least one group":
+ * For an instance or an interface endpoint: one to five groups, all in its VPC. "You must specify at least one group":
  * https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyNetworkInterfaceAttribute.html
  * Five: https://docs.aws.amazon.com/vpc/latest/userguide/amazon-vpc-limits.html. A group in another VPC is InvalidGroup.NotFound on errors-overview.html.
  */
-function groupsProblem(t: AwsTopology, vpcId: string, ids: string[]): AwsError | null {
+export function groupsProblem(t: AwsTopology, vpcId: string, ids: string[]): AwsError | null {
   if (!ids.length) return { code: "InvalidParameterValue", message: "You must specify at least one security group, even if it's just the VPC's default one." };
   if (ids.length > QUOTAS.securityGroupsPerInterface) return { code: "SecurityGroupsPerInterfaceLimitExceeded", message: `The maximum number of security groups per interface has been reached (${QUOTAS.securityGroupsPerInterface} by default).` };
   for (const id of ids) {
@@ -183,6 +185,6 @@ export function instanceProblems(t: AwsTopology): (AwsError | null)[] {
     const subnet = subnetOf(t, i);
     if (!subnet) return [noSubnet(i.subnetId).error];
     const { privateIp, securityGroupIds } = i.networkInterface;
-    return [groupsProblem(t, subnet.vpcId, securityGroupIds), privateIpProblem(privateIp, subnet, usedIps({ ...t, instances: t.instances.slice(0, n), natGateways: [], transitGatewayAttachments: [] }, subnet.id))];
+    return [groupsProblem(t, subnet.vpcId, securityGroupIds), privateIpProblem(privateIp, subnet, usedIps({ ...t, instances: t.instances.slice(0, n), natGateways: [], transitGatewayAttachments: [], vpcEndpoints: [] }, subnet.id))];
   });
 }

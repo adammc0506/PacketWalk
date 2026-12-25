@@ -4,6 +4,7 @@ import { Equivalent } from "../../shared/equivalent";
 import { awsHref } from "../../shared/nav";
 import { BladeLayout, Cmd, Empty, Essentials, Status } from "../../shared/ui";
 import { useAwsStore } from "../store";
+import { GroupPicker } from "./pickers";
 import { InstanceTerminal } from "./terminal";
 import { AwsBlade, AwsNotFound, DeleteButton, Name, Refusal, ResourceLink, useAction } from "../ui";
 
@@ -47,19 +48,6 @@ export function InstanceTable({ instances, empty }: { instances: aws.Instance[];
         </tbody>
       </table>
     </div>
-  );
-}
-
-/** One tick box per security group of the VPC. */
-function GroupPicker({ vpcId, value, onChange }: { vpcId: string; value: string[]; onChange: (ids: string[]) => void }) {
-  const { topology: t } = useAwsStore();
-  return (
-    <fieldset className="aws-groups">
-      <legend>Security groups</legend>
-      {t.securityGroups.filter((g) => g.vpcId === vpcId).map((g) => (
-        <label key={g.id}><input type="checkbox" className="aws-check" checked={value.includes(g.id)} onChange={(e) => onChange(e.target.checked ? [...value, g.id] : value.filter((x) => x !== g.id))} /> {aws.labelOf(g)}</label>
-      ))}
-    </fieldset>
   );
 }
 

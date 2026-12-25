@@ -21,7 +21,7 @@ export function awsSearch(q: string, t: aws.AwsTopology = aws.emptyTopology()): 
     ...resources("transitgateways", "Transit gateway", t.transitGateways, (g: aws.TransitGateway) => [g.description ?? ""]),
     ...resources("tgwattachments", "Transit gateway attachment", t.transitGatewayAttachments, (a: aws.TransitGatewayAttachment) => a.interfaces.flatMap((n) => [n.id, n.privateIp])),
     ...resources("tgwroutetables", "Transit gateway route table", t.transitGatewayRouteTables),
-    ...resources("endpoints", "VPC endpoint", t.vpcEndpoints, (e: aws.VpcEndpoint) => [aws.serviceOf(e.service).serviceName]),
+    ...resources("endpoints", "VPC endpoint", t.vpcEndpoints, (e: aws.VpcEndpoint) => [aws.serviceOf(e.service).serviceName, ...(e.type === "interface" ? e.interfaces.flatMap((n) => [n.id, n.privateIp]) : [])]),
     ...resources("buckets", "S3 bucket", t.buckets),
     ...resources("elasticips", "Elastic IP address", t.elasticIps, (e: aws.ElasticIp) => [e.publicIp]),
     ...resources("instances", "Instance", t.instances, (i: aws.Instance) => [i.networkInterface.id, i.networkInterface.privateIp, i.networkInterface.autoPublicIp ?? "", aws.privateDnsName(i), aws.publicDnsName(t, i) ?? ""]),

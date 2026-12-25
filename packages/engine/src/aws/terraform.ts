@@ -4,7 +4,7 @@
 // default_network_acl, ec2_managed_prefix_list, vpc_dhcp_options, vpc_dhcp_options_association, vpc_peering_connection, ec2_transit_gateway, ec2_transit_gateway_vpc_attachment,
 // ec2_transit_gateway_route_table, _route_table_association, _route_table_propagation and _route, route53_zone, route53_record, vpc_endpoint, s3_bucket, instance and ec2_instance_state), and the data source ec2_managed_prefix_list.
 import { cidrCovers } from "./cidr";
-import { BUCKET_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
+import { BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
 import { peeringDns } from "./dns";
 import { vpcsOfZone } from "./hostedZones";
 import { gatewayOf } from "./internetGateways";
@@ -13,7 +13,7 @@ import { isDefaultGroup } from "./securityGroups";
 import { isAwsManagedList, serviceOf } from "./services";
 import { policyDocument } from "./vpcEndpoints";
 import { attachmentBetween } from "./transitGateways";
-import { REGION, type AwsTopology, type Direction, type NetworkAcl, type NetworkAclEntry, type Resource, type Route, type SecurityGroup, type SecurityGroupRule, type Tag } from "./topology";
+import { gatewayEndpoints, interfaceEndpoints, REGION, type AwsTopology, type Direction, type NetworkAcl, type NetworkAclEntry, type Resource, type Route, type SecurityGroup, type SecurityGroupRule, type Tag } from "./topology";
 
 /** `${` and `%{` start a template in a quoted string; doubling the first character writes them as they are: https://developer.hashicorp.com/terraform/language/expressions/strings */
 const str = (s: string): string => JSON.stringify(s).replace(/([$%])\{/g, "$1$1{");
@@ -244,14 +244,26 @@ export function toTerraform(topology: AwsTopology): string {
     resource(`aws_route_table_association.${subnet(s).split(".")[1]}`, [["subnet_id", `${subnet(s)}.id`], ["route_table_id", id]]);
   }
 
-  // -- Gateway endpoints and buckets. AWS adds the endpoint's routes itself.
-  for (const e of t.vpcEndpoints) {
+  // -- Endpoints and buckets. AWS adds the endpoint's routes itself.
+  for (const e of gatewayEndpoints(t)) {
     const tables = e.routeTableIds.map((id) => { const rt = t.routeTables.find((r) => r.id === id)!; 
       if (!isMain(t, rt)) return `${table(rt)}.id`;
       // Adopting the main table removes the routes it has, so the endpoint waits for that.
       return splitRoutes(t, rt).active.length || rt.tags.length ? `${mainTable(rt)}.id` : `${vpcOf(rt.vpcId)}.default_route_table_id`;
     });
     resource(endpoint(e), [["vpc_id", `${vpcOf(e.vpcId)}.id`], ["service_name", str(serviceOf(e.service).serviceName)], ["vpc_endpoint_type", str("Gateway")], ["route_table_ids", tables.length ? refs(tables) : undefined], ["policy", e.policy && `jsonencode(${JSON.stringify(policyDocument(e.policy), null, 2)})`], tagsOf(e.tags)]);
+  }
+  if (interfaceEndpoints(t).length) comment(ENDPOINT_ADDRESS_TEXT);
+  for (const e of interfaceEndpoints(t)) {
+    const dns = endpointDns(t, e);
+    if (dns.dropped) comment(ENDPOINT_DNS_TEXT(e));
+    resource(endpoint(e), [
+      ["vpc_id", `${vpcOf(e.vpcId)}.id`], ["service_name", str(serviceOf(e.service).serviceName)], ["vpc_endpoint_type", str("Interface")], ["subnet_ids", refs(e.interfaces.map((n) => `${subnet(t.subnets.find((s) => s.id === n.subnetId)!)}.id`))],
+      ["security_group_ids", refs(e.securityGroupIds.map(groupId))], ["private_dns_enabled", dns.enabled], ["policy", e.policy && `jsonencode(${JSON.stringify(policyDocument(e.policy), null, 2)})`], tagsOf(e.tags),
+      ...(dns.onlyInbound === undefined ? [] : [{ block: "dns_options", items: [["private_dns_only_for_inbound_resolver_endpoint", dns.onlyInbound]] } as Item]),
+      // "A gateway endpoint for the same service must be created before" one with private DNS only for inbound endpoints (vpc_endpoint page).
+      dependsOn(dns.onlyInbound ? gatewayEndpoints(t).filter((g) => g.vpcId === e.vpcId && g.service === e.service).map((g) => endpoint(g)) : undefined),
+    ]);
   }
   if (t.buckets.length) comment(BUCKET_TEXT);
   for (const b of t.buckets) resource(bucket(b), [["bucket", str(b.id)], tagsOf(b.tags)]);

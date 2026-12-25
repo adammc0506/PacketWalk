@@ -12,10 +12,10 @@ import { coveredZones, isPrivateNat, natElasticIp, natSubnetOf } from "./natGate
 import { entryLabel, networkAclFor, networkAclVerdict } from "./networkAcls";
 import { otherVpcId, peeringsOf } from "./peering";
 import { matchRoute, RESERVED_DESTINATION, routeState, routesOf, routeTableFor, targetLabel } from "./routes";
-import { SERVICE_PORTS, serviceAt, type AwsService } from "./services";
+import { SERVICE_PORTS, serviceAt, serviceOf, type AwsService } from "./services";
 import { portLabel, protocolLabel, type TrafficSample } from "./rules";
 import { securityGroupVerdict } from "./securityGroups";
-import { labelOf, nameOf, type AwsTopology, type Direction, type Instance, type InternetGateway, type NatGateway, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Route, type RouteTarget, type Subnet, type Vpc, type TransitGateway, type TransitGatewayAttachment, type VpcPeeringConnection, type ZonalNatGateway } from "./topology";
+import { interfaceEndpoints, labelOf, nameOf, type AwsTopology, type Direction, type EndpointService, type InterfaceEndpoint, type Instance, type InternetGateway, type NatGateway, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Route, type RouteTarget, type Subnet, type Vpc, type TransitGateway, type TransitGatewayAttachment, type VpcPeeringConnection, type ZonalNatGateway } from "./topology";
 import { attachmentBetween, attachmentSubnets, matchTgwRoute, tgwRoutesOf } from "./transitGateways";
 
 /** Use as `source` to connect from a simulated client on the internet. */
@@ -57,10 +57,12 @@ export type ExplanationCode =
 /** What a step can say besides its text. */
 interface StepExtra { id?: string; reply?: boolean; code?: ExplanationCode }
 
-/** `hops` are the ids of the NAT gateways, gateway endpoints, VPC peering connections, transit gateways and internet gateways it went through. */
+/** `hops` are the ids of the NAT gateways, VPC endpoints, VPC peering connections, transit gateways and internet gateways it went through. */
 export interface AwsTrace extends Trace<AwsTraceStep> {
   /** The connection as the instance that got it sees it. Absent when none did. */
   delivered?: { instanceId: string; sourceIp: string };
+  /** The AWS service that got it, over its public address or through a VPC endpoint. */
+  service?: EndpointService;
   /**
    * Where the request got to, for the map: the source, then the ids of what it passed or was turned away by, in order. `INTERNET` stands for any
    * host outside. Only the source when nothing left it, or when there's nothing at the address.
@@ -111,7 +113,9 @@ export const inAny = (blocks: Cidr[], ip: string) => blocks.some((b) => cidrCont
 /** Something with an address in the VPC, which can send, forward or answer. A regional NAT gateway is in no subnet and has no private address. */
 export type Node =
   | { type: "instance"; at: Instance; subnet: Subnet; ip: string }
-  | { type: "nat"; at: NatGateway; subnet?: Subnet; ip?: string };
+  | { type: "nat"; at: NatGateway; subnet?: Subnet; ip?: string }
+  /** One of an interface endpoint's network interfaces. It only takes traffic: "A VPC endpoint can't initiate connections to resources in the same VPC" (VPCE_INTRA_VPC_TRAFFIC, explanation-codes.html). */
+  | { type: "endpoint"; at: InterfaceEndpoint; subnet: Subnet; ip: string };
 
 /**
  * One stretch of the way there, between two places that keep the packet's addresses the same. The reply crosses it in the other direction.
@@ -139,8 +143,17 @@ export function privateHolder(t: AwsTopology, vpcId: string, ip: string): Node |
   const instance = instancesInVpc(t, vpcId).find((i) => i.networkInterface.privateIp === ip);
   if (instance) return nodeOf(t, instance);
   const nat = t.natGateways.find((n) => n.vpcId === vpcId && n.availabilityMode === "zonal" && n.privateIp === ip);
-  return nat && natNode(t, nat);
+  if (nat) return natNode(t, nat);
+  for (const at of interfaceEndpoints(t)) {
+    const eni = at.vpcId === vpcId ? at.interfaces.find((n) => n.privateIp === ip) : undefined;
+    const subnet = eni && t.subnets.find((s) => s.id === eni.subnetId);
+    if (subnet) return { type: "endpoint", at, subnet, ip };
+  }
+  return undefined;
 }
+
+/** The security groups of what's at an address. A NAT gateway has none. */
+export const groupIdsOf = (n: Node | undefined): string[] => (n?.type === "instance" ? n.at.networkInterface.securityGroupIds : n?.type === "endpoint" ? n.at.securityGroupIds : []);
 
 /** What has a public address of the account. */
 export function publicHolder(t: AwsTopology, ip: string): Node | undefined {
@@ -182,6 +195,7 @@ export class Walk {
   legs: Leg[] = [];
   egressIp?: string;
   delivered?: AwsTrace["delivered"];
+  service?: AwsTrace["service"];
 
   constructor(readonly t: AwsTopology, readonly req: AwsWalkRequest) {}
 
@@ -203,8 +217,9 @@ export class Walk {
   }
 
   /** `remoteGroups`: the other end's groups, when the packet carries its private address. */
-  securityGroups(i: Instance, direction: Direction, remoteIp: string, remoteGroups: string[] = []) {
-    const groups = this.t.securityGroups.filter((g) => i.networkInterface.securityGroupIds.includes(g.id));
+  securityGroups(i: Instance | InterfaceEndpoint, direction: Direction, remoteIp: string, remoteGroups: string[] = []) {
+    const ids = "networkInterface" in i ? i.networkInterface.securityGroupIds : i.securityGroupIds;
+    const groups = this.t.securityGroups.filter((g) => ids.includes(g.id));
     const { allowed, matches } = securityGroupVerdict(this.t, groups, direction, { ...this.sample(remoteIp), remoteGroups });
     const names = groups.map((g) => g.name).join(", ");
     const way = direction === "outbound" ? `to ${remoteIp}` : `from ${remoteIp}`;
@@ -317,8 +332,9 @@ export class Walk {
   }
 
   /** At Amazon S3 or DynamoDB, whichever way the traffic came. */
-  reachService({ label, host }: AwsService, srcIp: string): void {
+  reachService({ key, label, host }: AwsService, srcIp: string): void {
     const { req } = this;
+    this.service = key;
     if (req.protocol !== "icmp" && !(req.protocol === "tcp" && SERVICE_PORTS.includes(req.port))) this.stop("service", label, `PacketWalk simulates ${host} on TCP ports ${SERVICE_PORTS.join(" and ")} only.`, `${label}: only TCP ${SERVICE_PORTS.join(" and ")} is simulated.`, { code: "not-simulated" });
     this.step("service", label, `Answers ${this.traffic}. It sees ${srcIp} as the client.`, "pass");
   }
@@ -523,6 +539,7 @@ export class Walk {
   /** The address the internet sees. A regional NAT gateway uses the one of the sender's zone ("zonal affinity", nat-gateways-regional.html). */
   publicAddress(n: Node): string | undefined {
     if (n.type === "instance") return publicIpOf(this.t, n.at);
+    if (n.type === "endpoint") return undefined;
     if (n.at.availabilityMode === "zonal") return natElasticIp(this.t, n.at)?.publicIp;
     const az = this.legs[this.legs.length - 1]?.from?.subnet?.az;
     return coveredZones(this.t, n.at).find((z) => z.az === az)?.publicIp;
@@ -535,7 +552,7 @@ export class Walk {
     if (!this.hops.includes(igw.id)) this.hops.push(igw.id);
     this.goTo(igw.id);
     this.goTo(to.at.id);
-    if (to.type === "nat") this.refuseAtNat(to.at, dstIp);
+    if (to.type !== "instance") this.refuseAtNat(to.at as NatGateway, dstIp);
     this.step("internet-gateway", short(igw), `Changes the destination from ${dstIp} to ${short(to.at)}'s private address, ${to.ip}.`, "pass", { id: igw.id });
     this.networkAcl(to.subnet, "inbound", srcIp);
     this.legs.push({ from, to, via: "internet", srcIp, dstIp, ports });
@@ -551,8 +568,24 @@ export class Walk {
   deliver(to: Node, srcIp: string, groups?: string[]): void {
     if (to.type === "nat") this.refuseAtNat(to.at, to.ip ?? "");
     this.securityGroups(to.at, "inbound", srcIp, groups);
+    if (to.type === "endpoint") return this.throughInterface(to.at);
     if (to.at.state !== "running") this.stop("instance", short(to.at), "The instance is stopped, so nothing answers.", `${short(to.at)} is stopped.`, { id: to.at.id });
     this.delivered = { instanceId: to.at.id, sourceIp: srcIp };
+  }
+
+  /**
+   * Past the security groups of an interface endpoint. "Interface endpoints do not respond to ping requests": https://docs.aws.amazon.com/vpc/latest/privatelink/create-interface-endpoint.html
+   * Amazon SQS works there "only with HTTPS": https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-internetwork-traffic-privacy.html. The S3 user guide only shows HTTPS and doesn't mention HTTP.
+   */
+  throughInterface(e: InterfaceEndpoint): void {
+    const { req } = this;
+    const { key, label } = serviceOf(e.service);
+    const extra = { id: e.id };
+    if (req.protocol === "icmp") this.stop("vpc-endpoint", short(e), "Interface endpoints don't answer ping. Test TCP 443 instead.", `${short(e)} is an interface endpoint, and those don't answer ping. Test TCP 443 instead.`, extra);
+    if (req.protocol !== "tcp" || req.port !== 443) this.stop("vpc-endpoint", short(e), e.service === "sqs" && req.protocol === "tcp" && req.port === 80 ? "Amazon SQS works through a VPC endpoint only with HTTPS, TCP 443." : `PacketWalk simulates ${label} through an interface endpoint on TCP 443 (HTTPS) only.`, `The interface endpoint ${short(e)} takes only HTTPS, TCP 443, here.`, { ...extra, code: "not-simulated" });
+    this.hops.push(e.id);
+    this.service = key;
+    this.step("vpc-endpoint", short(e), `Its network interface takes it, and AWS PrivateLink leads it to ${label}.`, "pass", extra);
   }
 
   /** The way back over one leg, from its `to` to its `from`. */
@@ -650,7 +683,7 @@ export class Walk {
         const { securityGroupIds } = source.networkInterface;
         const to = vpc && (privateHolder(t, vpc.id, dst) ?? this.peerHolder(from, dst));
         // An outbound rule that names a group lets traffic go "to the private IP addresses" of its instances: security-group-rules.html, in the VPC user guide.
-        this.securityGroups(source, "outbound", dst, to?.type === "instance" ? to.at.networkInterface.securityGroupIds : []);
+        this.securityGroups(source, "outbound", dst, groupIdsOf(to));
         this.send(from, dst, clientPorts(source.os), securityGroupIds);
       }
     }
@@ -670,6 +703,8 @@ export class Walk {
       if (!listening && req.protocol === "udp") throw new Stop(`${short(at)} has nothing on ${this.traffic}, so no answer comes.`);
       if (this.legs.length) this.step("security-group", short(at), "Security groups are stateful: a reply to traffic they let through isn't checked, here or at the sender.", "info", { reply: true });
     }
+    const endpoint = this.legs[this.legs.length - 1]?.to;
+    if (endpoint?.type === "endpoint") this.step("security-group", short(endpoint.at), "Security groups are stateful: a reply to traffic they let through isn't checked, here or at the sender.", "info", { reply: true });
     for (const leg of [...this.legs].reverse()) this.back(leg);
     const shown = at ? `${short(at)} (${req.destinationIp})` : req.destinationIp;
     if (!listening) return this.end(false, "refused", `Connection refused: ${short(at!)} has nothing on ${this.traffic}.`);
@@ -690,8 +725,8 @@ export class Walk {
   }
 
   end(ok: boolean, symptom: AwsTrace["symptom"], summary: string): AwsTrace {
-    const { steps, hops, path, egressIp, delivered } = this;
-    return { ok, symptom, summary, steps, hops, path, ...(egressIp ? { egressIp } : {}), ...(delivered ? { delivered } : {}) };
+    const { steps, hops, path, egressIp, delivered, service } = this;
+    return { ok, symptom, summary, steps, hops, path, ...(egressIp ? { egressIp } : {}), ...(delivered ? { delivered } : {}), ...(service ? { service } : {}) };
   }
 }
 

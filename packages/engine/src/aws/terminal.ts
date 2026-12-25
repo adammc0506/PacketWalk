@@ -1,14 +1,15 @@
 // The terminal on a simulated instance: familiar commands, answered by the packet walk. Nothing is sent.
 import { broadcastOf, flag, gatewayOf, maskOf, parseCurl, tokens } from "../shared/shell";
 import { CHECK_IP, dnsSettings, INTERNET_HOSTS, privateDnsName, publicDnsName, queryDns } from "./dns";
-import { serviceAt, serviceNamed, serviceOf } from "./services";
+import { serviceNamed, serviceOf } from "./services";
+import { endpointNamed } from "./interfaceEndpoints";
 import { policyAllows } from "./vpcEndpoints";
 import { zonesOfVpc } from "./hostedZones";
 import { publicIpOf, subnetOf } from "./instances";
 import { networkAclFor, networkAclVerdict } from "./networkAcls";
 import { otherVpcId, peeringsOf } from "./peering";
 import { vpcOf } from "./routes";
-import { nameOf, type AwsTopology, type Instance, type Subnet } from "./topology";
+import { interfaceEndpoints, nameOf, REGION, type AwsTopology, type Instance, type Subnet } from "./topology";
 import { shareTransitGateway } from "./transitGateways";
 import { walk, type AwsTrace, type AwsWalkRequest } from "./walk";
 
@@ -29,7 +30,7 @@ export const AWS_COMMANDS: { usage: string; os?: "Windows" | "Linux" }[] = [
   { usage: "traceroute [-I | -T [-p <port>]] <host> (UDP, or ICMP, or TCP)", os: "Linux" },
   { usage: "tracert <host>", os: "Windows" },
   { usage: "nslookup <name> [server]" },
-  { usage: "aws s3 ls s3://<bucket>" },
+  { usage: "aws s3 ls s3://<bucket> [--endpoint-url https://bucket.vpce-...]" },
   { usage: "ip addr", os: "Linux" },
   { usage: "ipconfig [/all]", os: "Windows" },
   { usage: "clear" },
@@ -163,7 +164,7 @@ export function runAwsCommand(t: AwsTopology, instanceId: string, line: string):
       const trying = c.verbose ? [`*   Trying ${to.ip}:${c.port}...`] : [];
       if (!tr.ok) return { test: done, lines: [...trying, tr.symptom === "refused" ? `curl: (7) Failed to connect to ${c.host} port ${c.port}: Connection refused` : `curl: (28) Failed to connect to ${c.host} port ${c.port}: Connection timed out`, ...why(tr)] };
       const at = t.instances.find((x) => x.id === tr.delivered?.instanceId);
-      if (serviceAt(to.ip)) return { test: done, lines: [...trying, ...serviceReply(t, tr, c.scheme, c.host, c.request.uri, c.verbose, to.ip)] };
+      if (tr.service) return { test: done, lines: [...trying, ...serviceReply(t, tr, c.scheme, c.host, c.request.uri, c.verbose, to.ip)] };
       if (!at && !tr.path.includes("internet")) return { test: done, lines: [...trying, note(`${tr.summary} The connection is simulated, what it says isn't.`)] };
       const body = at ? `Hello from ${nameOf(at) || at.id} (simulated web server)` : to.ip === INTERNET_HOSTS[CHECK_IP] ? tr.egressIp! : `Hello from ${c.host} (simulated internet host)`;
       const talk = c.verbose ? [...trying, `* Connected to ${c.host} (${to.ip}) port ${c.port}`, `> ${c.request.method} ${c.request.uri} HTTP/1.1`, `> Host: ${c.host}`, ">", "< HTTP/1.1 200 OK", "<"] : [];
@@ -180,7 +181,7 @@ export function runAwsCommand(t: AwsTopology, instanceId: string, line: string):
   }
 }
 
-/** The gateway endpoint a connection went through, if any. */
+/** The VPC endpoint a connection went through, if any. */
 const endpointOf = (t: AwsTopology, tr: AwsTrace) => t.vpcEndpoints.find((e) => tr.path.includes(e.id));
 
 /**
@@ -198,37 +199,44 @@ function bucketAnswer(t: AwsTopology, tr: AwsTrace, bucket: string): { code: "Ac
 
 const wayText = (t: AwsTopology, tr: AwsTrace): string => {
   const e = endpointOf(t, tr);
-  return e ? `through the gateway endpoint ${nameOf(e) || e.id}, from a private address.` : `over the public endpoint, from ${tr.egressIp}.`;
+  return e ? `through the ${e.type} endpoint ${nameOf(e) || e.id}, from a private address.` : `over the public endpoint, from ${tr.egressIp}.`;
 };
 
 /**
- * `aws s3 ls s3://bucket`: https://docs.aws.amazon.com/cli/latest/userguide/cli-services-s3-commands.html. The instance is taken to have the AWS CLI and a role that may list every bucket: IAM isn't simulated yet.
+ * `aws s3 ls s3://bucket`, also with the endpoint-specific `--endpoint-url https://bucket.vpce-...` (https://docs.aws.amazon.com/AmazonS3/latest/userguide/privatelink-interface-endpoints.html): https://docs.aws.amazon.com/cli/latest/userguide/cli-services-s3-commands.html. The instance is taken to have the AWS CLI and a role that may list every bucket: IAM isn't simulated yet.
  * The bucket's name goes in the host name, except when it has a period, which the certificate wouldn't cover (VirtualHosting.html).
  */
-function awsCli(t: AwsTopology, args: string[], target: (host: string, failure: string) => { ip: string } | { lines: string[] }, tcp: (ip: string, port: number) => { request: AwsWalkRequest; trace: AwsTrace }): AwsCommandResult {
+function awsCli(t: AwsTopology, given: string[], target: (host: string, failure: string) => { ip: string } | { lines: string[] }, tcp: (ip: string, port: number) => { request: AwsWalkRequest; trace: AwsTrace }): AwsCommandResult {
+  const args = [...given];
+  /** Takes an option and its value out of the arguments. */
+  const option = (name: string) => { const n = args.indexOf(name); return n < 0 ? undefined : args.splice(n, 2)[1] ?? ""; };
+  const region = option("--region"), endpointUrl = option("--endpoint-url");
   const uri = args[2];
   const bucket = /^s3:\/\/([^/]+)\/?$/.exec(uri ?? "")?.[1];
-  if (args[0] !== "s3" || args[1] !== "ls" || !bucket || args.length > 3) return { lines: [note("of the AWS CLI, only 'aws s3 ls s3://<bucket>' is simulated, in the instance's own Region.")] };
-  const { host: s3 } = serviceOf("s3");
+  if (args[0] !== "s3" || args[1] !== "ls" || !bucket || args.length > 3 || (region !== undefined && region !== REGION.code)) return { lines: [note("of the AWS CLI, only 'aws s3 ls s3://<bucket>' is simulated, in the instance's own Region, with --endpoint-url for an interface endpoint.")] };
+  const own = endpointUrl === undefined ? undefined : /^https:\/\/([^/:]+)\/?$/.exec(endpointUrl)?.[1]?.toLowerCase();
+  if (endpointUrl !== undefined && (!own || endpointNamed(t, own)?.prefix !== "bucket")) return { lines: [note("PacketWalk takes only the DNS names of an interface endpoint for Amazon S3 as --endpoint-url, with 'bucket' in place of the *: https://bucket.vpce-... See the endpoint's Details tab.")] };
+  const s3 = own ?? serviceOf("s3").host;
   const host = bucket.includes(".") ? s3 : `${bucket}.${s3}`;
-  if (!serviceNamed(host)) return { lines: [note(`'${bucket}' can't be a bucket's name.`)] };
+  if (!serviceNamed(bucket.includes(".") ? serviceOf("s3").host : `${bucket}.${serviceOf("s3").host}`)) return { lines: [note(`'${bucket}' can't be a bucket's name.`)] };
   const url = `https://${host}/${host === s3 ? bucket : ""}`;
   const to = target(host, `Could not connect to the endpoint URL: "${url}"`);
   if ("lines" in to) return to;
   const done = tcp(to.ip, 443);
   const tr = done.trace;
   if (!tr.ok) return { test: done, lines: [tr.symptom === "refused" ? `Could not connect to the endpoint URL: "${url}"` : `Connect timeout on endpoint URL: "${url}"`, ...why(tr)] };
-  if (!serviceAt(to.ip)) return { test: done, lines: [note(`${host} leads to ${to.ip}, which isn't Amazon S3.`)] };
+  if (tr.service !== "s3") return { test: done, lines: [note(`${host} leads to ${to.ip}, which isn't Amazon S3.`)] };
   const refused = bucketAnswer(t, tr, bucket);
   if (refused) return { test: done, lines: [`An error occurred (${refused.code}) when calling the ListObjectsV2 operation: ${refused.text}`, "", note(refused.why)] };
   return { test: done, lines: [note(`it worked. Simulated buckets are empty, so there's nothing to list. The request went ${wayText(t, tr)}`)] };
 }
 
-/** What S3 or DynamoDB sends back to curl, which has no AWS credentials: "By default, new buckets, access points, and objects don't allow public access" (create-bucket-overview.html, S3 user guide). */
+/** What an AWS service sends back to curl, which has no AWS credentials: "By default, new buckets, access points, and objects don't allow public access" (create-bucket-overview.html, S3 user guide). */
 function serviceReply(t: AwsTopology, tr: AwsTrace, scheme: string, host: string, uri: string, verbose: boolean, ip: string): string[] {
-  const service = serviceAt(ip)!;
+  const service = serviceOf(tr.service!);
   const connected = `the connection to ${service.label} works, ${wayText(t, tr)}`;
-  const named = serviceNamed(host.toLowerCase());
+  const at = endpointNamed(t, host.toLowerCase());
+  const named = at ? { service: serviceOf(at.endpoint.service), bucket: at.bucket } : serviceNamed(host.toLowerCase());
   const bucket = named?.service.key === "s3" ? named.bucket ?? uri.split(/[/?]/)[1] : undefined;
   if (!bucket) return [note(`${connected} What it says to this request isn't simulated.`)];
   if (named?.bucket?.includes(".") && scheme === "https") return [`curl: (60) SSL: no alternative certificate subject name matches target host name '${host}'`, "", note("S3's certificate doesn't cover bucket names with a period in the host name. Use http, or put the bucket's name in the path.")];
@@ -322,6 +330,8 @@ export function exampleCommands(t: AwsTopology, i: Instance): string[] {
   const ip = peer?.networkInterface.privateIp;
   const port = peer && tcpPort(peer);
   const bucket = t.buckets[0]?.id;
+  /** An interface endpoint of this VPC, for a service other than S3: by the public name when that leads to it. */
+  const endpoint = interfaceEndpoints(t).find((e) => e.vpcId === vpcId && e.service !== "s3");
   const url = port === 443 ? `https://${ip}/` : port === 80 ? `http://${ip}/` : `http://${ip}:${port}/`;
   return [
     win ? "ipconfig /all" : "ip addr",
@@ -329,6 +339,7 @@ export function exampleCommands(t: AwsTopology, i: Instance): string[] {
     ...(port ? [win ? `Test-NetConnection ${ip} -Port ${port}` : `nc -zv ${ip} ${port}`, ...(port === 22 || port === 3389 ? [] : [`${curl} -v ${url}`])] : []),
     ...[...(peer ? [privateDnsName(peer), publicDnsName(t, peer)] : []), zoneName].flatMap((name) => { const found = name && queryDns(t, i, name).answer; return found && "address" in found ? [`nslookup ${name}`] : []; }),
     ...(bucket ? [`aws s3 ls s3://${bucket}`] : []),
+    ...(endpoint ? [`nslookup ${serviceOf(endpoint.service).host}`, `${curl} https://${serviceOf(endpoint.service).host}/`] : []),
     `nslookup ${CHECK_IP}`,
     `${curl} https://${CHECK_IP}`,
     win ? `tracert ${CHECK_IP}` : `sudo traceroute -T -p 443 ${CHECK_IP}`,

@@ -2,7 +2,8 @@
 // Pages without a full address are in https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/ (guide) or https://docs.aws.amazon.com/Route53/latest/APIReference/ (API_...).
 import { replace, tagProblem } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
-import { nameOf, type AwsTopology, type DnsRecord, type HostedZone, type Tag, type Vpc } from "./topology";
+import { serviceOf } from "./services";
+import { interfaceEndpoints, labelOf, nameOf, type AwsTopology, type DnsRecord, type HostedZone, type InterfaceEndpoint, type Tag, type Vpc } from "./topology";
 
 /** Quotas: guide, DNSLimitations.html. The others there (300 VPCs per zone, 10,000 records per zone) are out of reach here. */
 export const ROUTE53_QUOTAS = { hostedZones: 500, valuesPerRecord: 400 } as const;
@@ -56,7 +57,10 @@ export const zonesOfVpc = (t: AwsTopology, vpcId: string): HostedZone[] => t.hos
 
 /** Zones in one VPC may overlap (example.com and accounting.example.com), but not share a name: API_CreateHostedZone.html, ConflictingDomainExists. */
 const conflict = (t: AwsTopology, vpcId: string, name: string, but?: string) => zonesOfVpc(t, vpcId).find((z) => z.name === name && z.id !== but);
+/** Private DNS names of an interface endpoint are a private hosted zone too, a hidden one that AWS manages, named after the service: see interfaceEndpoints.ts. */
+const endpointConflict = (t: AwsTopology, vpcId: string, name: string) => interfaceEndpoints(t).find((e) => e.vpcId === vpcId && e.privateDns && serviceOf(e.service).host === name);
 const CONFLICT = "A conflicting domain is already associated with the given VPC or Delegation Set.";
+const CONFLICT_WITH = (e: InterfaceEndpoint) => `${CONFLICT} It belongs to the private DNS names of the interface endpoint ${labelOf(e)}.`;
 
 /** An uppercase letter Z and more, such as Z23ABC4XYZL05B: https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-route53-hostedzone.html */
 const newZoneId = () => `Z0${Array.from({ length: 19 }, () => "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"[Math.floor(Math.random() * 36)]).join("")}`;
@@ -68,6 +72,8 @@ export function createHostedZone(t: AwsTopology, input: { name: string; vpcId: s
   if (problem) return { error: problem };
   if (!t.vpcs.some((v) => v.id === input.vpcId)) return badVpc(input.vpcId);
   if (conflict(t, input.vpcId, name)) return refuse("ConflictingDomainExists", CONFLICT);
+  const endpoint = endpointConflict(t, input.vpcId, name);
+  if (endpoint) return refuse("ConflictingDomainExists", CONFLICT_WITH(endpoint));
   if (t.hostedZones.length >= ROUTE53_QUOTAS.hostedZones) return refuse("TooManyHostedZones", `The account has reached the default quota of ${ROUTE53_QUOTAS.hostedZones} hosted zones.`);
   const comment = input.comment?.trim();
   // API_HostedZoneConfig.html
@@ -82,6 +88,8 @@ export function associateVpcWithZone(t: AwsTopology, zoneId: string, vpcId: stri
   if (!zone) return noHostedZone(zoneId);
   if (!t.vpcs.some((v) => v.id === vpcId)) return badVpc(vpcId);
   if (conflict(t, vpcId, zone.name)) return refuse("ConflictingDomainExists", CONFLICT);
+  const endpoint = endpointConflict(t, vpcId, zone.name);
+  if (endpoint) return refuse("ConflictingDomainExists", CONFLICT_WITH(endpoint));
   return { topology: { ...t, hostedZones: replace(t.hostedZones, zoneId, { vpcIds: [...zone.vpcIds, vpcId] }) } };
 }
 

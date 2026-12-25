@@ -4,10 +4,10 @@
 // -subnetnetworkaclassociation, -subnetroutetableassociation, -prefixlist, -dhcpoptions, -vpcdhcpoptionsassociation, -vpcpeeringconnection (with aws-properties-ec2-vpcpeeringconnection-vpcpeeringconnectionoptions.html), -transitgateway,
 // -transitgatewayvpcattachment, -transitgatewayroutetable, -transitgatewayroutetableassociation, -transitgatewayroutetablepropagation, -transitgatewayroute and -instance.html.
 // Outside EC2: aws-resource-route53-hostedzone.html (with aws-properties-route53-hostedzone-vpc.html and -hostedzonetag.html) and aws-resource-route53-recordset.html.
-// Also aws-resource-ec2-vpcendpoint.html and aws-resource-s3-bucket.html.
+// Also aws-resource-ec2-vpcendpoint.html (with aws-properties-ec2-vpcendpoint-dnsoptionsspecification.html) and aws-resource-s3-bucket.html.
 // Functions are written in full (`Ref:`, `Fn::GetAtt:`), not as `!Ref`, because our YAML reader has no tags.
 import { cidrCovers } from "./cidr";
-import { BUCKET_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
+import { BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
 import { peeringDns } from "./dns";
 import { vpcsOfZone } from "./hostedZones";
 import { gatewayOf } from "./internetGateways";
@@ -17,7 +17,7 @@ import { isDefaultGroup } from "./securityGroups";
 import { isAwsManagedList, serviceOf } from "./services";
 import { policyDocument } from "./vpcEndpoints";
 import { attachmentBetween } from "./transitGateways";
-import { REGION, type AwsTopology, type Direction, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Resource, type RulePeer, type SecurityGroup, type SecurityGroupRule, type Tag, type TrafficMatch } from "./topology";
+import { gatewayEndpoints, interfaceEndpoints, REGION, type AwsTopology, type Direction, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Resource, type RulePeer, type SecurityGroup, type SecurityGroupRule, type Tag, type TrafficMatch } from "./topology";
 
 type Yaml = string | number | boolean | Yaml[] | { [key: string]: Yaml | undefined };
 
@@ -262,11 +262,21 @@ export function toCloudFormation(topology: AwsTopology): string {
     if (used && exportedTables.includes(used)) resource(unique(`${subnet(s)} RouteTable`), "SubnetRouteTableAssociation", { SubnetId: ref(subnet(s)), RouteTableId: ref(table(used)) });
   }
 
-  // -- Gateway endpoints and buckets. AWS adds the endpoint's routes itself.
-  for (const e of t.vpcEndpoints) resource(endpoint(e), "VPCEndpoint", {
+  // -- Endpoints and buckets. AWS adds the endpoint's routes itself.
+  for (const e of gatewayEndpoints(t)) resource(endpoint(e), "VPCEndpoint", {
     VpcEndpointType: "Gateway", VpcId: vpcRef(e.vpcId), ServiceName: serviceOf(e.service).serviceName, RouteTableIds: e.routeTableIds.map((id) => ref(table(t.routeTables.find((r) => r.id === id)!))),
     PolicyDocument: e.policy && (policyDocument(e.policy) as unknown as Yaml), Tags: tagList(e.tags),
   });
+  if (interfaceEndpoints(t).length) comment(ENDPOINT_ADDRESS_TEXT);
+  for (const e of interfaceEndpoints(t)) {
+    const dns = endpointDns(t, e);
+    if (dns.dropped) comment(ENDPOINT_DNS_TEXT(e));
+    resource(endpoint(e), "VPCEndpoint", {
+      VpcEndpointType: "Interface", VpcId: vpcRef(e.vpcId), ServiceName: serviceOf(e.service).serviceName, SubnetIds: e.interfaces.map((n) => ref(subnet(t.subnets.find((s) => s.id === n.subnetId)!))), SecurityGroupIds: e.securityGroupIds.map(groupRef),
+      PrivateDnsEnabled: dns.enabled, DnsOptions: dns.onlyInbound === undefined ? undefined : { PrivateDnsOnlyForInboundResolverEndpoint: dns.onlyInbound ? "OnlyInboundResolver" : "AllResolvers" }, PolicyDocument: e.policy && (policyDocument(e.policy) as unknown as Yaml), Tags: tagList(e.tags),
+      // AWS checks that the gateway endpoint is there first (privatelink-interface-endpoints.html, S3 user guide).
+    }, dns.onlyInbound ? gatewayEndpoints(t).filter((g) => g.vpcId === e.vpcId && g.service === e.service).map((g) => endpoint(g)) : undefined);
+  }
   if (t.buckets.length) comment(BUCKET_TEXT);
   for (const b of t.buckets) resource(bucket(b), "AWS::S3::Bucket", { BucketName: b.id, Tags: tagList(b.tags) });
 

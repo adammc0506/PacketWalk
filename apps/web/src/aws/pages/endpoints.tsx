@@ -1,10 +1,12 @@
-// VPC endpoints: gateway endpoints for now. Names and steps follow https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-s3.html ("Create a gateway endpoint", "Manage route tables", "Manage policy").
+// VPC endpoints. Names and steps follow https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-s3.html ("Create a gateway endpoint", "Manage route tables", "Manage policy"),
+// and create-interface-endpoint.html and interface-endpoints.html in the same guide ("Manage subnets", "Manage security groups", "Modify private DNS name").
 import { useState } from "react";
 import { aws } from "@packetwalk/engine";
 import { Equivalent } from "../../shared/equivalent";
 import { awsHref } from "../../shared/nav";
 import { BladeLayout, Cmd, Empty, Essentials } from "../../shared/ui";
 import { useAwsStore } from "../store";
+import { GroupPicker, picked as pickedSubnets, ZonePicker, zonesOf } from "./pickers";
 import { AwsBlade, AwsNotFound, DeleteButton, Name, Refusal, ResourceLink, useAction } from "../ui";
 
 export function EndpointsPage() {
@@ -18,23 +20,24 @@ export function EndpointsPage() {
       {t.vpcEndpoints.length === 0 ? <Empty>No endpoints yet. Without one, traffic to Amazon S3 leaves your VPC through an internet gateway or a NAT gateway, and a NAT gateway charges for every gigabyte.</Empty> : (
         <div className="grid-wrap">
           <table className="grid">
-            <thead><tr><th>Name</th><th>VPC endpoint ID</th><th>Endpoint type</th><th>Service name</th><th>VPC</th><th>Route tables</th></tr></thead>
+            <thead><tr><th>Name</th><th>VPC endpoint ID</th><th>Endpoint type</th><th>Service name</th><th>VPC</th><th>Route tables</th><th>Subnets</th></tr></thead>
             <tbody>
               {t.vpcEndpoints.map((e) => (
                 <tr key={e.id}>
                   <td><Name of={e} /></td>
                   <td className="mono"><a href={awsHref("endpoints", e.id)}>{e.id}</a></td>
-                  <td>Gateway</td>
+                  <td>{e.type === "gateway" ? "Gateway" : "Interface"}</td>
                   <td className="mono">{aws.serviceOf(e.service).serviceName}</td>
                   <td><ResourceLink page="vpcs" of={aws.vpcOf(t, e)} /></td>
-                  <td>{e.routeTableIds.length}</td>
+                  <td>{e.type === "gateway" ? e.routeTableIds.length : "–"}</td>
+                  <td>{e.type === "interface" ? e.interfaces.length : "–"}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       )}
-      <p className="hint">Only gateway endpoints are simulated so far, for Amazon S3 and Amazon DynamoDB. AWS doesn't charge for them. Interface endpoints aren't here yet.</p>
+      <p className="hint">A gateway endpoint is a route, for Amazon S3 and Amazon DynamoDB only, and AWS doesn't charge for it. An interface endpoint is a network interface with a private address in your subnets. AWS has those for many more of its services, and charges for each hour and gigabyte. Here they're simulated for Amazon S3 and Amazon SQS.</p>
     </BladeLayout>
   );
 }
@@ -50,6 +53,21 @@ function TableChoice({ vpcId, picked, onChange }: { vpcId: string; picked: strin
         <label key={r.id}><input type="checkbox" className="aws-check" checked={picked.includes(r.id)} onChange={(e) => onChange(e.target.checked ? [...picked, r.id] : picked.filter((x) => x !== r.id))} /> <span>{aws.labelOf(r)}{aws.isMain(t, r) ? ", main" : ""}: used by {subnets(r)}</span></label>
       ))}
     </fieldset>
+  );
+}
+
+type PrivateDns = aws.InterfaceEndpoint["privateDns"];
+function PrivateDnsField({ service, value, onChange }: { service: aws.InterfaceService; value: PrivateDns; onChange: (v: PrivateDns) => void }) {
+  const { host } = aws.serviceOf(service);
+  return (
+    <>
+      <label className="aws-pick">Private DNS names<select value={value ?? ""} onChange={(e) => onChange((e.target.value || undefined) as PrivateDns)}>
+        <option value="">Off</option>
+        <option value="all">On</option>
+        {service === "s3" && <option value="inbound-only">On, only for inbound endpoints</option>}
+      </select></label>
+      <p className="hint">{value === "all" ? <>In this VPC <span className="mono">{host}</span> gives the endpoint's private addresses, so programs use it without any change.</> : value ? "The VPC's own traffic keeps using the gateway endpoint, which it needs to have. Only queries from outside, through an inbound Resolver endpoint, get the private addresses. Those endpoints aren't simulated yet." : <><span className="mono">{host}</span> keeps giving public addresses. Only requests that use the endpoint's own DNS name go through it.</>} Private DNS names need both DNS resolution and DNS hostnames on in the VPC, and don't work in other VPCs.</p>
+    </>
   );
 }
 
@@ -76,21 +94,50 @@ function CreateEndpoint({ onClose }: { onClose: () => void }) {
   const { error, run } = useAction();
   const [name, setName] = useState("");
   const [vpcId, setVpc] = useState(t.vpcs[0]?.id ?? "");
-  const [service, setService] = useState<aws.EndpointService>("s3");
+  /** Its type and service in one, as in the console's list of services. */
+  const [offer, setOffer] = useState("gateway s3");
+  const [type, service] = offer.split(" ") as [aws.VpcEndpoint["type"], aws.EndpointService];
+  const [zones, setZones] = useState<Record<string, string>>();
+  const [ticked, setTicked] = useState<string[]>();
+  const [privateDns, setPrivateDns] = useState<PrivateDns>();
   const [tables, setTables] = useState<string[]>([]);
   const [policy, setPolicy] = useState(draftOf());
   if (!t.vpcs.length) return <Empty>An endpoint belongs to a VPC. <a href={awsHref("vpcs")}>Create a VPC first</a></Empty>;
+  // The first subnet of each zone, and the VPC's default group, until something else is picked.
+  const chosen = zones ?? zonesOf(t.subnets.filter((s) => s.vpcId === vpcId));
+  const groups = ticked ?? t.securityGroups.filter((g) => g.vpcId === vpcId && aws.isDefaultGroup(g)).map((g) => g.id);
+  const submit = () => {
+    const custom = service === "s3" ? policyOf(policy) : undefined;
+    const id = run((d) => type === "gateway" ? aws.createVpcEndpoint(d, { name, vpcId, service, routeTableIds: tables, policy: custom })
+      : aws.createInterfaceEndpoint(d, { name, vpcId, service: service as aws.InterfaceService, subnetIds: pickedSubnets(t, vpcId, chosen), securityGroupIds: groups, privateDns, policy: custom }));
+    if (id) window.location.hash = awsHref("endpoints", String(id));
+  };
   return (
-    <form className="panel" onSubmit={(e) => { e.preventDefault(); const id = run((d) => aws.createVpcEndpoint(d, { name, vpcId, service, routeTableIds: tables, policy: service === "s3" ? policyOf(policy) : undefined })); if (id) window.location.hash = awsHref("endpoints", String(id)); }}>
+    <form className="panel" onSubmit={(e) => { e.preventDefault(); submit(); }}>
       <h2>Create endpoint</h2>
       <Refusal error={error} />
       <div className="form-grid">
         <label>Name (optional)<input value={name} onChange={(e) => setName(e.target.value)} placeholder="s3-endpoint" /></label>
-        <label>Service<select value={service} onChange={(e) => setService(e.target.value as aws.EndpointService)}>{aws.AWS_SERVICES.map((s) => <option key={s.key} value={s.key}>{s.serviceName} (Gateway)</option>)}</select></label>
-        <label>VPC<select value={vpcId} onChange={(e) => { setVpc(e.target.value); setTables([]); }}>{t.vpcs.map((v) => <option key={v.id} value={v.id}>{aws.labelOf(v)}</option>)}</select></label>
+        <label>Service<select value={offer} onChange={(e) => { setOffer(e.target.value); setPrivateDns(e.target.value === "interface sqs" ? "all" : undefined); }}>
+          {aws.AWS_SERVICES.map((s) => <option key={s.key} value={`gateway ${s.key}`}>{s.serviceName} (Gateway)</option>)}
+          {aws.INTERFACE_SERVICES.map((key) => <option key={key} value={`interface ${key}`}>{aws.serviceOf(key).serviceName} (Interface)</option>)}
+        </select></label>
+        <label>VPC<select value={vpcId} onChange={(e) => { setVpc(e.target.value); setTables([]); setZones(undefined); setTicked(undefined); }}>{t.vpcs.map((v) => <option key={v.id} value={v.id}>{aws.labelOf(v)}</option>)}</select></label>
       </div>
-      <TableChoice vpcId={vpcId} picked={tables} onChange={setTables} />
-      <p className="hint">AWS adds a route to the service in each table you tick. Only instances in subnets that use one of those tables go through the endpoint, so tick the tables of the subnets that need it.</p>
+      {type === "gateway" ? (
+        <>
+          <TableChoice vpcId={vpcId} picked={tables} onChange={setTables} />
+          <p className="hint">AWS adds a route to the service in each table you tick. Only instances in subnets that use one of those tables go through the endpoint, so tick the tables of the subnets that need it.</p>
+        </>
+      ) : (
+        <>
+          <PrivateDnsField service={service as aws.InterfaceService} value={privateDns} onChange={setPrivateDns} />
+          <ZonePicker vpcId={vpcId} value={chosen} onChange={setZones} />
+          <p className="hint">The endpoint gets a network interface with a private address in each. Instances in every subnet can use them. AWS recommends at least two zones, so that one can fail.</p>
+          <GroupPicker vpcId={vpcId} value={groups} onChange={setTicked} />
+          <p className="hint">They must allow inbound HTTPS (TCP 443) from the instances that use the endpoint. A VPC's default group starts out allowing only its own members.</p>
+        </>
+      )}
       {service === "s3" ? <PolicyFields draft={policy} onChange={setPolicy} /> : <p className="hint">The policy is full access. Custom policies are simulated for Amazon S3 only.</p>}
       <div className="actions"><button className="cmd primary" type="submit">Create endpoint</button><button className="cmd" type="button" onClick={onClose}>Cancel</button></div>
     </form>
@@ -98,12 +145,120 @@ function CreateEndpoint({ onClose }: { onClose: () => void }) {
 }
 
 const TABS = [{ key: "details", label: "Details" }, { key: "routetables", label: "Route tables" }, { key: "policy", label: "Policy" }];
+const INTERFACE_TABS = [{ key: "details", label: "Details" }, { key: "subnets", label: "Subnets" }, { key: "securitygroups", label: "Security groups" }, { key: "dns", label: "Private DNS names" }, { key: "policy", label: "Policy" }];
 
 export function EndpointPage({ id, tab = "details" }: { id: string; tab?: string }) {
   const { topology: t } = useAwsStore();
-  const { error, run, clear } = useAction();
   const e = t.vpcEndpoints.find((x) => x.id === id);
   if (!e) return <AwsNotFound what="endpoint" page="endpoints" list="Endpoints" />;
+  return e.type === "gateway" ? <GatewayPage endpoint={e} tab={tab} /> : <InterfacePage endpoint={e} tab={tab} />;
+}
+
+function InterfacePage({ endpoint: e, tab }: { endpoint: aws.InterfaceEndpoint; tab: string }) {
+  const { topology: t } = useAwsStore();
+  const { error, run, clear } = useAction();
+  const vpc = aws.vpcOf(t, e);
+  const service = aws.serviceOf(e.service);
+  const names = aws.endpointDnsNames(t, e);
+  const off = !!vpc && !!e.privateDns && !aws.dnsNamesOn(vpc);
+  return (
+    <AwsBlade page="endpoints" list="Endpoints" resource={e} type="Interface endpoint" icon="i-vpce" tabs={INTERFACE_TABS} tab={tab}
+      actions={<DeleteButton label="Delete VPC endpoint" back={awsHref("endpoints")} run={run} action={(d) => aws.deleteVpcEndpoint(d, e.id)} confirmText={`Delete ${aws.labelOf(e)}? Its network interfaces go too.`} />}>
+      <Refusal error={error} onDismiss={clear} />
+      {tab !== "tags" && off && (
+        <div className="banner warn">Its private DNS names aren't used: they need both DNS resolution and DNS hostnames on in {aws.labelOf(vpc)}. <a href={awsHref("vpcs", vpc.id, "dns")}>Edit VPC settings</a></div>
+      )}
+      {tab === "details" && (
+        <>
+          <Essentials rows={[
+            ["Endpoint ID", <span className="mono">{e.id}</span>],
+            ["Endpoint type", "Interface"],
+            ["Status", "Available"],
+            ["Service name", <span className="mono">{service.serviceName}</span>],
+            ["VPC", <ResourceLink page="vpcs" of={vpc} />],
+            ["Private DNS names", <a href={awsHref("endpoints", e.id, "dns")}>{e.privateDns === "all" ? "On" : e.privateDns ? "On, only for inbound endpoints" : "Off"}</a>],
+            ["Subnets", <a href={awsHref("endpoints", e.id, "subnets")}>{e.interfaces.length}</a>],
+            ["Security groups", <a href={awsHref("endpoints", e.id, "securitygroups")}>{e.securityGroupIds.length}</a>],
+            ["Policy", <a href={awsHref("endpoints", e.id, "policy")}>{e.policy ? "Custom" : "Full access"}</a>],
+          ]} />
+          <h2 className="section-title">DNS names</h2>
+          <div className="grid-wrap"><table className="grid">
+            <thead><tr><th>Name</th><th>Leads to</th></tr></thead>
+            <tbody>
+              <tr><td className="mono">{names.regional}</td><td className="mono">{e.interfaces.map((n) => n.privateIp).join(", ")}</td></tr>
+              {names.zonal.map((z, i) => <tr key={z.az}><td className="mono">{z.name}</td><td className="mono">{e.interfaces[i].privateIp}</td></tr>)}
+              {e.privateDns === "all" && !off && <tr><td className="mono">{service.host}</td><td className="mono">{e.interfaces.map((n) => n.privateIp).join(", ")} (in this VPC only)</td></tr>}
+            </tbody>
+          </table></div>
+          <p className="hint">The names with vpce in them are public: they give these private addresses wherever you ask. That only helps where the addresses can be reached, such as in this VPC, in a peered one or through a transit gateway.{e.service === "s3" && <> Put <span className="mono">bucket</span> in place of the *, as in <code>aws s3 ls s3://bucket-name --endpoint-url https://bucket.vpce-...</code></>} Interface endpoints don't answer ping: try <code>curl</code> or <code>nc -zv</code> on port 443.</p>
+        </>
+      )}
+      {tab === "subnets" && <ManageSubnets key={JSON.stringify(e.interfaces)} endpoint={e} />}
+      {tab === "securitygroups" && <ManageGroups key={e.securityGroupIds.join()} endpoint={e} />}
+      {tab === "dns" && <ManageDns key={e.privateDns ?? ""} endpoint={e} />}
+      {tab === "policy" && <ManagePolicy key={JSON.stringify(e.policy)} endpoint={e} />}
+    </AwsBlade>
+  );
+}
+
+function ManageSubnets({ endpoint: e }: { endpoint: aws.InterfaceEndpoint }) {
+  const { topology: t } = useAwsStore();
+  const { error, run, clear } = useAction();
+  const [zones, setZones] = useState(zonesOf(aws.endpointSubnets(t, e)));
+  const subnetOf = (id: string) => t.subnets.find((s) => s.id === id);
+  return (
+    <>
+      <div className="grid-wrap"><table className="grid">
+        <thead><tr><th>Subnet</th><th>Availability Zone</th><th>Network interface</th><th>Private IPv4 address</th></tr></thead>
+        <tbody>{e.interfaces.map((n) => <tr key={n.id}><td><ResourceLink page="subnets" of={subnetOf(n.subnetId)} /></td><td>{subnetOf(n.subnetId)?.az}</td><td className="mono">{n.id}</td><td className="mono">{n.privateIp}</td></tr>)}</tbody>
+      </table></div>
+      <form className="panel aws-after" onSubmit={(x) => { x.preventDefault(); run((d) => aws.setEndpointSubnets(d, e.id, pickedSubnets(t, e.vpcId, zones))); }}>
+        <h2>Manage subnets</h2>
+        <Refusal error={error} onDismiss={clear} />
+        <ZonePicker vpcId={e.vpcId} value={zones} onChange={setZones} />
+        <p className="hint">A subnet you add gets a new network interface, and one you take out loses it. The others keep their address. Choosing the addresses yourself isn't simulated.</p>
+        <div className="actions"><button className="cmd primary" type="submit">Modify subnets</button></div>
+      </form>
+    </>
+  );
+}
+
+function ManageGroups({ endpoint: e }: { endpoint: aws.InterfaceEndpoint }) {
+  const { topology: t } = useAwsStore();
+  const { error, run, clear } = useAction();
+  const [ids, setIds] = useState(e.securityGroupIds);
+  return (
+    <>
+      <p>Uses {e.securityGroupIds.map((id, n) => <span key={id}>{n > 0 && ", "}<ResourceLink page="securitygroups" of={t.securityGroups.find((g) => g.id === id)} /></span>)}. Their rules are added together.</p>
+      <form className="panel" onSubmit={(x) => { x.preventDefault(); run((d) => aws.setEndpointSecurityGroups(d, e.id, ids)); }}>
+        <h2>Manage security groups</h2>
+        <Refusal error={error} onDismiss={clear} />
+        <GroupPicker vpcId={e.vpcId} value={ids} onChange={setIds} />
+        <p className="hint">An inbound rule has to allow HTTPS (TCP 443) from whatever uses the endpoint, or its connections time out. Replies need no rule.</p>
+        <div className="actions"><button className="cmd primary" type="submit" disabled={[...ids].sort().join() === [...e.securityGroupIds].sort().join()}>Modify security groups</button></div>
+      </form>
+    </>
+  );
+}
+
+function ManageDns({ endpoint: e }: { endpoint: aws.InterfaceEndpoint }) {
+  const { error, run, clear } = useAction();
+  const [value, setValue] = useState(e.privateDns);
+  return (
+    <form className="panel" onSubmit={(x) => { x.preventDefault(); run((d) => aws.setEndpointPrivateDns(d, e.id, value)); }}>
+      <h2>Modify private DNS names</h2>
+      <Refusal error={error} onDismiss={clear} />
+      <PrivateDnsField service={e.service} value={value} onChange={setValue} />
+      <p className="hint">On AWS a change can take a few minutes. Here it works at once. In another VPC, use the endpoint's own DNS name, or make a <a href={awsHref("hostedzones")}>private hosted zone</a> with the service's name and A records with the endpoint's addresses. On AWS you'd use an alias record there, which isn't simulated.</p>
+      <div className="actions"><button className="cmd primary" type="submit" disabled={value === e.privateDns}>Save changes</button></div>
+    </form>
+  );
+}
+
+function GatewayPage({ endpoint: e, tab }: { endpoint: aws.GatewayEndpoint; tab: string }) {
+  const { topology: t } = useAwsStore();
+  const { error, run, clear } = useAction();
+  const { id } = e;
   const vpc = aws.vpcOf(t, e);
   const service = aws.serviceOf(e.service);
   return (
@@ -135,7 +290,7 @@ export function EndpointPage({ id, tab = "details" }: { id: string; tab?: string
   );
 }
 
-function ManageTables({ endpoint: e }: { endpoint: aws.VpcEndpoint }) {
+function ManageTables({ endpoint: e }: { endpoint: aws.GatewayEndpoint }) {
   const { error, run, clear } = useAction();
   const [picked, setPicked] = useState(e.routeTableIds);
   const same = [...picked].sort().join() === [...e.routeTableIds].sort().join();

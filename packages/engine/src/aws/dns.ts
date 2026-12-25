@@ -5,8 +5,9 @@ import { refuse, type AwsError, type Result } from "./errors";
 import { inDomain, lookInZone, vpcsOfZone, zoneForName, zonesOfVpc } from "./hostedZones";
 import { publicIpOf, subnetOf } from "./instances";
 import { activePeering } from "./peering";
-import { labelOf, nameOf, newId, REGION, type AwsTopology, type DhcpOptions, type Instance, type Vpc, type VpcPeeringConnection } from "./topology";
-import { serviceNamed } from "./services";
+import { interfaceEndpoints, labelOf, nameOf, newId, REGION, type AwsTopology, type DhcpOptions, type Instance, type Vpc, type VpcPeeringConnection } from "./topology";
+import { endpointDnsNames, endpointNamed } from "./interfaceEndpoints";
+import { serviceNamed, serviceOf } from "./services";
 import { shareTransitGateway } from "./transitGateways";
 import { walk, type AwsTrace, type AwsWalkRequest } from "./walk";
 
@@ -204,6 +205,36 @@ function privateAnswer(t: AwsTopology, name: string, asker: Vpc, path: string[])
   return "address" in next ? { ...next, cnames: [[name, to], ...(next.cnames ?? [])] } : "missing" in next ? { ...next, missing: lead + next.missing } : { unknown: lead + next.unknown };
 }
 
+/** Several addresses always come in the same order here. For the endpoint's names AWS picks "a healthy endpoint network interface, using the round robin algorithm" (privatelink-access-aws-services.html). */
+const addressAnswer = (addresses: string[]): DnsAnswer => ({ address: addresses[0], ...(addresses.length > 1 ? { addresses } : {}) });
+
+/**
+ * A service's public name in a VPC with an interface endpoint that has private DNS names on. AWS keeps "a hidden, AWS-managed private hosted zone" for it, which works like any other: it needs both DNS attributes
+ * (https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-access-aws-services.html), a more specific zone goes first, and it "only works within the VPC with the interface endpoint"
+ * (https://docs.aws.amazon.com/whitepapers/latest/building-scalable-secure-multi-vpc-network-infrastructure/centralized-access-to-vpc-private-endpoints.html).
+ * With it on, "requests from [...] your VPC use the interface endpoint to access Amazon S3" (vpc-endpoints-s3.html), so a bucket's name leads there too. "Only for inbound" leaves the VPC's own queries as they were.
+ */
+function managedAnswer(t: AwsTopology, name: string, asker: Vpc): DnsAnswer | undefined {
+  const service = serviceNamed(name)?.service;
+  if (!service || !dnsNamesOn(asker)) return undefined;
+  const e = interfaceEndpoints(t).find((x) => x.vpcId === asker.id && x.service === service.key && x.privateDns === "all");
+  const zone = zoneForName(zonesOfVpc(t, asker.id), name);
+  return e && !(zone && zone.name.length >= service.host.length) ? addressAnswer(e.interfaces.map((n) => n.privateIp)) : undefined;
+}
+
+/** Why a service's public name gives its public address although there's an interface endpoint for it, here or in a connected VPC. */
+function unusedEndpoint(t: AwsTopology, name: string, asker: Vpc | undefined): string | undefined {
+  const service = serviceNamed(name)?.service;
+  if (!service || !asker) return undefined;
+  const all = interfaceEndpoints(t).filter((e) => e.service === service.key);
+  const own = all.filter((e) => e.vpcId === asker.id).sort((a, b) => Number(!!b.privateDns) - Number(!!a.privateDns))[0];
+  if (own?.privateDns === "inbound-only") return `This is the public address. ${labelOf(own)} has private DNS only for inbound endpoints, so the VPC's own traffic keeps using the gateway endpoint.`;
+  if (own?.privateDns) return `This is the public address. The private DNS names of ${labelOf(own)} aren't used, because ${labelOf(asker)} needs both DNS resolution (enableDnsSupport) and DNS hostnames (enableDnsHostnames) on for that. Turn them on under Edit VPC settings.`;
+  if (own) return `This is the public address, because private DNS names are off for the interface endpoint ${labelOf(own)}. Turn them on, or use the endpoint's own DNS name: ${endpointDnsNames(t, own).regional}.`;
+  const far = all.find((e) => activePeering(t, asker.id, e.vpcId) || shareTransitGateway(t, asker.id, e.vpcId));
+  return far && `This is the public address. Private DNS names of an interface endpoint only work in its own VPC. To use ${labelOf(far)} from here, ask for its own DNS name, ${endpointDnsNames(t, far).regional}, or make a private hosted zone ${serviceOf(far.service).host} with its addresses.`;
+}
+
 /** Why a private hosted zone that has the name wasn't used, if there's one. */
 function unusedZone(t: AwsTopology, name: string, asker: Vpc | undefined): string | undefined {
   const own = asker && zoneForName(zonesOfVpc(t, asker.id), name);
@@ -216,9 +247,9 @@ function unusedZone(t: AwsTopology, name: string, asker: Vpc | undefined): strin
 
 /** What a full name (lower case, no final dot) gives. `asker` is the VPC whose Amazon DNS server is asked, or undefined for a DNS server outside AWS. */
 function answer(t: AwsTopology, name: string, asker: Vpc | undefined, path: string[] = []): DnsAnswer {
-  const own = asker && privateAnswer(t, name, asker, path);
+  const own = asker && (managedAnswer(t, name, asker) ?? privateAnswer(t, name, asker, path));
   if (own) return own;
-  const note = unusedZone(t, name, asker);
+  const note = unusedZone(t, name, asker) ?? unusedEndpoint(t, name, asker);
   const found = regularAnswer(t, name, asker);
   return !note ? found : "address" in found ? { ...found, note } : "unknown" in found ? { unknown: `${note} ${found.unknown}` } : found;
 }
@@ -228,6 +259,9 @@ function regularAnswer(t: AwsTopology, name: string, asker: Vpc | undefined): Dn
   if (Object.hasOwn(INTERNET_HOSTS, name)) return { address: INTERNET_HOSTS[name] };
   // A gateway endpoint changes nothing here: through one, instances "access the service using its public endpoint", and only the route differs.
   // https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html ("Security")
+  // An interface endpoint's own names "are public", and "DNS requests from outside the VPC still return the private IP addresses": privatelink-access-aws-services.html, same guide.
+  const endpoint = endpointNamed(t, name);
+  if (endpoint) return addressAnswer(endpoint.addresses);
   const named = serviceNamed(name);
   if (named) return { address: named.service.address };
   const publicIp = PUBLIC_NAME.exec(name)?.[1];

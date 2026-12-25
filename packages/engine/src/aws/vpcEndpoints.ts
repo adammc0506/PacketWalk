@@ -1,15 +1,15 @@
-// Gateway endpoints: a way from a VPC to Amazon S3 or DynamoDB without an internet gateway or a NAT device, as a route in the route tables you pick.
+// Gateway endpoints, and what they share with interface endpoints (interfaceEndpoints.ts): policies and deleting. A gateway endpoint is a way from a VPC to Amazon S3 or DynamoDB without an internet gateway or a NAT device, as a route in the route tables you pick.
 // https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html, with vpc-endpoints-s3.html and vpc-endpoints-ddb.html in the same guide
 import { bucketNameProblem } from "./buckets";
 import { nameTag, noEndpoint, noTable, noVpc, QUOTAS, replace, tagProblem } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
 import { routesOf } from "./routes";
 import { AWS_SERVICES, serviceOf } from "./services";
-import { labelOf, newId, type AwsTopology, type EndpointPolicy, type EndpointService, type VpcEndpoint } from "./topology";
+import { gatewayEndpoints, interfaceEndpoints, labelOf, newId, type AwsTopology, type EndpointPolicy, type EndpointService, type GatewayEndpoint, type GatewayService, type VpcEndpoint } from "./topology";
 
 export const endpointsInVpc = (t: AwsTopology, vpcId: string): VpcEndpoint[] => t.vpcEndpoints.filter((e) => e.vpcId === vpcId);
 
-type Shape = Pick<VpcEndpoint, "vpcId" | "service" | "routeTableIds" | "policy">;
+type Shape = Pick<GatewayEndpoint, "vpcId" | "service" | "routeTableIds" | "policy">;
 
 /** `others` are the endpoints there already, without this one. */
 function tablesProblem(t: AwsTopology, e: Shape, others: VpcEndpoint[]): AwsError | null {
@@ -27,7 +27,7 @@ function tablesProblem(t: AwsTopology, e: Shape, others: VpcEndpoint[]): AwsErro
   return null;
 }
 
-function policyProblem(service: EndpointService, policy: EndpointPolicy | undefined): AwsError | null {
+export function policyProblem(service: EndpointService, policy: EndpointPolicy | undefined): AwsError | null {
   if (!policy) return null;
   const bad = (message: string) => refuse("InvalidPolicyDocument", message).error;
   if (service !== "s3") return bad("PacketWalk simulates custom endpoint policies for Amazon S3 only.");
@@ -37,15 +37,15 @@ function policyProblem(service: EndpointService, policy: EndpointPolicy | undefi
   return JSON.stringify(policyDocument(policy), null, 2).length > 20_480 ? bad("The policy is longer than 20,480 characters.") : null;
 }
 
-const tidyPolicy = (p: EndpointPolicy | undefined): EndpointPolicy | undefined => p && { effect: p.effect, buckets: [...new Set(p.buckets.map((b) => b.trim()).filter(Boolean))] };
+export const tidyPolicy = (p: EndpointPolicy | undefined): EndpointPolicy | undefined => p && { effect: p.effect, buckets: [...new Set(p.buckets.map((b) => b.trim()).filter(Boolean))] };
 
 /** "20 gateway endpoints per Region" by default (https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-limits-endpoints.html). Route tables aren't required: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateVpcEndpoint.html */
 export function createVpcEndpoint(t: AwsTopology, input: { name?: string; vpcId: string; service: EndpointService; routeTableIds?: string[]; policy?: EndpointPolicy }): Result {
   if (!t.vpcs.some((v) => v.id === input.vpcId)) return noVpc(input.vpcId);
   if (!AWS_SERVICES.some((s) => s.key === input.service)) return refuse("InvalidServiceName", `The Vpc Endpoint Service '${input.service}' does not exist`);
-  if (t.vpcEndpoints.length >= QUOTAS.gatewayEndpointsPerRegion) return refuse("VpcEndpointLimitExceeded", `The default quota of ${QUOTAS.gatewayEndpointsPerRegion} gateway endpoints per Region has been reached.`);
+  if (gatewayEndpoints(t).length >= QUOTAS.gatewayEndpointsPerRegion) return refuse("VpcEndpointLimitExceeded", `The default quota of ${QUOTAS.gatewayEndpointsPerRegion} gateway endpoints per Region has been reached.`);
   const policy = tidyPolicy(input.policy);
-  const e: VpcEndpoint = { id: newId("vpce"), tags: nameTag(input.name), type: "gateway", vpcId: input.vpcId, service: input.service, routeTableIds: [...new Set(input.routeTableIds ?? [])], ...(policy ? { policy } : {}) };
+  const e: GatewayEndpoint = { id: newId("vpce"), tags: nameTag(input.name), type: "gateway", vpcId: input.vpcId, service: input.service as GatewayService, routeTableIds: [...new Set(input.routeTableIds ?? [])], ...(policy ? { policy } : {}) };
   const problem = tagProblem(e.tags) ?? tablesProblem(t, e, t.vpcEndpoints) ?? policyProblem(e.service, policy);
   if (problem) return { error: problem };
   return { topology: { ...t, vpcEndpoints: [...t.vpcEndpoints, e] }, id: e.id };
@@ -55,6 +55,8 @@ export function createVpcEndpoint(t: AwsTopology, input: { name?: string; vpcId:
 export function setEndpointRouteTables(t: AwsTopology, id: string, routeTableIds: string[]): Result {
   const e = t.vpcEndpoints.find((x) => x.id === id);
   if (!e) return noEndpoint(id);
+  // "(Gateway endpoint) The IDs of the route tables": https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyVpcEndpoint.html
+  if (e.type !== "gateway") return refuse("InvalidParameterValue", `${id} is an interface endpoint, which has no route tables.`);
   const ids = [...new Set(routeTableIds)];
   const problem = tablesProblem(t, { ...e, routeTableIds: ids }, t.vpcEndpoints.filter((x) => x.id !== id));
   return problem ? { error: problem } : { topology: { ...t, vpcEndpoints: replace(t.vpcEndpoints, id, { routeTableIds: ids }) } };
@@ -69,9 +71,17 @@ export function setEndpointPolicy(t: AwsTopology, id: string, policy: EndpointPo
   return problem ? { error: problem } : { topology: { ...t, vpcEndpoints: replace(t.vpcEndpoints, id, { policy: tidy }) } };
 }
 
-/** "When you delete a gateway endpoint, we remove the endpoint route from the subnet route tables." */
+/**
+ * "When you delete a gateway endpoint, we remove the endpoint route from the subnet route tables", and "deleting an interface endpoint also deletes its endpoint network interfaces"
+ * (https://docs.aws.amazon.com/vpc/latest/userguide/delete-vpc-endpoint.html).
+ * An interface endpoint with private DNS only for inbound endpoints needs the gateway endpoint: "If you want to delete your gateway endpoint you must first clear" that option
+ * (https://docs.aws.amazon.com/AmazonS3/latest/userguide/privatelink-interface-endpoints.html). The page gives no error code for it.
+ */
 export function deleteVpcEndpoint(t: AwsTopology, id: string): Result {
-  if (!t.vpcEndpoints.some((e) => e.id === id)) return noEndpoint(id);
+  const e = t.vpcEndpoints.find((x) => x.id === id);
+  if (!e) return noEndpoint(id);
+  const needs = e.type === "gateway" && !gatewayEndpoints(t).some((x) => x.id !== id && x.vpcId === e.vpcId && x.service === e.service) ? interfaceEndpoints(t).find((x) => x.vpcId === e.vpcId && x.service === e.service && x.privateDns === "inbound-only") : undefined;
+  if (needs) return refuse("DependencyViolation", `The interface endpoint ${labelOf(needs)} has private DNS only for inbound endpoints, which needs a gateway endpoint in the VPC. Change its private DNS names first.`);
   return { topology: { ...t, vpcEndpoints: t.vpcEndpoints.filter((e) => e.id !== id) } };
 }
 
@@ -93,6 +103,6 @@ export function policyDocument(policy: EndpointPolicy | undefined): PolicyDocume
 export const policyAllows = (policy: EndpointPolicy | undefined, bucket: string): boolean => !policy || policy.buckets.includes(bucket) === (policy.effect === "Allow");
 
 /** For `validate`. */
-export const vpcEndpointProblems = (t: AwsTopology): (AwsError | null)[] => t.vpcEndpoints.flatMap((e, i) => [
-  t.vpcs.some((v) => v.id === e.vpcId) ? null : noVpc(e.vpcId).error, tablesProblem(t, e, t.vpcEndpoints.slice(0, i)), policyProblem(e.service, e.policy), tagProblem(e.tags),
+export const vpcEndpointProblems = (t: AwsTopology): (AwsError | null)[] => gatewayEndpoints(t).flatMap((e, i) => [
+  t.vpcs.some((v) => v.id === e.vpcId) ? null : noVpc(e.vpcId).error, tablesProblem(t, e, gatewayEndpoints(t).slice(0, i)), policyProblem(e.service, e.policy), tagProblem(e.tags),
 ]);

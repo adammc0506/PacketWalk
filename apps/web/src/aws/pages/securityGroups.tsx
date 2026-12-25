@@ -70,6 +70,7 @@ export function SecurityGroupPage({ id, tab = "details" }: { id: string; tab?: s
   const g = t.securityGroups.find((x) => x.id === id);
   if (!g) return <AwsNotFound what="security group" page="securitygroups" list="Security groups" />;
   const users = aws.groupsReferencing(t, id);
+  const endpoints = aws.endpointsInGroup(t, id);
   const size = (d: aws.Direction) => `${g[d].length} (${aws.ruleCount(t, g[d])} of ${aws.QUOTAS.rulesPerSecurityGroup} used)`;
   return (
     <AwsBlade page="securitygroups" list="Security groups" resource={g} type="Security group" icon="i-sg" tabs={TABS} tab={tab}
@@ -85,6 +86,7 @@ export function SecurityGroupPage({ id, tab = "details" }: { id: string; tab?: s
             ["Inbound rules", <a href={awsHref("securitygroups", id, "inbound")}>{size("inbound")}</a>],
             ["Outbound rules", <a href={awsHref("securitygroups", id, "outbound")}>{size("outbound")}</a>],
             ["Used by", <a href={awsHref("securitygroups", id, "instances")}>{aws.instancesInGroup(t, id).length} instance(s)</a>],
+            ["Interface endpoints", endpoints.length ? endpoints.map((e, i) => <span key={e.id}>{i > 0 && ", "}<ResourceLink page="endpoints" of={e} /></span>) : "None"],
             ["Named in rules of", users.length ? users.map((u, i) => <span key={u.id}>{i > 0 && ", "}<ResourceLink page="securitygroups" of={u} /></span>) : "No other group"],
           ]} />
           <p className="hint">All the rules are checked, in no order, and traffic gets through when any one of them allows it. There are no deny rules. Replies always get through: security groups are stateful. They can't block DNS requests to the Amazon DNS server.</p>

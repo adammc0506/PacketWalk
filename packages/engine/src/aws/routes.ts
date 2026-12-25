@@ -1,7 +1,7 @@
 // Which route table a subnet uses, what's in it, and which route a packet takes.
 import { cidrContains, parseCidr, type Cidr } from "../shared/ip";
 import { serviceOf } from "./services";
-import type { AwsTopology, Route, RouteTable, Subnet, Vpc } from "./topology";
+import { gatewayEndpoints, type AwsTopology, type Route, type RouteTable, type Subnet, type Vpc } from "./topology";
 
 /**
  * All routes in a table, most specific first. Every table has a local route for each of the VPC's CIDR blocks, so adding a block adds
@@ -12,7 +12,7 @@ import type { AwsTopology, Route, RouteTable, Subnet, Vpc } from "./topology";
 export function routesOf(t: AwsTopology, rt: RouteTable): Route[] {
   const vpc = t.vpcs.find((v) => v.id === rt.vpcId);
   const local = (vpc?.cidrs ?? []).map((destination): Route => ({ destination, target: { type: "local" } }));
-  const endpoints = t.vpcEndpoints.filter((e) => e.routeTableIds.includes(rt.id)).map((e): Route => {
+  const endpoints = gatewayEndpoints(t).filter((e) => e.routeTableIds.includes(rt.id)).map((e): Route => {
     const { list } = serviceOf(e.service);
     return { destination: list.entries[0].cidr, prefixListId: list.id, target: { type: "vpc-endpoint", id: e.id } };
   });

@@ -99,7 +99,7 @@ export function PrefixListPage({ id, tab = "details" }: { id: string; tab?: stri
 function AwsManagedList({ list: p }: { list: aws.PrefixList }) {
   const { topology: t } = useAwsStore();
   const users = aws.groupsUsingList(t, p.id);
-  const endpoints = t.vpcEndpoints.filter((e) => aws.serviceOf(e.service).list.id === p.id);
+  const endpoints = aws.gatewayEndpoints(t).filter((e) => aws.serviceOf(e.service).list.id === p.id);
   return (
     <BladeLayout home={awsHref()} crumbs={[{ label: "Managed prefix lists", to: awsHref("prefixlists") }, { label: p.name }]} title={p.name} type={`AWS-managed prefix list ${p.id}`} icon="i-pl">
       <Essentials rows={[

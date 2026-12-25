@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 4.2c by 3236f3 at 2026-12-25T08:42:54Z
+Claim: none
 
 ## Claiming a step
 
@@ -177,7 +177,7 @@ Vendor docs, for every step:
 - [x] **4.2a Gateway endpoints.** (4.2 was split.) Gateway endpoints for S3 and DynamoDB as routes to AWS's prefix lists, simulated S3 buckets, endpoint policies kept to
   allow or deny a bucket, `aws s3 ls` in the terminal, AWS-managed prefix lists in security group rules.
 - [x] **4.2b Lab.** "S3 traffic still goes through the NAT": a private subnet whose instance reaches a bucket through a NAT gateway, to be moved to a gateway endpoint.
-- [ ] **4.2c Interface endpoints.** With network interfaces, security groups and private DNS, for S3 and at least one service that has no gateway endpoint.
+- [x] **4.2c Interface endpoints.** With network interfaces, security groups and private DNS, for S3 and at least one service that has no gateway endpoint.
   Done when: tests cover a security group that blocks TCP 443, private DNS with the VPC's DNS attributes off, and use from a peered VPC and through a transit gateway.
 - [ ] **4.3 Resolver.** Inbound and outbound endpoints, forward and system rules, rule associations with VPCs. Lab "The VPC can't resolve
   on-premises names" (pairs with the DNS Private Resolver lab).
@@ -526,3 +526,19 @@ Played in `labs.test.ts` and in the "aws labs" part of `regression.cjs`. No new 
 - Seen, not fixed (cosmetic, and shared with Azure's map): the moving packet in `shared/testedPath.tsx` waits its first 0.6 s in the map's top left corner.
 - The blank load from 0.2's and 1.1's notes, likely explained: the first smoke run, seconds after this deploy went live, failed with "Expected a JavaScript-or-Wasm module script but the server responded with a MIME type of text/html". While a deploy spreads, a page of one
   version can ask for a script that the answering server doesn't have, and `not_found_handling: single-page-application` answers with index.html and status 200. Three later smoke runs and 60 probes were clean. After a deploy, wait a minute once the new script's name shows up, then run the scripts.
+
+**4.2c Interface endpoints (2026-12-25).** Engine: `aws/interfaceEndpoints.ts` (`createInterfaceEndpoint`, `setEndpointSubnets`, `setEndpointSecurityGroups`, `setEndpointPrivateDns`, `endpointDnsNames`, `endpointNamed`) for S3 and Amazon SQS. `VpcEndpoint` is now a union by `type`: use `gatewayEndpoints(t)` and
+`interfaceEndpoints(t)`; an interface one always has empty `routeTableIds`, as in the API, so older code and saves work. In `walk.ts`: a third kind of `Node`, `throughInterface`, `groupIdsOf`, and `trace.service`. In `dns.ts`: `managedAnswer` (private DNS names) and `unusedEndpoint` (why the public address came back). `aws s3 ls` takes
+`--endpoint-url`. Tests: `test/aws/interfaceEndpoints.test.ts`. Web: `pages/endpoints.tsx`, `pages/pickers.tsx` (zone and group pickers, moved out of the transit gateway and instance pages), a row per network interface on the map. `regression.cjs` has a new part, "aws interface endpoints", which starts from a 4.2b save.
+- For 4.3: `privateDns: "inbound-only"` is stored, checked and exported, and changes nothing for the VPC's own queries. An inbound Resolver endpoint has to answer the service's names with the endpoint's addresses for it (vpc-endpoints-s3). A forward rule goes before `managedAnswer` too, by the most specific domain. 4.3 also ends milestone 4: do the correctness review.
+- For 5.1: alias records aren't there yet. A zone for a peered VPC takes A records with the endpoint's addresses now (the whitepaper uses an alias).
+- For 5.3: Gateway Load Balancer and firewall endpoints share the quota of 50 per VPC with these.
+- A reply to a transit gateway starts in the zone of the endpoint's network interface, so the attachment needs a subnet in every zone the endpoint is in (TGW_ROUTE_AZ_RESTRICTION). Tested, because it's easy to miss.
+- Pages used (docs.aws.amazon.com): vpc/latest/privatelink create-interface-endpoint, interface-endpoints, privatelink-access-aws-services, vpc-endpoints-s3, vpc-limits-endpoints, aws-services-privatelink-support; AmazonS3 userguide privatelink-interface-endpoints; AWSSimpleQueueService SQSDeveloperGuide sqs-internetwork-traffic-privacy; general/latest/gr
+  sqs-service; EC2 API CreateVpcEndpoint, ModifyVpcEndpoint, DnsOptionsSpecification; vpc/userguide delete-vpc, delete-vpc-endpoint, subnet-deleting; vpc/reachability how-reachability-analyzer-works, explanation-codes; the multi-VPC whitepaper's centralized-access-to-vpc-private-endpoints; CloudFormation VPCEndpoint and its DnsOptionsSpecification.
+  From AWS's re:Post knowledge center, not its docs: vpc-interface-endpoint-domain-conflict and vpc-interface-endpoint-creation-errors (messages, and that a second private DNS name conflicts). Terraform's vpc_endpoint page in `@pulumi/aws` 7.58. cfn-lint accepts the export (only W3010).
+- The docs disagree: the MWAA guide says that S3 interface endpoints don't support private DNS. The S3 and PrivateLink guides both describe it, so we follow those.
+- Not settled by the docs: error codes for private DNS problems (InvalidParameter here) and for deleting the gateway endpoint that "only for inbound" needs (DependencyViolation); switching the VPC's DNS attributes off afterwards (allowed here, and the private names stop working); that `bucket.s3...` names follow `s3...` (vpc-endpoints-s3 says "requests from [...]
+  your VPC use the interface endpoint"); S3 over plain HTTP through one ("not simulated"); removing the last subnet (refused); whether "only for inbound" also conflicts with another private DNS name (it does here, because PrivateDnsEnabled is on for both); what Reachability Analyzer says for ports other than 443 there ("not simulated").
+- Simplified, and mostly said on screen: AWS picks the addresses, and several come in the same order, where AWS alternates; the part of the DNS names after the endpoint's id is made from that id; changes work at once; SQS has no queues, so curl only shows that the connection works, and no custom policy. Not simulated: DynamoDB's and other services' interface
+  endpoints, `accesspoint` and `control` names, FIPS and dual-stack names, choosing addresses, other Regions. An endpoint can't be picked as an end of an analysis, though AWS allows it: type one of its addresses.

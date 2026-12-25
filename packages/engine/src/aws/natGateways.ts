@@ -6,7 +6,7 @@ import { refuse, type AwsError, type Result } from "./errors";
 import { freePublicIp, instancesInVpc, privateIpProblem, subnetOf, usedIps } from "./instances";
 import { gatewayOf } from "./internetGateways";
 import { isPublicSubnet } from "./routes";
-import { AVAILABILITY_ZONES, newId, type AwsTopology, type ElasticIp, type InternetGateway, type NatGateway, type RegionalNatGateway, type ZonalNatGateway } from "./topology";
+import { interfaceEndpoints, AVAILABILITY_ZONES, newId, type AwsTopology, type ElasticIp, type InternetGateway, type NatGateway, type RegionalNatGateway, type ZonalNatGateway } from "./topology";
 
 export const natSubnetOf = (t: AwsTopology, nat: ZonalNatGateway) => t.subnets.find((s) => s.id === nat.subnetId);
 export const natGatewaysInVpc = (t: AwsTopology, vpcId: string): NatGateway[] => t.natGateways.filter((n) => n.vpcId === vpcId);
@@ -113,6 +113,7 @@ export function coveredZones(t: AwsTopology, nat: RegionalNatGateway): { az: str
     ...instancesInVpc(t, nat.vpcId).map((i) => subnetOf(t, i)?.az),
     ...natGatewaysInVpc(t, nat.vpcId).filter(zonal).map((n) => natSubnetOf(t, n)?.az),
     ...t.transitGatewayAttachments.filter((a) => a.vpcId === nat.vpcId).flatMap((a) => a.interfaces.map((n) => t.subnets.find((s) => s.id === n.subnetId)?.az)),
+    ...interfaceEndpoints(t).filter((e) => e.vpcId === nat.vpcId).flatMap((e) => e.interfaces.map((n) => t.subnets.find((s) => s.id === n.subnetId)?.az)),
   ]);
   return AVAILABILITY_ZONES.filter((az) => busy.has(az) && nat.zoneIps[az]).map((az) => ({ az, publicIp: nat.zoneIps[az] }));
 }
@@ -139,7 +140,7 @@ export function natGatewayProblems(t: AwsTopology): (AwsError | null)[] {
     if (!subnet || subnet.vpcId !== n.vpcId) return [noSubnet(n.subnetId).error];
     const eips = t.elasticIps.filter((e) => e.natGatewayId === n.id).length;
     return [
-      quotaProblem(before, { az: subnet.az }), isPrivateNat(n) ? null : gatewayProblem(t, n.vpcId), privateIpProblem(n.privateIp, subnet, usedIps({ ...before, transitGatewayAttachments: [] }, subnet.id)),
+      quotaProblem(before, { az: subnet.az }), isPrivateNat(n) ? null : gatewayProblem(t, n.vpcId), privateIpProblem(n.privateIp, subnet, usedIps({ ...before, transitGatewayAttachments: [], vpcEndpoints: [] }, subnet.id)),
       isPrivateNat(n) ? (eips ? refuse("InvalidParameterValue", `${n.id} is private, so it can't have an Elastic IP address.`).error : null) : eips === 1 ? null : refuse(eips ? "InvalidParameterValue" : "MissingParameter", `${n.id} needs one Elastic IP address, but has ${eips}.`).error,
     ];
   });

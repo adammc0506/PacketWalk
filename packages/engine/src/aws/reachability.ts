@@ -16,7 +16,7 @@ import { cidrContains } from "../shared/ip";
 import type { AwsTopology, Direction, Instance, InternetGateway, NatGateway, NetworkAcl } from "./topology";
 import { networkAclVerdict } from "./networkAcls";
 import {
-  hostServiceAt, inAny, INTERNET_CLIENT_IP, isAddress, nodeOf, NOT_HOSTS, portEdges, PRIVATE_BLOCKS, privateHolder, publicHolder, short, Stop, vpcIdOf, Walk,
+  groupIdsOf, hostServiceAt, inAny, INTERNET_CLIENT_IP, isAddress, nodeOf, NOT_HOSTS, portEdges, PRIVATE_BLOCKS, privateHolder, publicHolder, short, Stop, vpcIdOf, Walk,
   type AwsStepKind, type AwsTrace, type AwsWalkRequest, type ExplanationCode, type Leg, type Node, type Ports, type ReplyVerdict,
 } from "./walk";
 
@@ -33,7 +33,7 @@ export interface AnalysisRequest {
   port: number;
 }
 
-export type PathComponentKind = "instance" | "network-interface" | "security-group" | "network-acl" | "route-table" | "nat-gateway" | "vpc-peering-connection" | "transit-gateway-attachment" | "transit-gateway-route-table" | "internet-gateway";
+export type PathComponentKind = "instance" | "network-interface" | "security-group" | "network-acl" | "route-table" | "nat-gateway" | "vpc-peering-connection" | "transit-gateway-attachment" | "transit-gateway-route-table" | "internet-gateway" | "vpc-endpoint";
 export interface PathComponent { kind: PathComponentKind; id: string; detail?: string }
 
 export interface Explanation {
@@ -106,7 +106,7 @@ function labelAt(t: AwsTopology, id: string): string {
   const end = endAt(t, id);
   return !end ? id : "igw" in end ? short(end.igw) : end.eni ? `${short(end.instance)}'s network interface` : short(end.instance);
 }
-const KINDS: Partial<Record<AwsStepKind, PathComponentKind>> = { "security-group": "security-group", "network-acl": "network-acl", "route-table": "route-table", "nat-gateway": "nat-gateway", "vpc-peering-connection": "vpc-peering-connection", "transit-gateway-attachment": "transit-gateway-attachment", "transit-gateway-route-table": "transit-gateway-route-table", "internet-gateway": "internet-gateway", instance: "instance" };
+const KINDS: Partial<Record<AwsStepKind, PathComponentKind>> = { "security-group": "security-group", "network-acl": "network-acl", "route-table": "route-table", "nat-gateway": "nat-gateway", "vpc-peering-connection": "vpc-peering-connection", "transit-gateway-attachment": "transit-gateway-attachment", "transit-gateway-route-table": "transit-gateway-route-table", "internet-gateway": "internet-gateway", "vpc-endpoint": "vpc-endpoint", instance: "instance" };
 
 class AnalysisWalk extends Walk {
   forward: PathComponent[] = [];
@@ -157,6 +157,12 @@ class AnalysisWalk extends Walk {
   override deliver(to: Node, srcIp: string, groups?: string[]): void {
     if (to.type === "nat") this.refuseAtNat(to.at, to.ip ?? "");
     this.securityGroups(to.at, "inbound", srcIp, groups);
+    if (to.type === "endpoint") {
+      // Its own destinations include "VPC endpoints" and "IP addresses", and paths can have a VPC endpoint in them (how-reachability-analyzer-works.html). It doesn't say whether the port matters there.
+      if (this.req.protocol !== "tcp" || this.req.port !== 443) this.unsimulated(`The traffic gets as far as the interface endpoint ${short(to.at)}. AWS's documentation doesn't say what the result is for anything but HTTPS, TCP 443, there.`);
+      this.component("network-interface", to.at.interfaces.find((n) => n.privateIp === to.ip)!.id);
+      return this.throughInterface(to.at);
+    }
     this.delivered = { instanceId: to.at.id, sourceIp: srcIp };
   }
 
@@ -220,7 +226,7 @@ class AnalysisWalk extends Walk {
         if (subnet && reservedAddresses(subnet.cidr).some((r) => r.ip === ip)) this.refuse("NO_PATH", `AWS keeps ${ip} for itself in ${short(subnet)}, so no resource has it.`);
       }
       const at = privateHolder(t, vpcId, ip) ?? this.peerHolder(from.node, ip);
-      this.securityGroups(i, "outbound", ip, at?.type === "instance" ? at.at.networkInterface.securityGroupIds : []);
+      this.securityGroups(i, "outbound", ip, groupIdsOf(at));
       this.send(from.node, ip, ANY_PORT, i.networkInterface.securityGroupIds);
     }
     const last = this.delivered && t.instances.find((i) => i.id === this.delivered!.instanceId);
@@ -229,7 +235,12 @@ class AnalysisWalk extends Walk {
 
     this.returning = true;
     for (const leg of [...this.legs].reverse()) {
-      if (leg.to?.type === "nat") this.component("nat-gateway", leg.to.at.id);
+      if (leg.to?.type === "endpoint") {
+        const { at, ip } = leg.to;
+        this.component("vpc-endpoint", at.id);
+        this.component("network-interface", at.interfaces.find((n) => n.privateIp === ip)!.id);
+        this.component("security-group", at.securityGroupIds[0], "Stateful: replies aren't checked.");
+      } else if (leg.to?.type === "nat") this.component("nat-gateway", leg.to.at.id);
       else if (lastEnd) { if (leg === this.legs[this.legs.length - 1]) { this.leaves(lastEnd); this.groupsOnReturn(lastEnd.instance); } }
       else this.component("internet-gateway", destination);
       this.back(leg);

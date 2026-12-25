@@ -196,19 +196,36 @@ export interface TransitGatewayRouteTable extends Resource {
 }
 
 /** The services with gateway endpoints. More about them: services.ts. */
-export type EndpointService = "s3" | "dynamodb";
+export type GatewayService = "s3" | "dynamodb";
+/** The services PacketWalk has interface endpoints for. AWS has them for many more, DynamoDB among them. */
+export type InterfaceService = "s3" | "sqs";
+export type EndpointService = GatewayService | InterfaceService;
 /** A custom endpoint policy, kept to buckets: only these ("Allow"), or all but these ("Deny"). */
 export interface EndpointPolicy { effect: "Allow" | "Deny"; buckets: string[] }
 
-/** A gateway endpoint: a route to the service in each of its route tables. Rules: vpcEndpoints.ts. */
-export interface VpcEndpoint extends Resource {
-  type: "gateway";
+interface VpcEndpointBase extends Resource {
   vpcId: string;
-  service: EndpointService;
+  /** Always empty for an interface endpoint, which has no routes. */
   routeTableIds: string[];
   /** Absent for the default policy, which allows full access. */
   policy?: EndpointPolicy;
 }
+/** A gateway endpoint: a route to the service in each of its route tables. Rules: vpcEndpoints.ts. */
+export interface GatewayEndpoint extends VpcEndpointBase { type: "gateway"; service: GatewayService }
+/** An interface endpoint: a network interface with a private address in each of its subnets. Rules: interfaceEndpoints.ts. */
+export interface InterfaceEndpoint extends VpcEndpointBase {
+  type: "interface";
+  service: InterfaceService;
+  /** One subnet per Availability Zone, with the network interface AWS makes in it. Its address never changes. */
+  interfaces: { subnetId: string; id: string; privateIp: string }[];
+  /** For all its network interfaces. */
+  securityGroupIds: string[];
+  /** Private DNS names. "all": the service's public name leads to the endpoint for the whole VPC. "inbound-only": only for queries through an inbound Resolver endpoint. Absent: off. */
+  privateDns?: "all" | "inbound-only";
+}
+export type VpcEndpoint = GatewayEndpoint | InterfaceEndpoint;
+export const interfaceEndpoints = (t: AwsTopology): InterfaceEndpoint[] => t.vpcEndpoints.filter((e) => e.type === "interface");
+export const gatewayEndpoints = (t: AwsTopology): GatewayEndpoint[] => t.vpcEndpoints.filter((e) => e.type === "gateway");
 
 /** An S3 general purpose bucket. Its id is its name. It's in the Region, and in no VPC. */
 export type Bucket = Resource;

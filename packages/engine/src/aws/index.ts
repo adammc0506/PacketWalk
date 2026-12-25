@@ -12,6 +12,7 @@ export * from "./peering";
 export * from "./transitGateways";
 export * from "./services";
 export * from "./vpcEndpoints";
+export * from "./interfaceEndpoints";
 export * from "./buckets";
 export * from "./instances";
 export * from "./elasticIps";

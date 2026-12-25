@@ -6,7 +6,7 @@ import { activePeering } from "./peering";
 import { refuse, type AwsError, type Result } from "./errors";
 import { findPrefixList } from "./services";
 import { matchesTraffic, sameTraffic, trafficMatch, type TrafficSample } from "./rules";
-import { labelOf, newId, type AwsTopology, type Direction, type Instance, type RulePeer, type SecurityGroup, type SecurityGroupRule, type TrafficMatch } from "./topology";
+import { interfaceEndpoints, labelOf, newId, type AwsTopology, type Direction, type Instance, type InterfaceEndpoint, type RulePeer, type SecurityGroup, type SecurityGroupRule, type TrafficMatch } from "./topology";
 
 export type SecurityGroupRuleInput = TrafficMatch & { peer: RulePeer; description?: string };
 
@@ -55,12 +55,15 @@ export const groupsReferencing = (t: AwsTopology, id: string): SecurityGroup[] =
 /** Instances whose network interface uses the group. */
 export const instancesInGroup = (t: AwsTopology, id: string): Instance[] => t.instances.filter((i) => i.networkInterface.securityGroupIds.includes(id));
 
+/** Interface endpoints whose network interfaces use the group. */
+export const endpointsInGroup = (t: AwsTopology, id: string): InterfaceEndpoint[] => interfaceEndpoints(t).filter((e) => e.securityGroupIds.includes(id));
+
 /** Not the default group, not one in use, and not one that another group's rules name: https://docs.aws.amazon.com/vpc/latest/userguide/deleting-security-groups.html */
 export function deleteSecurityGroup(t: AwsTopology, id: string): Result {
   const group = t.securityGroups.find((g) => g.id === id);
   if (!group) return noGroup(id);
   if (isDefaultGroup(group)) return refuse("CannotDelete", `The security group '${id}' is its VPC's default group. You can't delete it, but you can change its rules.`);
-  const members = instancesInGroup(t, id);
+  const members = [...instancesInGroup(t, id), ...endpointsInGroup(t, id)];
   if (members.length) return refuse("DependencyViolation", `The security group '${id}' has a dependent object: ${members.map(labelOf).join(", ")} ${members.length > 1 ? "use" : "uses"} it. Change the security groups there first.`);
   // Rules in a peer VPC don't stop it: "if the owner of the peer VPC deletes the referenced security group, the security group rule becomes stale".
   // https://docs.aws.amazon.com/vpc/latest/peering/vpc-peering-security-groups.html

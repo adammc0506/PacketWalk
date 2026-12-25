@@ -255,7 +255,7 @@ export function transitGatewayProblems(t: AwsTopology): (AwsError | null)[] {
   const bad = (message: string) => refuse("InvalidParameterValue", message).error;
   const tables = t.transitGateways.flatMap((g) => [g.associationDefaultRouteTableId, g.propagationDefaultRouteTableId].map((id) => (id && !tgwTablesOf(t, g.id).some((r) => r.id === id) ? noTgwTable(id).error : null)));
   const attachments = t.transitGatewayAttachments.flatMap((a, i) => {
-    const before = { ...t, transitGatewayAttachments: t.transitGatewayAttachments.slice(0, i) };
+    const before = { ...t, transitGatewayAttachments: t.transitGatewayAttachments.slice(0, i), vpcEndpoints: [] };
     return [
       t.transitGateways.some((g) => g.id === a.transitGatewayId) ? null : noTgw(a.transitGatewayId).error,
       t.vpcs.some((v) => v.id === a.vpcId) ? subnetsProblem(t, a.vpcId, a.interfaces.map((n) => n.subnetId)) : noVpc(a.vpcId).error,

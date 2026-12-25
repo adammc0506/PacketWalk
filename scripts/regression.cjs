@@ -1635,11 +1635,117 @@ async function awsEndpoints(browser) {
   await s.ctx.close();
 }
 
+/** Interface endpoints, from a 4.2b save: a gateway endpoint for S3 and a bucket, two VPCs that are peered, DNS hostnames on, no way to the internet. */
+async function awsInterfaceEndpoints(browser) {
+  const label = (t) => `aws interface endpoints: ${t}`;
+  const all = [{ number: 100, protocol: "-1", cidr: "0.0.0.0/0", action: "allow" }];
+  const any = (id) => [{ id, protocol: "-1", peer: { cidr: "0.0.0.0/0" } }];
+  const tags = (x) => [{ key: "Name", value: x }];
+  const instance = (n, name) => ({ id: `i-${n}`, tags: tags(name), subnetId: `subnet-${n}`, state: "running", os: "Amazon Linux", listening: [], networkInterface: { id: `eni-${n}`, privateIp: `10.${n}.1.10`, securityGroupIds: [`sg-${n}`], autoAssignPublicIp: false } });
+  const topology = {
+    region: "eu-west-2", prefixLists: [], dhcpOptions: [], hostedZones: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayRouteTables: [], internetGateways: [], natGateways: [], elasticIps: [],
+    peeringConnections: [{ id: "pcx-1", tags: [], requesterVpcId: "vpc-1", accepterVpcId: "vpc-2", status: "active" }],
+    vpcs: [1, 2].map((n) => ({ id: `vpc-${n}`, tags: tags(n === 1 ? "shop" : "far"), cidrs: [`10.${n}.0.0/16`], mainRouteTableId: `rtb-${n}`, defaultNetworkAclId: `acl-${n}`, ...(n === 2 ? { enableDnsHostnames: true } : {}) })),
+    subnets: [...[1, 2].map((n) => ({ id: `subnet-${n}`, tags: tags(`s${n}`), vpcId: `vpc-${n}`, az: "eu-west-2a", cidr: `10.${n}.1.0/24` })), { id: "subnet-3", tags: tags("s3b"), vpcId: "vpc-1", az: "eu-west-2b", cidr: "10.1.2.0/24" }],
+    routeTables: [1, 2].map((n) => ({ id: `rtb-${n}`, tags: [], vpcId: `vpc-${n}`, routes: [{ destination: `10.${3 - n}.0.0/16`, target: { type: "vpc-peering-connection", id: "pcx-1" } }] })),
+    securityGroups: [...[1, 2].map((n) => ({ id: `sg-${n}`, tags: [], vpcId: `vpc-${n}`, name: "default", description: "default VPC security group", inbound: any(`sgr-${n}1`), outbound: any(`sgr-${n}2`) })), { id: "sg-3", tags: [], vpcId: "vpc-1", name: "closed", description: "Nothing in", inbound: [], outbound: any("sgr-32") }],
+    networkAcls: [1, 2].map((n) => ({ id: `acl-${n}`, tags: [], vpcId: `vpc-${n}`, inbound: all, outbound: all })),
+    instances: [instance(1, "app"), instance(2, "remote")],
+    vpcEndpoints: [{ id: "vpce-1", tags: tags("s3-gw"), type: "gateway", vpcId: "vpc-1", service: "s3", routeTableIds: ["rtb-1"] }],
+    buckets: [{ id: "shop-data", tags: [] }],
+  };
+  const s = await open(browser, { "packetwalk.aws.sandbox.v1": JSON.stringify({ topology, startId: "empty", visited: [] }) });
+  const main = s.page.locator("main");
+  const submit = (name) => main.locator("form").getByRole("button", { name, exact: true }).click();
+  const shows = async (text, what) => check(await until(async () => (await main.innerText()).includes(text)), label(what));
+  const last = () => main.locator('.term [role="log"] > div').last().innerText({ timeout: 1000 }).catch(() => "");
+  const says = async (line, text, what) => { await main.locator(".term-input").fill(line); await main.locator(".term-input").press("Enter"); check(await until(async () => (await last()).includes(line) && (await last()).includes(text)), label(what)); };
+  const pick = (name, value) => main.getByRole("combobox", { name, exact: true }).selectOption(value);
+  const curl = "curl https://sqs.eu-west-2.amazonaws.com/";
+
+  await go(s, "#/aws/endpoints/vpce-1");
+  await headingIs(s, label("an old gateway endpoint still opens"), (h) => h === "s3-gw | Details", false);
+  await go(s, "#/aws/endpoints");
+  await main.getByRole("button", { name: "Create endpoint", exact: true }).first().click();
+  await main.getByLabel("Name (optional)", { exact: true }).fill("queue");
+  await pick("Service", "interface sqs");
+  check(((await main.getByRole("checkbox", { name: /sg-3/ }).boundingBox()) ?? { width: 0 }).width > 10, label("the security groups have visible check boxes"));
+  await main.getByRole("checkbox", { name: /sg-1/ }).uncheck();
+  await main.getByRole("checkbox", { name: /sg-3/ }).check();
+  await submit("Create endpoint");
+  await shows("Private DNS names need both", "private DNS names are refused while DNS hostnames are off");
+  await pick("Private DNS names", "");
+  await submit("Create endpoint");
+  await headingIs(s, label("the endpoint has a page"), (h) => h === "queue | Details", false);
+  const id = (await s.page.evaluate(() => window.location.hash)).split("/")[3];
+  await shows("10.1.1.4, 10.1.2.4", "it lists an address in each zone");
+  const name = (await main.locator("td.mono", { hasText: "vpce.amazonaws.com" }).first().innerText()).trim();
+  await go(s, "#/aws/vpcs/vpc-1/dns");
+  await main.locator("label.toggle", { hasText: "DNS hostnames" }).click();
+  await submit("Save");
+  await go(s, `#/aws/endpoints/${id}/dns`);
+  await pick("Private DNS names", "all");
+  await submit("Save changes");
+  await go(s, `#/aws/endpoints/${id}`);
+  await shows("(in this VPC only)", "private DNS names are on");
+  await go(s, "#/aws/instances/i-1/terminal");
+  await says("nslookup sqs.eu-west-2.amazonaws.com", "10.1.2.4", "the public name gives the private addresses");
+  await says(curl, "don't allow inbound TCP 443", "a security group without a rule for HTTPS blocks it");
+  await go(s, `#/aws/endpoints/${id}/securitygroups`);
+  await main.getByRole("checkbox", { name: /sg-1/ }).check();
+  await submit("Modify security groups");
+  await go(s, "#/aws/instances/i-1/terminal");
+  await says(curl, "through the interface endpoint queue", "with the rule it works");
+  await says("ping 10.1.1.4", "don't answer ping", "it doesn't answer ping");
+  await says(curl, "through the interface endpoint queue", "and works again");
+  await go(s, "#/aws/map");
+  check(await until(async () => (await main.locator(".aws-map .endpoint-box.on-path.ok").count()) === 1 && (await main.locator(".aws-map .endpoint-box").count()) === 3), label("the map draws the test to one of its network interfaces"));
+  await go(s, "#/aws/instances/i-2/terminal");
+  await says("nslookup sqs.eu-west-2.amazonaws.com", "only work in its own VPC", "a peered VPC gets the public address");
+  await says(`curl https://${name}/`, "through the interface endpoint queue", "a peered VPC can use the endpoint's own name");
+
+  await go(s, "#/aws/endpoints");
+  await main.getByRole("button", { name: "Create endpoint", exact: true }).first().click();
+  await main.getByLabel("Name (optional)", { exact: true }).fill("s3-if");
+  await pick("Service", "interface s3");
+  await pick("Private DNS names", "inbound-only");
+  await submit("Create endpoint");
+  await headingIs(s, label("an interface endpoint for S3 has a page"), (h) => h === "s3-if | Details", false);
+  const s3 = (await s.page.evaluate(() => window.location.hash)).split("/")[3];
+  await go(s, "#/aws/instances/i-1/terminal");
+  await says("aws s3 ls s3://shop-data", "through the gateway endpoint s3-gw", "private DNS only for inbound leaves S3 traffic with the gateway endpoint");
+  await go(s, "#/aws/endpoints/vpce-1");
+  await main.getByRole("button", { name: "Delete VPC endpoint", exact: true }).click();
+  await shows("DependencyViolation", "the gateway endpoint can't be deleted then");
+  await go(s, `#/aws/endpoints/${s3}/dns`);
+  await pick("Private DNS names", "all");
+  await submit("Save changes");
+  await go(s, "#/aws/instances/i-1/terminal");
+  await says("aws s3 ls s3://shop-data", "through the interface endpoint s3-if", "private DNS for the whole VPC moves it to the interface endpoint");
+  await go(s, `#/aws/endpoints/${s3}/subnets`);
+  await pick("eu-west-2b", "");
+  await submit("Modify subnets");
+  check(await until(async () => (await main.locator("table.grid tbody tr").count()) === 1), label("a subnet can be taken out"));
+  await everyTab(s, "aws interface endpoint", true);
+  await go(s, "#/aws/subnets/subnet-3");
+  await shows("Interface endpoints here", "a subnet lists its interface endpoints");
+  await main.getByRole("button", { name: "Delete subnet", exact: true }).click();
+  await shows("DependencyViolation", "a subnet with an endpoint's network interface can't be deleted");
+  await go(s, "#/aws/export");
+  for (const text of ["VpcEndpointType: Interface", "PrivateDnsEnabled: true", "AllResolvers"]) await shows(text, `the export has ${text}`);
+  await s.page.reload();
+  await go(s, `#/aws/endpoints/${id}`);
+  await main.getByRole("button", { name: "Delete VPC endpoint", exact: true }).click();
+  await headingIs(s, label("back to the list after deleting"), (h) => h === "Endpoints", false);
+  noErrors(s, "aws interface endpoints");
+  await s.ctx.close();
+}
+
 (async () => {
   const started = Date.now();
   const browser = await chromium.launch();
   // Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

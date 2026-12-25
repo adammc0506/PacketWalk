@@ -23,7 +23,7 @@ export function BucketsPage() {
           </table>
         </div>
       )}
-      <p className="hint">A bucket is in a Region, not in a VPC. Instances reach it at a public address, unless their route table has a <a href={awsHref("endpoints")}>gateway endpoint</a> for Amazon S3. Objects, bucket policies and settings aren't simulated.</p>
+      <p className="hint">A bucket is in a Region, not in a VPC. Instances reach it at a public address, unless a <a href={awsHref("endpoints")}>VPC endpoint</a> for Amazon S3 takes them there privately. Objects, bucket policies and settings aren't simulated.</p>
     </BladeLayout>
   );
 }
@@ -65,8 +65,8 @@ export function BucketPage({ id, tab = "properties" }: { id: string; tab?: strin
             ["Objects", "None: they aren't simulated"],
           ]} />
           {endpoints.length > 0 && <div className="grid-wrap aws-after"><table className="grid">
-            <thead><tr><th>Gateway endpoint</th><th>Policy allows this bucket</th></tr></thead>
-            <tbody>{endpoints.map((e) => <tr key={e.id}><td><ResourceLink page="endpoints" of={e} /></td><td>{aws.policyAllows(e.policy, id) ? "Yes" : "No"}</td></tr>)}</tbody>
+            <thead><tr><th>VPC endpoint</th><th>Type</th><th>Policy allows this bucket</th></tr></thead>
+            <tbody>{endpoints.map((e) => <tr key={e.id}><td><ResourceLink page="endpoints" of={e} /></td><td>{e.type === "gateway" ? "Gateway" : "Interface"}</td><td>{aws.policyAllows(e.policy, id) ? "Yes" : "No"}</td></tr>)}</tbody>
           </table></div>}
           <p className="hint">Try <code>aws s3 ls s3://{id}</code> in an instance's Terminal tab. It says which way the request went. The instance is taken to have the AWS CLI and a role that may list your buckets.</p>
         </>

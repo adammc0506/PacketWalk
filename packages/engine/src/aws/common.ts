@@ -25,7 +25,7 @@ export const QUOTAS = {
   /** https://docs.aws.amazon.com/vpc/latest/tgw/transit-gateway-quotas.html. Its other quotas (5,000 attachments, 10,000 routes) are out of reach here. */
   transitGatewaysPerAccount: 5, transitGatewaysPerVpc: 5, tgwRouteTablesPerTgw: 20,
   /** https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-limits-endpoints.html */
-  gatewayEndpointsPerRegion: 20,
+  gatewayEndpointsPerRegion: 20, interfaceEndpointsPerVpc: 50,
   securityGroupsPerInterface: 5,
   prefixListsPerRegion: 100, entriesPerPrefixList: 1000,
 } as const;

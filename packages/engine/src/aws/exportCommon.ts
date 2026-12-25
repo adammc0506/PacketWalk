@@ -5,8 +5,8 @@ import { isDefaultGroup, isStaleRule } from "./securityGroups";
 import { gatewayOf } from "./internetGateways";
 import { newDefaultNetworkAcl } from "./defaults";
 import { routeState } from "./routes";
-import { AWS_SERVICES, type AwsService } from "./services";
-import { labelOf, shownName, type AwsTopology, type HostedZone, type Instance, type NetworkAcl, type OperatingSystem, type Resource, type Route, type RouteTable, type SecurityGroup, type SecurityGroupRule, type TrafficMatch, type TransitGateway, type TransitGatewayRouteTable, type Vpc, type VpcPeeringConnection } from "./topology";
+import { AWS_SERVICES, type GatewayAwsService } from "./services";
+import { labelOf, shownName, type AwsTopology, type HostedZone, type Instance, type InterfaceEndpoint, type NetworkAcl, type OperatingSystem, type Resource, type Route, type RouteTable, type SecurityGroup, type SecurityGroupRule, type TrafficMatch, type TransitGateway, type TransitGatewayRouteTable, type Vpc, type VpcPeeringConnection } from "./topology";
 
 /**
  * Systems Manager public parameters that always hold the newest image's id. PacketWalk's instances have no image, and an exported one needs one.
@@ -89,7 +89,15 @@ export const HOSTNAMES_TEXT = (v: Vpc): string => `${commentText(v)}: DNS hostna
 export const LONE_ZONE_TEXT = (z: HostedZone): string => `Left out: the private hosted zone ${commentText(z)}. Its VPCs were deleted, and without one it would be public.`;
 
 /** AWS-managed prefix lists that security group rules name. Their ids differ by Region, and PacketWalk's are simulated. */
-export const managedListsUsed = (t: AwsTopology): AwsService[] => AWS_SERVICES.filter((s) => t.securityGroups.some((g) => [...g.inbound, ...g.outbound].some((r) => "prefixListId" in r.peer && r.peer.prefixListId === s.list.id)));
+export const managedListsUsed = (t: AwsTopology): GatewayAwsService[] => AWS_SERVICES.filter((s) => t.securityGroups.some((g) => [...g.inbound, ...g.outbound].some((r) => "prefixListId" in r.peer && r.peer.prefixListId === s.list.id)));
+/** What an interface endpoint's private DNS becomes in a template: it can't be deployed while the VPC's DNS attributes are off (create-interface-endpoint.html). */
+export function endpointDns(t: AwsTopology, e: InterfaceEndpoint): { enabled: boolean; onlyInbound?: boolean; dropped: boolean } {
+  const works = dnsNamesOn(t.vpcs.find((v) => v.id === e.vpcId)!);
+  const enabled = !!e.privateDns && works;
+  return { enabled, ...(enabled && e.service === "s3" ? { onlyInbound: e.privateDns === "inbound-only" } : {}), dropped: !!e.privateDns && !works };
+}
+export const ENDPOINT_DNS_TEXT = (e: InterfaceEndpoint): string => `${commentText(e)}: private DNS names are on in PacketWalk, but can't be deployed while the VPC's DNS resolution or DNS hostnames are off.`;
+export const ENDPOINT_ADDRESS_TEXT = "AWS picks the interface endpoints' private addresses, so they can differ from PacketWalk's.";
 export const BUCKET_TEXT = "No two AWS accounts can have a bucket with the same name, so change any name below that turns out to be taken.";
 
 const traffic = ({ protocol, from, to }: TrafficMatch) => [protocol, from, to];
