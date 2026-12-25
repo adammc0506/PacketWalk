@@ -55,7 +55,9 @@ export function AwsMap({ vpcs }: { vpcs: aws.Vpc[] }) {
   const entered = lastTest?.request.source === aws.INTERNET ? lastTest.trace.path.flatMap((id) => aws.sourceSubnet(t, id)?.vpcId ?? t.internetGateways.find((g) => g.id === id)?.vpcId ?? [])[0] : undefined;
   const outside = !!lastTest?.trace.path.includes(aws.INTERNET) && vpcs.some((v) => v.id === (from?.vpcId ?? entered));
   const cornerX = WIDTH - EDGE - PAD - CORNER_W;
-  let y = EDGE + (outside ? CLOUD : 0);
+  /** Distributions in front of a load balancer on this map. Two fit beside the internet. */
+  const front = t.distributions.filter((d) => d.origins.some((o) => vpcs.some((v) => v.id === aws.originBalancer(t, o)?.vpcId)));
+  let y = EDGE + (outside || front.length ? CLOUD : 0);
   const cards = vpcs.map((v) => {
     const zones = aws.AVAILABILITY_ZONES.map((az) => t.subnets.filter((s) => s.vpcId === v.id && s.az === az));
     const head = headHeight(t, v);
@@ -76,6 +78,14 @@ export function AwsMap({ vpcs }: { vpcs: aws.Vpc[] }) {
             <text x={cornerX + CORNER_W / 2} y={EDGE + 19} textAnchor="middle" className="az-name">Internet</text>
           </g>
         )}
+        {front.slice(0, 2).map((d, k) => (
+          <a key={d.id} href={awsHref("distributions", d.id)}>
+            <title>{`CloudFront distribution ${aws.labelOf(d)}: ${d.domainName}${d.enabled ? "" : ", disabled"}`}</title>
+            <rect x={columnX(k)} y={EDGE} width={COL} height={36} rx="8" className={`cdn-box${d.enabled ? "" : " pending"}`} />
+            <text x={columnX(k) + 10} y={EDGE + 15} className="az-name">☁ CloudFront{k === 1 && front.length > 2 ? ` (+${front.length - 2} more)` : ""}{d.enabled ? "" : " (disabled)"}</text>
+            <text x={columnX(k) + 10} y={EDGE + 30} className="vm-ip">{shown(d, 26)}</text>
+          </a>
+        ))}
         {cards.map(({ v, zones, y, h, head }) => (
           <g key={v.id} className="vnet">
             <a href={awsHref("vpcs", v.id)}>
@@ -354,7 +364,7 @@ export function AwsMapPage() {
     <BladeLayout home={awsHref()} crumbs={[{ label: "Network map" }]} title="Network map" type="Live map of this network: click anything to open it" icon="i-map">
       {t.vpcs.length === 0 ? <Empty>Nothing to draw yet. <a href={awsHref("vpcs")}>Create a VPC</a></Empty> : (
         <>
-          <p className="hint">Each subnet sits in one Availability Zone's column. ⇄ is the route table it uses, ⛨ its network ACL, ⇌ a peering connection to another VPC, ✳ a transit gateway with the zones it's attached in, ◎ a private hosted zone or an address of a Resolver endpoint, ⋔ a node of a load balancer (+ WAF if it has a web ACL), and ⇥ an endpoint to an AWS service: a gateway endpoint above the zones, an interface endpoint inside its subnets. A public subnet is one whose route table has a route to an internet gateway. Test a connection in an instance's Terminal tab, or analyze a path in <a href={awsHref("reachability")}>Reachability Analyzer</a>, and its path appears here: green if it works, red with a cross where it stops.</p>
+          <p className="hint">Each subnet sits in one Availability Zone's column. ⇄ is the route table it uses, ⛨ its network ACL, ⇌ a peering connection to another VPC, ✳ a transit gateway with the zones it's attached in, ◎ a private hosted zone or an address of a Resolver endpoint, ☁ a CloudFront distribution in front of a load balancer, ⋔ a node of a load balancer (+ WAF if it has a web ACL), and ⇥ an endpoint to an AWS service: a gateway endpoint above the zones, an interface endpoint inside its subnets. A public subnet is one whose route table has a route to an internet gateway. Test a connection in an instance's Terminal tab, or analyze a path in <a href={awsHref("reachability")}>Reachability Analyzer</a>, and its path appears here: green if it works, red with a cross where it stops.</p>
           <AwsMap vpcs={t.vpcs} />
         </>
       )}

@@ -2141,6 +2141,91 @@ async function awsWaf(browser) {
   await s.ctx.close();
 }
 
+/** CloudFront in front of the load balancer of a save from step 5.2a, which knows no distributions: creating one, a bucket for the pictures, the order of behaviors, the errors, the managed prefix list, the map, the export and deleting. */
+async function awsCloudFront(browser) {
+  const label = (t) => `aws cloudfront: ${t}`;
+  const topology = { ...balancerSave(), webAcls: [], ipSets: [] };
+  topology.targetGroups = [{ id: "00000000000000a1", tags: [], name: "web", vpcId: "vpc-1", targetType: "instance", protocol: "HTTP", port: 80, healthCheck: { path: "/", matcher: "200", interval: 30, timeout: 5, healthyThreshold: 5, unhealthyThreshold: 2 }, targets: [{ id: "i-1", port: 80 }] }];
+  topology.loadBalancers = [{ id: "00000000000000b1", tags: [], name: "shop", type: "application", scheme: "internet-facing", vpcId: "vpc-1", securityGroupIds: ["sg-2"], interfaces: ["a", "b"].map((z, k) => ({ subnetId: `subnet-p${z}`, id: `eni-lb${k}`, privateIp: `10.1.${k + 1}.20`, publicIp: `203.0.113.${k + 60}` })), listeners: [{ id: "00000000000000c1", protocol: "HTTP", port: 80, defaultAction: { type: "forward", targetGroupId: "00000000000000a1" }, rules: [] }] }];
+  topology.buckets = [{ id: "shop-assets", tags: [] }];
+  const s = await open(browser, { "packetwalk.aws.sandbox.v1": JSON.stringify({ topology, startId: "empty", visited: [] }) });
+  const main = s.page.locator("main");
+  const submit = (name) => main.locator("form").getByRole("button", { name, exact: true }).click();
+  const press = (name) => main.getByRole("button", { name, exact: true }).first().click();
+  const shows = async (text, what) => check(await until(async () => (await main.innerText()).includes(text)), label(what));
+  const pick = (name, value) => main.getByRole("combobox", { name, exact: true }).selectOption(value);
+  const box = (name) => main.getByRole("textbox", { name, exact: true });
+
+  await go(s, "#/aws/distributions");
+  await shows("No distributions yet", "an older save has none");
+  await press("Create distribution");
+  await box("Distribution name (optional)").fill("shop-cdn");
+  await box("Origin name (optional)").fill("app");
+  await box("Origin path (optional)").fill("v1/");
+  await submit("Create distribution");
+  await shows("InvalidRelativePath", "an origin path is checked");
+  await box("Origin path (optional)").fill("");
+  await submit("Create distribution");
+  await headingIs(s, label("the distribution has a page"), (h) => h === "shop-cdn | General", false);
+  const id = (await s.page.evaluate(() => window.location.hash)).split("/")[3];
+  const at = (tab) => `#/aws/distributions/${id}/${tab}`;
+  const send = async (path, text, what, more = async () => {}) => { await go(s, at("test")); await more(); await box("Path").fill(path); await submit("Send request"); const read = async () => (await main.getByRole("region", { name: "Result" }).innerText().catch(() => "")); check(await until(async () => (await read()).includes(text)), `${label(what)}: "${(await read()).slice(0, 200)}"`); };
+  await send("/", "Hello from web-1", "a request gets to a target");
+  await send("/", "HTTP 301 Moved Permanently", "HTTP is redirected", () => pick("Protocol", "http"));
+
+  await go(s, "#/aws/buckets/shop-assets/objects");
+  await box("Object keys").fill("images/logo.png\nindex.html");
+  await submit("Save objects");
+  await go(s, at("origins"));
+  await press("Create origin");
+  await pick("Origin domain", "s3 shop-assets");
+  await box("Origin name (optional)").fill("files");
+  await submit("Save origin");
+  await shows("No behavior uses the origin files", "an unused origin is pointed out");
+  await go(s, at("behaviors"));
+  await press("Create behavior");
+  await box("Path pattern").fill("/images/*");
+  await pick("Origin", "files");
+  await submit("Save behavior");
+  await send("/images/logo.png", "HTTP 403 Forbidden, from the origin", "a bucket needs a policy");
+  await go(s, "#/aws/buckets/shop-assets/permissions");
+  await main.getByRole("checkbox").first().check();
+  await shows("AllowCloudFrontServicePrincipalReadOnly", "the bucket policy is shown");
+  await send("/images/logo.png", "The object images/logo.png", "then the picture comes from the bucket");
+  await go(s, at("behaviors"));
+  await press("Create behavior");
+  await box("Path pattern").fill("*.png");
+  await pick("Origin", "app");
+  await submit("Save behavior");
+  await send("/images/logo.png", "The object images/logo.png", "the first behavior that matches counts");
+  await go(s, at("behaviors"));
+  await press("Move *.png up");
+  await send("/images/logo.png", "Hello from web-1", "and moving one changes that");
+
+  await go(s, at("origins"));
+  await shows("let in more than CloudFront", "going round CloudFront is pointed out");
+  await go(s, "#/aws/prefixlists/pl-000000cf");
+  await shows("com.amazonaws.global.cloudfront.origin-facing", "the managed prefix list has a page");
+  await go(s, "#/aws/map");
+  await shows("CloudFront", "the map shows the distribution");
+  await go(s, "#/aws/export");
+  for (const text of ["AWS::CloudFront::Distribution", "AWS::CloudFront::OriginAccessControl", "AWS::S3::BucketPolicy"]) await shows(text, `the export has ${text}`);
+  await go(s, at("general"));
+  await everyTab(s, "aws distribution", true);
+  await go(s, "#/aws/buckets/shop-assets");
+  await everyTab(s, "aws bucket", true);
+  await s.page.reload();
+  await go(s, at("general"));
+  await press("Delete distribution");
+  await shows("DistributionNotDisabled", "an enabled one can't be deleted, also after a reload");
+  await press("Disable");
+  await send("/", "No answer", "a disabled one takes no requests");
+  await press("Delete distribution");
+  await headingIs(s, label("back to the list after deleting"), (h) => h === "Distributions", false);
+  noErrors(s, "aws cloudfront");
+  await s.ctx.close();
+}
+
 /** A Network Load Balancer from nothing: a TCP target group, an Elastic IP address, a zone each and both, client IP preservation, what a UDP listener is offered, and the map. */
 async function awsNetworkLoadBalancers(browser) {
   const label = (t) => `aws network load balancer: ${t}`;
@@ -2236,7 +2321,7 @@ async function awsNetworkLoadBalancers(browser) {
   const started = Date.now();
   const browser = await chromium.launch();
   // Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

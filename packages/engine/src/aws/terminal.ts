@@ -1,7 +1,8 @@
 // The terminal on a simulated instance: familiar commands, answered by the packet walk. Nothing is sent.
 import { broadcastOf, flag, gatewayOf, maskOf, parseCurl, tokens } from "../shared/shell";
 import { CHECK_IP, dnsSettings, INTERNET_HOSTS, privateDnsName, publicDnsName, queryDns } from "./dns";
-import { serviceNamed, serviceOf } from "./services";
+import { CLOUDFRONT, serviceNamed, serviceOf } from "./services";
+import { answerAtEdge, distributionNamed } from "./edge";
 import { endpointNamed } from "./interfaceEndpoints";
 import { policyAllows } from "./vpcEndpoints";
 import { zonesOfVpc } from "./hostedZones";
@@ -178,6 +179,7 @@ export function runAwsCommand(t: AwsTopology, instanceId: string, line: string, 
       if (!tr.ok) return { test: done, lines: [...trying, tr.symptom === "refused" ? `curl: (7) Failed to connect to ${c.host} port ${c.port}: Connection refused` : `curl: (28) Failed to connect to ${c.host} port ${c.port}: Connection timed out`, ...why(tr)] };
       const at = t.instances.find((x) => x.id === tr.delivered?.instanceId);
       if (tr.service) return { test: done, lines: [...trying, ...serviceReply(t, tr, c.scheme, c.host, c.request.uri, c.verbose, to.ip)] };
+      if (to.ip === CLOUDFRONT.viewerIp) return { test: done, lines: [...trying, ...edgeReply(t, tr, c, to.ip, turn)] };
       if (!at && !tr.path.includes("internet")) return { test: done, lines: [...trying, note(`${tr.summary} The connection is simulated, what it says isn't.`)] };
       const status = at ? webStatus(at, c.request.uri) : 200;
       const body = at ? webBody(nameOf(at) || at.id, status) : to.ip === INTERNET_HOSTS[CHECK_IP] ? tr.egressIp! : `Hello from ${c.host} (simulated internet host)`;
@@ -243,7 +245,22 @@ function awsCli(t: AwsTopology, given: string[], target: (host: string, failure:
   if (tr.service !== "s3") return { test: done, lines: [note(`${host} leads to ${to.ip}, which isn't Amazon S3.`)] };
   const refused = bucketAnswer(t, tr, bucket);
   if (refused) return { test: done, lines: [`An error occurred (${refused.code}) when calling the ListObjectsV2 operation: ${refused.text}`, "", note(refused.why)] };
-  return { test: done, lines: [note(`it worked. Simulated buckets are empty, so there's nothing to list. The request went ${wayText(t, tr)}`)] };
+  // Without --recursive it groups by "/": the prefixes first, as "PRE images/" (https://docs.aws.amazon.com/cli/latest/reference/s3/ls.html, "Example 2").
+  const keys = t.buckets.find((b) => b.id === bucket)!.objects ?? [];
+  const prefixes = [...new Set(keys.filter((k) => k.includes("/")).map((k) => `${k.split("/")[0]}/`))].sort();
+  const listed = [...prefixes.map((p) => `${"PRE".padStart(30)} ${p}`), ...keys.filter((k) => !k.includes("/")).sort().map((k) => `${" ".repeat(30)} ${k}`)];
+  return { test: done, lines: keys.length ? [...listed, "", note(`it worked. Dates and sizes aren't simulated. The request went ${wayText(t, tr)}`)] : [note(`it worked. The bucket is empty, so there's nothing to list. The request went ${wayText(t, tr)}`)] };
+}
+
+/** What CloudFront sends back to curl. */
+function edgeReply(t: AwsTopology, tr: AwsTrace, c: Exclude<ReturnType<typeof parseCurl>, { error: string }>, ip: string, turn: number): string[] {
+  const d = distributionNamed(t, c.request.headers.host ?? c.host);
+  if (!d) return [note(`${ip} is CloudFront, but no distribution has the name ${c.request.headers.host ?? c.host}. What it says then isn't simulated.`)];
+  if (c.port !== (c.scheme === "https" ? 443 : 80)) return [note("PacketWalk simulates CloudFront on port 80 for HTTP and 443 for HTTPS only.")];
+  const answer = answerAtEdge(t, d, { scheme: c.scheme === "https" ? "https" : "http", uri: c.request.uri, turn, details: c.request, clientIp: tr.egressIp });
+  if (answer.status === undefined) return [note(answer.why)];
+  const talk = c.verbose ? [`* Connected to ${c.host} (${ip}) port ${c.port}`, `> ${c.request.method} ${c.request.uri} HTTP/1.1`, `> Host: ${d.domainName}`, ">", `< HTTP/1.1 ${statusLine(answer.status)}`, ...(answer.location ? [`< Location: ${answer.location}`] : []), "<"] : [];
+  return [...talk, ...(answer.body ? [answer.body] : []), "", note(answer.why)];
 }
 
 /** What an AWS service sends back to curl, which has no AWS credentials: "By default, new buckets, access points, and objects don't allow public access" (create-bucket-overview.html, S3 user guide). */
@@ -355,6 +372,7 @@ export function exampleCommands(t: AwsTopology, i: Instance): string[] {
   /** A load balancer in this VPC that listens. */
   const balancer = vpcId ? loadBalancersInVpc(t, vpcId).find((l) => l.listeners.some(speaks)) : undefined;
   const front = balancer && Math.min(...balancer.listeners.filter(speaks).map((l) => l.port));
+  const cdn = t.distributions.find((d) => d.enabled);
   const url = port === 443 ? `https://${ip}/` : port === 80 ? `http://${ip}/` : `http://${ip}:${port}/`;
   return [
     win ? "ipconfig /all" : "ip addr",
@@ -365,6 +383,7 @@ export function exampleCommands(t: AwsTopology, i: Instance): string[] {
     ...(bucket ? [`aws s3 ls s3://${bucket}`] : []),
     ...(endpoint ? [`nslookup ${serviceOf(endpoint.service).host}`, `${curl} https://${serviceOf(endpoint.service).host}/`] : []),
     ...(balancer ? [`nslookup ${loadBalancerDnsName(balancer)}`, `${curl} -v http://${loadBalancerDnsName(balancer)}${front === 80 ? "" : `:${front}`}/`] : []),
+    ...(cdn ? [`${curl} -v https://${cdn.domainName}/`] : []),
     `nslookup ${CHECK_IP}`,
     `${curl} https://${CHECK_IP}`,
     win ? `tracert ${CHECK_IP}` : `sudo traceroute -T -p 443 ${CHECK_IP}`,

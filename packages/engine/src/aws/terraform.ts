@@ -2,9 +2,11 @@
 // https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/ (vpc, vpc_ipv4_cidr_block_association, subnet, internet_gateway, eip, nat_gateway,
 // route_table, default_route_table, route, route_table_association, security_group, default_security_group, vpc_security_group_ingress_rule and _egress_rule, network_acl,
 // default_network_acl, ec2_managed_prefix_list, vpc_dhcp_options, vpc_dhcp_options_association, vpc_peering_connection, ec2_transit_gateway, ec2_transit_gateway_vpc_attachment,
-// ec2_transit_gateway_route_table, _route_table_association, _route_table_propagation and _route, route53_zone, route53_record, vpc_endpoint, route53_resolver_endpoint, route53_resolver_rule, route53_resolver_rule_association, lb, lb_target_group, lb_target_group_attachment, lb_listener, lb_listener_rule, wafv2_ip_set, wafv2_web_acl, wafv2_web_acl_association, s3_bucket, instance and ec2_instance_state), and the data source ec2_managed_prefix_list.
+// ec2_transit_gateway_route_table, _route_table_association, _route_table_propagation and _route, route53_zone, route53_record, vpc_endpoint, route53_resolver_endpoint, route53_resolver_rule, route53_resolver_rule_association, lb, lb_target_group, lb_target_group_attachment, lb_listener, lb_listener_rule, wafv2_ip_set, wafv2_web_acl, wafv2_web_acl_association, s3_bucket, s3_bucket_policy, cloudfront_distribution, cloudfront_origin_access_control, instance and ec2_instance_state), and the data source ec2_managed_prefix_list.
 import { cidrCovers } from "./cidr";
-import { balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, wafMetric, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
+import { OBJECTS_TEXT, readersOf, goneReaderText, GONE_ORIGIN_TEXT, DISTRIBUTION_TEXT, CLOUDFRONT_POLICIES, balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, wafMetric, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
+import { bucketPolicyFor, originBalancer, originBucket } from "./cloudfront";
+import { allowedMethods } from "./edge";
 import { peeringDns } from "./dns";
 import { vpcsOfZone } from "./hostedZones";
 import { vpcsOfRule } from "./resolver";
@@ -14,7 +16,7 @@ import { isDefaultGroup } from "./securityGroups";
 import { isAwsManagedList, serviceOf } from "./services";
 import { policyDocument } from "./vpcEndpoints";
 import { attachmentBetween } from "./transitGateways";
-import { gatewayEndpoints, interfaceEndpoints, REGION, type AwsTopology, type Direction, type ListenerAction, type NetworkAcl, type NetworkAclEntry, type Resource, type Route, type SecurityGroup, type SecurityGroupRule, type Tag, type WafAction, type WafStatement } from "./topology";
+import { gatewayEndpoints, interfaceEndpoints, REGION, type AwsTopology, type CacheBehavior, type Direction, type ListenerAction, type NetworkAcl, type NetworkAclEntry, type Resource, type Route, type SecurityGroup, type SecurityGroupRule, type Tag, type WafAction, type WafStatement } from "./topology";
 
 /** `${` and `%{` start a template in a quoted string; doubling the first character writes them as they are: https://developer.hashicorp.com/terraform/language/expressions/strings */
 const str = (s: string): string => JSON.stringify(s).replace(/([$%])\{/g, "$1$1{");
@@ -71,7 +73,7 @@ export function toTerraform(topology: AwsTopology): string {
     tgw = names("aws_ec2_transit_gateway", "tgw"), tgwAttachment = names("aws_ec2_transit_gateway_vpc_attachment", "attachment"), tgwTable = names("aws_ec2_transit_gateway_route_table", "tgw_rtb"),
     table = names("aws_route_table", "rtb"), mainTable = names("aws_default_route_table", "main"), group = names("aws_security_group", "group"), defaultGroup = names("aws_default_security_group", "default"),
     endpoint = names("aws_vpc_endpoint", "endpoint"), bucket = names("aws_s3_bucket", "bucket"), resolver = names("aws_route53_resolver_endpoint", "resolver"), rule = names("aws_route53_resolver_rule", "rule"),
-    balancer = names("aws_lb", "lb"), targetGroup = names("aws_lb_target_group", "targets"), listener = names("aws_lb_listener", "listener"), webAcl = names("aws_wafv2_web_acl", "web_acl"), ipSet = names("aws_wafv2_ip_set", "ip_set"),
+    balancer = names("aws_lb", "lb"), targetGroup = names("aws_lb_target_group", "targets"), listener = names("aws_lb_listener", "listener"), webAcl = names("aws_wafv2_web_acl", "web_acl"), ipSet = names("aws_wafv2_ip_set", "ip_set"), distribution = names("aws_cloudfront_distribution", "distribution"),
     acl = names("aws_network_acl", "acl"), defaultAcl = names("aws_default_network_acl", "default");
   const vpcOf = (vpcId: string) => vpc(t.vpcs.find((v) => v.id === vpcId)!);
 
@@ -354,6 +356,39 @@ export function toTerraform(topology: AwsTopology): string {
   }
   if (t.buckets.length) comment(BUCKET_TEXT);
   for (const b of t.buckets) resource(bucket(b), [["bucket", str(b.id)], tagsOf(b.tags)]);
+  for (const b of t.buckets) if (b.objects?.length) comment(OBJECTS_TEXT(b, b.objects.length));
+
+  // -- CloudFront
+  if (t.distributions.length) comment(DISTRIBUTION_TEXT);
+  const behavior = (b: CacheBehavior): Item[] => [
+    ["target_origin_id", str(b.originId)], ["viewer_protocol_policy", str(b.viewerProtocol)], ["allowed_methods", refs(allowedMethods(b).map(str))], ["cached_methods", refs(["GET", "HEAD"].map(str))],
+    ["cache_policy_id", str(CLOUDFRONT_POLICIES.CachingDisabled)], ["origin_request_policy_id", b.originRequestPolicy && str(CLOUDFRONT_POLICIES[b.originRequestPolicy])],
+  ];
+  for (const d of t.distributions) {
+    const name = distribution(d).split(".")[1];
+    const origins = d.origins.map((o, n): Item => {
+      const l = originBalancer(t, o), b = originBucket(t, o);
+      const control = o.type === "bucket" && o.accessControl ? `aws_cloudfront_origin_access_control.${name}_${n + 1}` : undefined;
+      if (!l && !b) comment(GONE_ORIGIN_TEXT(d, o.domainName));
+      if (control) resource(control, [["name", str(`packetwalk-${d.id}-${n + 1}`)], ["origin_access_control_origin_type", str("s3")], ["signing_behavior", str("always")], ["signing_protocol", str("sigv4")]]);
+      return { block: "origin", items: [
+        ["origin_id", str(o.id)], ["domain_name", l ? `${balancer(l)}.dns_name` : b ? `${bucket(b)}.bucket_regional_domain_name` : str(o.domainName)], ["origin_path", o.path && str(o.path)], ["origin_access_control_id", control && `${control}.id`],
+        ...(o.type === "bucket" ? [] : [{ block: "custom_origin_config", items: [["origin_protocol_policy", str(o.protocol)], ["http_port", o.httpPort], ["https_port", o.httpsPort], ["origin_ssl_protocols", refs([str("TLSv1.2")])]] } as Item]),
+      ] };
+    });
+    resource(distribution(d), [
+      ["enabled", d.enabled], ["comment", d.comment && str(d.comment)], ["default_root_object", d.defaultRootObject && str(d.defaultRootObject)], tagsOf(d.tags), ...origins,
+      { block: "default_cache_behavior", items: behavior(d.defaultBehavior) }, ...d.behaviors.map((b): Item => ({ block: "ordered_cache_behavior", items: [["path_pattern", str(b.pathPattern)], ...behavior(b)] })),
+      // The provider requires both. They say what's the case without them.
+      { block: "restrictions", items: [{ block: "geo_restriction", items: [["restriction_type", str("none")]] }] }, { block: "viewer_certificate", items: [["cloudfront_default_certificate", true]] },
+    ]);
+  }
+  for (const b of t.buckets) {
+    const readers = readersOf(t, b), gone = (b.readableBy?.length ?? 0) - readers.length;
+    if (gone) comment(goneReaderText(b, gone));
+    const policy = bucketPolicyFor({ id: b.id, readableBy: readers }, (id) => `\${${distribution(t.distributions.find((d) => d.id === id)!)}.arn}`);
+    if (policy) resource(`aws_s3_bucket_policy.${bucket(b).split(".")[1]}`, [["bucket", `${bucket(b)}.id`], ["policy", `jsonencode(${JSON.stringify(policy, null, 2)})`]]);
+  }
 
   return [
     "# Generated by PacketWalk. Deploy with:",

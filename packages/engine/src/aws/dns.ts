@@ -10,7 +10,7 @@ import { interfaceEndpoints, labelOf, nameOf, newId, REGION, type AwsTopology, t
 import { endpointDnsNames, endpointNamed } from "./interfaceEndpoints";
 import { isNetwork, loadBalancerDnsName, loadBalancerSubnets } from "./loadBalancers";
 import { nodesInDns } from "./loadBalancing";
-import { serviceNamed, serviceOf } from "./services";
+import { CLOUDFRONT, serviceNamed, serviceOf } from "./services";
 import { shareTransitGateway } from "./transitGateways";
 import { rulesFor, rulesOfVpc, specificity } from "./resolver";
 import { INTERNET, walk, type AwsTrace, type AwsWalkRequest } from "./walk";
@@ -378,6 +378,8 @@ function regularAnswer(t: AwsTopology, name: string, asker: Vpc | undefined): Dn
   const zonal = t.loadBalancers.find((l) => isNetwork(l) && name.endsWith(`.${loadBalancerDnsName(l).toLowerCase()}`));
   const zone = zonal && name.slice(0, -loadBalancerDnsName(zonal).length - 1);
   if (zonal && loadBalancerSubnets(t, zonal).some((s) => s.az === zone)) return balancerAnswer(t, zonal, zone);
+  // On AWS a distribution's name gives several addresses, of the edge location that suits the viewer. Whether a disabled one's still does isn't documented: here it does.
+  if (t.distributions.some((d) => d.domainName === name)) return { address: CLOUDFRONT.viewerIp };
   const named = serviceNamed(name);
   if (named) return { address: named.service.address };
   const publicIp = PUBLIC_NAME.exec(name)?.[1];

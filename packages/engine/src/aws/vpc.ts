@@ -9,6 +9,7 @@ import { resolverProblems, resolverTagProblem } from "./resolver";
 import { dnsProblems } from "./dns";
 import { loadBalancerProblems } from "./loadBalancers";
 import { wafProblems } from "./waf";
+import { distributionProblems } from "./cloudfront";
 import { elasticIpProblems } from "./elasticIps";
 import { instanceProblems, instancesInVpc } from "./instances";
 import { internetGatewayProblems } from "./internetGateways";
@@ -189,7 +190,7 @@ export function setTags(t: AwsTopology, id: string, tags: Tag[]): Result {
   return { topology: {
     ...t, vpcs: set(t.vpcs), subnets: set(t.subnets), routeTables: set(t.routeTables),
     securityGroups: set(t.securityGroups), networkAcls: set(t.networkAcls), prefixLists: set(t.prefixLists), dhcpOptions: set(t.dhcpOptions), hostedZones: set(t.hostedZones),
-    internetGateways: set(t.internetGateways), natGateways: set(t.natGateways), peeringConnections: set(t.peeringConnections), transitGateways: set(t.transitGateways), transitGatewayAttachments: set(t.transitGatewayAttachments), transitGatewayRouteTables: set(t.transitGatewayRouteTables), instances: set(t.instances), elasticIps: set(t.elasticIps), vpcEndpoints: set(t.vpcEndpoints), buckets: set(t.buckets), resolverEndpoints: set(t.resolverEndpoints), resolverRules: set(t.resolverRules), loadBalancers: set(t.loadBalancers), targetGroups: set(t.targetGroups), webAcls: set(t.webAcls), ipSets: set(t.ipSets),
+    internetGateways: set(t.internetGateways), natGateways: set(t.natGateways), peeringConnections: set(t.peeringConnections), transitGateways: set(t.transitGateways), transitGatewayAttachments: set(t.transitGatewayAttachments), transitGatewayRouteTables: set(t.transitGatewayRouteTables), instances: set(t.instances), elasticIps: set(t.elasticIps), vpcEndpoints: set(t.vpcEndpoints), buckets: set(t.buckets), resolverEndpoints: set(t.resolverEndpoints), resolverRules: set(t.resolverRules), loadBalancers: set(t.loadBalancers), targetGroups: set(t.targetGroups), webAcls: set(t.webAcls), ipSets: set(t.ipSets), distributions: set(t.distributions),
   } };
 }
 
@@ -209,7 +210,7 @@ export function validate(t: AwsTopology): AwsError[] {
     problems.push(subnetCidrProblem(s.cidr, vpc, t.subnets.slice(0, i).filter((x) => x.vpcId === vpc.id)));
     if (s.routeTableId) { const r = associateRouteTable(t, s.id, s.routeTableId); if (r.error) add(r); }
   });
-  problems.push(...securityGroupProblems(t), ...networkAclProblems(t), ...prefixListProblems(t), ...dnsProblems(t), ...hostedZoneProblems(t), ...internetGatewayProblems(t), ...routeProblems(t), ...instanceProblems(t), ...natGatewayProblems(t), ...elasticIpProblems(t), ...peeringProblems(t), ...transitGatewayProblems(t), ...vpcEndpointProblems(t), ...interfaceEndpointProblems(t), ...bucketProblems(t), ...resolverProblems(t), ...loadBalancerProblems(t), ...wafProblems(t));
-  for (const r of [...t.vpcs, ...t.subnets, ...t.routeTables, ...t.securityGroups, ...t.networkAcls, ...t.prefixLists, ...t.dhcpOptions, ...t.internetGateways, ...t.natGateways, ...t.peeringConnections, ...t.transitGateways, ...t.transitGatewayAttachments, ...t.transitGatewayRouteTables, ...t.instances, ...t.elasticIps, ...t.loadBalancers, ...t.targetGroups, ...t.webAcls, ...t.ipSets]) problems.push(tagProblem(r.tags));
+  problems.push(...securityGroupProblems(t), ...networkAclProblems(t), ...prefixListProblems(t), ...dnsProblems(t), ...hostedZoneProblems(t), ...internetGatewayProblems(t), ...routeProblems(t), ...instanceProblems(t), ...natGatewayProblems(t), ...elasticIpProblems(t), ...peeringProblems(t), ...transitGatewayProblems(t), ...vpcEndpointProblems(t), ...interfaceEndpointProblems(t), ...bucketProblems(t), ...resolverProblems(t), ...loadBalancerProblems(t), ...wafProblems(t), ...distributionProblems(t));
+  for (const r of [...t.vpcs, ...t.subnets, ...t.routeTables, ...t.securityGroups, ...t.networkAcls, ...t.prefixLists, ...t.dhcpOptions, ...t.internetGateways, ...t.natGateways, ...t.peeringConnections, ...t.transitGateways, ...t.transitGatewayAttachments, ...t.transitGatewayRouteTables, ...t.instances, ...t.elasticIps, ...t.loadBalancers, ...t.targetGroups, ...t.webAcls, ...t.ipSets, ...t.distributions]) problems.push(tagProblem(r.tags));
   return problems.filter((p): p is AwsError => !!p);
 }

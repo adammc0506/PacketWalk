@@ -228,7 +228,12 @@ export const interfaceEndpoints = (t: AwsTopology): InterfaceEndpoint[] => t.vpc
 export const gatewayEndpoints = (t: AwsTopology): GatewayEndpoint[] => t.vpcEndpoints.filter((e) => e.type === "gateway");
 
 /** An S3 general purpose bucket. Its id is its name. It's in the Region, and in no VPC. */
-export type Bucket = Resource;
+export interface Bucket extends Resource {
+  /** Keys of its objects, such as "images/logo.png". Simulated: they have no content. Absent: none. */
+  objects?: string[];
+  /** The CloudFront distributions its bucket policy lets read objects, by id. They may have been deleted since. Absent: there's no bucket policy. */
+  readableBy?: string[];
+}
 
 export type OperatingSystem = "Amazon Linux" | "Ubuntu" | "Windows";
 /** A port something on the instance answers on. Simulated: AWS knows nothing about it. */
@@ -402,6 +407,41 @@ export interface WebAcl extends Resource {
   rules: WafRule[];
 }
 
+/** Where a distribution gets what it serves. Which kind it is goes by `type`; `domainName` leads there, and stays when what it named is deleted. Rules: cloudfront.ts. */
+export type DistributionOrigin = {
+  /** Unique in the distribution. Behaviors name it. */
+  id: string;
+  domainName: string;
+  /** Put in front of the path of every request: starts with a slash, and doesn't end with one. */
+  path?: string;
+} & (
+  | { type: "load-balancer"; protocol: "http-only" | "https-only" | "match-viewer"; httpPort: number; httpsPort: number }
+  /** `accessControl`: CloudFront signs its requests (origin access control). */
+  | { type: "bucket"; accessControl: boolean }
+);
+/** What CloudFront does with the requests a behavior is for. Caching isn't simulated. */
+export interface CacheBehavior {
+  originId: string;
+  viewerProtocol: "allow-all" | "redirect-to-https" | "https-only";
+  /** "read": GET and HEAD. "read-options": OPTIONS too. "all": also PUT, POST, PATCH and DELETE. */
+  methods: "read" | "read-options" | "all";
+  /** The managed origin request policy. Absent: none, so the origin gets no query string, cookies or headers of the viewer's. */
+  originRequestPolicy?: "AllViewer" | "AllViewerExceptHostHeader";
+}
+/** A CloudFront distribution. CloudFront is a global service, so it belongs to no Region. */
+export interface Distribution extends Resource {
+  /** "d111111abcdef8.cloudfront.net". */
+  domainName: string;
+  comment?: string;
+  enabled: boolean;
+  defaultRootObject?: string;
+  origins: DistributionOrigin[];
+  /** For requests that no other behavior matches. */
+  defaultBehavior: CacheBehavior;
+  /** In the order they're compared. */
+  behaviors: (CacheBehavior & { pathPattern: string })[];
+}
+
 export type Direction = "inbound" | "outbound";
 
 /** Everything in the simulated AWS account. */
@@ -431,9 +471,10 @@ export interface AwsTopology {
   targetGroups: TargetGroup[];
   webAcls: WebAcl[];
   ipSets: IpSet[];
+  distributions: Distribution[];
 }
 
-export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayRouteTables: [], instances: [], elasticIps: [], vpcEndpoints: [], buckets: [], resolverEndpoints: [], resolverRules: [], loadBalancers: [], targetGroups: [], webAcls: [], ipSets: [] });
+export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayRouteTables: [], instances: [], elasticIps: [], vpcEndpoints: [], buckets: [], resolverEndpoints: [], resolverRules: [], loadBalancers: [], targetGroups: [], webAcls: [], ipSets: [], distributions: [] });
 
 /**
  * Fill in what a save from an older version lacks. Everything already in it is kept.

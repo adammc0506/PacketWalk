@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 5.2b by 584930bc at 2026-12-25T12:42:50Z
+Claim: none
 
 ## Claiming a step
 
@@ -194,9 +194,9 @@ Vendor docs, for every step:
 - [x] **5.1c Lab.** "Every target is unhealthy behind the ALB", with a gallery network (pairs with "The application gateway returns 502").
 - [x] **5.2a AWS WAF on load balancers.** (5.2 was split.) Regional web ACLs with priority, Allow, Block and Count, IP sets, part of two AWS managed rule groups with overrides, on an Application Load Balancer.
   Request parsing and attack patterns shared with the Azure WAF through `shared/http.ts`.
-- [ ] **5.2b CloudFront.** Distributions with origins (an ALB, an S3 bucket) and cache behaviours by path, the default domain name, 502 and 504 for an origin that can't be reached, a web ACL for CloudFront (its own scope, in us-east-1), and keeping people from going
-  round it: a custom origin header that a listener rule or web ACL checks, and CloudFront's managed prefix list in the ALB's security group. Set `built` on the `cdn` row of `crosswalk.ts`.
-  Done when: tests cover the order of behaviours, a blocked request at the edge, an unreachable origin, and an ALB that only takes requests through CloudFront.
+- [x] **5.2b CloudFront.** (Split again.) Distributions with origins (an ALB, an S3 bucket) and cache behaviours by path, the default domain name, 502 and 504 for an origin that can't be reached, and CloudFront's managed prefix list, so that an ALB can take requests from CloudFront only.
+- [ ] **5.2c CloudFront: web ACL and secret header.** A web ACL for CloudFront (its own scope, in us-east-1; IP sets have a scope too), and the other half of keeping people from going round it: a custom origin header (`CustomHeaders`) that a listener rule with an HTTP header condition or a web ACL checks.
+  Done when: tests cover a request blocked at the edge, and an ALB that answers only requests with the header. Then update the text of `KeepOut` in `pages/distributions.tsx` and the hint on the Web ACLs page, which say this isn't simulated yet.
 - [ ] **5.3 Network Firewall.** Firewall endpoints per AZ, stateless then stateful rule groups, domain lists, central inspection VPC on the
   TGW with appliance mode, and symmetric routing. Lab "Inspect traffic between VPCs".
 
@@ -651,3 +651,17 @@ client's address. `AwsWalkRequest.flow` counts connections, so that targets take
 - Simplified, and mostly said on screen: capacity is the plain sum, which AWS can come in under; managed rules catch only documented examples and classic attacks, and only some rules are there; changes work at once; the body's oversize handling is always Continue. The limit of 50 reference statements counts IP sets only.
   Not simulated: rate-based, regex, size, country, ASN and label statements, OR and deeper nesting, scope-down statements, CAPTCHA, Challenge and Monetize, custom responses and headers, forwarded addresses, rule groups of your own, logging, fail open, IPv6.
 - `shell.test.ts` expects the two new empty lists, as in earlier steps.
+
+**5.2b CloudFront (2026-12-25).** Engine: `aws/cloudfront.ts` (distributions, origins, behaviors, bucket policy, warnings) and `aws/edge.ts` (`matchBehavior`, `answerAtEdge`, `requestToDistribution`). An origin keeps its domain name, as in the API, and `originBalancer`/`originBucket` look up what it leads to, so a deleted one stays visible. The connection to a load balancer is an ordinary walk
+from the internet with `sourceIp: CLOUDFRONT.originFacingIp`. `CLOUDFRONT_LIST` is among `AWS_PREFIX_LISTS`, with weight 55. Buckets got `objects` (names only; one with objects can't be deleted, and `aws s3 ls` lists them) and `readableBy` (the bucket policy). Tests: `test/aws/cloudfront.test.ts`. Web: `pages/distributions.tsx`, Objects and Permissions
+tabs on a bucket, a box above the VPCs on the map. `regression.cjs`: "aws cloudfront", from a save without distributions.
+- For 5.2c: in `answerAtEdge` the web ACL belongs before the behavior's own checks (verify), with `r.clientIp`. The origin's headers are put together in `fromLoadBalancer`. `ListenerRule` has only `hosts` and `paths`. The body limit of AWS WAF is 16 KB there. A lab would fit in `aws-delivery`, but there are no marks for distributions yet.
+- Pages used (docs.aws.amazon.com): AmazonCloudFront/latest/DeveloperGuide DownloadDistValuesGeneral, DownloadDistValuesOrigin, DownloadDistValuesCacheBehavior, RequestAndResponseBehaviorCustomOrigin, RequestAndResponseBehaviorS3Origin, controlling-origin-requests, using-managed-origin-request-policies, using-managed-cache-policies, template-preconfigured-origin-settings,
+  using-https-viewers-to-cloudfront, DefaultRootObject, HTTPStatusCodes, http-403-invalid-method, http-403-permission-denied, http-502-bad-gateway, http-504-gateway-timeout, LocationsOfEdgeServers, private-content-restricting-access-to-s3, private-content-vpc-origins, restrict-access-to-load-balancer, cloudfront-limits, HowToUpdateDistribution; its APIReference CreateDistribution,
+  DeleteDistribution, DistributionConfig, Origin, CustomOriginConfig, CacheBehavior; vpc/latest/userguide working-with-aws-managed-prefix-lists; AmazonS3 GetObject, Error, object-keys, delete-bucket; CLI s3 ls; CloudFormation CloudFront Distribution (DistributionConfig, Origin, CustomOriginConfig, S3OriginConfig, CacheBehavior), OriginAccessControl (and its config), S3 Bucket, BucketPolicy.
+  Terraform's cloudfront arguments in `@pulumi/aws` 7.58. cfn-lint accepts the export (only W3010). Read with WebFetch, from copies up to two months old. WebFetch refused addresses that weren't in the conversation yet; a WebSearch on docs.aws.amazon.com first, then fetching its result, works.
+- Not settled by the docs: what a visitor gets from a disabled distribution, and which behavior counts when / and the default root object match different ones (both "not simulated"); a path as the default root object (refused); the order of CloudFront's own checks (protocol, method, body here); whether the default behavior counts towards the quota of 75 (it doesn't here); two behaviors
+  with one pattern (allowed, the second never matches); 502 or 504 for a port without a listener (502, from "isn't responding on the ports"; anything a rule or route blocks is 504).
+- Simplified, and mostly said on screen: nothing is cached, error responses included, and the export uses CachingDisabled; changes work at once; one address for viewers and one for origins, both simulated; one origin access control per origin, always signing. The console picks HTTPS only for a load balancer; here it's HTTP only, because listeners have no HTTPS. HTTPS to one is 502 or 504.
+  Not simulated: other origins (Network Load Balancers, instances, any other name), VPC origins, origin groups, custom error pages, your own domain names and certificates, cache policies, signed URLs, geographic restrictions, functions, IPv6.
+- `shell.test.ts` expects the new empty list, as in earlier steps.

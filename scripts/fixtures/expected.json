@@ -418,6 +418,11 @@
       "heading": "Network ACLs"
     },
     {
+      "label": "Distributions",
+      "address": "#/aws/distributions",
+      "heading": "Distributions"
+    },
+    {
       "label": "Web ACLs",
       "address": "#/aws/webacls",
       "heading": "Web ACLs"

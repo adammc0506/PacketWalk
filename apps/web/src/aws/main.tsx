@@ -8,6 +8,7 @@ import { AwsGuideBar } from "./guide";
 import { awsSearch } from "./search";
 import { useAwsStore } from "./store";
 import { BucketPage, BucketsPage } from "./pages/buckets";
+import { DistributionPage, DistributionsPage } from "./pages/distributions";
 import { EndpointPage, EndpointsPage } from "./pages/endpoints";
 import { DhcpOptionsListPage, DhcpOptionsPage } from "./pages/dhcpOptions";
 import { ElasticIpPage, ElasticIpsPage } from "./pages/elasticIps";
@@ -60,6 +61,7 @@ function AwsPage({ route: [kind, id, tab] }: { route: string[] }) {
   if (kind === "instances") return id ? <InstancePage key={id} id={id} tab={tab} /> : <InstancesPage />;
   if (kind === "loadbalancers") return id ? <LoadBalancerPage key={id} id={id} tab={tab} /> : <LoadBalancersPage />;
   if (kind === "targetgroups") return id ? <TargetGroupPage key={id} id={id} tab={tab} /> : <TargetGroupsPage />;
+  if (kind === "distributions") return id ? <DistributionPage key={id} id={id} tab={tab} /> : <DistributionsPage />;
   if (kind === "webacls") return id ? <WebAclPage key={id} id={id} tab={tab} /> : <WebAclsPage />;
   if (kind === "ipsets") return id ? <IpSetPage key={id} id={id} tab={tab} /> : <IpSetsPage />;
   if (kind === "securitygroups") return id ? <SecurityGroupPage key={id} id={id} tab={tab} /> : <SecurityGroupsPage />;

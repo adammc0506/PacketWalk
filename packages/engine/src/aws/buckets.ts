@@ -1,5 +1,5 @@
-// Amazon S3 general purpose buckets, as far as the network needs them: a name to reach, and who may. They hold no objects here.
-import { nameTag, tagProblem } from "./common";
+// Amazon S3 general purpose buckets, as far as the network needs them: a name to reach, and who may. Their objects are only names here.
+import { nameTag, replace, tagProblem } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
 import type { AwsTopology, Bucket } from "./topology";
 
@@ -31,6 +31,8 @@ function bucketProblem(b: Bucket, others: Bucket[]): AwsError | null {
   return others.length >= MAX_BUCKETS ? { code: "TooManyBuckets", message: "You have attempted to create more buckets than are allowed for an account." } : null;
 }
 
+const noBucket = () => refuse("NoSuchBucket", "The specified bucket does not exist.");
+
 export function createBucket(t: AwsTopology, input: { name: string; tag?: string }): Result {
   const bucket: Bucket = { id: input.name.trim(), tags: nameTag(input.tag) };
   const problem = bucketProblem(bucket, t.buckets) ?? tagProblem(bucket.tags);
@@ -38,10 +40,37 @@ export function createBucket(t: AwsTopology, input: { name: string; tag?: string
   return { topology: { ...t, buckets: [...t.buckets, bucket] }, id: bucket.id };
 }
 
-/** Only an empty bucket can be deleted (https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-s3-bucket.html), and these always are. Endpoint policies that name it stay as they are. */
+/**
+ * What's in the bucket. "The object key name consists of a sequence of Unicode characters encoded in UTF-8, with a maximum length of 1,024 bytes": https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-keys.html,
+ * which also recommends "avoiding period-only path segments". Here they're refused, because CloudFront and browsers take them out of a path.
+ */
+export function setBucketObjects(t: AwsTopology, name: string, keys: string[]): Result {
+  if (!t.buckets.some((b) => b.id === name)) return noBucket();
+  const objects = [...new Set(keys.map((k) => k.trim()).filter(Boolean))];
+  const problem = objectsProblem(objects);
+  return problem ? { error: problem } : { topology: { ...t, buckets: replace(t.buckets, name, { objects }) } };
+}
+function objectsProblem(keys: string[]): AwsError | null {
+  const long = keys.find((k) => new TextEncoder().encode(k).length > 1024);
+  if (long) return { code: "KeyTooLongError", message: `The key ${long.slice(0, 40)}... is longer than 1,024 bytes.` };
+  const dots = keys.find((k) => k.split("/").some((s) => s === "." || s === ".."));
+  return dots ? { code: "InvalidArgument", message: `'${dots}': keys with a part that's only periods aren't simulated.` } : null;
+}
+
+/** Lets a distribution read the bucket's objects, or no longer: a statement of its bucket policy (`bucketPolicyFor` in cloudfront.ts). The API takes any id, and so does this. */
+export function setBucketReader(t: AwsTopology, name: string, distributionId: string, allowed: boolean): Result {
+  const bucket = t.buckets.find((b) => b.id === name);
+  if (!bucket) return noBucket();
+  const others = (bucket.readableBy ?? []).filter((id) => id !== distributionId);
+  return { topology: { ...t, buckets: replace(t.buckets, name, { readableBy: allowed ? [...others, distributionId] : others }) } };
+}
+
+/** Only an empty bucket can be deleted (https://docs.aws.amazon.com/AmazonS3/latest/userguide/delete-bucket.html; the code is on https://docs.aws.amazon.com/AmazonS3/latest/API/API_Error.html). Endpoint policies that name it stay as they are, and so do CloudFront origins. */
 export function deleteBucket(t: AwsTopology, name: string): Result {
-  if (!t.buckets.some((b) => b.id === name)) return refuse("NoSuchBucket", "The specified bucket does not exist.");
+  const bucket = t.buckets.find((b) => b.id === name);
+  if (!bucket) return noBucket();
+  if (bucket.objects?.length) return refuse("BucketNotEmpty", "The bucket you tried to delete is not empty. Remove its objects first.");
   return { topology: { ...t, buckets: t.buckets.filter((b) => b.id !== name) } };
 }
 
-export const bucketProblems = (t: AwsTopology): (AwsError | null)[] => t.buckets.flatMap((b, i) => [bucketProblem(b, t.buckets.slice(0, i)), tagProblem(b.tags)]);
+export const bucketProblems = (t: AwsTopology): (AwsError | null)[] => t.buckets.flatMap((b, i) => [bucketProblem(b, t.buckets.slice(0, i)), tagProblem(b.tags), objectsProblem(b.objects ?? [])]);

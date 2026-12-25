@@ -96,7 +96,7 @@ export function nodesInDns(t: AwsTopology, l: LoadBalancer): LoadBalancer["inter
 }
 
 /** `*` matches 0 or more characters and `?` exactly one (rule-condition-types.html). */
-const matches = (pattern: string, text: string, anyCase: boolean) => new RegExp(`^${[...pattern].map((c) => (c === "*" ? ".*" : c === "?" ? "." : c.replace(/[\\^$.|+()[\]{}/-]/, "\\$&"))).join("")}$`, anyCase ? "i" : "").test(text);
+export const wildcardMatches = (pattern: string, text: string, anyCase: boolean) => new RegExp(`^${[...pattern].map((c) => (c === "*" ? ".*" : c === "?" ? "." : c.replace(/[\\^$.|+()[\]{}/-]/, "\\$&"))).join("")}$`, anyCase ? "i" : "").test(text);
 
 /**
  * The rule a request matches, or undefined for the default rule. "It evaluates the request against each rule in priority order, starting with the lowest numbered rule" (listener-rules.html). Host names aren't case-sensitive, paths are, and "the path pattern is applied
@@ -104,10 +104,10 @@ const matches = (pattern: string, text: string, anyCase: boolean) => new RegExp(
  */
 export function matchListenerRule(listener: Listener, host: string, uri: string): ListenerRule | undefined {
   const path = uri.split(/[?#]/)[0];
-  return [...listener.rules].sort((a, b) => a.priority - b.priority).find((r) => (!r.hosts.length || r.hosts.some((h) => matches(h, host, true))) && (!r.paths.length || r.paths.some((p) => matches(p, path, false))));
+  return [...listener.rules].sort((a, b) => a.priority - b.priority).find((r) => (!r.hosts.length || r.hosts.some((h) => wildcardMatches(h, host, true))) && (!r.paths.length || r.paths.some((p) => wildcardMatches(p, path, false))));
 }
 
-const STATUS_TEXT: Record<number, string> = { 200: "OK", 201: "Created", 204: "No Content", 301: "Moved Permanently", 302: "Found", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 500: "Internal Server Error", 502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout" };
+const STATUS_TEXT: Record<number, string> = { 200: "OK", 201: "Created", 204: "No Content", 301: "Moved Permanently", 302: "Found", 307: "Temporary Redirect", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 500: "Internal Server Error", 502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout" };
 /** "404 Not Found". */
 export const statusLine = (status: number): string => `${status}${STATUS_TEXT[status] ? ` ${STATUS_TEXT[status]}` : ""}`;
 
@@ -212,8 +212,8 @@ export function connectToLoadBalancer(t: AwsTopology, l: LoadBalancer, { source,
 }
 
 /** An HTTP request to an Application Load Balancer, from an instance or from `INTERNET`: what a browser would do with its DNS name. */
-export function requestToLoadBalancer(t: AwsTopology, l: LoadBalancer, { source, port, zone, ...http }: { source: string; port: number; zone?: string } & BalancerRequest): { request: AwsWalkRequest; trace: AwsTrace; answer?: LoadBalancerAnswer } {
+export function requestToLoadBalancer(t: AwsTopology, l: LoadBalancer, { source, sourceIp, port, zone, ...http }: { source: string; /** For the internet: see `AwsWalkRequest`. */ sourceIp?: string; port: number; zone?: string } & BalancerRequest): { request: AwsWalkRequest; trace: AwsTrace; answer?: LoadBalancerAnswer } {
   const node = nodeFor(t, l, zone);
-  const request: AwsWalkRequest = { source, destinationIp: node.publicIp ?? node.privateIp, protocol: "tcp", port };
+  const request: AwsWalkRequest = { source, ...(sourceIp ? { sourceIp } : {}), destinationIp: node.publicIp ?? node.privateIp, protocol: "tcp", port };
   return { request, ...throughLoadBalancer(t, request, walk(t, request), http) };
 }

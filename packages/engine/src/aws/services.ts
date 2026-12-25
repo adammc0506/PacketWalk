@@ -46,7 +46,18 @@ export function serviceOf(key: EndpointService): AwsService { return ALL_SERVICE
 /** The service with a public address, if it's one of these. */
 export const serviceAt = (ip: string): AwsService | undefined => ALL_SERVICES.find((s) => cidrContains(s.range, ip));
 
-export const AWS_PREFIX_LISTS: PrefixList[] = AWS_SERVICES.map((s) => s.list);
+/**
+ * The address CloudFront's names give viewers, and where its requests to origins come from. Both simulated, from the same documentation block as above: AWS publishes the real ones, and they change
+ * (https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/LocationsOfEdgeServers.html).
+ */
+export const CLOUDFRONT = { viewerIp: "198.51.100.161", originFacingIp: "198.51.100.193", originFacingRange: "198.51.100.192/27" } as const;
+/**
+ * "The CloudFront managed prefix list contains the IP address ranges of all of the CloudFront globally distributed origin-facing servers" (same page). Its weight is 55, "leaving room for only 5 additional rules in a security group"
+ * (working-with-aws-managed-prefix-lists.html, as above).
+ */
+export const CLOUDFRONT_LIST: PrefixList = { id: "pl-000000cf", tags: [], name: "com.amazonaws.global.cloudfront.origin-facing", maxEntries: 55, entries: [{ cidr: CLOUDFRONT.originFacingRange }], version: 1 };
+
+export const AWS_PREFIX_LISTS: PrefixList[] = [...AWS_SERVICES.map((s) => s.list), CLOUDFRONT_LIST];
 export const isAwsManagedList = (id: string): boolean => AWS_PREFIX_LISTS.some((p) => p.id === id);
 /** A customer-managed list or one of AWS's own. */
 export const findPrefixList = (t: AwsTopology, id: string): PrefixList | undefined => t.prefixLists.find((p) => p.id === id) ?? AWS_PREFIX_LISTS.find((p) => p.id === id);

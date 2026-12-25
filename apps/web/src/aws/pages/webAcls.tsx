@@ -31,7 +31,7 @@ export function WebAclsPage() {
           </table>
         </div>
       )}
-      <p className="hint">A security group looks at addresses and ports. A web ACL looks inside the request: its path, headers, query and body. These are regional web ACLs, for Application Load Balancers. Web ACLs for CloudFront aren't simulated yet.</p>
+      <p className="hint">A security group looks at addresses and ports. A web ACL looks inside the request: its path, headers, query and body. These are regional web ACLs, for Application Load Balancers. Web ACLs for <a href={awsHref("distributions")}>CloudFront</a> aren't simulated yet.</p>
     </BladeLayout>
   );
 }

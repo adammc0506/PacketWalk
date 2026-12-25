@@ -168,7 +168,7 @@ export const CROSSWALK: CrossTopic[] = [
       sources: [`${LEARN}application-gateway/application-gateway-components`, `${AWS}elasticloadbalancing/latest/application/load-balancer-target-groups.html`, `${AWS}elasticloadbalancing/latest/application/load-balancer-limits.html`],
     },
     {
-      id: "cdn", azure: { name: "Front Door profiles", page: "frontdoors" }, aws: { name: "CloudFront distributions", page: "distributions" },
+      id: "cdn", azure: { name: "Front Door profiles", page: "frontdoors" }, aws: { name: "CloudFront distributions", page: "distributions", built: true },
       difference: "Both sit in front of your app at the edge, and in both you have to stop people going round them. For CloudFront that's a secret header the load balancer checks, plus a security group that allows only CloudFront's prefix list.",
       sources: [`${LEARN}networking/design-guide/internet-ingress`, `${AWS}AmazonCloudFront/latest/DeveloperGuide/restrict-access-to-load-balancer.html`],
     },

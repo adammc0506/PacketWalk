@@ -59,6 +59,10 @@ export const AWS_MENU: MenuGroup[] = [
     link("securitygroups", "Security groups", "i-sg"),
     link("networkacls", "Network ACLs", "i-acl"),
   ] },
+  // CloudFront's own word for them, with the tabs Origins and Behaviors: https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/HowToUpdateDistribution.html
+  { id: "cloudfront", label: "CloudFront", links: [
+    link("distributions", "Distributions", "i-cdn"),
+  ] },
   // "In the navigation pane, choose IP sets": https://docs.aws.amazon.com/waf/latest/developerguide/waf-ip-set-managing.html
   { id: "waf", label: "AWS WAF", links: [
     link("webacls", "Web ACLs", "i-waf"),

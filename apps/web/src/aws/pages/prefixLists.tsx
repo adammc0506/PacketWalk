@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { aws } from "@packetwalk/engine";
 import { Equivalent } from "../../shared/equivalent";
 import { awsHref } from "../../shared/nav";
@@ -100,6 +100,7 @@ function AwsManagedList({ list: p }: { list: aws.PrefixList }) {
   const { topology: t } = useAwsStore();
   const users = aws.groupsUsingList(t, p.id);
   const endpoints = aws.gatewayEndpoints(t).filter((e) => aws.serviceOf(e.service).list.id === p.id);
+  const cloudFront = p.id === aws.CLOUDFRONT_LIST.id;
   return (
     <BladeLayout home={awsHref()} crumbs={[{ label: "Managed prefix lists", to: awsHref("prefixlists") }, { label: p.name }]} title={p.name} type={`AWS-managed prefix list ${p.id}`} icon="i-pl">
       <Essentials rows={[
@@ -107,9 +108,10 @@ function AwsManagedList({ list: p }: { list: aws.PrefixList }) {
         ["Owner ID", "AWS"],
         ["Entries (simulated)", <span className="mono">{p.entries.map((e) => e.cidr).join(", ")}</span>],
         ["Weight", p.maxEntries],
-        ["Gateway endpoints", endpoints.length ? endpoints.map((e, i) => <span key={e.id}>{i > 0 && ", "}<ResourceLink page="endpoints" of={e} /></span>) : "None"],
+        ...(cloudFront ? [] : [["Gateway endpoints", endpoints.length ? endpoints.map((e, i) => <span key={e.id}>{i > 0 && ", "}<ResourceLink page="endpoints" of={e} /></span>) : "None"] as [string, ReactNode]]),
         ["Security groups", users.length ? users.map((g, i) => <span key={g.id}>{i > 0 && ", "}<ResourceLink page="securitygroups" of={g} /></span>) : "None"],
       ]} />
+      {cloudFront && <p className="hint">The addresses that <a href={awsHref("distributions")}>CloudFront</a> connects to origins from. Allow only this list in a load balancer's security group, and nobody can go round CloudFront. Its weight leaves room for only 5 more rules in that group.</p>}
       <p className="hint">The weight is how many rules or routes the list counts as. A network ACL rule can't name a prefix list, so it needs the addresses themselves.</p>
     </BladeLayout>
   );

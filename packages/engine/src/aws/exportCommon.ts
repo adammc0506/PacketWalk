@@ -6,8 +6,8 @@ import { gatewayOf } from "./internetGateways";
 import { newDefaultNetworkAcl } from "./defaults";
 import { isNetwork, targetZone } from "./loadBalancers";
 import { routeState } from "./routes";
-import { AWS_SERVICES, type GatewayAwsService } from "./services";
-import { labelOf, shownName, type AwsTopology, type ElasticIp, type HostedZone, type Instance, type InterfaceEndpoint, type LoadBalancer, type NetworkAcl, type OperatingSystem, type ResolverRule, type Resource, type Route, type RouteTable, type TargetGroup, type SecurityGroup, type SecurityGroupRule, type TrafficMatch, type TransitGateway, type TransitGatewayRouteTable, type Vpc, type VpcPeeringConnection } from "./topology";
+import { AWS_SERVICES, CLOUDFRONT_LIST } from "./services";
+import { labelOf, shownName, type AwsTopology, type Bucket, type Distribution, type ElasticIp, type HostedZone, type Instance, type InterfaceEndpoint, type LoadBalancer, type NetworkAcl, type OperatingSystem, type PrefixList, type ResolverRule, type Resource, type Route, type RouteTable, type TargetGroup, type SecurityGroup, type SecurityGroupRule, type TrafficMatch, type TransitGateway, type TransitGatewayRouteTable, type Vpc, type VpcPeeringConnection } from "./topology";
 
 /**
  * Systems Manager public parameters that always hold the newest image's id. PacketWalk's instances have no image, and an exported one needs one.
@@ -90,7 +90,7 @@ export const HOSTNAMES_TEXT = (v: Vpc): string => `${commentText(v)}: DNS hostna
 export const LONE_ZONE_TEXT = (z: HostedZone): string => `Left out: the private hosted zone ${commentText(z)}. Its VPCs were deleted, and without one it would be public.`;
 
 /** AWS-managed prefix lists that security group rules name. Their ids differ by Region, and PacketWalk's are simulated. */
-export const managedListsUsed = (t: AwsTopology): GatewayAwsService[] => AWS_SERVICES.filter((s) => t.securityGroups.some((g) => [...g.inbound, ...g.outbound].some((r) => "prefixListId" in r.peer && r.peer.prefixListId === s.list.id)));
+export const managedListsUsed = (t: AwsTopology): { key: string; serviceName: string; list: PrefixList }[] => [...AWS_SERVICES, { key: "cloudfront", serviceName: CLOUDFRONT_LIST.name, list: CLOUDFRONT_LIST }].filter((s) => t.securityGroups.some((g) => [...g.inbound, ...g.outbound].some((r) => "prefixListId" in r.peer && r.peer.prefixListId === s.list.id)));
 /** What an interface endpoint's private DNS becomes in a template: it can't be deployed while the VPC's DNS attributes are off (create-interface-endpoint.html). */
 export function endpointDns(t: AwsTopology, e: InterfaceEndpoint): { enabled: boolean; onlyInbound?: boolean; dropped: boolean } {
   const works = dnsNamesOn(t.vpcs.find((v) => v.id === e.vpcId)!);
@@ -129,6 +129,15 @@ export const GONE_TARGETS_TEXT = (g: TargetGroup, n: number): string => `Left ou
 export const targetZoneValue = (t: AwsTopology, g: TargetGroup, target: { id: string; port: number }): "all" | undefined => (g.targetType === "ip" && !targetZone(t, g, target) ? "all" : undefined);
 /** Metric names "reserved for AWS WAF, for example `All` and `Default_Action`" can't be used: https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-wafv2-webacl-visibilityconfig.html. Otherwise the metric has the name of its web ACL or rule. */
 export const wafMetric = (name: string): string => (["all", "default_action"].includes(name.toLowerCase()) ? `${name}-metric` : name);
+/** Managed policies' ids: CachingDisabled on https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-managed-cache-policies.html, the others on using-managed-origin-request-policies.html. */
+export const CLOUDFRONT_POLICIES = { CachingDisabled: "4135ea2d-6df8-44a3-9df3-4b5a84be39ad", AllViewer: "216adef6-5c7f-47e4-b989-5492eafa07d3", AllViewerExceptHostHeader: "b689b0a8-53d0-40ab-baf2-68738e2966ac" } as const;
+export const DISTRIBUTION_TEXT = "PacketWalk caches nothing, so every behavior has the managed cache policy CachingDisabled. AWS suggests CachingOptimized for buckets. AWS picks the domain names.";
+/** Of an origin whose load balancer or bucket was deleted. */
+export const GONE_ORIGIN_TEXT = (d: Distribution, domain: string): string => `${commentText(d)}: nothing here has the name ${domain} any more. It's written as it was.`;
+export const OBJECTS_TEXT = (b: Bucket, n: number): string => `Left out: the ${n} simulated object${n > 1 ? "s" : ""} of the bucket ${b.id}. Upload the files yourself.`;
+/** The distributions a bucket policy names that are still there. */
+export const readersOf = (t: AwsTopology, b: Bucket): string[] => (b.readableBy ?? []).filter((id) => t.distributions.some((d) => d.id === id));
+export const goneReaderText = (b: Bucket, n: number): string => `Left out of the bucket policy of ${b.id}: ${n} distribution${n > 1 ? "s" : ""} that ${n > 1 ? "were" : "was"} deleted.`;
 export const BUCKET_TEXT = "No two AWS accounts can have a bucket with the same name, so change any name below that turns out to be taken.";
 
 const traffic = ({ protocol, from, to }: TrafficMatch) => [protocol, from, to];

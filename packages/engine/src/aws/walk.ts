@@ -14,7 +14,7 @@ import { coveredZones, isPrivateNat, natElasticIp, natSubnetOf } from "./natGate
 import { entryLabel, networkAclFor, networkAclVerdict } from "./networkAcls";
 import { otherVpcId, peeringsOf } from "./peering";
 import { matchRoute, RESERVED_DESTINATION, routeState, routesOf, routeTableFor, targetLabel } from "./routes";
-import { SERVICE_PORTS, serviceAt, serviceOf, type AwsService } from "./services";
+import { CLOUDFRONT, SERVICE_PORTS, serviceAt, serviceOf, type AwsService } from "./services";
 import { portLabel, protocolLabel, type TrafficSample } from "./rules";
 import { securityGroupVerdict } from "./securityGroups";
 import { interfaceEndpoints, labelOf, shownName, type AwsTopology, type Direction, type EndpointService, type InterfaceEndpoint, type Instance, type LoadBalancer, type ResolverEndpoint, type InternetGateway, type NatGateway, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Route, type RouteTarget, type Subnet, type Vpc, type TransitGateway, type TransitGatewayAttachment, type VpcPeeringConnection, type ZonalNatGateway } from "./topology";
@@ -792,7 +792,7 @@ export class Walk {
       this.checkAddress(dst);
       const to = publicHolder(t, dst);
       if (!to) this.stop("internet", dst, inAny(PRIVATE_BLOCKS, dst) ? `${dst} is a private address, which can't be reached from the internet.` : `Nothing in the account has the public address ${dst}.`, `Nothing in the account can be reached at ${dst} from the internet.`);
-      this.step("internet", `Internet client ${client}`, `Connects to ${dst}.`, "pass");
+      this.step("internet", cidrContains(CLOUDFRONT.originFacingRange, client) ? `CloudFront ${client}` : `Internet client ${client}`, `Connects to ${dst}.`, "pass");
       this.enter(to, dst, client, EPHEMERAL_PORTS.linux);
     } else if (resolverNode(t, req.source)) this.fromResolver(resolverNode(t, req.source)!);
     else if (loadBalancerNode(t, req.source)) this.fromLoadBalancer(loadBalancerNode(t, req.source)!);

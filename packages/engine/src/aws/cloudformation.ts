@@ -9,9 +9,13 @@
 // And aws-resource-elasticloadbalancingv2-loadbalancer.html, -targetgroup.html (with aws-properties-elasticloadbalancingv2-targetgroup-targetdescription.html), -listener.html (with aws-properties-elasticloadbalancingv2-listener-action.html) and
 // -listenerrule.html (with aws-properties-elasticloadbalancingv2-listenerrule-rulecondition.html).
 // And aws-resource-wafv2-webacl.html (with aws-properties-wafv2-webacl-rule.html, -statement.html, -bytematchstatement.html, -sqlimatchstatement.html, -fieldtomatch.html, -managedrulegroupstatement.html and -visibilityconfig.html), -webaclassociation.html and -ipset.html.
+// And aws-resource-cloudfront-distribution.html (with aws-properties-cloudfront-distribution-distributionconfig.html, -origin.html, -customoriginconfig.html, -s3originconfig.html and -cachebehavior.html), aws-resource-cloudfront-originaccesscontrol.html (with
+// aws-properties-cloudfront-originaccesscontrol-originaccesscontrolconfig.html) and aws-resource-s3-bucketpolicy.html.
 // Functions are written in full (`Ref:`, `Fn::GetAtt:`), not as `!Ref`, because our YAML reader has no tags.
 import { cidrCovers } from "./cidr";
-import { balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, wafMetric, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
+import { OBJECTS_TEXT, readersOf, goneReaderText, GONE_ORIGIN_TEXT, DISTRIBUTION_TEXT, CLOUDFRONT_POLICIES, balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, wafMetric, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
+import { bucketPolicyFor, originBalancer, originBucket } from "./cloudfront";
+import { allowedMethods } from "./edge";
 import { peeringDns } from "./dns";
 import { vpcsOfZone } from "./hostedZones";
 import { vpcsOfRule } from "./resolver";
@@ -22,7 +26,7 @@ import { isDefaultGroup } from "./securityGroups";
 import { isAwsManagedList, serviceOf } from "./services";
 import { policyDocument } from "./vpcEndpoints";
 import { attachmentBetween } from "./transitGateways";
-import { gatewayEndpoints, interfaceEndpoints, REGION, type AwsTopology, type Direction, type ListenerAction, type LoadBalancer, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Resource, type RulePeer, type SecurityGroup, type SecurityGroupRule, type Tag, type TargetGroup, type TrafficMatch, type WafAction, type WafStatement } from "./topology";
+import { gatewayEndpoints, interfaceEndpoints, REGION, type AwsTopology, type CacheBehavior, type Direction, type Distribution, type DistributionOrigin, type ListenerAction, type LoadBalancer, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Resource, type RulePeer, type SecurityGroup, type SecurityGroupRule, type Tag, type TargetGroup, type TrafficMatch, type WafAction, type WafStatement } from "./topology";
 
 type Yaml = string | number | boolean | Yaml[] | { [key: string]: Yaml | undefined };
 
@@ -88,7 +92,7 @@ export function toCloudFormation(topology: AwsTopology): string {
   unique("InstanceType");
   const listParameters = new Map(managedListsUsed(t).map((s) => [s.list.id, { name: unique(`${s.key} PrefixListId`), service: s }]));
   const names = (kind: string) => namesById(unique, (r: Resource) => `${kind} ${nameWords(r)}`);
-  const [vpc, subnet, table, gateway, eip, nat, group, acl, list, instance, peering, tgw, tgwAttachment, tgwTable, dhcp, zone, endpoint, bucket, webAcl, ipSet, resolver, resolverRule, balancer, targetGroup, listener] = ["Vpc", "Subnet", "RouteTable", "InternetGateway", "ElasticIp", "NatGateway", "SecurityGroup", "NetworkAcl", "PrefixList", "Instance", "Peering", "TransitGateway", "TgwAttachment", "TgwRouteTable", "DhcpOptions", "HostedZone", "Endpoint", "Bucket", "WebAcl", "IpSet", "ResolverEndpoint", "ResolverRule", "LoadBalancer", "TargetGroup", "Listener"].map(names);
+  const [vpc, subnet, table, gateway, eip, nat, group, acl, list, instance, peering, tgw, tgwAttachment, tgwTable, dhcp, zone, endpoint, bucket, webAcl, ipSet, resolver, resolverRule, balancer, targetGroup, listener, distribution] = ["Vpc", "Subnet", "RouteTable", "InternetGateway", "ElasticIp", "NatGateway", "SecurityGroup", "NetworkAcl", "PrefixList", "Instance", "Peering", "TransitGateway", "TgwAttachment", "TgwRouteTable", "DhcpOptions", "HostedZone", "Endpoint", "Bucket", "WebAcl", "IpSet", "ResolverEndpoint", "ResolverRule", "LoadBalancer", "TargetGroup", "Listener", "Distribution"].map(names);
 
   const lines: string[] = [];
   const comment = (text: string) => lines.push(`  # ${text}`);
@@ -365,6 +369,34 @@ export function toCloudFormation(topology: AwsTopology): string {
   }
   if (t.buckets.length) comment(BUCKET_TEXT);
   for (const b of t.buckets) resource(bucket(b), "AWS::S3::Bucket", { BucketName: b.id, Tags: tagList(b.tags) });
+  for (const b of t.buckets) if (b.objects?.length) comment(OBJECTS_TEXT(b, b.objects.length));
+
+  // -- CloudFront. It belongs to no Region, so a stack in any Region can make it.
+  if (t.distributions.length) comment(DISTRIBUTION_TEXT);
+  const controls = new Map<string, string>();
+  for (const d of t.distributions) for (const o of d.origins) if (o.type === "bucket" && o.accessControl) {
+    const id = unique(`${distribution(d)} AccessControl`);
+    controls.set(`${d.id} ${o.id}`, id);
+    // The name has to be unique in the account, hence the distribution's id.
+    resource(id, "AWS::CloudFront::OriginAccessControl", { OriginAccessControlConfig: { Name: `packetwalk-${d.id}-${controls.size}`, OriginAccessControlOriginType: "s3", SigningBehavior: "always", SigningProtocol: "sigv4" } });
+  }
+  const origin = (d: Distribution, o: DistributionOrigin): Yaml => {
+    const l = originBalancer(t, o), b = originBucket(t, o);
+    const control = controls.get(`${d.id} ${o.id}`);
+    if (!l && !b) comment(GONE_ORIGIN_TEXT(d, o.domainName));
+    return { Id: o.id, DomainName: l ? getAtt(balancer(l), "DNSName") : b ? getAtt(bucket(b), "RegionalDomainName") : o.domainName, OriginPath: o.path, OriginAccessControlId: control && getAtt(control, "Id"),
+      ...(o.type === "bucket" ? { S3OriginConfig: { OriginAccessIdentity: "" } } : { CustomOriginConfig: { OriginProtocolPolicy: o.protocol, HTTPPort: o.httpPort, HTTPSPort: o.httpsPort, OriginSSLProtocols: ["TLSv1.2"] } }) };
+  };
+  const behavior = (b: CacheBehavior) => ({ TargetOriginId: b.originId, ViewerProtocolPolicy: b.viewerProtocol, AllowedMethods: allowedMethods(b), CachePolicyId: CLOUDFRONT_POLICIES.CachingDisabled, OriginRequestPolicyId: b.originRequestPolicy && CLOUDFRONT_POLICIES[b.originRequestPolicy] });
+  for (const d of t.distributions) resource(distribution(d), "AWS::CloudFront::Distribution", {
+    DistributionConfig: { Enabled: d.enabled, Comment: d.comment, DefaultRootObject: d.defaultRootObject, Origins: d.origins.map((o) => origin(d, o)), DefaultCacheBehavior: behavior(d.defaultBehavior), CacheBehaviors: d.behaviors.map((b) => ({ PathPattern: b.pathPattern, ...behavior(b) })) }, Tags: tagList(d.tags),
+  });
+  for (const b of t.buckets) {
+    const readers = readersOf(t, b), gone = (b.readableBy?.length ?? 0) - readers.length;
+    if (gone) comment(goneReaderText(b, gone));
+    const policy = bucketPolicyFor({ id: b.id, readableBy: readers }, (id) => `arn:aws:cloudfront::\${AWS::AccountId}:distribution/\${${distribution(t.distributions.find((d) => d.id === id)!)}}`);
+    if (policy) resource(unique(`${bucket(b)} Policy`), "AWS::S3::BucketPolicy", { Bucket: ref(bucket(b)), PolicyDocument: { ...policy, Statement: policy.Statement.map((s) => ({ ...s, Condition: { StringEquals: { "AWS:SourceArn": { "Fn::Sub": s.Condition.StringEquals["AWS:SourceArn"] } } } })) } });
+  }
 
   const parameters: { [key: string]: Yaml } = {};
   if (t.instances.length) {
