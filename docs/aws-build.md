@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 2.3 by 903cd5 at 2026-12-25T03:42:39Z
+Claim: none
 
 ## Claiming a step
 
@@ -149,9 +149,9 @@ Vendor docs, for every step:
 - [x] **2.2 Terminal and map path.** Terminal on instances (ping, curl, nc, traceroute, nslookup, ip addr) using the shared shell; results
   recorded as marks; tested path drawn on the map.
   Done when: every example command shown on screen works.
-- [ ] **2.3 Reachability Analyzer.** Page to pick source, destination, protocol and port; result lists the path components or the blocking
+- [x] **2.3 Reachability Analyzer.** Page to pick source, destination, protocol and port; result lists the path components or the blocking
   one, with the documented explanation codes (verify). It ignores target health, as AWS does.
-  Done when: it agrees with the walk across all test networks.
+  Done when: it agrees with the walk across all test networks, except where AWS documents a difference (see the notes: closed ports and source ports).
 - [ ] **2.4 Labs.** "Give a private subnet internet access" and "The network ACL forgot the return traffic". AWS sandbox and gallery (empty,
   public and private subnets). Remove "Preview".
   Done when: both labs are played through on the live site. Tell Adam: this is the first useful AWS release.
@@ -380,3 +380,12 @@ new part, "aws terminal", which presses every example button on each operating s
   instancedata-data-retrieval; CLI cli-services-ec2-sg. Not AWS: man7.org traceroute(8); Learn, windows-commands/tracert and nettcpip/test-netconnection.
 - Not settled by the docs: the TTL of a ping reply inside a VPC (none is shown); what a regional NAT gateway shows in traceroute (`* * *`, with a note); whether the internet gateway shows itself (it isn't listed). NXDOMAIN for a private name is our reading of "cannot resolve".
 - Simplified, and said on screen: plain `traceroute` (UDP) to an instance says that the ICMP error it needs isn't simulated, and to use `-I` or `-T`; no nc over UDP, reverse lookups, instance metadata content or DNS servers on instances. Connecting to the instance (SSH, Session Manager) isn't needed.
+
+**2.3 Reachability Analyzer (2026-12-25).** Engine: `aws/reachability.ts` (`analyzeReachability`, `analysisMarks`, `EXPLANATIONS`), a subclass of `Walk` in `walk.ts`, so both follow the same rules; a failed step of any walk now carries AWS's explanation `code`. Web: `pages/reachability.tsx`, menu group "Network Manager";
+`analyze` and `analysis` in the store (memory only). Tests: `test/aws/reachability.test.ts`, which also compares it with the walk on 400 random networks. `regression.cjs` has a new part, "aws reachability".
+- Where it differs from the walk, by AWS's docs: it sends nothing, so a closed port is still reachable (with a note on screen); "the analysis considers all combinations of IP addresses and ports", so one source port whose reply gets back is enough, while the walk wants all of them; and an internet gateway can only be an end of the path (IGW_NAT_REFLECTION).
+- For 2.4: an analysis leaves `analyzed:<source>:<destination>:<tcp-80>:<reachable or the code>`, never `pass:` or `test:`, because no connection was made. Starting a lab must clear `analysis` too, as `reset` does. For 3.1, 3.2 and later: give every new `stop` in `walk.ts` its `code`, add new components to `KINDS`, and replace DISCONNECTED_VPCS where a peering or transit gateway connects the VPCs.
+- Pages used (docs.aws.amazon.com): vpc/latest/reachability how-reachability-analyzer-works, getting-started, getting-started-cli (its reachable example is a test), explanation-codes, additional-detail-codes, reachability-analyzer-limits, and the guide's PDF; EC2 API CreateNetworkInsightsPath, NetworkInsightsAnalysis; CLI create-network-insights-path.
+- Not settled by the docs, so "Not simulated" on screen: an address on the internet as the destination (choose the internet gateway instead), a NAT gateway's private address, the VPC's own services (DNS, metadata), and the same resource at both ends. A stopped instance is analyzed as if it ran, with a note.
+- Our reading, not checked on real AWS: UDP replies are analyzed like TCP ones; ENI_SG_RULES_MISMATCH is used for a group without any rules too (SG_HAS_NO_RULES exists, but the docs don't say which one is shown); NO_PATH for an address nothing has, and for a NAT gateway whose subnet has no route to an internet gateway; IGW_EXPECTS_PUBLIC_ADDRESS for any private address given with an internet gateway.
+- Simplified: port and internet address are required; only the first blocking component is named; paths aren't saved or exported; no include or exclude filters, additional details (AVAILABILITY_ZONE_CROSSED) or packet headers.

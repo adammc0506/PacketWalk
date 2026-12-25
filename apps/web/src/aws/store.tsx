@@ -22,6 +22,10 @@ interface AwsStore {
   lastTest: AwsLastTest | null;
   /** Keep a test for the map, and its result as marks for lab steps. */
   recordTest: (test: AwsLastTest) => void;
+  /** The last reachability analysis, and the network it was about. In memory only. */
+  analysis: { label: string; result: aws.Analysis; of: aws.AwsTopology } | null;
+  /** Analyze a path as the network is now. */
+  analyze: (request: aws.AnalysisRequest, label: string) => void;
   /** Each instance's terminal: output and history. */
   terminals: Record<string, TerminalSession>;
   setTerminal: (instanceId: string, fn: (s: TerminalSession) => TerminalSession) => void;
@@ -74,10 +78,16 @@ export function AwsStoreProvider({ children }: { children: ReactNode }) {
   const [lastTest, setLastTest] = useState<AwsLastTest | null>(null);
   const [terminals, setTerminals] = useState<Record<string, TerminalSession>>({});
   const setTerminal = (id: string, fn: (s: TerminalSession) => TerminalSession) => setTerminals((all) => ({ ...all, [id]: fn(all[id] ?? EMPTY_TERMINAL) }));
-  const recordTest = (test: AwsLastTest) => { mark(testMarks(test)); setLastTest(test); };
-  const reset = () => { setLastTest(null); setTerminals({}); setSandbox(newSandbox()); };
+  const recordTest = (test: AwsLastTest) => { mark(test.marks ?? testMarks(test)); setLastTest(test); };
+  const [analysis, setAnalysis] = useState<AwsStore["analysis"]>(null);
+  const analyze = (request: aws.AnalysisRequest, label: string) => {
+    const result = aws.analyzeReachability(current.current, request);
+    setAnalysis({ label, result, of: current.current });
+    if (result.status !== "not-simulated") recordTest({ label, ...result.walked, marks: aws.analysisMarks(result) });
+  };
+  const reset = () => { setLastTest(null); setAnalysis(null); setTerminals({}); setSandbox(newSandbox()); };
 
-  return <Ctx.Provider value={{ topology, update, attempt, reset, mode, visited: mode === "lab" ? guide.visited : sandbox.visited, markVisited, lastTest, recordTest, terminals, setTerminal }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ topology, update, attempt, reset, mode, visited: mode === "lab" ? guide.visited : sandbox.visited, markVisited, lastTest, recordTest, analysis, analyze, terminals, setTerminal }}>{children}</Ctx.Provider>;
 }
 
 export function useAwsStore(): AwsStore {

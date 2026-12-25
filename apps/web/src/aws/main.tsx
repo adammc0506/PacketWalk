@@ -14,6 +14,7 @@ import { AwsMapPage } from "./pages/map";
 import { NatGatewayPage, NatGatewaysPage } from "./pages/natGateways";
 import { NetworkAclPage, NetworkAclsPage } from "./pages/networkAcls";
 import { PrefixListPage, PrefixListsPage } from "./pages/prefixLists";
+import { ReachabilityPage } from "./pages/reachability";
 import { RouteTablePage, RouteTablesPage } from "./pages/routeTables";
 import { SecurityGroupPage, SecurityGroupsPage } from "./pages/securityGroups";
 import { SubnetPage, SubnetsPage } from "./pages/subnets";
@@ -43,6 +44,7 @@ function AwsPage({ route: [kind, id, tab] }: { route: string[] }) {
   if (kind === "securitygroups") return id ? <SecurityGroupPage key={id} id={id} tab={tab} /> : <SecurityGroupsPage />;
   if (kind === "networkacls") return id ? <NetworkAclPage key={id} id={id} tab={tab} /> : <NetworkAclsPage />;
   if (kind === "prefixlists") return id ? <PrefixListPage key={id} id={id} tab={tab} /> : <PrefixListsPage />;
+  if (kind === "reachability") return <ReachabilityPage />;
   if (kind === "export") return <AwsExportPage />;
   return <AwsNotFoundPage />;
 }

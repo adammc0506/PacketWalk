@@ -335,6 +335,11 @@
       "heading": "Network ACLs"
     },
     {
+      "label": "Reachability Analyzer",
+      "address": "#/aws/reachability",
+      "heading": "Reachability Analyzer"
+    },
+    {
       "label": "Export template",
       "address": "#/aws/export",
       "heading": "Export template"

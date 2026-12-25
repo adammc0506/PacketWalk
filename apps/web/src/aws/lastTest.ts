@@ -1,7 +1,13 @@
 import type { aws } from "@packetwalk/engine";
 
 /** The last connection test, for the map. Without React, so that labs and the engine's tests can use this file. */
-export interface AwsLastTest { label: string; request: aws.AwsWalkRequest; trace: aws.AwsTrace }
+export interface AwsLastTest {
+  label: string;
+  request: aws.AwsWalkRequest;
+  trace: aws.AwsTrace;
+  /** Instead of `testMarks`: a reachability analysis sends nothing, so it leaves marks of its own (`aws.analysisMarks`). */
+  marks?: string[];
+}
 
 /**
  * What a test leaves behind for lab steps, which stay ticked after later edits. `src` is an instance's id, `dst` the address it tried, `what` "icmp" or such as "tcp-80":

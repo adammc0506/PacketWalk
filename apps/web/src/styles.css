@@ -168,6 +168,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 .hops li.fail strong, .hops li.fail .detail { color: var(--bad); }
 .hops .kind { font-family: var(--mono); font-size: 11px; text-transform: uppercase; color: var(--text-2); }
 .hops .detail { color: var(--text-2); }
+.analysis .hops + h3 { margin-top: 18px; }
 
 /* Resource icons: simple PacketWalk shapes */
 .res-icon { width: 28px; height: 28px; border-radius: 6px; flex: none; display: inline-grid; place-items: center; color: #fff; font-weight: 700; font-size: 12px; font-family: var(--mono); }

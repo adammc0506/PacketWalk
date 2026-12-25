@@ -77,7 +77,7 @@ export const CROSSWALK: CrossTopic[] = [
       sources: [`${LEARN}nat-gateway/nat-overview`, `${AWS}vpc/latest/userguide/create-a-vpc-with-private-subnets-and-nat-gateways-using-aws-cli.html`, `${AWS}vpc/latest/userguide/nat-gateways-regional.html`],
     },
     {
-      id: "reachability", azure: { name: "Connection troubleshoot", page: "troubleshoot" }, aws: { name: "Reachability Analyzer", page: "reachability" },
+      id: "reachability", azure: { name: "Connection troubleshoot", page: "troubleshoot" }, aws: { name: "Reachability Analyzer", page: "reachability", built: true },
       difference: "Connection troubleshoot checks a TCP or ICMP connection from a VM or another source you pick. Reachability Analyzer sends no packets: it works from the configuration, and ignores whether targets are healthy.",
       sources: [`${LEARN}network-watcher/connection-troubleshoot-overview`, `${AWS}vpc/latest/reachability/how-reachability-analyzer-works.html`],
     },

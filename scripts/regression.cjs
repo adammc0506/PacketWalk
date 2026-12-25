@@ -913,11 +913,76 @@ async function awsTerminal(browser) {
   await s.ctx.close();
 }
 
+/** Step 2.3: Reachability Analyzer. A path that works, one that a security group blocks, the fix, and what AWS's docs don't settle. Starts from a 2.2 save. */
+async function awsReachability(browser) {
+  const label = (t) => `aws reachability: ${t}`;
+  const empty = await open(browser);
+  await go(empty, "#/aws/reachability");
+  check(await until(async () => (await empty.page.locator("main").innerText()).includes("nothing to analyze yet")), label("an empty network has nothing to analyze"));
+  noErrors(empty, "aws reachability, empty");
+  await empty.ctx.close();
+
+  const vpcId = "vpc-0abcdef0123456789";
+  const named = (id, name) => ({ id, tags: [{ key: "Name", value: name }], vpcId });
+  const all = [{ number: 100, protocol: "-1", cidr: "0.0.0.0/0", action: "allow" }];
+  const everything = (id) => [{ id, protocol: "-1", peer: { cidr: "0.0.0.0/0" } }];
+  const instance = (id, name, subnetId, privateIp, group, autoPublicIp) => ({ id, tags: [{ key: "Name", value: name }], subnetId, state: "running", os: "Ubuntu", listening: [{ protocol: "tcp", port: 80 }], networkInterface: { id: `eni-${id}`, privateIp, securityGroupIds: [group], autoAssignPublicIp: !!autoPublicIp, ...(autoPublicIp ? { autoPublicIp } : {}) } });
+  const topology = {
+    region: "eu-west-2", vpcs: [{ id: vpcId, tags: [{ key: "Name", value: "shop" }], cidrs: ["10.2.0.0/16"], mainRouteTableId: "rtb-main", defaultNetworkAclId: "acl-1" }],
+    subnets: [{ ...named("subnet-1", "web"), az: "eu-west-2a", cidr: "10.2.0.0/24" }, { ...named("subnet-2", "data"), az: "eu-west-2b", cidr: "10.2.1.0/24" }],
+    routeTables: [{ id: "rtb-main", tags: [], vpcId, routes: [{ destination: "0.0.0.0/0", target: { type: "internet-gateway", id: "igw-1" } }] }],
+    securityGroups: [{ id: "sg-1", tags: [], vpcId, name: "default", description: "default VPC security group", inbound: everything("sgr-2"), outbound: everything("sgr-1") }, { id: "sg-2", tags: [], vpcId, name: "db", description: "database", inbound: [], outbound: everything("sgr-3") }],
+    networkAcls: [{ id: "acl-1", tags: [], vpcId, inbound: all, outbound: all }], prefixLists: [], internetGateways: [named("igw-1", "edge")], natGateways: [], elasticIps: [],
+    instances: [instance("i-1", "web-1", "subnet-1", "10.2.0.4", "sg-1", "203.0.113.2"), instance("i-2", "db-1", "subnet-2", "10.2.1.4", "sg-2")],
+  };
+  const s = await open(browser, { "packetwalk.aws.sandbox.v1": JSON.stringify({ topology, startId: "empty", visited: [] }) });
+  const main = s.page.locator("main");
+  const result = main.getByRole("region", { name: "Analysis explorer" });
+  const shows = async (text, what) => check(await until(async () => (await result.innerText({ timeout: 1000 }).catch(() => "")).includes(text)), label(what));
+  const run = () => main.getByRole("button", { name: "Create and analyze path" }).click();
+  const field = (name) => main.getByRole("combobox", { name, exact: true }).or(main.getByRole("textbox", { name, exact: true }));
+  await go(s, "#/aws/reachability");
+  await run();
+  await shows("Not reachable", "web-1 can't reach db-1");
+  await shows("ENI_SG_RULES_MISMATCH", "with AWS's explanation code");
+  await result.getByRole("link", { name: "sg-2" }).first().click();
+  await headingIs(s, label("the blocking security group opens"), (h) => h.startsWith("db"), false);
+  // Put db-1 in the default group instead.
+  await s.page.evaluate(() => { window.location.hash = "#/aws/instances/i-2/security"; });
+  await main.getByLabel(/default/).check();
+  await main.getByRole("button", { name: /^(Save|Change)/ }).first().click();
+  await go(s, "#/aws/reachability");
+  await shows("The network has changed", "it says when the result is old");
+  await result.getByRole("button", { name: "Analyze path again" }).click();
+  await shows("Reachable", "the fix works");
+  check((await result.locator("ol.hops").count()) === 2 && (await result.locator("ol.hops").first().locator("li").count()) === 9, label("both directions are listed"));
+  await go(s, "#/aws/map");
+  check(await until(async () => (await main.locator(".path-caption").innerText({ timeout: 1000 }).catch(() => "")).includes("analysis of web-1 to db-1, TCP 80: reachable")), label("the map draws it"));
+  await go(s, "#/aws/reachability");
+  await field("Source type").selectOption("igw");
+  await field("Destination type").selectOption("instance");
+  await field("Address on the internet").fill("198.51.100.7");
+  await run();
+  await shows("Reachable", "the internet reaches web-1 through the gateway");
+  await field("Destination").selectOption("i-2");
+  await run();
+  await shows("IGW_PRIVATE_IP_ASSOCIATION_FOR_INGRESS", "but not db-1, which has no public address");
+  await field("Source type").selectOption("instance");
+  await field("Destination type").selectOption("ip");
+  await field("Destination").fill("198.51.100.7");
+  await run();
+  await shows("Not simulated", "what AWS's documentation doesn't settle is called that");
+  const marks = await s.page.evaluate(() => JSON.parse(localStorage.getItem("packetwalk.aws.sandbox.v1")).visited);
+  check(["analyzed:i-1:i-2:tcp-80:ENI_SG_RULES_MISMATCH", "analyzed:i-1:i-2:tcp-80:reachable", "analyzed:igw-1:i-1:tcp-80:reachable"].every((m) => marks.includes(m)) && !marks.some((m) => m.startsWith("pass:")), label("analyses are recorded for lab steps"));
+  noErrors(s, "aws reachability");
+  await s.ctx.close();
+}
+
 (async () => {
   const started = Date.now();
   const browser = await chromium.launch();
   // Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

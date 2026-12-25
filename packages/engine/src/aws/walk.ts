@@ -13,7 +13,7 @@ import { entryLabel, networkAclFor, networkAclVerdict } from "./networkAcls";
 import { matchRoute, RESERVED_DESTINATION, routeState, routesOf, routeTableFor } from "./routes";
 import { portLabel, protocolLabel, type TrafficSample } from "./rules";
 import { securityGroupVerdict } from "./securityGroups";
-import { labelOf, nameOf, type AwsTopology, type Direction, type Instance, type NatGateway, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Route, type Subnet, type Vpc, type ZonalNatGateway } from "./topology";
+import { labelOf, nameOf, type AwsTopology, type Direction, type Instance, type InternetGateway, type NatGateway, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Route, type Subnet, type Vpc, type ZonalNatGateway } from "./topology";
 
 /** Use as `source` to connect from a simulated client on the internet. */
 export const INTERNET = "internet";
@@ -35,7 +35,22 @@ export interface AwsTraceStep extends TraceStep<AwsStepKind> {
   id?: string;
   /** Set on the way back. */
   reply?: true;
+  /** On a failed step: why, as Reachability Analyzer says it. */
+  code?: ExplanationCode;
 }
+
+/**
+ * Reachability Analyzer's codes for what can go wrong here: https://docs.aws.amazon.com/vpc/latest/reachability/explanation-codes.html
+ * "not-simulated" is PacketWalk's own, for what AWS's documentation doesn't settle.
+ */
+export type ExplanationCode =
+  | "BAD_STATE_ROUTE" | "DISCONNECTED_VPCS" | "ENI_SG_RULES_MISMATCH" | "IGW_DESTINATION_ADDRESS_NOT_IN_RFC1918_EGRESS" | "IGW_DESTINATION_ADDRESS_NOT_IN_RFC6598_EGRESS"
+  | "IGW_EXPECTS_PUBLIC_ADDRESS" | "IGW_NAT_REFLECTION" | "IGW_PRIVATE_IP_ASSOCIATION_FOR_INGRESS" | "IGW_PUBLIC_IP_ASSOCIATION_FOR_EGRESS" | "MORE_SPECIFIC_ROUTE"
+  | "NGW_REQUIRES_SOURCE_IN_VPC" | "NO_PATH" | "NO_ROUTE_TO_DESTINATION" | "REGIONAL_NGW_ROUTE_AZ_RESTRICTION" | "SUBNET_ACL_RESTRICTION" | "UNASSOCIATED_COMPONENT"
+  | "not-simulated";
+
+/** What a step can say besides its text. */
+interface StepExtra { id?: string; reply?: boolean; code?: ExplanationCode }
 
 /** `hops` are the ids of the NAT gateways and internet gateways it went through. */
 export interface AwsTrace extends Trace<AwsTraceStep> {
@@ -49,7 +64,7 @@ export interface AwsTrace extends Trace<AwsTraceStep> {
 }
 
 /** First and last port. */
-type Ports = [number, number];
+export type Ports = [number, number];
 /**
  * The ports a client picks its own from, which replies go back to: https://docs.aws.amazon.com/vpc/latest/userguide/custom-network-acl.html ("Ephemeral ports").
  * "Many Linux kernels (including the Amazon Linux kernel) use ports 32768-61000", "Windows Server 2008 and later versions use ports 49152-65535" and
@@ -70,19 +85,22 @@ const HOST_SERVICES: { ip: string; name: string; port: number; protocols: string
 ];
 
 /** The DNS server is also at the base of the VPC's primary block plus two: https://docs.aws.amazon.com/vpc/latest/userguide/AmazonDNS-concepts.html */
-const hostServiceAt = (vpc: Vpc, ip: string) => (ip === dnsServerIp(vpc) ? { ...HOST_SERVICES[1], ip } : HOST_SERVICES.find((s) => s.ip === ip));
+export const hostServiceAt = (vpc: Vpc, ip: string) => (ip === dnsServerIp(vpc) ? { ...HOST_SERVICES[1], ip } : HOST_SERVICES.find((s) => s.ip === ip));
 
 /**
  * Addresses an internet gateway turns away, as a source or a destination: IGW_DESTINATION_ADDRESS_NOT_IN_RFC1918_EGRESS and the three codes like it on
  * https://docs.aws.amazon.com/vpc/latest/reachability/explanation-codes.html (RFC 1918 and RFC 6598).
  */
-const PRIVATE_BLOCKS: Cidr[] = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"];
+export const PRIVATE_BLOCKS: Cidr[] = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"];
 /** No internet host has these: this network, loopback, link-local, multicast and reserved (IANA's special-purpose registry). */
-const NOT_HOSTS: Cidr[] = ["0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3"];
-const inAny = (blocks: Cidr[], ip: string) => blocks.some((b) => cidrContains(b, ip));
+export const NOT_HOSTS: Cidr[] = ["0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3"];
+export const isAddress = (ip: string): boolean => {
+  try { ipToInt(ip); return /^\d+(\.\d+){3}$/.test(ip); } catch { return false; }
+};
+export const inAny = (blocks: Cidr[], ip: string) => blocks.some((b) => cidrContains(b, ip));
 
 /** Something with an address in the VPC, which can send, forward or answer. A regional NAT gateway is in no subnet and has no private address. */
-type Node =
+export type Node =
   | { type: "instance"; at: Instance; subnet: Subnet; ip: string }
   | { type: "nat"; at: NatGateway; subnet?: Subnet; ip?: string };
 
@@ -90,12 +108,12 @@ type Node =
  * One stretch of the way there, between two places that keep the packet's addresses the same. The reply crosses it in the other direction.
  * `from` is absent for a client on the internet, and `to` for a host there.
  */
-interface Leg { from?: Node; to?: Node; via: "vpc" | "internet"; srcIp: string; dstIp: string; ports: Ports }
+export interface Leg { from?: Node; to?: Node; via: "vpc" | "internet"; srcIp: string; dstIp: string; ports: Ports }
 
 /** Thrown by a check that fails, and caught in `walk`. The step that explains it is already in the list. */
-class Stop { constructor(readonly summary: string) {} }
+export class Stop { constructor(readonly summary: string) {} }
 
-const nodeOf = (t: AwsTopology, i: Instance): Node | undefined => {
+export const nodeOf = (t: AwsTopology, i: Instance): Node | undefined => {
   const subnet = subnetOf(t, i);
   return subnet && { type: "instance", at: i, subnet, ip: i.networkInterface.privateIp };
 };
@@ -103,7 +121,7 @@ const zonalNode = (t: AwsTopology, at: ZonalNatGateway): Node => ({ type: "nat",
 const natNode = (t: AwsTopology, at: NatGateway): Node => (at.availabilityMode === "zonal" ? zonalNode(t, at) : { type: "nat", at });
 
 /** What has a private address in a VPC. */
-function privateHolder(t: AwsTopology, vpcId: string, ip: string): Node | undefined {
+export function privateHolder(t: AwsTopology, vpcId: string, ip: string): Node | undefined {
   const instance = instancesInVpc(t, vpcId).find((i) => i.networkInterface.privateIp === ip);
   if (instance) return nodeOf(t, instance);
   const nat = t.natGateways.find((n) => n.vpcId === vpcId && n.availabilityMode === "zonal" && n.privateIp === ip);
@@ -111,30 +129,39 @@ function privateHolder(t: AwsTopology, vpcId: string, ip: string): Node | undefi
 }
 
 /** What has a public address of the account. */
-function publicHolder(t: AwsTopology, ip: string): Node | undefined {
+export function publicHolder(t: AwsTopology, ip: string): Node | undefined {
   const instance = t.instances.find((i) => publicIpOf(t, i) === ip);
   if (instance) return nodeOf(t, instance);
   const nat = t.natGateways.find((n) => (n.availabilityMode === "zonal" ? natElasticIp(t, n)?.publicIp === ip : Object.values(n.zoneIps).includes(ip)));
   return nat && natNode(t, nat);
 }
 
-const vpcIdOf = (n: Node): string => (n.type === "nat" ? n.at.vpcId : n.subnet.vpcId);
-const short = (r: Parameters<typeof labelOf>[0]) => nameOf(r) || r.id;
+export const vpcIdOf = (n: Node): string => (n.type === "nat" ? n.at.vpcId : n.subnet.vpcId);
+export const short = (r: Parameters<typeof labelOf>[0]) => nameOf(r) || r.id;
 const portsText = ([from, to]: Ports) => (from === to ? String(from) : `${from}-${to}`);
+
+/** The ports in `ports` where a network ACL's answer can change: the first one, and where a rule starts or has just ended. */
+export function portEdges(entries: NetworkAclEntry[], ports: Ports): number[] {
+  const edges = entries.flatMap((e) => (e.protocol === "tcp" || e.protocol === "udp" ? [e.from!, e.to! + 1] : [])).filter((p) => p > ports[0] && p <= ports[1]);
+  return [ports[0], ...edges.sort((a, b) => a - b)];
+}
+
+/** A network ACL's answer for a reply. `ports` are the ones it's about, and `why` adds to a refusal. */
+export interface ReplyVerdict { allowed: boolean; entry: NetworkAclEntry; ports: Ports; why: string }
 
 /**
  * A network ACL's answer for a reply, which goes to a port somewhere in `ports`. The client picks that port, so every one of them has to get
- * through: `port` is the first that doesn't, and `some` says others do.
+ * through.
  */
-function replyVerdict(acl: NetworkAcl, direction: Direction, protocol: string, remoteIp: string, ports: Ports): { allowed: boolean; entry: NetworkAclEntry; port: number; some: boolean } {
-  // The answer can only change where a rule starts, or just after it ends.
-  const edges = acl[direction].flatMap((e) => (e.protocol === "tcp" || e.protocol === "udp" ? [e.from!, e.to! + 1] : [])).filter((p) => p > ports[0] && p <= ports[1]);
-  const answers = [ports[0], ...edges.sort((a, b) => a - b)].map((port) => ({ port, ...networkAclVerdict(acl, direction, { protocol, port, remoteIp }) }));
+function replyVerdict(acl: NetworkAcl, direction: Direction, protocol: string, remoteIp: string, ports: Ports): ReplyVerdict {
+  const answers = portEdges(acl[direction], ports).map((port) => ({ port, ...networkAclVerdict(acl, direction, { protocol, port, remoteIp }) }));
   const blocked = answers.find((a) => !a.allowed);
-  return { ...(blocked ?? answers[0]), some: answers.some((a) => a.allowed) };
+  const some = answers.some((a) => a.allowed) ? " Other ports in that range get through, so on AWS some connections work and others hang. PacketWalk counts that as broken." : "";
+  return { ...(blocked ?? answers[0]), ports, why: blocked ? `port ${blocked.port} is denied.${some}` : "" };
 }
 
-class Walk {
+/** One walk. `reachability.ts` extends it, so that both follow the same rules. */
+export class Walk {
   steps: AwsTraceStep[] = [];
   hops: string[] = [];
   path: string[] = [];
@@ -144,10 +171,10 @@ class Walk {
 
   constructor(readonly t: AwsTopology, readonly req: AwsWalkRequest) {}
 
-  step(kind: AwsStepKind, resource: string, detail: string, verdict: AwsTraceStep["verdict"], extra: { id?: string; reply?: boolean } = {}) {
-    this.steps.push({ kind, resource, detail: extra.reply ? `Reply: ${detail}` : detail, verdict, ...(extra.id ? { id: extra.id } : {}), ...(extra.reply ? { reply: true as const } : {}) });
+  step(kind: AwsStepKind, resource: string, detail: string, verdict: AwsTraceStep["verdict"], extra: StepExtra = {}) {
+    this.steps.push({ kind, resource, detail: extra.reply ? `Reply: ${detail}` : detail, verdict, ...(extra.id ? { id: extra.id } : {}), ...(extra.reply ? { reply: true as const } : {}), ...(extra.code ? { code: extra.code } : {}) });
   }
-  stop(kind: AwsStepKind, resource: string, detail: string, summary: string, extra: { id?: string; reply?: boolean } = {}): never {
+  stop(kind: AwsStepKind, resource: string, detail: string, summary: string, extra: StepExtra = {}): never {
     this.step(kind, resource, detail, "fail", extra);
     throw new Stop(summary);
   }
@@ -167,7 +194,7 @@ class Walk {
     const { allowed, matches } = securityGroupVerdict(this.t, groups, direction, { ...this.sample(remoteIp), remoteGroups });
     const names = groups.map((g) => g.name).join(", ");
     const way = direction === "outbound" ? `to ${remoteIp}` : `from ${remoteIp}`;
-    if (!allowed) this.stop("security-group", names, `No ${direction} rule of ${short(i)}'s security groups allows ${this.traffic} ${way}. What isn't allowed is dropped.`, `The security groups of ${short(i)} don't allow ${direction} ${this.traffic} ${way}.`, { id: groups[0]?.id });
+    if (!allowed) this.stop("security-group", names, `No ${direction} rule of ${short(i)}'s security groups allows ${this.traffic} ${way}. What isn't allowed is dropped.`, `The security groups of ${short(i)} don't allow ${direction} ${this.traffic} ${way}.`, { id: groups[0]?.id, code: "ENI_SG_RULES_MISMATCH" });
     const { group, rule } = matches[0];
     this.step("security-group", group.name, `${direction === "outbound" ? "Outbound" : "Inbound"} rule for ${rule.protocol === "-1" ? "all traffic" : protocolLabel(rule)}${portLabel(rule) === "All" ? "" : ` ${portLabel(rule)}`} allows ${this.traffic} ${way}.`, "pass", { id: group.id });
   }
@@ -178,23 +205,25 @@ class Walk {
    */
   networkAcl(subnet: Subnet, direction: Direction, remoteIp: string, reply?: Ports) {
     const acl = networkAclFor(this.t, subnet);
-    const extra = { id: acl?.id, reply: !!reply };
+    const extra: StepExtra = { id: acl?.id, reply: !!reply };
     if (!acl) this.stop("network-acl", subnet.id, "The subnet has no network ACL, which can't happen on AWS.", `${short(subnet)} has no network ACL.`, extra);
     const { protocol } = this.req;
     const icmp = protocol === "icmp";
     // An "Echo Reply" is type 0, code 0 (RFC 792).
-    const v: { allowed: boolean; entry: NetworkAclEntry; port?: number; some?: boolean } = !reply ? networkAclVerdict(acl, direction, this.sample(remoteIp))
+    const v: Omit<ReplyVerdict, "ports" | "why"> & Partial<ReplyVerdict> = !reply ? networkAclVerdict(acl, direction, this.sample(remoteIp))
       : icmp ? networkAclVerdict(acl, direction, { protocol, icmpType: 0, icmpCode: 0, remoteIp })
-        : replyVerdict(acl, direction, protocol, remoteIp, reply);
-    const what = !reply ? this.traffic : icmp ? "the echo reply" : `${protocol.toUpperCase()} ${portsText(reply)}`;
+        : this.replyAnswer(acl, direction, remoteIp, reply);
+    const what = !reply ? this.traffic : icmp ? "the echo reply" : `${protocol.toUpperCase()} ${portsText(v.ports!)}`;
     const where = `${direction === "outbound" ? "leaving" : "entering"} ${short(subnet)} ${direction === "outbound" ? "to" : "from"} ${remoteIp}`;
     const rule = `${direction} rule ${entryLabel(v.entry)}`;
     const Rule = rule[0].toUpperCase() + rule.slice(1);
     if (v.allowed) { this.step("network-acl", short(acl), `${Rule} allows ${what} ${where}.`, "pass", extra); return; }
-    const some = v.some ? ` Other ports in that range get through, so on AWS some connections work and others hang. PacketWalk counts that as broken.` : "";
-    const blocked = reply && !icmp ? `${what} (the ports the client picks from) ${where}: port ${v.port} is denied.${some}` : `${what} ${where}.`;
+    const blocked = reply && !icmp ? `${what} (the ports the client picks from) ${where}: ${v.why}` : `${what} ${where}.`;
     this.stop("network-acl", short(acl), `${Rule} denies ${blocked}${reply ? " Network ACLs are stateless, so the reply needs a rule of its own." : ""}`,
-      reply ? `The request arrives, but the network ACL of ${short(subnet)} drops the reply (${rule}).` : `The network ACL of ${short(subnet)} denies ${this.traffic} (${rule}).`, extra);
+      reply ? `The request arrives, but the network ACL of ${short(subnet)} drops the reply (${rule}).` : `The network ACL of ${short(subnet)} denies ${this.traffic} (${rule}).`, { ...extra, code: "SUBNET_ACL_RESTRICTION" });
+  }
+  replyAnswer(acl: NetworkAcl, direction: Direction, remoteIp: string, ports: Ports): ReplyVerdict {
+    return replyVerdict(acl, direction, this.req.protocol, remoteIp, ports);
   }
 
   /**
@@ -205,8 +234,8 @@ class Walk {
     const { table, route } = found;
     const extra = { id: table?.id, reply };
     const name = table ? short(table) : subnet.id;
-    if (!table || !route) this.stop("route-table", name, cidrContains(RESERVED_DESTINATION, ip) ? `Nothing in ${RESERVED_DESTINATION} is forwarded, whatever the routes say.` : `No route for ${ip} in the route table of ${short(subnet)}, so it's dropped.`, `${short(subnet)} has no route to ${ip}.`, extra);
-    if (routeState(this.t, table, route) === "blackhole") this.stop("route-table", name, `${ip} matches ${route.destination}, whose target ${route.target.type === "local" ? "" : `${route.target.id} `}is gone (blackhole), so it's dropped.`, `The route for ${ip} in ${short(subnet)} is a blackhole.`, extra);
+    if (!table || !route) this.stop("route-table", name, cidrContains(RESERVED_DESTINATION, ip) ? `Nothing in ${RESERVED_DESTINATION} is forwarded, whatever the routes say.` : `No route for ${ip} in the route table of ${short(subnet)}, so it's dropped.`, `${short(subnet)} has no route to ${ip}.`, { ...extra, code: "NO_ROUTE_TO_DESTINATION" });
+    if (routeState(this.t, table, route) === "blackhole") this.stop("route-table", name, `${ip} matches ${route.destination}, whose target ${route.target.type === "local" ? "" : `${route.target.id} `}is gone (blackhole), so it's dropped.`, `The route for ${ip} in ${short(subnet)} is a blackhole.`, { ...extra, code: "BAD_STATE_ROUTE" });
     return route;
   }
   lookup(subnet: Subnet, ip: string) {
@@ -246,7 +275,7 @@ class Walk {
     if (route.target.type === "internet-gateway") return this.throughInternetGateway(from, dstIp, ports);
 
     if (from.type === "nat") {
-      this.stop("nat-gateway", short(from.at), `The route table of its own subnet sends ${dstIp} to ${route.target.id === from.at.id ? "the NAT gateway itself" : "another NAT gateway"}. A public NAT gateway belongs in a public subnet, with a route to an internet gateway.`, `${short(from.at)} has no way out: its subnet has no route to an internet gateway for ${dstIp}.`, { id: from.at.id });
+      this.stop("nat-gateway", short(from.at), `The route table of its own subnet sends ${dstIp} to ${route.target.id === from.at.id ? "the NAT gateway itself" : "another NAT gateway"}. A public NAT gateway belongs in a public subnet, with a route to an internet gateway.`, `${short(from.at)} has no way out: its subnet has no route to an internet gateway for ${dstIp}.`, { id: from.at.id, code: "NO_PATH" });
     }
     const gateway = natNode(t, nat!);
     this.goTo(nat!.id);
@@ -267,7 +296,7 @@ class Walk {
   sendFromRegional(from: Node, dstIp: string, ports: Ports): void {
     const vpc = this.t.vpcs.find((v) => v.id === vpcIdOf(from));
     if (vpc?.cidrs.some((c) => cidrContains(c, dstIp))) {
-      this.stop("nat-gateway", short(from.at), `Not simulated: AWS's documentation doesn't say what a regional NAT gateway does with traffic to ${dstIp}, inside its own VPC.`, "PacketWalk doesn't simulate traffic inside a VPC through a regional NAT gateway.", { id: from.at.id });
+      this.stop("nat-gateway", short(from.at), `Not simulated: AWS's documentation doesn't say what a regional NAT gateway does with traffic to ${dstIp}, inside its own VPC.`, "PacketWalk doesn't simulate traffic inside a VPC through a regional NAT gateway.", { id: from.at.id, code: "not-simulated" });
     }
     this.throughInternetGateway(from, dstIp, ports);
   }
@@ -277,32 +306,41 @@ class Walk {
     const { t } = this;
     const vpcId = vpcIdOf(from);
     const subnet = t.subnets.find((s) => s.vpcId === vpcId && cidrContains(s.cidr, dstIp));
-    if (!subnet) this.stop("instance", dstIp, `No subnet of the VPC contains ${dstIp}.`, `Nothing in the VPC has the address ${dstIp}.`);
+    if (!subnet) this.stop("instance", dstIp, `No subnet of the VPC contains ${dstIp}.`, `Nothing in the VPC has the address ${dstIp}.`, { code: "NO_PATH" });
     const to = privateHolder(t, vpcId, dstIp);
     if (to) this.goTo(to.at.id);
     if (subnet.id !== from.subnet?.id) this.networkAcl(subnet, "inbound", srcIp);
-    if (!to) this.stop("instance", dstIp, `Nothing in ${short(subnet)} has the address ${dstIp}.`, `Nothing answers at ${dstIp}.`);
+    if (!to) this.stop("instance", dstIp, `Nothing in ${short(subnet)} has the address ${dstIp}.`, `Nothing answers at ${dstIp}.`, { code: "NO_PATH" });
     this.legs.push({ from, to, via: "vpc", srcIp, dstIp, ports });
     this.deliver(to, srcIp, groups);
   }
 
-  /** Out of the VPC, with the sender's public address in place of its private one. */
-  throughInternetGateway(from: Node, dstIp: string, ports: Ports): void {
-    const { t } = this;
-    const igw = gatewayOf(t, vpcIdOf(from));
-    if (!igw) this.stop("internet-gateway", vpcIdOf(from), "The VPC has no internet gateway attached.", "The VPC has no internet gateway attached.");
+  /** Up to and through the VPC's internet gateway, which gives the packet the sender's public address in place of its private one. */
+  egress(from: Node, dstIp: string): { igw: InternetGateway; publicIp: string } {
+    const igw = gatewayOf(this.t, vpcIdOf(from));
+    if (!igw) this.stop("internet-gateway", vpcIdOf(from), "The VPC has no internet gateway attached.", "The VPC has no internet gateway attached.", { code: "NO_PATH" });
     const extra = { id: igw.id };
     this.goTo(igw.id);
-    if (inAny(PRIVATE_BLOCKS, dstIp)) this.stop("internet-gateway", short(igw), `${dstIp} is a private address. Internet gateways reject traffic to those.`, `${dstIp} is a private address, which can't be reached through an internet gateway.`, extra);
+    if (inAny(PRIVATE_BLOCKS, dstIp)) this.stop("internet-gateway", short(igw), `${dstIp} is a private address. Internet gateways reject traffic to those.`, `${dstIp} is a private address, which can't be reached through an internet gateway.`,
+      { ...extra, code: cidrContains("100.64.0.0/10", dstIp) ? "IGW_DESTINATION_ADDRESS_NOT_IN_RFC6598_EGRESS" : "IGW_DESTINATION_ADDRESS_NOT_IN_RFC1918_EGRESS" });
     const publicIp = this.publicAddress(from);
     // "To enable communication over the internet for IPv4, your instance must have a public IPv4 address":
     // https://docs.aws.amazon.com/vpc/latest/userguide/VPC_Internet_Gateway.html. IGW_PUBLIC_IP_ASSOCIATION_FOR_EGRESS is the analyzer's code for it.
-    if (!publicIp) this.stop("internet-gateway", short(igw), `${short(from.at)} has no public IPv4 address, so the internet gateway can't translate ${from.ip} and drops it. Give it an Elastic IP address, or use a NAT gateway.`, `${short(from.at)} has no public IPv4 address, so it can't use the internet gateway.`, extra);
+    if (!publicIp) this.stop("internet-gateway", short(igw), `${short(from.at)} has no public IPv4 address, so the internet gateway can't translate ${from.ip} and drops it. Give it an Elastic IP address, or use a NAT gateway.`, `${short(from.at)} has no public IPv4 address, so it can't use the internet gateway.`,
+      { ...extra, code: from.type === "nat" && !from.subnet ? "REGIONAL_NGW_ROUTE_AZ_RESTRICTION" : "IGW_PUBLIC_IP_ASSOCIATION_FOR_EGRESS" });
     // The gateway does "one-to-one NAT on behalf of your instance" (same page). For a NAT gateway it "maps the private IPv4 address of the public NAT gateway to
     // the Elastic IP address": https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html
     this.step("internet-gateway", short(igw), `Changes the source${from.ip ? ` from ${from.ip}` : ""} to the public address ${publicIp}.`, "pass", extra);
     this.hops.push(igw.id);
     this.egressIp = publicIp;
+    return { igw, publicIp };
+  }
+
+  /** Out of the VPC, to the internet or back into the account. */
+  throughInternetGateway(from: Node, dstIp: string, ports: Ports): void {
+    const { t } = this;
+    const { igw, publicIp } = this.egress(from, dstIp);
+    const extra = { id: igw.id };
     const to = publicHolder(t, dstIp);
     if (to) {
       // Instances do reach each other this way: using-instance-addressing.html has the price of it. It doesn't say whether one can reach itself.
@@ -363,7 +401,9 @@ class Walk {
         // A subnet with its default route to a NAT gateway: "because there is no route to the internet gateway, instances in the private subnet can't communicate
         // with the internet, even if they have public IP addresses" (VPC_Internet_Gateway.html).
         this.stop("route-table", short(found.table!), `${srcIp} matches ${route.destination}, target ${route.target.type === "local" ? "local" : route.target.id}, so the reply doesn't go back the way the request came.${route.target.type === "nat-gateway" ? " The NAT gateway knows nothing of this connection." : ""}`,
-          `The request arrives, but the route table of ${short(subnet)} sends the reply elsewhere.`, { id: found.table!.id, reply: true });
+          `The request arrives, but the route table of ${short(subnet)} sends the reply elsewhere.`,
+          // Whether the right route is there too, and loses to this more specific one.
+          { id: found.table!.id, reply: true, code: routesOf(this.t, found.table!).some((r) => r.target.type === wanted && cidrContains(r.destination, srcIp)) ? "MORE_SPECIFIC_ROUTE" : "NO_ROUTE_TO_DESTINATION" });
       }
       this.routed(found, srcIp, true);
     }
@@ -376,7 +416,7 @@ class Walk {
     this.path.push(req.source);
     if (req.source === INTERNET) {
       const client = req.sourceIp ?? INTERNET_CLIENT_IP;
-      if (!this.isAddress(client) || inAny([...PRIVATE_BLOCKS, ...NOT_HOSTS], client)) this.stop("internet", client, "A client on the internet needs a public IPv4 address. Internet gateways reject traffic from private ones.", `${client} isn't an address on the internet.`);
+      if (!isAddress(client) || inAny([...PRIVATE_BLOCKS, ...NOT_HOSTS], client)) this.stop("internet", client, "A client on the internet needs a public IPv4 address. Internet gateways reject traffic from private ones.", `${client} isn't an address on the internet.`);
       this.checkAddress(dst);
       const to = publicHolder(t, dst);
       if (!to) this.stop("internet", dst, inAny(PRIVATE_BLOCKS, dst) ? `${dst} is a private address, which can't be reached from the internet.` : `Nothing in the account has the public address ${dst}.`, `Nothing in the account can be reached at ${dst} from the internet.`);
@@ -437,11 +477,8 @@ class Walk {
     return this.end(true, "reply", `${name} (${ip}) answers.`);
   }
 
-  isAddress(ip: string): boolean {
-    try { ipToInt(ip); return /^\d+(\.\d+){3}$/.test(ip); } catch { return false; }
-  }
   checkAddress(ip: string) {
-    if (!this.isAddress(ip)) this.stop("internet", ip, "This isn't an IPv4 address.", `'${ip}' isn't an IPv4 address.`);
+    if (!isAddress(ip)) this.stop("internet", ip, "This isn't an IPv4 address.", `'${ip}' isn't an IPv4 address.`);
   }
 
   end(ok: boolean, symptom: AwsTrace["symptom"], summary: string): AwsTrace {
