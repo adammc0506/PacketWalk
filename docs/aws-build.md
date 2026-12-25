@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 5.3c by 8f739fc3 at 2026-12-25T15:42:50Z
+Claim: none
 
 ## Claiming a step
 
@@ -202,7 +202,7 @@ Vendor docs, for every step:
   Done when: tests cover a public subnet behind a firewall with and without the edge association.
 - [x] **5.3b2 Domain lists.** Domain list rule groups (allow and deny, HTTP host and TLS SNI) for curl, with `HOME_NET`, which is the CIDR of the firewall's own VPC unless the policy overrides it.
   Done when: tests cover a domain that's on the list and one that isn't. Then update the hint on the rule groups page, which says "Not simulated yet: domain lists".
-- [ ] **5.3c Central inspection.** Traffic from a transit gateway through a firewall in an inspection VPC and back (`outOfTransit`), to another VPC and to the internet, with appliance mode and symmetric routing.
+- [x] **5.3c Central inspection.** Traffic from a transit gateway through a firewall in an inspection VPC and back (`outOfTransit`), to another VPC and to the internet, with appliance mode and symmetric routing.
   Done when: tests cover appliance mode on and off for VPCs in different zones.
 - [ ] **5.3d Lab.** "Inspect traffic between VPCs", in the lab group `aws-many-vpcs`, with a gallery network.
 
@@ -719,3 +719,13 @@ Web: the type "Stateful, domain list", its Rules tab, and "Policy variables" on 
   CloudFormation NetworkFirewall RuleGroup RulesSourceList, RuleVariables, RuleGroup, FirewallPolicy PolicyVariables. Also re:Post network-firewall-configure-domain-rules, Suricata 8.0.5 http-keywords, RFC 6066, and Learn firewall/domain-filtering-overview. Terraform's arguments in `@pulumi/aws` 7.58. cfn-lint accepts the export (only W3010). Read with WebFetch, from copies up to two months old.
 - Not settled by the docs: what a domain costs in capacity (here each rule AWS makes from the list, and the page says so); whether the default HOME_NET has a VPC's secondary blocks ("not simulated", with the advice to set it); which characters a name may have. Creating a stateful rule group's page gives 50,000 as the highest capacity, the quotas and capacity pages 30,000: kept at 30,000.
 - Not simulated: resolved IP validation (AWS_ROUTE_53_RESOLVED_DOMAIN), Application drop established, HTTP/2, other rule group variables, logs. Simplified: load balancer health checks and CloudFront's connection to an origin show no name, which only matters with a HOME_NET that leaves part of the VPC out.
+
+**5.3c Central inspection (2026-12-25).** No new state: older saves need nothing. In `walk.ts`: `throughFirewall` takes `via`, the way in through a transit gateway, and can send on to one; `TransitPath.before` is the earlier pass, `random` a zone AWS picks at random; `backThroughInspection` follows the reply hop by hop, `sameEndpoint` judges its zone, `transitZone` has AWS's four
+appliance mode scenarios and the propagation rule. The same code handles a firewall in the sender's own VPC in front of a transit gateway. Tests: `test/aws/centralInspection.test.ts`, with 60 random inspection VPCs where the walk and the analyzer must agree. `regression.cjs`: "aws central inspection", from `fixtures/save-aws-inspection.json`.
+- Corrected, in a commit of its own: with TCP, Reachability Analyzer doesn't look at the reply when the path goes through a transit gateway route table ("only forward traffic is analyzed"). It did here since 3.2. The result has a note now, and tests that need the reply use UDP. So a lab step can't use a TCP analysis to show a lost reply over a transit gateway.
+- For 5.3d: `build()` in that test file is a whole network to start from (two spokes, `pre` and `post` transit gateway route tables, two zones, NAT gateways). Good broken starts: appliance mode off with instances in different zones; the NAT gateway's subnet without the way back through the endpoint; a `pre` table with a propagated spoke, so one direction goes around the firewall.
+- Pages used (docs.aws.amazon.com): vpc/latest/tgw how-transit-gateways-work, tgw-vpc-attachments, tgw-nacls; network-firewall/latest/developerguide asymmetric-routing, troubleshooting-general-issues, architectures; vpc/latest/reachability how-reachability-analyzer-works, explanation-codes, and its PDF for additional-detail-codes; reference-architecture-diagrams network-firewall-inspection-models nwfw-combined and nwfw-north-south;
+  the multi-VPC whitepaper's centralized-network-security-for-vpc-to-vpc-and-on-premises-to-vpc-traffic and using-nat-gateway-with-firewall; prescriptive-guidance inline-traffic-inspection-third-party-appliances transit-gateway-asymmetric-routing. Also AWS's blog posts deployment-models-for-aws-network-firewall and choosing-the-right-inspection-architecture-for-aws-network-firewall. Read with WebFetch, from copies up to two months old.
+- Not settled by the docs: which zone appliance mode takes when only some VPCs propagate to the attachment's route table (counted as the flow hash); that TGW_ATTACH_VPC_AZ_RESTRICTION is the analyzer's code for a reply that comes back in another zone (from its description, "it comes from an Availability Zone where the attachment has a different network interface").
+- Simplified, and said in the step: where a flow hash could pick several zones, only the one PacketWalk takes is checked, so a mistake in another zone's route tables doesn't show for that connection. A zone picked at random, without appliance mode, does count as broken unless all zones lead to one endpoint. Not simulated: two transit gateways on one inspection VPC, two firewalls on one stretch,
+  a transit gateway route table that sends traffic back to the inspection VPC it came from, and transit gateway-attached firewalls.

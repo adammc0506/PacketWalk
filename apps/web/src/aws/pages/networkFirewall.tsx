@@ -142,8 +142,9 @@ function Endpoints({ firewall: f, run }: { firewall: aws.NetworkFirewall; run: R
         <li>In the route table of the subnet you want to protect, send 0.0.0.0/0, or the whole block of another subnet, to the endpoint.</li>
         <li>In the firewall subnet's own route table, send it on: 0.0.0.0/0 to a NAT gateway or, for a subnet whose instances have public addresses, to the internet gateway.</li>
         <li>Bring the replies back the same way: in the NAT gateway's subnet, or in the other subnet, send the protected subnet's block to the same endpoint. When it goes straight to the internet gateway, do that in a route table with an edge association to that gateway.</li>
+        <li>To inspect traffic between VPCs, attach this VPC to a transit gateway through subnets of their own, and send 0.0.0.0/0 there to the endpoint in the same zone. In the firewall subnet's route table, send the other VPCs' blocks back to the transit gateway. Its route tables have to lead both directions through this VPC.</li>
       </ol>
-      <p className="hint">Both directions have to go through the same endpoint. AWS doesn't support asymmetric routing: a reply that goes around the firewall breaks the connection. An endpoint also works for subnets in other zones. Not simulated yet: a firewall behind a transit gateway. AWS doesn't support inspecting traffic over VPC peering.</p>
+      <p className="hint">Both directions have to go through the same endpoint. AWS doesn't support asymmetric routing: a reply that goes around the firewall breaks the connection. An endpoint also works for subnets in other zones. Behind a transit gateway with several zones that takes <a href={awsHref("tgwattachments")}>appliance mode</a> on this VPC's attachment. AWS doesn't support inspecting traffic over VPC peering.</p>
       <form className="panel aws-after" onSubmit={(e) => { e.preventDefault(); run((d) => aws.setFirewallSubnets(d, f.id, picked(t, f.vpcId, zones))); }}>
         <h2>Edit firewall subnets</h2>
         <ZonePicker vpcId={f.vpcId} value={zones} onChange={setZones} />

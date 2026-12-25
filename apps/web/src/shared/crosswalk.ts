@@ -100,8 +100,8 @@ export const CROSSWALK: CrossTopic[] = [
     },
     {
       id: "firewall", azure: { name: "Firewalls", page: "firewalls" }, aws: { name: "Network Firewall", page: "firewalls", built: true },
-      difference: "Azure Firewall lives in one AzureFirewallSubnet and has one private IP address to route to. AWS Network Firewall puts an endpoint in a subnet you choose in each Availability Zone, and routes lead to the endpoint, not to an address. Replies have to come back through the same endpoint. Azure Firewall translates addresses too; the AWS endpoints here leave them alone, so the way to the internet still needs a NAT gateway or public addresses.",
-      sources: [`${LEARN}networking/design-guide/azure-firewall`, `${AWS}network-firewall/latest/developerguide/firewalls.html`],
+      difference: "Azure Firewall lives in one AzureFirewallSubnet and has one private IP address to route to. AWS Network Firewall puts an endpoint in a subnet you choose in each Availability Zone, and routes lead to the endpoint, not to an address. Replies have to come back through the same endpoint, which behind a transit gateway takes appliance mode. Azure Firewall translates addresses too; the AWS endpoints here leave them alone, so the way to the internet still needs a NAT gateway or public addresses.",
+      sources: [`${LEARN}networking/design-guide/azure-firewall`, `${AWS}network-firewall/latest/developerguide/firewalls.html`, `${AWS}network-firewall/latest/developerguide/asymmetric-routing.html`],
     },
     {
       id: "firewall-policy", azure: { name: "Firewall policies", page: "fwpolicies" }, aws: { name: "Network Firewall policies", page: "firewallpolicies", built: true },

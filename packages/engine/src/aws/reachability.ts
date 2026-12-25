@@ -85,6 +85,7 @@ export const EXPLANATIONS: Record<Explanation["code"], string> = {
   REGIONAL_NGW_ROUTE_AZ_RESTRICTION: "The regional NAT gateway doesn't cover the Availability Zone the traffic comes from.",
   SUBNET_ACL_RESTRICTION: "The subnet's network ACL doesn't let this traffic in or out.",
   TGW_ATTACH_MISSING_TGW_RTB_ASSOCIATION: "The transit gateway attachment isn't associated with a transit gateway route table.",
+  TGW_ATTACH_VPC_AZ_RESTRICTION: "The transit gateway brings the traffic into the VPC in another Availability Zone than it has to: that of its sender or, in appliance mode, that of the forward path.",
   TGW_ROUTE_AZ_RESTRICTION: "The transit gateway's attachment has no subnet in the Availability Zone the traffic comes from.",
   TGW_RTB_BAD_STATE_ROUTE: "The transit gateway route table has a route to the destination, but it doesn't work: it's a blackhole.",
   VPCE_GATEWAY_PROTOCOL_RESTRICTION: "A gateway endpoint accepts only TCP and ping.",

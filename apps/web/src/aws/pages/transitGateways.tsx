@@ -255,7 +255,7 @@ function ModifyAttachment({ attachment: a, run }: { attachment: aws.TransitGatew
         <h2>Modify transit gateway attachment</h2>
         <ZonePicker vpcId={a.vpcId} value={zones} onChange={setZones} />
         <label className="check"><input type="checkbox" checked={applianceMode} onChange={(e) => setAppliance(e.target.checked)} /> Appliance mode support</label>
-        <p className="hint">Traffic leaves the transit gateway in the zone it came from, if the attachment has a subnet there. The route table and network ACL of that subnet apply to it. In appliance mode both directions of a connection use the same zone; when source and destination are in different zones AWS picks it with a flow hash, and PacketWalk takes the sender's zone. For that, AWS needs route propagation enabled in the transit gateway route table that the attachment is associated with.</p>
+        <p className="hint">Traffic leaves the transit gateway in the zone it came from, if the attachment has a subnet there. The route table and network ACL of that subnet apply to it. In appliance mode both directions of a connection use the same zone; when source and destination are in different zones AWS picks it with a flow hash, and PacketWalk takes the sender's zone. A firewall behind this attachment needs that, or replies reach the endpoint of another zone. Without route propagation in the transit gateway route table that the attachment is associated with, AWS doesn't know the zones, and always uses the flow hash.</p>
         <div className="actions"><button className="cmd primary" type="submit">Modify transit gateway attachment</button></div>
       </form>
     </>

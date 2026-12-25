@@ -2669,11 +2669,64 @@ async function awsDomainLists(browser) {
   await s.ctx.close();
 }
 
+/** Central inspection: a firewall in an inspection VPC between two spokes, whose instances are in different zones. From a save without appliance mode (scripts/fixtures/save-aws-inspection.json): the reply gets lost, appliance mode fixes it, the map draws it, and the analyzer says what it leaves out. */
+async function awsInspection(browser) {
+  const label = (t) => `aws central inspection: ${t}`;
+  const topology = require("./fixtures/save-aws-inspection.json");
+  const named = (list, name) => list.find((x) => (x.tags.find((y) => y.key === "Name") || {}).value === name).id;
+  const [from, to] = ["a-0", "b-1"].map((x) => named(topology.instances, x));
+  const attachment = named(topology.transitGatewayAttachments, "inspection");
+  const s = await open(browser, { "packetwalk.aws.sandbox.v1": JSON.stringify({ topology, startId: "empty", visited: [] }) });
+  const main = s.page.locator("main");
+  const shows = async (text, what) => check(await until(async () => (await main.innerText()).includes(text)), label(what));
+  const shot = async (name) => { if (process.env.SHOTS) await s.page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true }); };
+  const connect = async (ip, text, what) => {
+    await go(s, `#/aws/instances/${from}/terminal`);
+    await main.locator(".term-input").fill(`nc -zv ${ip} 443`);
+    await main.locator(".term-input").press("Enter");
+    const read = async () => (await main.locator('.term [role="log"]').innerText().catch(() => "")).split(`nc -zv ${ip}`).pop();
+    check(await until(async () => (await read()).includes(text)), `${label(what)}: "${(await read()).slice(0, 300)}"`);
+  };
+  const analyze = async (protocol) => {
+    await go(s, "#/aws/reachability");
+    await main.getByRole("combobox", { name: "Source", exact: true }).selectOption(from);
+    await main.getByRole("combobox", { name: "Destination", exact: true }).selectOption(to);
+    await main.getByRole("combobox", { name: "Protocol", exact: true }).selectOption(protocol);
+    await main.getByLabel("Destination port", { exact: true }).fill("443");
+    await main.getByRole("button", { name: "Create and analyze path", exact: true }).click();
+  };
+
+  await connect("10.2.0.10", "succeeded", "within one zone the firewall sees both directions");
+  await connect("10.2.1.10", "Appliance mode keeps both in one zone", "across zones the reply reaches another endpoint");
+  await shot("inspection-terminal-off");
+  await analyze("udp");
+  await shows("TGW_ATTACH_VPC_AZ_RESTRICTION", "the analyzer has AWS's code for it");
+  await analyze("tcp");
+  await shows("Only the way there was analyzed", "with TCP it says that it leaves out the reply");
+  await shot("inspection-analyzer");
+  await go(s, `#/aws/tgwattachments/${attachment}/subnets`);
+  await main.getByRole("checkbox", { name: "Appliance mode support", exact: true }).check();
+  await main.locator("form").getByRole("button", { name: "Modify transit gateway attachment", exact: true }).click();
+  await shot("inspection-attachment");
+  await connect("10.2.1.10", "succeeded", "appliance mode fixes it");
+  await shot("inspection-terminal-on");
+  await go(s, "#/aws/map");
+  check((await main.locator(".firewall-box.on-path.ok").count()) === 1, label("the map shows the endpoint on the path"));
+  check((await main.locator(".tgw-box.on-path.ok").count()) === 3, label("and the transit gateway in all three VPCs"));
+  await shot("inspection-map");
+  await connect("198.51.100.200", "succeeded", "the spokes reach the internet through the same firewall");
+  await go(s, `#/aws/firewalls/${topology.networkFirewalls[0].id}/endpoints`);
+  await shows("To inspect traffic between VPCs", "the firewall's page says how to route it");
+  await shot("inspection-endpoints");
+  noErrors(s, "aws central inspection");
+  await s.ctx.close();
+}
+
 (async () => {
   const started = Date.now();
   const browser = await chromium.launch();
   // Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "aws gateway route table": awsGatewayRouteTable, "aws domain lists": awsDomainLists, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "aws gateway route table": awsGatewayRouteTable, "aws domain lists": awsDomainLists, "aws central inspection": awsInspection, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);
