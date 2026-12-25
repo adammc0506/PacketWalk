@@ -313,22 +313,35 @@ const NOTHING: ListenerAction = { type: "fixed-response", statusCode: "200", con
  * rule-condition-types.html:
  * - A host name "is not case-sensitive, can be up to 128 characters in length": A-Z, a-z, 0-9, - . * ?. "You must include at least one "." character. You can include only alphabetical characters after the final "." character."
  * - A path pattern "is case-sensitive, can be up to 128 characters in length": A-Z, a-z, 0-9, _ - . $ / ~ " ' @ : + & * ?
+ * - An HTTP header condition: "the header name and the match evaluation are not case-sensitive", and a rule can have "zero or more" of them. "The maximum length is 40 characters. [...] The allowed characters are specified by RFC 7230. Wildcards are not supported. You can't use
+ *   an HTTP header condition to specify the host header", and the strings have up to 128 characters (API_HttpHeaderConditionConfig.html). RFC 7230 allows * in a name, so here it's just a character there. "Rules are applied only to visible ASCII characters".
  * - "up to three match evaluations per condition" and "up to five match evaluations per rule".
  * - Wildcards: five per rule on that page, six on load-balancer-limits.html. The sixth is let through here.
  */
-function conditionsProblem({ hosts, paths }: Pick<ListenerRule, "hosts" | "paths">): AwsError | null {
-  if (!hosts.length && !paths.length) return invalid("A rule needs at least one condition: a host header or a path.");
+function conditionsProblem({ hosts, paths, headers = [] }: Pick<ListenerRule, "hosts" | "paths" | "headers">): AwsError | null {
+  if (!hosts.length && !paths.length && !headers.length) return invalid("A rule needs at least one condition: a host header, a path or an HTTP header.");
   for (const h of hosts) {
     if (h.length > 128 || !/^[A-Za-z0-9.*?-]+$/.test(h) || !/\.[A-Za-z]+$/.test(h)) return invalid(`'${h}' isn't a host header pattern. Use letters, digits, hyphens, periods, * and ?, up to 128 characters, with only letters after the last period.`);
   }
   for (const p of paths) {
     if (p.length > 128 || !/^[A-Za-z0-9_\-.$/~"'@:+&*?]+$/.test(p)) return invalid(`'${p}' isn't a path pattern. Use letters, digits, _-.$/~"'@:+& and the wildcards * and ?, up to 128 characters.`);
   }
-  if (hosts.length > 3 || paths.length > 3) return invalid("A condition can have up to three values.");
-  if (hosts.length + paths.length > 5) return invalid("A rule can have up to five condition values.");
-  const wildcards = [...hosts, ...paths].join("").replace(/[^*?]/g, "").length;
+  for (const h of headers) {
+    if (!HEADER_NAME.test(h.name) || h.name.length > 40) return invalid(`'${h.name}' isn't the name of an HTTP header. Use letters, digits and hyphens, up to 40 characters.`);
+    if (h.name.toLowerCase() === "host") return invalid("An HTTP header condition can't be about the Host header. Use a host header condition.");
+    if (!h.values.length) return invalid(`Give a value for the header ${h.name}.`);
+    const wrong = h.values.find((v) => v.length > 128 || !/^[\x20-\x7e]+$/.test(v));
+    if (wrong !== undefined) return invalid(`The value to compare the header ${h.name} with can have up to 128 characters, all visible ASCII.`);
+  }
+  const values = [...hosts, ...paths, ...headers.flatMap((h) => h.values)];
+  if ([hosts, paths, ...headers.map((h) => h.values)].some((v) => v.length > 3)) return invalid("A condition can have up to three values.");
+  if (values.length > 5) return invalid("A rule can have up to five condition values.");
+  const wildcards = values.join("").replace(/[^*?]/g, "").length;
   return wildcards > 6 ? invalid("A rule can have up to six wildcards.") : null;
 }
+
+/** A token in RFC 7230, which both guides point to for the name of a header. */
+export const HEADER_NAME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/;
 
 export type ListenerRuleInput = Omit<ListenerRule, "id">;
 
@@ -345,7 +358,8 @@ export function saveListenerRule(t: AwsTopology, loadBalancerId: string, listene
   if (ruleId && !listener.rules.some((r) => r.id === ruleId)) return refuse("RuleNotFound", `The rule '${ruleId}' does not exist`);
   const others = listener.rules.filter((r) => r.id !== ruleId);
   const tidy = (list: string[]) => [...new Set(list.map((x) => x.trim()).filter(Boolean))];
-  const rule: ListenerRule = { id: ruleId ?? newArnId(), priority: input.priority, hosts: tidy(input.hosts), paths: tidy(input.paths), action: input.action };
+  const headers = (input.headers ?? []).map((h) => ({ name: h.name.trim(), values: tidy(h.values) })).filter((h) => h.name || h.values.length);
+  const rule: ListenerRule = { id: ruleId ?? newArnId(), priority: input.priority, hosts: tidy(input.hosts), paths: tidy(input.paths), ...(headers.length ? { headers } : {}), action: input.action };
   const problem = ruleProblem(rule, others) ?? actionProblem(t, { ...l, listeners: l.listeners.map((x) => (x.id === listenerId ? { ...x, rules: others } : x)) }, listener.protocol, rule.action);
   if (problem) return { error: problem };
   if (!ruleId && l.listeners.reduce((n, x) => n + x.rules.length, 0) >= QUOTAS.rulesPerLoadBalancer) return refuse("TooManyRules", `You've reached the default quota of ${QUOTAS.rulesPerLoadBalancer} rules per load balancer.`);

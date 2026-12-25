@@ -1,10 +1,12 @@
-// AWS WAF: making and changing web ACLs, their rules and IP sets, and associating them with load balancers. What a web ACL does with a request is in wafInspection.ts.
+// AWS WAF: making and changing web ACLs, their rules and IP sets, and associating them with load balancers. A distribution's web ACL is a setting of the distribution: see `setDistributionWebAcl` in cloudfront.ts. What a web ACL does with a request is in wafInspection.ts.
 // Pages without a full address are in https://docs.aws.amazon.com/waf/latest/developerguide/, and those that start with API_ in https://docs.aws.amazon.com/waf/latest/APIReference/
 // Codes are the API's own (API_CreateWebACL.html, API_CreateIPSet.html, API_DeleteWebACL.html, API_AssociateWebACL.html). It has few, so most mistakes share WAFInvalidParameterException, with our own wording.
+import { setDistributionWebAcl } from "./cloudfront";
 import { nameTag, noLoadBalancer, noWafItem, QUOTAS, replace } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
 import { isNetwork } from "./loadBalancers";
-import type { AwsTopology, IpSet, LoadBalancer, ManagedRuleGroupName, WafAction, WafComponent, WafManagedRule, WafRule, WafStatement, WafStringMatch, WafTransformation, WebAcl } from "./topology";
+import type { AwsTopology, Distribution, IpSet, LoadBalancer, ManagedRuleGroupName, WafAction, WafComponent, WafManagedRule, WafRule, WafScope, WafStatement, WafStringMatch, WafTransformation, WebAcl } from "./topology";
+import { labelOf } from "./topology";
 import { MANAGED_RULE_GROUPS } from "./wafInspection";
 
 export const WAF_TRANSFORMATIONS: WafTransformation[] = ["URL_DECODE", "COMPRESS_WHITE_SPACE", "LOWERCASE"];
@@ -21,6 +23,18 @@ const nameProblem = (what: string, name: string): AwsError | null => (/^[A-Za-z0
 
 /** A UUID, as in "my-webacl-name|1234a1a-a1b1-12a1-abcd-a123b123456|REGIONAL": https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-wafv2-webacl.html */
 const newUuid = (): string => [8, 4, 4, 4, 12].map((n) => Array.from({ length: n }, () => Math.floor(Math.random() * 16).toString(16)).join("")).join("-");
+
+// -- Scopes
+
+/**
+ * "Specifies whether this is for an Amazon CloudFront distribution or for a regional application. [...] For CLOUDFRONT, you must create your WAFv2 resources in the US East (N. Virginia) Region, us-east-1": https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-wafv2-webacl.html
+ * So the two kinds are in two Regions, which each have their own quotas (limits.html), and here their own names.
+ */
+export const scopeOf = (x: { scope?: WafScope }): WafScope => x.scope ?? "regional";
+export const CLOUDFRONT_WAF_REGION = "us-east-1";
+/** Regional ones have no `scope`, like those in saves from before there were two. */
+const scoped = (scope: WafScope = "regional") => (scope === "cloudfront" ? { scope } : {});
+const alike = <T extends { scope?: WafScope }>(list: T[], x: { scope?: WafScope }): T[] => list.filter((y) => scopeOf(y) === scopeOf(x));
 
 // -- IP sets
 
@@ -41,10 +55,10 @@ function addressesProblem(addresses: string[]): AwsError | null {
 }
 const tidy = (addresses: string[]) => [...new Set(addresses.map((a) => a.trim()).filter(Boolean))];
 
-export function createIpSet(t: AwsTopology, input: { name: string; addresses: string[]; tag?: string }): Result {
-  const s: IpSet = { id: newUuid(), tags: nameTag(input.tag), name: input.name.trim(), addresses: tidy(input.addresses) };
-  if (t.ipSets.length >= QUOTAS.ipSetsPerRegion) return { error: tooMany(`You've reached the default quota of ${QUOTAS.ipSetsPerRegion} IP sets per Region.`) };
-  const problem = nameProblem("An IP set", s.name) ?? (t.ipSets.some((x) => x.name === s.name) ? duplicate(`There's already an IP set called ${s.name}.`) : null) ?? addressesProblem(s.addresses);
+export function createIpSet(t: AwsTopology, input: { name: string; addresses: string[]; tag?: string; scope?: WafScope }): Result {
+  const s: IpSet = { id: newUuid(), tags: nameTag(input.tag), name: input.name.trim(), ...scoped(input.scope), addresses: tidy(input.addresses) };
+  if (alike(t.ipSets, s).length >= QUOTAS.ipSetsPerRegion) return { error: tooMany(`You've reached the default quota of ${QUOTAS.ipSetsPerRegion} IP sets per Region.`) };
+  const problem = nameProblem("An IP set", s.name) ?? (alike(t.ipSets, s).some((x) => x.name === s.name) ? duplicate(`There's already an IP set called ${s.name}.`) : null) ?? addressesProblem(s.addresses);
   return problem ? { error: problem } : { topology: { ...t, ipSets: [...t.ipSets, s] }, id: s.id };
 }
 
@@ -94,8 +108,13 @@ function componentProblem(c: WafComponent): AwsError | null {
   return c.type === "single-query-argument" && c.name.trim().length > 30 ? invalid("The name of a query parameter can have up to 30 characters.") : null;
 }
 
-function statementProblem(t: AwsTopology, s: WafStatement): AwsError | null {
-  if (s.type === "ip-set") return t.ipSets.some((x) => x.id === s.ipSetId) ? null : s.ipSetId ? noWafItem("IP set", s.ipSetId).error : invalid("Choose an IP set. If there is none yet, create one first.");
+function statementProblem(t: AwsTopology, a: Pick<WebAcl, "scope">, s: WafStatement): AwsError | null {
+  if (s.type === "ip-set") {
+    const set = t.ipSets.find((x) => x.id === s.ipSetId);
+    if (!set) return s.ipSetId ? noWafItem("IP set", s.ipSetId).error : invalid("Choose an IP set. If there is none yet, create one first.");
+    // "You can use regional IP sets only in protection packs (web ACLs) that protect regional resources. To use an IP set in protection packs (web ACLs) that protect Amazon CloudFront distributions, you must use Global (CloudFront)" (waf-ip-set-managing.html).
+    return scopeOf(set) === scopeOf(a) ? null : invalid(scopeOf(a) === "cloudfront" ? `The IP set ${set.name} is regional. A web ACL for CloudFront needs one for Global (CloudFront).` : `The IP set ${set.name} is for Global (CloudFront). A regional web ACL needs a regional one.`);
+  }
   if (s.transformations.length > QUOTAS.transformationsPerStatement) return tooMany(`A statement can have up to ${QUOTAS.transformationsPerStatement} text transformations.`);
   if (s.type === "string") {
     if (!s.search) return invalid("Give the string to match.");
@@ -107,7 +126,7 @@ function statementProblem(t: AwsTopology, s: WafStatement): AwsError | null {
 }
 
 /** `others` are the web ACL's other rules. */
-function ruleProblem(t: AwsTopology, r: WafRule, others: WafRule[]): AwsError | null {
+function ruleProblem(t: AwsTopology, a: Pick<WebAcl, "scope">, r: WafRule, others: WafRule[]): AwsError | null {
   const named = nameProblem("A rule", r.name);
   if (named) return named;
   // The docs don't say what a second rule with the same name leads to. Here names tell rules apart.
@@ -123,7 +142,7 @@ function ruleProblem(t: AwsTopology, r: WafRule, others: WafRule[]): AwsError | 
     return unknown ? invalid(`${r.group} has no rule ${unknown} in PacketWalk.`) : null;
   }
   if (!r.statements.length) return invalid("A rule needs at least one statement.");
-  return r.statements.map((s) => statementProblem(t, s)).find((p) => p) ?? null;
+  return r.statements.map((s) => statementProblem(t, a, s)).find((p) => p) ?? null;
 }
 
 function capacityProblem(a: Pick<WebAcl, "rules">): AwsError | null {
@@ -134,17 +153,23 @@ function capacityProblem(a: Pick<WebAcl, "rules">): AwsError | null {
 }
 
 const byId = (t: AwsTopology, id: string) => t.webAcls.find((a) => a.id === id);
+export const distributionsWithWebAcl = (t: AwsTopology, id: string): Distribution[] => t.distributions.filter((d) => d.webAclId === id);
 export const balancersWithWebAcl = (t: AwsTopology, id: string): LoadBalancer[] => t.loadBalancers.filter((l) => l.webAclId === id);
 
 /** The default action has to be there, and is Allow or Block (web-acl-default-action.html). */
-export function createWebAcl(t: AwsTopology, input: { name: string; defaultAction: WebAcl["defaultAction"]; tag?: string; loadBalancerIds?: string[] }): Result {
-  const a: WebAcl = { id: newUuid(), tags: nameTag(input.tag), name: input.name.trim(), defaultAction: input.defaultAction, rules: [] };
-  if (t.webAcls.length >= QUOTAS.webAclsPerRegion) return { error: tooMany(`You've reached the default quota of ${QUOTAS.webAclsPerRegion} web ACLs per Region.`) };
-  const problem = nameProblem("A web ACL", a.name) ?? (t.webAcls.some((x) => x.name === a.name) ? duplicate(`There's already a web ACL called ${a.name}.`) : null);
+export function createWebAcl(t: AwsTopology, input: { name: string; defaultAction: WebAcl["defaultAction"]; tag?: string; scope?: WafScope; loadBalancerIds?: string[]; distributionIds?: string[] }): Result {
+  const a: WebAcl = { id: newUuid(), tags: nameTag(input.tag), name: input.name.trim(), ...scoped(input.scope), defaultAction: input.defaultAction, rules: [] };
+  if (alike(t.webAcls, a).length >= QUOTAS.webAclsPerRegion) return { error: tooMany(`You've reached the default quota of ${QUOTAS.webAclsPerRegion} web ACLs per Region.`) };
+  const problem = nameProblem("A web ACL", a.name) ?? (alike(t.webAcls, a).some((x) => x.name === a.name) ? duplicate(`There's already a web ACL called ${a.name}.`) : null);
   if (problem) return { error: problem };
   let topology: AwsTopology = { ...t, webAcls: [...t.webAcls, a] };
   for (const id of input.loadBalancerIds ?? []) {
     const r = associateWebAcl(topology, a.id, id);
+    if (r.error) return r;
+    topology = r.topology;
+  }
+  for (const id of input.distributionIds ?? []) {
+    const r = setDistributionWebAcl(topology, id, a.id);
     if (r.error) return r;
     topology = r.topology;
   }
@@ -161,7 +186,7 @@ export function saveWebAclRule(t: AwsTopology, id: string, rule: WafRule, name?:
   const others = a.rules.filter((r) => r.name !== name);
   const clean: WafRule = rule.type === "managed" ? { ...rule, name: rule.name.trim() } : { ...rule, name: rule.name.trim(), statements: rule.statements.map((s) => ("component" in s && "name" in s.component ? { ...s, component: { ...s.component, name: s.component.name.trim() } } : s)) };
   const rules = [...others, clean].sort((x, y) => x.priority - y.priority);
-  const problem = ruleProblem(t, clean, others) ?? capacityProblem({ rules });
+  const problem = ruleProblem(t, a, clean, others) ?? capacityProblem({ rules });
   return problem ? { error: problem } : { topology: { ...t, webAcls: replace(t.webAcls, id, { rules }) } };
 }
 
@@ -175,15 +200,19 @@ export function deleteWebAclRule(t: AwsTopology, id: string, name: string): Resu
 /** Of the load balancers only an Application Load Balancer can have one (web-acl-associating-aws-resource.html). The code covers an ARN that "corresponds to a resource with which a web ACL can't be associated". */
 const canHave = (l: LoadBalancer): AwsError | null => (isNetwork(l) ? invalid(`${l.name} is a Network Load Balancer. AWS WAF protects Application Load Balancers.`) : null);
 
+/** The other way round is in `setDistributionWebAcl`. */
+const wrongScope = (a: WebAcl, l: LoadBalancer): AwsError | null => (scopeOf(a) === "cloudfront" ? invalid(`${a.name} is a web ACL for CloudFront distributions. ${l.name} needs a regional one.`) : null);
+
 /**
  * "You can associate each AWS resource with only one protection pack (web ACL). The relationship between protection pack (web ACL) and AWS resources is one-to-many" (web-acl-associating-aws-resource.html).
  * API_AssociateWebACL.html doesn't say whether a second one replaces the first or is refused, so PacketWalk asks to disassociate it first.
  */
 export function associateWebAcl(t: AwsTopology, id: string, loadBalancerId: string): Result {
-  if (!byId(t, id)) return noWafItem("web ACL", id);
+  const a = byId(t, id);
+  if (!a) return noWafItem("web ACL", id);
   const l = t.loadBalancers.find((x) => x.id === loadBalancerId);
   if (!l) return noLoadBalancer(loadBalancerId);
-  const problem = canHave(l) ?? (l.webAclId && l.webAclId !== id ? refuse("WAFInvalidOperationException", `${l.name} already has the web ACL ${byId(t, l.webAclId)?.name ?? l.webAclId}, and can have only one. Disassociate that one first.`).error : null);
+  const problem = canHave(l) ?? wrongScope(a, l) ?? (l.webAclId && l.webAclId !== id ? refuse("WAFInvalidOperationException", `${l.name} already has the web ACL ${byId(t, l.webAclId)?.name ?? l.webAclId}, and can have only one. Disassociate that one first.`).error : null);
   return problem ? { error: problem } : { topology: { ...t, loadBalancers: replace(t.loadBalancers, l.id, { webAclId: id }) } };
 }
 
@@ -195,8 +224,8 @@ export function disassociateWebAcl(t: AwsTopology, loadBalancerId: string): Resu
 /** "Before deleting any web ACL, first disassociate it from all resources" (API_DeleteWebACL.html). */
 export function deleteWebAcl(t: AwsTopology, id: string): Result {
   if (!byId(t, id)) return noWafItem("web ACL", id);
-  const users = balancersWithWebAcl(t, id);
-  if (users.length) return refuse("WAFAssociatedItemException", `AWS WAF couldn't perform the operation because your resource is associated with another resource: ${users.map((l) => l.name).join(", ")}. Disassociate it first.`);
+  const users = [...balancersWithWebAcl(t, id).map((l) => l.name), ...distributionsWithWebAcl(t, id).map(labelOf)];
+  if (users.length) return refuse("WAFAssociatedItemException", `AWS WAF couldn't perform the operation because your resource is associated with another resource: ${users.join(", ")}. Disassociate it first.`);
   return { topology: { ...t, webAcls: t.webAcls.filter((a) => a.id !== id) } };
 }
 
@@ -206,7 +235,7 @@ export const newManagedRule = (group: ManagedRuleGroupName, priority: number, mo
 
 /** For `validate`. */
 export const wafProblems = (t: AwsTopology): (AwsError | null)[] => [
-  ...t.ipSets.flatMap((s, i) => [nameProblem("An IP set", s.name), t.ipSets.slice(0, i).some((x) => x.name === s.name) ? duplicate(`There's already an IP set called ${s.name}.`) : null, addressesProblem(s.addresses)]),
-  ...t.webAcls.flatMap((a, i) => [nameProblem("A web ACL", a.name), t.webAcls.slice(0, i).some((x) => x.name === a.name) ? duplicate(`There's already a web ACL called ${a.name}.`) : null, ...a.rules.map((r, n) => ruleProblem(t, r, a.rules.slice(0, n))), capacityProblem(a)]),
-  ...t.loadBalancers.flatMap((l) => (l.webAclId === undefined ? [] : [canHave(l), byId(t, l.webAclId) ? null : noWafItem("web ACL", l.webAclId).error])),
+  ...t.ipSets.flatMap((s, i) => [nameProblem("An IP set", s.name), alike(t.ipSets.slice(0, i), s).some((x) => x.name === s.name) ? duplicate(`There's already an IP set called ${s.name}.`) : null, addressesProblem(s.addresses)]),
+  ...t.webAcls.flatMap((a, i) => [nameProblem("A web ACL", a.name), alike(t.webAcls.slice(0, i), a).some((x) => x.name === a.name) ? duplicate(`There's already a web ACL called ${a.name}.`) : null, ...a.rules.map((r, n) => ruleProblem(t, a, r, a.rules.slice(0, n))), capacityProblem(a)]),
+  ...t.loadBalancers.flatMap((l) => { if (l.webAclId === undefined) return []; const a = byId(t, l.webAclId); return [canHave(l), a ? wrongScope(a, l) : noWafItem("web ACL", l.webAclId).error]; }),
 ];

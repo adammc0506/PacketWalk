@@ -16,7 +16,8 @@ import { isDefaultGroup } from "./securityGroups";
 import { isAwsManagedList, serviceOf } from "./services";
 import { policyDocument } from "./vpcEndpoints";
 import { attachmentBetween } from "./transitGateways";
-import { gatewayEndpoints, interfaceEndpoints, REGION, type AwsTopology, type CacheBehavior, type Direction, type ListenerAction, type NetworkAcl, type NetworkAclEntry, type Resource, type Route, type SecurityGroup, type SecurityGroupRule, type Tag, type WafAction, type WafStatement } from "./topology";
+import { CLOUDFRONT_WAF_REGION, scopeOf } from "./waf";
+import { gatewayEndpoints, interfaceEndpoints, REGION, type AwsTopology, type CacheBehavior, type Direction, type ListenerAction, type NetworkAcl, type NetworkAclEntry, type Resource, type Route, type SecurityGroup, type SecurityGroupRule, type Tag, type WafAction, type WafScope, type WafStatement } from "./topology";
 
 /** `${` and `%{` start a template in a quoted string; doubling the first character writes them as they are: https://developer.hashicorp.com/terraform/language/expressions/strings */
 const str = (s: string): string => JSON.stringify(s).replace(/([$%])\{/g, "$1$1{");
@@ -333,15 +334,18 @@ export function toTerraform(topology: AwsTopology): string {
         ["listener_arn", `${at}.arn`], ["priority", r.priority], { block: "action", items: action(r.action) },
         ...(r.hosts.length ? [{ block: "condition", items: [{ block: "host_header", items: [["values", refs(r.hosts.map(str))]] }] } as Item] : []),
         ...(r.paths.length ? [{ block: "condition", items: [{ block: "path_pattern", items: [["values", refs(r.paths.map(str))]] }] } as Item] : []),
+        ...(r.headers ?? []).map((h): Item => ({ block: "condition", items: [{ block: "http_header", items: [["http_header_name", str(h.name)], ["values", refs(h.values.map(str))]] }] })),
       ]);
     }
   }
   // -- AWS WAF
-  for (const x of t.ipSets) resource(ipSet(x), [["name", str(x.name)], ["scope", str("REGIONAL")], ["ip_address_version", str("IPV4")], ["addresses", refs(x.addresses.map(str))], tagsOf(x.tags)]);
+  // Web ACLs and IP sets for CloudFront have to be in us-east-1 (see `scopeOf`). Since its version 6 the provider takes a Region per resource.
+  const inScope = (x: { scope?: WafScope }): Item[] => (scopeOf(x) === "cloudfront" ? [["region", str(CLOUDFRONT_WAF_REGION)], ["scope", str("CLOUDFRONT")]] : [["scope", str("REGIONAL")]]);
+  for (const x of t.ipSets) resource(ipSet(x), [["name", str(x.name)], ...inScope(x), ["ip_address_version", str("IPV4")], ["addresses", refs(x.addresses.map(str))], tagsOf(x.tags)]);
   const doing = (block: string, to: WafAction | "none"): Item => ({ block, items: [{ block: to, items: [] }] });
   const visibility = (name: string): Item => ({ block: "visibility_config", items: [["cloudwatch_metrics_enabled", true], ["metric_name", str(wafMetric(name))], ["sampled_requests_enabled", true]] });
   for (const a of t.webAcls) resource(webAcl(a), [
-    ["name", str(a.name)], ["scope", str("REGIONAL")], tagsOf(a.tags), doing("default_action", a.defaultAction),
+    ["name", str(a.name)], ...inScope(a), tagsOf(a.tags), doing("default_action", a.defaultAction),
     ...a.rules.map((r): Item => ({ block: "rule", items: [
       ["name", str(r.name)], ["priority", r.priority],
       ...(r.type === "own" ? [doing("action", r.action), wafStatement(r.statements, (id) => `${ipSet(t.ipSets.find((x) => x.id === id)!)}.arn`)]
@@ -366,6 +370,7 @@ export function toTerraform(topology: AwsTopology): string {
   ];
   for (const d of t.distributions) {
     const name = distribution(d).split(".")[1];
+    const edgeAcl = t.webAcls.find((a) => a.id === d.webAclId);
     const origins = d.origins.map((o, n): Item => {
       const l = originBalancer(t, o), b = originBucket(t, o);
       const control = o.type === "bucket" && o.accessControl ? `aws_cloudfront_origin_access_control.${name}_${n + 1}` : undefined;
@@ -373,11 +378,12 @@ export function toTerraform(topology: AwsTopology): string {
       if (control) resource(control, [["name", str(`packetwalk-${d.id}-${n + 1}`)], ["origin_access_control_origin_type", str("s3")], ["signing_behavior", str("always")], ["signing_protocol", str("sigv4")]]);
       return { block: "origin", items: [
         ["origin_id", str(o.id)], ["domain_name", l ? `${balancer(l)}.dns_name` : b ? `${bucket(b)}.bucket_regional_domain_name` : str(o.domainName)], ["origin_path", o.path && str(o.path)], ["origin_access_control_id", control && `${control}.id`],
+        ...(o.type === "bucket" ? [] : (o.customHeaders ?? []).map((h): Item => ({ block: "custom_header", items: [["name", str(h.name)], ["value", str(h.value)]] }))),
         ...(o.type === "bucket" ? [] : [{ block: "custom_origin_config", items: [["origin_protocol_policy", str(o.protocol)], ["http_port", o.httpPort], ["https_port", o.httpsPort], ["origin_ssl_protocols", refs([str("TLSv1.2")])]] } as Item]),
       ] };
     });
     resource(distribution(d), [
-      ["enabled", d.enabled], ["comment", d.comment && str(d.comment)], ["default_root_object", d.defaultRootObject && str(d.defaultRootObject)], tagsOf(d.tags), ...origins,
+      ["enabled", d.enabled], ["comment", d.comment && str(d.comment)], ["default_root_object", d.defaultRootObject && str(d.defaultRootObject)], ["web_acl_id", edgeAcl && `${webAcl(edgeAcl)}.arn`], tagsOf(d.tags), ...origins,
       { block: "default_cache_behavior", items: behavior(d.defaultBehavior) }, ...d.behaviors.map((b): Item => ({ block: "ordered_cache_behavior", items: [["path_pattern", str(b.pathPattern)], ...behavior(b)] })),
       // The provider requires both. They say what's the case without them.
       { block: "restrictions", items: [{ block: "geo_restriction", items: [["restriction_type", str("none")]] }] }, { block: "viewer_certificate", items: [["cloudfront_default_certificate", true]] },

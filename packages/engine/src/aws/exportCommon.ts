@@ -129,6 +129,9 @@ export const GONE_TARGETS_TEXT = (g: TargetGroup, n: number): string => `Left ou
 export const targetZoneValue = (t: AwsTopology, g: TargetGroup, target: { id: string; port: number }): "all" | undefined => (g.targetType === "ip" && !targetZone(t, g, target) ? "all" : undefined);
 /** Metric names "reserved for AWS WAF, for example `All` and `Default_Action`" can't be used: https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-wafv2-webacl-visibilityconfig.html. Otherwise the metric has the name of its web ACL or rule. */
 export const wafMetric = (name: string): string => (["all", "default_action"].includes(name.toLowerCase()) ? `${name}-metric` : name);
+/** A stack is in one Region, and web ACLs and IP sets for CloudFront have to be in us-east-1 (see `scopeOf` in waf.ts), so CloudFormation needs a second template for them. */
+export const EDGE_FILE = "us-east-1.yaml";
+export const EDGE_TEXT = (n: number): string => `Web ACLs and IP sets for CloudFront have to be in us-east-1. They're in a template of their own, ${EDGE_FILE}. Deploy that one first${n ? ", and give the ARN in its outputs as a parameter here" : ""}.`;
 /** Managed policies' ids: CachingDisabled on https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-managed-cache-policies.html, the others on using-managed-origin-request-policies.html. */
 export const CLOUDFRONT_POLICIES = { CachingDisabled: "4135ea2d-6df8-44a3-9df3-4b5a84be39ad", AllViewer: "216adef6-5c7f-47e4-b989-5492eafa07d3", AllViewerExceptHostHeader: "b689b0a8-53d0-40ab-baf2-68738e2966ac" } as const;
 export const DISTRIBUTION_TEXT = "PacketWalk caches nothing, so every behavior has the managed cache policy CachingDisabled. AWS suggests CachingOptimized for buckets. AWS picks the domain names.";

@@ -35,4 +35,5 @@ export * from "./reachability";
 export * from "./terminal";
 export { IMAGE_PARAMETERS, INSTANCE_TYPE } from "./exportCommon";
 export * from "./cloudformation";
+export { EDGE_FILE } from "./exportCommon";
 export * from "./terraform";

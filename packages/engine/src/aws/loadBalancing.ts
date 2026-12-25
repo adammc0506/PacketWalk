@@ -4,7 +4,7 @@
 import type { WebRequest } from "../shared/http";
 import { webStatus } from "./instances";
 import { balancerOf, crossesZones, groupsUsed, isNetwork, loadBalancerSubnets, parseMatcher, targetZone } from "./loadBalancers";
-import { labelOf, shownName, type AwsTopology, type Listener, type ListenerAction, type ListenerRule, type LoadBalancer, type TargetGroup } from "./topology";
+import { labelOf, shownName, type AwsTopology, type HeaderCondition, type Listener, type ListenerAction, type ListenerRule, type LoadBalancer, type TargetGroup } from "./topology";
 import { browserRequest, inspectRequest, type WafVerdict } from "./wafInspection";
 import { INTERNET_CLIENT_IP, walk, type AwsTrace, type AwsWalkRequest } from "./walk";
 
@@ -100,11 +100,12 @@ export const wildcardMatches = (pattern: string, text: string, anyCase: boolean)
 
 /**
  * The rule a request matches, or undefined for the default rule. "It evaluates the request against each rule in priority order, starting with the lowest numbered rule" (listener-rules.html). Host names aren't case-sensitive, paths are, and "the path pattern is applied
- * only to the path of the URL, not to its query parameters" (rule-condition-types.html).
+ * only to the path of the URL, not to its query parameters". Of a header condition neither the name nor the value is case-sensitive, and it's "satisfied if one of the strings matches the value"; each condition has to be (rule-condition-types.html).
  */
-export function matchListenerRule(listener: Listener, host: string, uri: string): ListenerRule | undefined {
+export function matchListenerRule(listener: Listener, host: string, uri: string, headers: Record<string, string> = {}): ListenerRule | undefined {
+  const has = (c: HeaderCondition) => Object.entries(headers).some(([name, value]) => name.trim().toLowerCase() === c.name.toLowerCase() && c.values.some((v) => wildcardMatches(v, value.trim(), true)));
   const path = uri.split(/[?#]/)[0];
-  return [...listener.rules].sort((a, b) => a.priority - b.priority).find((r) => (!r.hosts.length || r.hosts.some((h) => wildcardMatches(h, host, true))) && (!r.paths.length || r.paths.some((p) => wildcardMatches(p, path, false))));
+  return [...listener.rules].sort((a, b) => a.priority - b.priority).find((r) => (!r.hosts.length || r.hosts.some((h) => wildcardMatches(h, host, true))) && (!r.paths.length || r.paths.some((p) => wildcardMatches(p, path, false))) && (r.headers ?? []).every(has));
 }
 
 const STATUS_TEXT: Record<number, string> = { 200: "OK", 201: "Created", 204: "No Content", 301: "Moved Permanently", 302: "Found", 307: "Temporary Redirect", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 500: "Internal Server Error", 502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout" };
@@ -136,7 +137,7 @@ export interface BalancerRequest {
   uri: string;
   /** The requests before this one, for round robin. */
   turn?: number;
-  /** Method, headers and body, for AWS WAF. Absent: a GET by a browser. */
+  /** Method, headers and body, for AWS WAF and for rules with header conditions. Absent: a GET by a browser. */
   details?: Partial<WebRequest>;
   /** The client's address as the load balancer sees it, for AWS WAF. */
   clientIp?: string;
@@ -153,13 +154,14 @@ export function answerRequest(t: AwsTopology, eni: string, port: number, { host,
   const loadBalancer = t.loadBalancers.find((l) => l.interfaces.some((n) => n.id === eni));
   const listener = loadBalancer?.listeners.find((x) => x.port === port && x.protocol === "HTTP");
   if (!loadBalancer || !listener) return undefined;
-  const rule = matchListenerRule(listener, host, uri);
+  const http = browserRequest(host, uri, { ...details, uri, headers: { ...details?.headers, host } });
+  const rule = matchListenerRule(listener, host, uri, http.headers);
   const action = rule?.action ?? listener.defaultAction;
   const by = `${loadBalancer.name}: ${rule ? `rule ${rule.priority}` : "the default rule"} of HTTP:${port}`;
   // "The load balancer forwarded the request to AWS WAF to determine whether the request should be forwarded to the target" (load-balancer-access-logs.html, `waf`). A blocked one gets "HTTP 403: Forbidden" (load-balancer-troubleshooting.html).
   // The docs don't say whether AWS WAF also comes before a fixed response. Here it always goes first, and the web ACL's page says so.
   const webAcl = t.webAcls.find((a) => a.id === loadBalancer.webAclId);
-  const waf = webAcl && inspectRequest(t, webAcl, browserRequest(host, uri, { ...details, uri, headers: { ...details?.headers, host } }), clientIp);
+  const waf = webAcl && inspectRequest(t, webAcl, http, clientIp);
   const seen = waf ? { waf } : {};
   if (waf?.action === "block") return { loadBalancer, listener, action, status: 403, body: statusLine(403), from: "load balancer", why: `${waf.why} The request goes no further.`, ...seen };
   const passed = waf ? `${waf.why} ` : "";

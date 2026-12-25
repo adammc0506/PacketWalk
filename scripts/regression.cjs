@@ -2226,6 +2226,110 @@ async function awsCloudFront(browser) {
   await s.ctx.close();
 }
 
+/** Step 5.2c: a web ACL and an IP set for CloudFront, and a secret header that the load balancer checks, from a save of step 5.2b. */
+async function awsEdgeProtection(browser) {
+  const label = (t) => `aws edge protection: ${t}`;
+  const topology = { ...balancerSave(), webAcls: [{ id: "acl-old", tags: [], name: "old", defaultAction: "allow", rules: [] }], ipSets: [{ id: "set-old", tags: [], name: "old-set", addresses: ["192.0.2.0/24"] }] };
+  topology.targetGroups = [{ id: "00000000000000a1", tags: [], name: "web", vpcId: "vpc-1", targetType: "instance", protocol: "HTTP", port: 80, healthCheck: { path: "/", matcher: "200", interval: 30, timeout: 5, healthyThreshold: 5, unhealthyThreshold: 2 }, targets: [{ id: "i-1", port: 80 }] }];
+  topology.loadBalancers = [{ id: "00000000000000b1", tags: [], name: "shop", type: "application", scheme: "internet-facing", vpcId: "vpc-1", securityGroupIds: ["sg-2"], interfaces: ["a", "b"].map((z, k) => ({ subnetId: `subnet-p${z}`, id: `eni-lb${k}`, privateIp: `10.1.${k + 1}.20`, publicIp: `203.0.113.${k + 60}` })), listeners: [{ id: "00000000000000c1", protocol: "HTTP", port: 80, defaultAction: { type: "forward", targetGroupId: "00000000000000a1" }, rules: [] }] }];
+  const s = await open(browser, { "packetwalk.aws.sandbox.v1": JSON.stringify({ topology, startId: "empty", visited: [] }) });
+  const main = s.page.locator("main");
+  const submit = (name) => main.locator("form").getByRole("button", { name, exact: true }).click();
+  const press = (name) => main.getByRole("button", { name, exact: true }).first().click();
+  const shows = async (text, what) => check(await until(async () => (await main.innerText()).includes(text)), label(what));
+  const pick = (name, value) => main.getByRole("combobox", { name, exact: true }).selectOption(value);
+  const box = (name) => main.getByRole("textbox", { name, exact: true });
+  const idHere = async () => (await s.page.evaluate(() => window.location.hash)).split("/")[3];
+  const send = async (page, path, text, what, more = async () => {}) => { await go(s, page); await box("Path").fill(path); await more(); await submit("Send request"); const read = async () => (await main.getByRole("region", { name: "Result" }).innerText().catch(() => "")); check(await until(async () => (await read()).includes(text)), `${label(what)}: "${(await read()).slice(0, 200)}"`); };
+
+  await go(s, "#/aws/distributions");
+  await press("Create distribution");
+  await box("Distribution name (optional)").fill("shop-cdn");
+  await box("Origin name (optional)").fill("app");
+  await submit("Create distribution");
+  await headingIs(s, label("the distribution has a page"), (h) => h === "shop-cdn | General", false);
+  const cdn = await idHere();
+  const at = (tab) => `#/aws/distributions/${cdn}/${tab}`;
+  await shows("create a web ACL for CloudFront", "a regional web ACL isn't offered");
+
+  await go(s, "#/aws/ipsets");
+  await press("Create IP set");
+  await box("IP set name").fill("edge-set");
+  await pick("Resource type", "cloudfront");
+  await box("IP addresses").fill("192.0.2.0/24");
+  await submit("Create IP set");
+  await shows("Global (CloudFront), in us-east-1", "an IP set has a scope");
+  await go(s, "#/aws/webacls");
+  await shows("Regional (eu-west-2)", "a web ACL from an older save is regional");
+  await press("Create web ACL");
+  await box("Name").fill("edge");
+  await pick("Resource type", "cloudfront");
+  await main.getByRole("checkbox", { name: "shop-cdn" }).check();
+  await submit("Create web ACL");
+  await headingIs(s, label("the web ACL has a page"), (h) => h === "edge | Rules", false);
+  const acl = await idHere();
+  await press("Add my own rule");
+  await box("Rule name").fill("block-admin");
+  await pick("Inspect", "ip-set");
+  const sets = await main.getByRole("combobox", { name: "IP set", exact: true }).innerText();
+  check(sets.includes("edge-set") && !sets.includes("old-set"), label("only IP sets of the same scope are offered"));
+  await pick("Inspect", "string");
+  await box("String to match").fill("/admin");
+  await submit("Save rule");
+  await send(at("test"), "/admin", "stopped at the edge", "it blocks at the edge");
+  await shows("AWS WAF at the edge: blocked by rule block-admin", "and says which rule did");
+  await send(at("test"), "/", "Hello from web-1", "an ordinary request passes");
+  await go(s, `#/aws/webacls/${acl}`);
+  await press("Delete web ACL");
+  await shows("WAFAssociatedItemException", "a web ACL that a distribution has can't be deleted");
+  await everyTab(s, "aws web acl for cloudfront", true);
+  await go(s, "#/aws/map");
+  await shows("CloudFront + WAF", "the map marks the distribution");
+
+  await go(s, at("origins"));
+  await shows("adds no custom header", "the missing header is pointed out");
+  await press("Edit origin app");
+  await press("Add custom header");
+  await box("Header name").fill("Via");
+  await box("Value").fill("secret-1");
+  await submit("Save origin");
+  await shows("can't add the header Via", "a header's name is checked");
+  await box("Header name").fill("X-Shop-Key");
+  await submit("Save origin");
+  await shows("Adds X-Shop-Key", "the origin shows its header");
+  await shows("doesn't check yet", "and that nothing checks it");
+  await go(s, "#/aws/loadbalancers/00000000000000b1/listeners");
+  await press("Add rule");
+  await press("Add HTTP header condition");
+  await box("Header name").fill("X-Shop-Key");
+  await box("Header value is").fill("secret-1");
+  await submit("Save rule");
+  await shows("Header X-Shop-Key is secret-1", "a rule can check a header");
+  await press("Edit the default rule of HTTP:80");
+  await main.getByRole("region", { name: "Listener HTTP:80" }).getByRole("combobox").first().selectOption("fixed-response");
+  await box("Response code").first().fill("403");
+  await submit("Save default rule");
+  const lb = "#/aws/loadbalancers/00000000000000b1/test";
+  await send(lb, "/", "HTTP 403 Forbidden", "without the header the load balancer refuses");
+  await send(lb, "/", "Hello from web-1", "with it, it answers", () => box("Another header (optional)").fill("x-shop-key: SECRET-1"));
+  await send(at("test"), "/", "Hello from web-1", "CloudFront sends the header");
+  await go(s, at("origins"));
+  await shows("200 OK with the custom header, and 403 Forbidden without", "the distribution's page confirms it");
+
+  await go(s, "#/aws/export");
+  for (const text of ["OriginCustomHeaders", "HttpHeaderConfig", "WebAclEdgeArn"]) await shows(text, `the export has ${text}`);
+  await press("CloudFormation, us-east-1");
+  await shows("Scope: CLOUDFRONT", "there's a template for us-east-1");
+  await press("Terraform");
+  await shows('"us-east-1"', "Terraform has the Region");
+  await s.page.reload();
+  await go(s, at("general"));
+  await pick("Web ACL", "");
+  await send(at("test"), "/admin", "from the origin", "without the web ACL the request goes on");
+  noErrors(s, "aws edge protection");
+  await s.ctx.close();
+}
+
 /** A Network Load Balancer from nothing: a TCP target group, an Elastic IP address, a zone each and both, client IP preservation, what a UDP listener is offered, and the map. */
 async function awsNetworkLoadBalancers(browser) {
   const label = (t) => `aws network load balancer: ${t}`;
@@ -2321,7 +2425,7 @@ async function awsNetworkLoadBalancers(browser) {
   const started = Date.now();
   const browser = await chromium.launch();
   // Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

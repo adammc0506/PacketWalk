@@ -5,6 +5,7 @@ import { Equivalent } from "../../shared/equivalent";
 import { awsHref } from "../../shared/nav";
 import { BladeLayout, Cmd, Empty, Essentials, Status } from "../../shared/ui";
 import { useAwsStore } from "../store";
+import { Verdict } from "./wafVerdict";
 import { AwsBlade, AwsNotFound, DeleteButton, Name, Refusal, useAction } from "../ui";
 
 const VIEWER = { "allow-all": "HTTP and HTTPS", "redirect-to-https": "Redirect HTTP to HTTPS", "https-only": "HTTPS only" };
@@ -35,17 +36,17 @@ export function DistributionsPage() {
 
 // -- Origins
 
-interface OriginDraft { source: string; id: string; path: string; protocol: keyof typeof PROTOCOL; httpPort: string; httpsPort: string; accessControl: boolean }
+interface OriginDraft { source: string; id: string; path: string; protocol: keyof typeof PROTOCOL; httpPort: string; httpsPort: string; accessControl: boolean; headers: aws.CustomHeader[] }
 /** Values are "lb <id>" and "s3 <name>". */
 const sourcesOf = (t: aws.AwsTopology) => [...t.loadBalancers.filter((l) => !aws.isNetwork(l)).map((l) => ({ value: `lb ${l.id}`, label: `${l.name} (load balancer${l.scheme === "internal" ? ", internal" : ""})` })), ...t.buckets.map((b) => ({ value: `s3 ${b.id}`, label: `${b.id} (bucket)` }))];
-const newOrigin = (source: string): OriginDraft => ({ source, id: "", path: "", protocol: "http-only", httpPort: "80", httpsPort: "443", accessControl: true });
+const newOrigin = (source: string): OriginDraft => ({ source, id: "", path: "", protocol: "http-only", httpPort: "80", httpsPort: "443", accessControl: true, headers: [] });
 /** The origin in a draft, or undefined when nothing is chosen. */
 function originOf(t: aws.AwsTopology, d: OriginDraft): aws.DistributionOrigin | undefined {
   const [kind, ref] = d.source.split(" ");
   const more = { ...(d.id.trim() ? { id: d.id.trim() } : {}), path: d.path };
   if (kind === "s3") return aws.bucketOrigin(ref, { ...more, accessControl: d.accessControl });
   const l = t.loadBalancers.find((x) => x.id === ref);
-  return l && aws.loadBalancerOrigin(l, { ...more, protocol: d.protocol, httpPort: Number(d.httpPort), httpsPort: Number(d.httpsPort) });
+  return l && aws.loadBalancerOrigin(l, { ...more, protocol: d.protocol, httpPort: Number(d.httpPort), httpsPort: Number(d.httpsPort), customHeaders: d.headers });
 }
 
 function OriginFields({ draft: d, onChange, named }: { draft: OriginDraft; onChange: (d: OriginDraft) => void; /** Its name can't change any more. */ named?: boolean }) {
@@ -63,8 +64,21 @@ function OriginFields({ draft: d, onChange, named }: { draft: OriginDraft; onCha
         {!bucket && <label>HTTP port<input className="mono" value={d.httpPort} onChange={(e) => set({ httpPort: e.target.value })} /></label>}
         {!bucket && d.protocol !== "http-only" && <label>HTTPS port<input className="mono" value={d.httpsPort} onChange={(e) => set({ httpsPort: e.target.value })} /></label>}
       </div>
+      {!bucket && d.headers.map((h, n) => {
+        const change = (to: Partial<aws.CustomHeader>) => set({ headers: d.headers.map((x, k) => (k === n ? { ...x, ...to } : x)) });
+        return (
+          <fieldset className="aws-groups waf-statement" key={n}><legend>Custom header {n + 1}</legend>
+            <div className="form-grid">
+              <label>Header name<input className="mono" value={h.name} onChange={(e) => change({ name: e.target.value })} placeholder="X-Custom-Header" /></label>
+              <label>Value<input className="mono" value={h.value} onChange={(e) => change({ value: e.target.value })} placeholder="random-value-1234567890" /></label>
+            </div>
+            <button type="button" className="link" aria-label={`Remove custom header ${n + 1}`} onClick={() => set({ headers: d.headers.filter((_, k) => k !== n) })}>Remove</button>
+          </fieldset>
+        );
+      })}
+      {!bucket && <div className="actions"><button type="button" className="cmd" onClick={() => set({ headers: [...d.headers, { name: "", value: "" }] })}>Add custom header</button></div>}
       {bucket && <fieldset className="aws-groups"><legend>Origin access</legend><label><input type="checkbox" className="aws-check" checked={d.accessControl} onChange={(e) => set({ accessControl: e.target.checked })} /> <span>Origin access control: CloudFront signs its requests</span></label></fieldset>}
-      <p className="hint">{bucket ? "Buckets block public access, so CloudFront needs origin access control and a bucket policy that lets this distribution read." : "CloudFront connects over the internet, so the load balancer has to be internet-facing and let CloudFront in. Listeners here take only HTTP. On AWS, use HTTPS for this connection too."}</p>
+      <p className="hint">{bucket ? "Buckets block public access, so CloudFront needs origin access control and a bucket policy that lets this distribution read." : "CloudFront connects over the internet, so the load balancer has to be internet-facing and let CloudFront in. Listeners here take only HTTP. On AWS, use HTTPS for this connection too. CloudFront adds custom headers to every request it sends here, in place of a visitor's header with the same name."}</p>
     </>
   );
 }
@@ -120,6 +134,7 @@ export function DistributionPage({ id, tab = "general" }: { id: string; tab?: st
             ["Description", d.comment ?? "–"], ["Default root object", d.defaultRootObject ? <span className="mono">{d.defaultRootObject}</span> : "–"],
             ["Origins", <a href={awsHref("distributions", id, "origins")}>{d.origins.length}</a>], ["Behaviors", <a href={awsHref("distributions", id, "behaviors")}>{d.behaviors.length + 1}</a>],
           ]} />
+          <Protection distribution={d} />
           <Settings key={`${d.comment}|${d.defaultRootObject}`} distribution={d} />
           <p className="hint">Visitors use the domain name, with CloudFront's own certificate. Try it on the <a href={awsHref("distributions", id, "test")}>Test tab</a>, or with <code>curl https://{d.domainName}/</code> in an instance's terminal.</p>
         </>
@@ -128,6 +143,21 @@ export function DistributionPage({ id, tab = "general" }: { id: string; tab?: st
       {tab === "behaviors" && <Behaviors distribution={d} />}
       {tab === "test" && <Test distribution={d} />}
     </AwsBlade>
+  );
+}
+
+/** "Associate a global protection pack (web ACL) with a Amazon CloudFront distribution": https://docs.aws.amazon.com/waf/latest/developerguide/web-acl-associating-aws-resource.html */
+function Protection({ distribution: d }: { distribution: aws.Distribution }) {
+  const { topology: t } = useAwsStore();
+  const { error, run, clear } = useAction();
+  const own = t.webAcls.filter((a) => aws.scopeOf(a) === "cloudfront");
+  return (
+    <section className="panel aws-after" aria-label="AWS WAF">
+      <h2>AWS WAF</h2>
+      <Refusal error={error} onDismiss={clear} />
+      {own.length > 0 && <label className="aws-pick">Web ACL<select value={d.webAclId ?? ""} onChange={(e) => { const to = e.target.value || undefined; run((x) => aws.setDistributionWebAcl(x, d.id, to)); }}><option value="">None</option>{own.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>}
+      <p className="hint">{d.webAclId ? <><a href={awsHref("webacls", d.webAclId, "rules")}>Its rules</a> look at every request before CloudFront does anything else with it. A blocked one gets 403 at the edge.</> : own.length ? "A web ACL looks at requests at the edge, before they reach your origins." : <>To block requests at the edge, <a href={awsHref("webacls")}>create a web ACL</a> for CloudFront distributions. A regional one can't be used here.</>} That it also comes before the redirect to HTTPS is PacketWalk's choice: AWS's documentation doesn't say.</p>
+    </section>
   );
 }
 
@@ -168,7 +198,7 @@ function Origins({ distribution: d }: { distribution: aws.Distribution }) {
         <tbody>{d.origins.map((o) => (
           <tr key={o.id}>
             <td>{o.id}</td><td><OriginLink origin={o} /></td><td className="mono">{o.path ?? "–"}</td>
-            <td>{o.type === "bucket" ? (o.accessControl ? "Origin access control" : "Unsigned") : `${PROTOCOL[o.protocol]}, port ${o.protocol === "http-only" ? o.httpPort : o.protocol === "https-only" ? o.httpsPort : `${o.httpPort} or ${o.httpsPort}`}`}</td>
+            <td>{o.type === "bucket" ? (o.accessControl ? "Origin access control" : "Unsigned") : `${PROTOCOL[o.protocol]}, port ${o.protocol === "http-only" ? o.httpPort : o.protocol === "https-only" ? o.httpsPort : `${o.httpPort} or ${o.httpsPort}`}${o.customHeaders?.length ? `. Adds ${o.customHeaders.map((h) => h.name).join(", ")}` : ""}`}</td>
             <td>{aws.behaviorsOfOrigin(d, o.id).map((p) => (p === "*" ? "Default (*)" : p)).join(", ") || "None"}</td>
             <td className="rule-actions"><button type="button" className="link" aria-label={`Edit origin ${o.id}`} onClick={() => setEditing(o.id)}>Edit</button><button type="button" className="link" aria-label={`Delete origin ${o.id}`} onClick={() => run((t) => aws.deleteOrigin(t, d.id, o.id))}>Delete</button></td>
           </tr>
@@ -192,8 +222,12 @@ function KeepOut({ distribution: d }: { distribution: aws.Distribution }) {
   return (
     <section className="panel aws-after" aria-label="Keep visitors from going round CloudFront">
       <h2>Keep visitors from going round CloudFront</h2>
+      <h3>1. Let in only CloudFront</h3>
       {behind.map((l) => <p key={l.id}><a href={awsHref("loadbalancers", l.id, "security")}>{l.name}</a>: {open(l) ? "its security groups let in more than CloudFront, so people can also reach it directly." : "its security groups let in nothing but CloudFront."}</p>)}
-      <p className="hint">In the load balancer's security group, allow the listener's port from the prefix list <a href={awsHref("prefixlists", list.id)}>{list.name}</a>, and remove the rule for everyone. The list holds the addresses CloudFront connects from, and counts as {list.maxEntries} of the {aws.QUOTAS.rulesPerSecurityGroup} rules. Other people's distributions come from the same addresses, so on AWS you'd also have CloudFront send a secret header that the listener checks. PacketWalk doesn't simulate that yet.</p>
+      <p className="hint">In the load balancer's security group, allow the listener's port from the prefix list <a href={awsHref("prefixlists", list.id)}>{list.name}</a>, and remove the rule for everyone. The list holds the addresses CloudFront connects from, and counts as {list.maxEntries} of the {aws.QUOTAS.rulesPerSecurityGroup} rules.</p>
+      <h3>2. Check a secret header</h3>
+      {d.origins.map((o) => { const c = aws.headerCheck(t, o); return c && <p key={o.id}>{o.id}: {o.type === "load-balancer" && o.customHeaders?.length ? `a request for / gets ${aws.statusLine(c.given.status)} with the custom header${o.customHeaders.length > 1 ? "s" : ""}, and ${aws.statusLine(c.missing.status)} without.${c.missing.status < 400 ? " So the load balancer doesn't check yet." : ""}` : "CloudFront adds no custom header to its requests yet."}</p>; })}
+      <p className="hint">Other people's distributions come from the same addresses. So let CloudFront add a header that only you know: edit the origin and add a custom header with a random name and value. Then, on the load balancer's Listeners tab, add a rule with that HTTP header that forwards to your targets, and let the default rule return a fixed response 403. A rule in the load balancer's web ACL can check the header as well. Treat the header like a password: change it now and then, and on AWS send it over HTTPS only.</p>
     </section>
   );
 }
@@ -204,7 +238,7 @@ function OriginForm({ distribution: d, origin: o, onClose }: { distribution: aws
   const [draft, setDraft] = useState<OriginDraft>(() => {
     if (!o) return newOrigin(sourcesOf(t)[0]?.value ?? "");
     const base = { ...newOrigin(o.type === "bucket" ? `s3 ${aws.originBucketName(o)}` : `lb ${aws.originBalancer(t, o)?.id ?? ""}`), id: o.id, path: o.path ?? "" };
-    return o.type === "bucket" ? { ...base, accessControl: o.accessControl } : { ...base, protocol: o.protocol, httpPort: String(o.httpPort), httpsPort: String(o.httpsPort) };
+    return o.type === "bucket" ? { ...base, accessControl: o.accessControl } : { ...base, headers: o.customHeaders ?? [], protocol: o.protocol, httpPort: String(o.httpPort), httpsPort: String(o.httpsPort) };
   });
   const origin = originOf(t, draft);
   return (
@@ -284,12 +318,13 @@ function Test({ distribution: d }: { distribution: aws.Distribution }) {
   const [scheme, setScheme] = useState<aws.EdgeRequest["scheme"]>("https");
   const [method, setMethod] = useState("GET");
   const [uri, setUri] = useState("/");
+  const [body, setBody] = useState("");
   const [turn, setTurn] = useState(0);
   const [result, setResult] = useState<ReturnType<typeof aws.requestToDistribution>>();
   const send = () => {
     // A browser encodes what an address can't hold.
     const path = `/${uri.trim().replace(/^\//, "").replace(/[\s"<>]/g, encodeURIComponent)}`;
-    const r = aws.requestToDistribution(t, d, { source, scheme, uri: path, turn, details: { method } });
+    const r = aws.requestToDistribution(t, d, { source, scheme, uri: path, turn, details: { method, ...(d.webAclId && body && method !== "GET" ? { body } : {}) } });
     // The map shows CloudFront's own connection, or the instance's when it never got that far.
     const shown = r.answer?.backend ?? r.way;
     if (shown) recordTest({ label: `${r.answer?.backend ? "CloudFront" : aws.nameOf(t.instances.find((i) => i.id === source)!) || source}: ${method} ${path} for ${aws.nameOf(d) || d.id}`, request: shown.request, trace: shown.trace });
@@ -307,13 +342,16 @@ function Test({ distribution: d }: { distribution: aws.Distribution }) {
           <label>Protocol<select value={scheme} onChange={(e) => setScheme(e.target.value as typeof scheme)}><option value="https">HTTPS</option><option value="http">HTTP</option></select></label>
           <label>Method<select value={method} onChange={(e) => setMethod(e.target.value)}>{["GET", "HEAD", "POST", "DELETE"].map((m) => <option key={m}>{m}</option>)}</select></label>
           <label>Path<input className="mono" value={uri} onChange={(e) => setUri(e.target.value)} /></label>
+          {d.webAclId && method !== "GET" && <label>Body (optional)<input className="mono" value={body} onChange={(e) => setBody(e.target.value)} placeholder="user=ann&comment=hello" /></label>}
         </div>
-        <p className="hint">PacketWalk caches nothing: every request goes to the origin.</p>
+        <p className="hint">PacketWalk caches nothing: every request goes to the origin.{d.webAclId && <> The web ACL inspects each one first. Try <code>/?q=' OR '1'='1</code>.</>}</p>
         <div className="actions"><button className="cmd primary" type="submit">Send request</button></div>
       </form>
       {result && (
         <section className="panel" aria-label="Result">
           <div role="status" className={`banner ${a?.status && a.status < 400 ? "ok" : "bad"}`}><strong>{a?.status ? `HTTP ${aws.statusLine(a.status)}` : "No answer"}</strong>{a?.status ? `, from ${a.from === "origin" ? "the origin" : "CloudFront itself"}` : ""}: {a ? a.why : result.way!.trace.summary}</div>
+          <Verdict waf={a?.waf} where=" at the edge" />
+          <Verdict waf={a?.backend?.answer?.waf} where=" on the load balancer" />
           {a?.pathPattern && <Essentials rows={[["Behavior", a.pathPattern === "*" ? "Default (*)" : <span className="mono">{a.pathPattern}</span>], ["Origin", a.origin?.id ?? "Not asked"], ["The origin gets", a.sent ? <span className="mono">{a.sent.scheme}://{a.sent.host}{a.sent.uri}</span> : "–"]]} />}
           {a?.body && <p className="mono">{a.body}</p>}
           {trace && <>

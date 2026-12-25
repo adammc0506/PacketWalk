@@ -3,10 +3,10 @@
 // Codes are the API's own (API_CreateDistribution.html, "Errors"), mostly with our own wording: where none fits it's InvalidArgument.
 import { nameTag, noDistribution, QUOTAS, replace, tagProblem } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
-import { isNetwork, loadBalancerDnsName } from "./loadBalancers";
+import { HEADER_NAME, isNetwork, loadBalancerDnsName } from "./loadBalancers";
 import { serviceNamed, serviceOf } from "./services";
 import { setBucketReader } from "./buckets";
-import type { AwsTopology, Bucket, CacheBehavior, Distribution, DistributionOrigin, LoadBalancer } from "./topology";
+import type { AwsTopology, Bucket, CacheBehavior, CustomHeader, Distribution, DistributionOrigin, LoadBalancer } from "./topology";
 
 const invalid = (message: string): AwsError => refuse("InvalidArgument", message).error;
 const random = (length: number, from: string) => Array.from({ length }, () => from[Math.floor(Math.random() * from.length)]).join("");
@@ -21,13 +21,30 @@ export const originBucket = (t: AwsTopology, o: DistributionOrigin): Bucket | un
 export const distributionArn = (d: Pick<Distribution, "id">): string => `arn:aws:cloudfront::123456789012:distribution/${d.id}`;
 
 /** Origins that a new or changed one can be: Application Load Balancers and buckets. */
-export const loadBalancerOrigin = (l: LoadBalancer, more: { id?: string; path?: string; protocol?: "http-only" | "https-only" | "match-viewer"; httpPort?: number; httpsPort?: number } = {}): DistributionOrigin =>
+export const loadBalancerOrigin = (l: LoadBalancer, more: { id?: string; path?: string; protocol?: "http-only" | "https-only" | "match-viewer"; httpPort?: number; httpsPort?: number; customHeaders?: CustomHeader[] } = {}): DistributionOrigin =>
   // "HTTP port [...] The default value is port 80", "HTTPS port [...] The default value is port 443" (same page). The console picks HTTPS only for a load balancer (template-preconfigured-origin-settings.html). Here it's HTTP only, because the listeners here have no HTTPS.
   ({ type: "load-balancer", id: loadBalancerDnsName(l), domainName: loadBalancerDnsName(l), protocol: "http-only", httpPort: 80, httpsPort: 443, ...more });
 export const bucketOrigin = (bucket: string, more: { id?: string; path?: string; accessControl?: boolean } = {}): DistributionOrigin => ({ type: "bucket", id: bucketDomain(bucket), domainName: bucketDomain(bucket), accessControl: true, ...more });
 
 /** "Valid values include ports 80, 443, and 1024 to 65535" (same page). */
 const portAllowed = (p: number) => Number.isInteger(p) && (p === 80 || p === 443 || (p >= 1024 && p <= 65535));
+
+/** "You can't configure CloudFront to add any of the following headers to requests that it sends to your origin", in lower case, with the two groups in `headersProblem` (add-origin-custom-headers.html). */
+const NOT_CUSTOM = ["cache-control", "connection", "content-length", "cookie", "host", "if-match", "if-modified-since", "if-none-match", "if-range", "if-unmodified-since", "max-forwards", "pragma", "proxy-authenticate", "proxy-authorization", "proxy-connection", "range", "request-range", "te", "trailer", "transfer-encoding", "upgrade", "via", "x-real-ip"];
+
+/** Up to 30 custom headers, names of 256 characters and values of 1,783, and 10,240 for all of them together (cloudfront-limits.html). Whether those are for one origin isn't said there: here they are. Nor is what a name that's there twice does: here it's refused. */
+function headersProblem(headers: CustomHeader[]): AwsError | null {
+  if (headers.length > QUOTAS.customHeadersPerOrigin) return refuse("TooManyOriginCustomHeaders", `Your request contains too many origin custom headers. The quota is ${QUOTAS.customHeadersPerOrigin}.`).error;
+  for (const [n, h] of headers.entries()) {
+    const name = h.name.toLowerCase();
+    if (!HEADER_NAME.test(h.name) || name.length > 256) return invalid(`'${h.name}' isn't the name of an HTTP header. Use letters, digits and hyphens, up to 256 characters.`);
+    if (NOT_CUSTOM.includes(name) || name.startsWith("x-amz-") || name.startsWith("x-edge-")) return invalid(`CloudFront can't add the header ${h.name} to origin requests.`);
+    if (!h.value) return invalid(`Give the header ${h.name} a value.`);
+    if (h.value.length > 1783 || !/^[\x20-\x7e]+$/.test(h.value)) return invalid(`The value of ${h.name} can have up to 1,783 characters, without line ends or other control characters.`);
+    if (headers.slice(0, n).some((x) => x.name.toLowerCase() === name)) return invalid(`The header ${h.name} is there twice.`);
+  }
+  return headers.reduce((n, h) => n + h.name.length + h.value.length, 0) > 10_240 ? invalid("All custom headers together, names and values, can have up to 10,240 characters.") : null;
+}
 
 /** `fresh`: it's being added or changed now, so what it names has to be there. */
 function originProblem(t: AwsTopology, o: DistributionOrigin, fresh: boolean): AwsError | null {
@@ -39,7 +56,8 @@ function originProblem(t: AwsTopology, o: DistributionOrigin, fresh: boolean): A
     return fresh && !originBucket(t, o) ? refuse("InvalidOrigin", `The Amazon S3 origin server specified does not refer to a valid Amazon S3 bucket: there's no bucket called ${originBucketName(o)}.`).error : null;
   }
   if (![o.httpPort, o.httpsPort].every(portAllowed)) return invalid("The port of an origin is 80, 443, or 1024 to 65535.");
-  if (!fresh) return null;
+  const headers = headersProblem(o.customHeaders ?? []);
+  if (headers || !fresh) return headers;
   const l = originBalancer(t, o);
   return !l ? invalid(`${o.domainName || "The origin"} isn't one of your load balancers. Other origins than load balancers and buckets aren't simulated.`) : isNetwork(l) ? invalid(`${l.name} is a Network Load Balancer. CloudFront can use those too, but PacketWalk only simulates Application Load Balancers as origins.`) : null;
 }
@@ -86,7 +104,15 @@ function change(t: AwsTopology, id: string, make: (d: Distribution) => Distribut
   return problem ? { error: problem } : { topology: { ...t, distributions: t.distributions.map((x) => (x.id === id ? next : x)) } };
 }
 /** Drops empty texts, which mean "none". */
-function tidyOrigin(o: DistributionOrigin): DistributionOrigin { const { path, ...rest } = o; const p = path?.trim(); return { ...rest, id: o.id.trim(), ...(p ? { path: p } : {}) } as DistributionOrigin; }
+function tidyOrigin(o: DistributionOrigin): DistributionOrigin {
+  const { path, ...rest } = o;
+  const p = path?.trim();
+  const tidy = { ...rest, id: o.id.trim(), ...(p ? { path: p } : {}) } as DistributionOrigin;
+  if (tidy.type !== "load-balancer") return tidy;
+  const { customHeaders = [], ...others } = tidy;
+  const headers = customHeaders.map((h) => ({ name: h.name.trim(), value: h.value.trim() })).filter((h) => h.name || h.value);
+  return { ...others, ...(headers.length ? { customHeaders: headers } : {}) };
+}
 function tidyBehavior<B extends CacheBehavior>(b: B): B { const { originRequestPolicy, ...rest } = b; return { ...rest, ...(originRequestPolicy ? { originRequestPolicy } : {}) } as B; }
 function withSettings(d: Distribution, s: { comment?: string; defaultRootObject?: string }): Distribution {
   const { comment: _c, defaultRootObject: _r, ...rest } = d;
@@ -127,6 +153,23 @@ export function createDistribution(t: AwsTopology, input: NewDistribution): Resu
 
 export const updateDistribution = (t: AwsTopology, id: string, to: { comment?: string; defaultRootObject?: string }): Result => change(t, id, (d) => withSettings(d, to));
 export const setDistributionEnabled = (t: AwsTopology, id: string, enabled: boolean): Result => change(t, id, (d) => ({ ...d, enabled }));
+
+/**
+ * The web ACL of a distribution, or none. It's a setting of the distribution, `WebACLId`, not an association made by AWS WAF: "For Amazon CloudFront, call UpdateDistribution for the distribution and provide the Amazon Resource Name (ARN) of the web ACL"
+ * (https://docs.aws.amazon.com/waf/latest/APIReference/API_AssociateWebACL.html). So another one takes the place of the one before. The ARN in the text of InvalidWebACLId is one in us-east-1, with `global`
+ * (API_UpdateDistribution.html), so a regional one gets that error here. "Maximum number of associations per web ACL: 100" (cloudfront-limits.html); the API has no code of its own for that.
+ */
+export function setDistributionWebAcl(t: AwsTopology, id: string, webAclId?: string): Result {
+  const problem = webAclId === undefined ? null : webAclProblem(t, webAclId);
+  if (problem) return { error: problem };
+  if (webAclId && t.distributions.filter((d) => d.id !== id && d.webAclId === webAclId).length >= QUOTAS.distributionsPerWebAcl) return { error: invalid(`A web ACL can protect up to ${QUOTAS.distributionsPerWebAcl} distributions by default.`) };
+  return change(t, id, ({ webAclId: _was, ...d }) => ({ ...d, ...(webAclId ? { webAclId } : {}) }));
+}
+function webAclProblem(t: AwsTopology, id: string): AwsError | null {
+  const a = t.webAcls.find((x) => x.id === id);
+  if (a?.scope === "cloudfront") return null;
+  return refuse("InvalidWebACLId", `A web ACL ID specified is not valid: ${a ? `${a.name} is a regional web ACL. A distribution needs one for CloudFront, which is in us-east-1` : `there's no web ACL ${id}`}.`).error;
+}
 
 /** "Before you can delete a distribution, you must disable it" (API_DeleteDistribution.html). Bucket policies that name it stay as they are. */
 export function deleteDistribution(t: AwsTopology, id: string): Result {
@@ -200,4 +243,4 @@ export function distributionWarnings(t: AwsTopology, d: Distribution): string[] 
 }
 
 /** For `validate`. What an origin or a bucket policy names may have been deleted since. */
-export const distributionProblems = (t: AwsTopology): (AwsError | null)[] => t.distributions.flatMap((d) => [distributionProblem(d), ...d.origins.map((o) => originProblem(t, o, false))]);
+export const distributionProblems = (t: AwsTopology): (AwsError | null)[] => t.distributions.flatMap((d) => [distributionProblem(d), ...d.origins.map((o) => originProblem(t, o, false)), d.webAclId === undefined ? null : webAclProblem(t, d.webAclId)]);

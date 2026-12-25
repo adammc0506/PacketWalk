@@ -2,10 +2,10 @@
 // Pages without a full address are in https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/
 import { decode, splitUri, type WebRequest } from "../shared/http";
 import { originBalancer, originBucket, originBucketName } from "./cloudfront";
-import { requestToLoadBalancer, statusLine, wildcardMatches, type LoadBalancerAnswer } from "./loadBalancing";
+import { answerRequest, requestToLoadBalancer, statusLine, wildcardMatches, type LoadBalancerAnswer } from "./loadBalancing";
 import { CLOUDFRONT } from "./services";
 import type { AwsTopology, CacheBehavior, Distribution, DistributionOrigin } from "./topology";
-import { browserRequest } from "./wafInspection";
+import { browserRequest, inspectRequest, type WafVerdict } from "./wafInspection";
 import { INTERNET, INTERNET_CLIENT_IP, walk, type AwsTrace, type AwsWalkRequest } from "./walk";
 
 export interface EdgeRequest {
@@ -36,6 +36,8 @@ export interface EdgeAnswer {
   why: string;
   /** The request as the origin got it. */
   sent?: { scheme: "http" | "https"; host: string; uri: string };
+  /** What AWS WAF made of the request at the edge, when the distribution has a web ACL. The load balancer's own is in `backend.answer`. */
+  waf?: WafVerdict;
   /** The connection to a load balancer, and what that did. */
   backend?: { request: AwsWalkRequest; trace: AwsTrace; answer?: LoadBalancerAnswer };
 }
@@ -65,15 +67,21 @@ const METHODS: Record<CacheBehavior["methods"], string[]> = { read: ["GET", "HEA
 /** For lists and exports. */
 export const allowedMethods = (b: CacheBehavior): string[] => METHODS[b.methods];
 
-/** What CloudFront answers. The order of its own checks isn't documented: here the protocol, the method, then a body on a GET. */
+/**
+ * What CloudFront answers. AWS WAF comes first: it "sits between the client and CloudFront" (http-403-permission-denied.html), and "when AWS WAF blocks a web request [...], it returns HTTP status code 403 (Forbidden) to CloudFront, and CloudFront returns that status code to the
+ * viewer" (https://docs.aws.amazon.com/waf/latest/developerguide/cloudfront-waf-use-cases.html). No page says outright that it also comes before the redirect to HTTPS; the distribution's page says that here it does. The order of its own checks isn't documented: here the protocol, the method, then a body on a GET.
+ */
 export function answerAtEdge(t: AwsTopology, distribution: Distribution, r: EdgeRequest): EdgeAnswer {
   const d = distribution;
   // "Whenever a distribution is disabled, CloudFront doesn't accept any end-user requests that use the domain name associated with that distribution" (DownloadDistValuesGeneral.html), which doesn't say what they look like then.
   if (!d.enabled) return { distribution, body: "", from: "CloudFront", why: "The distribution is disabled, so CloudFront doesn't accept requests for it. AWS's documentation doesn't say what a visitor sees." };
   const viewer = browserRequest(d.domainName, r.uri, { ...r.details, uri: r.uri, headers: { ...r.details?.headers, host: d.domainName } });
+  const webAcl = t.webAcls.find((a) => a.id === d.webAclId);
+  const waf = webAcl && inspectRequest(t, webAcl, viewer, r.clientIp ?? INTERNET_CLIENT_IP);
+  if (waf?.action === "block") return { distribution, status: 403, body: statusLine(403), from: "CloudFront", why: `${waf.why} It's stopped at the edge, and the origin never sees it.`, waf };
   const b = matchBehavior(d, r.uri);
   const by = b.pathPattern === "*" ? "The default behavior" : `The behavior ${b.pathPattern}`;
-  const own = (status: number | undefined, why: string, more: Partial<EdgeAnswer> = {}): EdgeAnswer => ({ distribution, pathPattern: b.pathPattern, status, body: status === undefined ? "" : statusLine(status), from: "CloudFront", why, ...more });
+  const own = (status: number | undefined, why: string, more: Partial<EdgeAnswer> = {}): EdgeAnswer => ({ distribution, pathPattern: b.pathPattern, status, body: status === undefined ? "" : statusLine(status), from: "CloudFront", why: `${waf ? `${waf.why} ` : ""}${why}`, ...(waf ? { waf } : {}), ...more });
   if (r.scheme === "http" && b.viewerProtocol !== "allow-all") {
     // Redirect: 301 for GET and HEAD, 307 for the others. HTTPS only: "CloudFront returns HTTP status code 403 (Forbidden) and does not return the object" (using-https-viewers-to-cloudfront.html).
     if (b.viewerProtocol === "https-only") return own(403, `${by} takes only HTTPS, and this was HTTP. The origin never sees it.`);
@@ -141,6 +149,8 @@ function fromLoadBalancer(t: AwsTopology, o: Extract<DistributionOrigin, { type:
   // "CloudFront can't resolve the domain name to get the IP address, which results in an HTTP 502 error (NonS3OriginDnsError)" (http-502-bad-gateway.html).
   if (!l) return own(502, `${lead} That load balancer was deleted, so its name leads nowhere (NonS3OriginDnsError).`, more);
   const clientIp = r.clientIp ?? INTERNET_CLIENT_IP;
+  // "If the header names and values that you specify are not already present in the viewer request, CloudFront adds them to the origin request. If a header is present, CloudFront overwrites the header value" (add-origin-custom-headers.html). So a visitor can't choose the value.
+  const added = Object.fromEntries((o.customHeaders ?? []).map((h) => [h.name.toLowerCase(), h.value]));
   const { host: _host, "x-forwarded-for": before, ...theirs } = viewer.headers;
   const headers = {
     ...(all ? theirs : {}),
@@ -148,6 +158,7 @@ function fromLoadBalancer(t: AwsTopology, o: Extract<DistributionOrigin, { type:
     "user-agent": (all && theirs["user-agent"]) || "Amazon CloudFront",
     // It "gets the IP address of the viewer from the TCP connection, appends it to the end of the X-Forwarded-For header, and forwards the request to the origin" (same page).
     "x-forwarded-for": before ? `${before}, ${clientIp}` : clientIp,
+    ...added,
   };
   const { request, trace, answer } = requestToLoadBalancer(t, l, { source: INTERNET, sourceIp: CLOUDFRONT.originFacingIp, port, host, uri, turn: r.turn, details: { method: viewer.method, headers, ...(viewer.body ? { body: viewer.body } : {}) } });
   const seen = { ...more, backend: { request, trace, ...(answer ? { answer } : {}) } };
@@ -161,6 +172,18 @@ function fromLoadBalancer(t: AwsTopology, o: Extract<DistributionOrigin, { type:
   if (failed?.kind === "load-balancer") return own(502, `${lead} CloudFront can't connect to port ${port}: ${trace.summary}${scheme === "https" ? " HTTPS listeners aren't simulated, so set the origin's protocol to HTTP only." : ""}`, seen);
   const inside = l.scheme === "internal" ? ` ${l.name} is an internal load balancer, and CloudFront can't reach a private network.` : "";
   return own(504, `${lead} CloudFront gets no connection, by default after 3 attempts of 10 seconds each.${inside || ` ${trace.summary}`}`, seen);
+}
+
+/**
+ * Whether a load balancer behind CloudFront tells requests with the origin's custom headers from others: what it answers to a request for / with them and without them. That's the check on restrict-access-to-load-balancer.html: "sending a request to your CloudFront distribution and one to
+ * your Application Load Balancer". Security groups don't count here. Undefined without a load balancer or an HTTP listener on the origin's port.
+ */
+export function headerCheck(t: AwsTopology, o: DistributionOrigin): { given: LoadBalancerAnswer; missing: LoadBalancerAnswer } | undefined {
+  const l = originBalancer(t, o);
+  if (!l || o.type !== "load-balancer") return undefined;
+  const ask = (headers: Record<string, string>) => answerRequest(t, l.interfaces[0].id, o.httpPort, { host: o.domainName, uri: "/", details: { headers } });
+  const given = ask(Object.fromEntries((o.customHeaders ?? []).map((h) => [h.name.toLowerCase(), h.value]))), missing = ask({});
+  return given && missing && { given, missing };
 }
 
 /** A distribution by its domain name. */

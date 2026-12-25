@@ -340,8 +340,10 @@ export interface TargetGroup extends Resource {
 }
 
 export type ListenerAction = { type: "forward"; targetGroupId: string } | { type: "fixed-response"; statusCode: string; contentType: string; messageBody: string };
-/** A rule needs a host or a path pattern, or both. A pattern of each kind has to match. */
-export interface ListenerRule { id: string; priority: number; hosts: string[]; paths: string[]; action: ListenerAction }
+/** One of the values has to match the header's value. */
+export interface HeaderCondition { name: string; values: string[] }
+/** A rule needs a condition: hosts, paths or headers. A pattern of each kind has to match, and every header condition. */
+export interface ListenerRule { id: string; priority: number; hosts: string[]; paths: string[]; headers?: HeaderCondition[]; action: ListenerAction }
 /** A Network Load Balancer's listener has no rules, and its default action always forwards. */
 export interface Listener { id: string; protocol: TargetGroup["protocol"]; port: number; defaultAction: ListenerAction; rules: ListenerRule[] }
 
@@ -362,8 +364,12 @@ export interface LoadBalancer extends Resource {
   webAclId?: string;
 }
 
+/** What a web ACL or IP set is for: load balancers in this Region, or CloudFront distributions, and then it's in us-east-1. */
+export type WafScope = "regional" | "cloudfront";
 /** Addresses for the rules of web ACLs. Rules: waf.ts. */
 export interface IpSet extends Resource {
+  /** Absent means regional. Can't be changed. */
+  scope?: WafScope;
   /** Can't be changed. */
   name: string;
   /** CIDR blocks, IPv4 only here. May be empty. */
@@ -398,8 +404,10 @@ export interface WafManagedRule extends WafRuleBase {
 }
 export type WafRule = WafOwnRule | WafManagedRule;
 
-/** A regional web ACL, which the console also calls a protection pack. Which load balancers have it is on the load balancers. */
+/** A web ACL, which the console also calls a protection pack. Which load balancers and distributions have it is on those. */
 export interface WebAcl extends Resource {
+  /** Absent means regional. Can't be changed. */
+  scope?: WafScope;
   /** Can't be changed. */
   name: string;
   /** For requests that no rule allows or blocks. */
@@ -407,6 +415,7 @@ export interface WebAcl extends Resource {
   rules: WafRule[];
 }
 
+export interface CustomHeader { name: string; value: string }
 /** Where a distribution gets what it serves. Which kind it is goes by `type`; `domainName` leads there, and stays when what it named is deleted. Rules: cloudfront.ts. */
 export type DistributionOrigin = {
   /** Unique in the distribution. Behaviors name it. */
@@ -415,7 +424,8 @@ export type DistributionOrigin = {
   /** Put in front of the path of every request: starts with a slash, and doesn't end with one. */
   path?: string;
 } & (
-  | { type: "load-balancer"; protocol: "http-only" | "https-only" | "match-viewer"; httpPort: number; httpsPort: number }
+  /** `customHeaders`: what CloudFront adds to every request. */
+  | { type: "load-balancer"; protocol: "http-only" | "https-only" | "match-viewer"; httpPort: number; httpsPort: number; customHeaders?: CustomHeader[] }
   /** `accessControl`: CloudFront signs its requests (origin access control). */
   | { type: "bucket"; accessControl: boolean }
 );
@@ -440,6 +450,8 @@ export interface Distribution extends Resource {
   defaultBehavior: CacheBehavior;
   /** In the order they're compared. */
   behaviors: (CacheBehavior & { pathPattern: string })[];
+  /** The web ACL that protects it, of scope "cloudfront". At most one. */
+  webAclId?: string;
 }
 
 export type Direction = "inbound" | "outbound";

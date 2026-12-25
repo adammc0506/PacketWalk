@@ -13,7 +13,7 @@
 // aws-properties-cloudfront-originaccesscontrol-originaccesscontrolconfig.html) and aws-resource-s3-bucketpolicy.html.
 // Functions are written in full (`Ref:`, `Fn::GetAtt:`), not as `!Ref`, because our YAML reader has no tags.
 import { cidrCovers } from "./cidr";
-import { OBJECTS_TEXT, readersOf, goneReaderText, GONE_ORIGIN_TEXT, DISTRIBUTION_TEXT, CLOUDFRONT_POLICIES, balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, wafMetric, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
+import { EDGE_FILE, EDGE_TEXT, OBJECTS_TEXT, readersOf, goneReaderText, GONE_ORIGIN_TEXT, DISTRIBUTION_TEXT, CLOUDFRONT_POLICIES, balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, wafMetric, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
 import { bucketPolicyFor, originBalancer, originBucket } from "./cloudfront";
 import { allowedMethods } from "./edge";
 import { peeringDns } from "./dns";
@@ -26,7 +26,8 @@ import { isDefaultGroup } from "./securityGroups";
 import { isAwsManagedList, serviceOf } from "./services";
 import { policyDocument } from "./vpcEndpoints";
 import { attachmentBetween } from "./transitGateways";
-import { gatewayEndpoints, interfaceEndpoints, REGION, type AwsTopology, type CacheBehavior, type Direction, type Distribution, type DistributionOrigin, type ListenerAction, type LoadBalancer, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Resource, type RulePeer, type SecurityGroup, type SecurityGroupRule, type Tag, type TargetGroup, type TrafficMatch, type WafAction, type WafStatement } from "./topology";
+import { CLOUDFRONT_WAF_REGION, scopeOf } from "./waf";
+import { gatewayEndpoints, interfaceEndpoints, REGION, type AwsTopology, type CacheBehavior, type Direction, type Distribution, type DistributionOrigin, type ListenerAction, type LoadBalancer, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Resource, type RulePeer, type SecurityGroup, type SecurityGroupRule, type Tag, type TargetGroup, type TrafficMatch, type WafAction, type WafScope, type WafStatement } from "./topology";
 
 type Yaml = string | number | boolean | Yaml[] | { [key: string]: Yaml | undefined };
 
@@ -85,6 +86,45 @@ function allOf(statements: WafStatement[], arnOf: (ipSetId: string) => Yaml): Ya
   return all.length > 1 ? { AndStatement: { Statements: all } } : all[0];
 }
 
+type AddResource = (id: string, type: string, properties: { [key: string]: Yaml | undefined }) => void;
+/** The IP sets and web ACLs of one scope. */
+function wafResources(t: AwsTopology, scope: WafScope, resource: AddResource, webAcl: (r: Resource) => string, ipSet: (r: Resource) => string): void {
+  const Scope = scope === "cloudfront" ? "CLOUDFRONT" : "REGIONAL";
+  for (const x of t.ipSets) if (scopeOf(x) === scope) resource(ipSet(x), "AWS::WAFv2::IPSet", { Name: x.name, Scope, IPAddressVersion: "IPV4", Addresses: x.addresses.length ? x.addresses : NO_ITEMS, Tags: tagList(x.tags) });
+  const doing = (a: WafAction): Yaml => ({ [{ allow: "Allow", block: "Block", count: "Count" }[a]]: {} });
+  const visibility = (name: string): Yaml => ({ CloudWatchMetricsEnabled: true, MetricName: wafMetric(name), SampledRequestsEnabled: true });
+  for (const a of t.webAcls) if (scopeOf(a) === scope) resource(webAcl(a), "AWS::WAFv2::WebACL", {
+    Name: a.name, Scope, DefaultAction: doing(a.defaultAction), VisibilityConfig: visibility(a.name),
+    Rules: a.rules.map((r) => ({
+      Name: r.name, Priority: r.priority,
+      ...(r.type === "own" ? { Action: doing(r.action), Statement: allOf(r.statements, (id) => getAtt(ipSet(t.ipSets.find((x) => x.id === id)!), "Arn")) }
+        : { OverrideAction: r.overrideToCount ? { Count: {} } : { None: {} }, Statement: { ManagedRuleGroupStatement: { VendorName: "AWS", Name: r.group, RuleActionOverrides: Object.entries(r.ruleActions).map(([Name, to]) => ({ Name, ActionToUse: doing(to) })) } } }),
+      VisibilityConfig: visibility(r.name),
+    })), Tags: tagList(a.tags),
+  });
+}
+
+/** The template for us-east-1, or an empty text when nothing has to be there. Its outputs are the ARNs that the other template asks for. */
+export function toCloudFormationEdge(t: AwsTopology): string {
+  const acls = t.webAcls.filter((a) => scopeOf(a) === "cloudfront");
+  if (!acls.length && !t.ipSets.some((x) => scopeOf(x) === "cloudfront")) return "";
+  const unique = uniqueNames(logicalId);
+  const names = (kind: string) => namesById(unique, (r: Resource) => `${kind} ${nameWords(r)}`);
+  const webAcl = names("WebAcl"), ipSet = names("IpSet");
+  const lines: string[] = [];
+  wafResources(t, "cloudfront", (id, Type, Properties) => lines.push(...toYaml({ [id]: { Type, Properties } }, 2)), webAcl, ipSet);
+  const outputs = Object.fromEntries(acls.map((a) => [unique(`${webAcl(a)} Arn`), { Description: `The ARN of the web ACL ${a.name}, for the parameter of main.yaml`, Value: getAtt(webAcl(a), "Arn") }]));
+  return [
+    "# Generated by PacketWalk. Deploy with:",
+    `#   aws cloudformation deploy --region ${CLOUDFRONT_WAF_REGION} --stack-name packetwalk-edge --template-file ${EDGE_FILE}`,
+    'AWSTemplateFormatVersion: "2010-09-09"',
+    "Description: Web ACLs for CloudFront built in PacketWalk",
+    "Resources:", ...lines,
+    ...(acls.length ? ["Outputs:", ...toYaml(outputs, 2)] : []),
+    "",
+  ].join("\n");
+}
+
 export function toCloudFormation(topology: AwsTopology): string {
   const t: AwsTopology = { ...topology, securityGroups: topology.securityGroups.map((g) => liveRules(topology, g)) };
   const unique = uniqueNames(logicalId);
@@ -93,6 +133,9 @@ export function toCloudFormation(topology: AwsTopology): string {
   const listParameters = new Map(managedListsUsed(t).map((s) => [s.list.id, { name: unique(`${s.key} PrefixListId`), service: s }]));
   const names = (kind: string) => namesById(unique, (r: Resource) => `${kind} ${nameWords(r)}`);
   const [vpc, subnet, table, gateway, eip, nat, group, acl, list, instance, peering, tgw, tgwAttachment, tgwTable, dhcp, zone, endpoint, bucket, webAcl, ipSet, resolver, resolverRule, balancer, targetGroup, listener, distribution] = ["Vpc", "Subnet", "RouteTable", "InternetGateway", "ElasticIp", "NatGateway", "SecurityGroup", "NetworkAcl", "PrefixList", "Instance", "Peering", "TransitGateway", "TgwAttachment", "TgwRouteTable", "DhcpOptions", "HostedZone", "Endpoint", "Bucket", "WebAcl", "IpSet", "ResolverEndpoint", "ResolverRule", "LoadBalancer", "TargetGroup", "Listener", "Distribution"].map(names);
+
+  /** The web ACLs that distributions have, by id: they're in the other template. */
+  const aclParameters = new Map(t.webAcls.filter((a) => t.distributions.some((d) => d.webAclId === a.id)).map((a) => [a.id, { name: unique(`${webAcl(a)} Arn`), acl: a }]));
 
   const lines: string[] = [];
   const comment = (text: string) => lines.push(`  # ${text}`);
@@ -345,23 +388,12 @@ export function toCloudFormation(topology: AwsTopology): string {
       resource(at, "AWS::ElasticLoadBalancingV2::Listener", { LoadBalancerArn: ref(balancer(l)), Port: x.port, Protocol: x.protocol, DefaultActions: [action(x.defaultAction)] });
       for (const r of x.rules) resource(unique(`${at} Rule ${r.priority}`), "AWS::ElasticLoadBalancingV2::ListenerRule", {
         ListenerArn: ref(at), Priority: r.priority, Actions: [action(r.action)],
-        Conditions: [...(r.hosts.length ? [{ Field: "host-header", HostHeaderConfig: { Values: r.hosts } }] : []), ...(r.paths.length ? [{ Field: "path-pattern", PathPatternConfig: { Values: r.paths } }] : [])],
+        Conditions: [...(r.hosts.length ? [{ Field: "host-header", HostHeaderConfig: { Values: r.hosts } }] : []), ...(r.paths.length ? [{ Field: "path-pattern", PathPatternConfig: { Values: r.paths } }] : []), ...(r.headers ?? []).map((h) => ({ Field: "http-header", HttpHeaderConfig: { HttpHeaderName: h.name, Values: h.values } }))],
       });
     }
   }
   // -- AWS WAF
-  for (const x of t.ipSets) resource(ipSet(x), "AWS::WAFv2::IPSet", { Name: x.name, Scope: "REGIONAL", IPAddressVersion: "IPV4", Addresses: x.addresses.length ? x.addresses : NO_ITEMS, Tags: tagList(x.tags) });
-  const doing = (a: WafAction): Yaml => ({ [{ allow: "Allow", block: "Block", count: "Count" }[a]]: {} });
-  const visibility = (name: string): Yaml => ({ CloudWatchMetricsEnabled: true, MetricName: wafMetric(name), SampledRequestsEnabled: true });
-  for (const a of t.webAcls) resource(webAcl(a), "AWS::WAFv2::WebACL", {
-    Name: a.name, Scope: "REGIONAL", DefaultAction: doing(a.defaultAction), VisibilityConfig: visibility(a.name),
-    Rules: a.rules.map((r) => ({
-      Name: r.name, Priority: r.priority,
-      ...(r.type === "own" ? { Action: doing(r.action), Statement: allOf(r.statements, (id) => getAtt(ipSet(t.ipSets.find((x) => x.id === id)!), "Arn")) }
-        : { OverrideAction: r.overrideToCount ? { Count: {} } : { None: {} }, Statement: { ManagedRuleGroupStatement: { VendorName: "AWS", Name: r.group, RuleActionOverrides: Object.entries(r.ruleActions).map(([Name, to]) => ({ Name, ActionToUse: doing(to) })) } } }),
-      VisibilityConfig: visibility(r.name),
-    })), Tags: tagList(a.tags),
-  });
+  wafResources(t, "regional", resource, webAcl, ipSet);
   for (const l of t.loadBalancers) {
     const a = t.webAcls.find((x) => x.id === l.webAclId);
     // `Ref` gives a load balancer's ARN (aws-resource-elasticloadbalancingv2-loadbalancer.html).
@@ -373,6 +405,7 @@ export function toCloudFormation(topology: AwsTopology): string {
 
   // -- CloudFront. It belongs to no Region, so a stack in any Region can make it.
   if (t.distributions.length) comment(DISTRIBUTION_TEXT);
+  if ([...t.webAcls, ...t.ipSets].some((x) => scopeOf(x) === "cloudfront")) comment(EDGE_TEXT(aclParameters.size));
   const controls = new Map<string, string>();
   for (const d of t.distributions) for (const o of d.origins) if (o.type === "bucket" && o.accessControl) {
     const id = unique(`${distribution(d)} AccessControl`);
@@ -384,12 +417,12 @@ export function toCloudFormation(topology: AwsTopology): string {
     const l = originBalancer(t, o), b = originBucket(t, o);
     const control = controls.get(`${d.id} ${o.id}`);
     if (!l && !b) comment(GONE_ORIGIN_TEXT(d, o.domainName));
-    return { Id: o.id, DomainName: l ? getAtt(balancer(l), "DNSName") : b ? getAtt(bucket(b), "RegionalDomainName") : o.domainName, OriginPath: o.path, OriginAccessControlId: control && getAtt(control, "Id"),
+    return { Id: o.id, DomainName: l ? getAtt(balancer(l), "DNSName") : b ? getAtt(bucket(b), "RegionalDomainName") : o.domainName, OriginPath: o.path, OriginCustomHeaders: o.type === "load-balancer" ? o.customHeaders?.map((h) => ({ HeaderName: h.name, HeaderValue: h.value })) : undefined, OriginAccessControlId: control && getAtt(control, "Id"),
       ...(o.type === "bucket" ? { S3OriginConfig: { OriginAccessIdentity: "" } } : { CustomOriginConfig: { OriginProtocolPolicy: o.protocol, HTTPPort: o.httpPort, HTTPSPort: o.httpsPort, OriginSSLProtocols: ["TLSv1.2"] } }) };
   };
   const behavior = (b: CacheBehavior) => ({ TargetOriginId: b.originId, ViewerProtocolPolicy: b.viewerProtocol, AllowedMethods: allowedMethods(b), CachePolicyId: CLOUDFRONT_POLICIES.CachingDisabled, OriginRequestPolicyId: b.originRequestPolicy && CLOUDFRONT_POLICIES[b.originRequestPolicy] });
   for (const d of t.distributions) resource(distribution(d), "AWS::CloudFront::Distribution", {
-    DistributionConfig: { Enabled: d.enabled, Comment: d.comment, DefaultRootObject: d.defaultRootObject, Origins: d.origins.map((o) => origin(d, o)), DefaultCacheBehavior: behavior(d.defaultBehavior), CacheBehaviors: d.behaviors.map((b) => ({ PathPattern: b.pathPattern, ...behavior(b) })) }, Tags: tagList(d.tags),
+    DistributionConfig: { Enabled: d.enabled, Comment: d.comment, DefaultRootObject: d.defaultRootObject, Origins: d.origins.map((o) => origin(d, o)), DefaultCacheBehavior: behavior(d.defaultBehavior), CacheBehaviors: d.behaviors.map((b) => ({ PathPattern: b.pathPattern, ...behavior(b) })), WebACLId: d.webAclId && ref(aclParameters.get(d.webAclId)!.name) }, Tags: tagList(d.tags),
   });
   for (const b of t.buckets) {
     const readers = readersOf(t, b), gone = (b.readableBy?.length ?? 0) - readers.length;
@@ -405,10 +438,12 @@ export function toCloudFormation(topology: AwsTopology): string {
     for (const os of Object.keys(IMAGE_PARAMETERS) as OperatingSystem[]) if (t.instances.some((i) => i.os === os)) parameters[imageParameter(os)] = { Type: "AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>", Default: IMAGE_PARAMETERS[os] };
   }
   for (const { name, service } of listParameters.values()) parameters[name] = { Type: "String", Description: `The ID of AWS's own prefix list ${service.serviceName}. To find it: aws ec2 describe-managed-prefix-lists --filters Name=prefix-list-name,Values=${service.serviceName}` };
+  for (const { name, acl: a } of aclParameters.values()) parameters[name] = { Type: "String", Description: `The ARN of the web ACL ${a.name}, from the outputs of the stack made with ${EDGE_FILE}` };
+  const given = [...[...listParameters.values()].map((p) => `${p.name}=<pl-...>`), ...[...aclParameters.values()].map((p) => `${p.name}=<arn:aws:wafv2:...>`)];
   const hasResources = lines.some((l) => !l.startsWith("  #"));
   return [
     "# Generated by PacketWalk. Deploy with:",
-    `#   aws cloudformation deploy --region ${REGION.code} --stack-name packetwalk --template-file main.yaml${[...listParameters.values()].map((p, n) => `${n ? "" : " --parameter-overrides"} ${p.name}=<pl-...>`).join("")}`,
+    `#   aws cloudformation deploy --region ${REGION.code} --stack-name packetwalk --template-file main.yaml${given.length ? ` --parameter-overrides ${given.join(" ")}` : ""}`,
     // The only valid value: https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/format-version-structure.html
     'AWSTemplateFormatVersion: "2010-09-09"',
     "Description: A network built in PacketWalk",

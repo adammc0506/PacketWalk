@@ -7,6 +7,7 @@ import { awsHref } from "../../shared/nav";
 import { BladeLayout, Cmd, Empty, Essentials, Status } from "../../shared/ui";
 import { httpMark } from "../lastTest";
 import { useAwsStore } from "../store";
+import { Verdict } from "./wafVerdict";
 import { GroupPicker, picked, ZonePicker, zonesOf } from "./pickers";
 import { AwsBlade, AwsNotFound, DeleteButton, Refusal, ResourceLink, useAction } from "../ui";
 
@@ -246,7 +247,7 @@ function ListenerPanel({ balancer: l, listener: x }: { balancer: aws.LoadBalance
           {x.rules.map((r) => (
             <tr key={r.id}>
               <td>{r.priority}</td>
-              <td>{[r.hosts.length ? `Host is ${r.hosts.join(" or ")}` : "", r.paths.length ? `Path is ${r.paths.join(" or ")}` : ""].filter(Boolean).join(", and ")}</td>
+              <td>{[r.hosts.length ? `Host is ${r.hosts.join(" or ")}` : "", r.paths.length ? `Path is ${r.paths.join(" or ")}` : "", ...(r.headers ?? []).map((h) => `Header ${h.name} is ${h.values.join(" or ")}`)].filter(Boolean).join(", and ")}</td>
               <td><ActionText action={r.action} /></td>
               <td className="rule-actions"><button type="button" className="link" aria-label={`Edit rule ${r.priority} of ${name}`} onClick={() => setEditing(r.id)}>Edit</button><button type="button" className="link" aria-label={`Delete rule ${r.priority} of ${name}`} onClick={() => run((d) => aws.deleteListenerRule(d, l.id, x.id, r.id))}>Delete</button></td>
             </tr>
@@ -285,7 +286,9 @@ function RuleForm({ balancer: l, listener: x, rule, onClose }: { balancer: aws.L
   const [hosts, setHosts] = useState(rule?.hosts.join("\n") ?? "");
   const [paths, setPaths] = useState(rule?.paths.join("\n") ?? "");
   const [draft, setDraft] = useState(() => draftOf(rule?.action, groupsFor(t, l.vpcId, x.protocol, l.id)[0]?.id));
-  const save = () => run((d) => aws.saveListenerRule(d, l.id, x.id, { priority: Number(priority), hosts: hosts.split(/\s+/), paths: paths.split(/\s+/), action: actionOf(draft) }, rule?.id));
+  const [headers, setHeaders] = useState(rule?.headers?.map((h) => ({ name: h.name, values: h.values.join("\n") })) ?? []);
+  const setHeader = (n: number, to: Partial<(typeof headers)[number]>) => setHeaders(headers.map((h, k) => (k === n ? { ...h, ...to } : h)));
+  const save = () => run((d) => aws.saveListenerRule(d, l.id, x.id, { priority: Number(priority), hosts: hosts.split(/\s+/), paths: paths.split(/\s+/), headers: headers.map((h) => ({ name: h.name, values: h.values.split("\n") })), action: actionOf(draft) }, rule?.id));
   return (
     <form className="aws-after" onSubmit={(e) => { e.preventDefault(); if (save()) onClose(); }}>
       <h3>{rule ? `Rule ${rule.priority}` : "Add rule"}</h3>
@@ -295,7 +298,17 @@ function RuleForm({ balancer: l, listener: x, rule, onClose }: { balancer: aws.L
         <label>Host header is<textarea className="mono" rows={2} value={hosts} onChange={(e) => setHosts(e.target.value)} placeholder="*.example.com" /></label>
         <label>Path is<textarea className="mono" rows={2} value={paths} onChange={(e) => setPaths(e.target.value)} placeholder="/api/*" /></label>
       </div>
-      <p className="hint">One pattern on each line. * stands for any characters, ? for exactly one. Paths are case-sensitive and host names aren't. With both filled in, both have to match. The lowest priority that matches wins. Conditions on headers, methods, query strings and source addresses aren't simulated.</p>
+      {headers.map((h, n) => (
+        <fieldset className="aws-groups waf-statement" key={n}><legend>HTTP header {n + 1}</legend>
+          <div className="form-grid">
+            <label>Header name<input className="mono" value={h.name} onChange={(e) => setHeader(n, { name: e.target.value })} placeholder="X-Custom-Header" /></label>
+            <label>Header value is<textarea className="mono" rows={2} value={h.values} onChange={(e) => setHeader(n, { values: e.target.value })} placeholder="random-value-1234567890" /></label>
+          </div>
+          <button type="button" className="link" aria-label={`Remove header ${n + 1}`} onClick={() => setHeaders(headers.filter((_, k) => k !== n))}>Remove</button>
+        </fieldset>
+      ))}
+      <div className="actions"><button type="button" className="cmd" onClick={() => setHeaders([...headers, { name: "", values: "" }])}>Add HTTP header condition</button></div>
+      <p className="hint">One pattern on each line. * stands for any characters, ? for exactly one. Paths are case-sensitive; host names and headers aren't. Every condition you fill in has to match. The lowest priority that matches wins. Conditions on methods, query strings and source addresses aren't simulated.</p>
       <ActionFields balancer={l} protocol={x.protocol} draft={draft} onChange={setDraft} />
       <div className="actions"><button className="cmd primary" type="submit">Save rule</button><button className="cmd" type="button" onClick={onClose}>Cancel</button></div>
     </form>
@@ -374,12 +387,16 @@ function Test({ balancer: l }: { balancer: aws.LoadBalancer }) {
   const [body, setBody] = useState("");
   const [agent, setAgent] = useState("Mozilla/5.0");
   const webAcl = t.webAcls.find((x) => x.id === l.webAclId);
+  const [header, setHeader] = useState("");
+  const looksAtHeaders = !!webAcl || l.listeners.some((x) => x.rules.some((r) => r.headers?.length));
   const [turn, setTurn] = useState(0);
   const [result, setResult] = useState<ReturnType<typeof aws.requestToLoadBalancer>>();
   const send = () => {
     // A browser encodes what an address can't hold.
     const path = `/${uri.trim().replace(/^\/+/, "").replace(/[\s"<>]/g, encodeURIComponent)}`;
-    const details = webAcl ? { method: body ? "POST" : "GET", ...(body ? { body } : {}), headers: { "user-agent": agent.trim() } } : undefined;
+    const [, name, value] = /^([^:]+):(.*)$/.exec(looksAtHeaders ? header : "") ?? [];
+    const extra = name ? { [name.trim().toLowerCase()]: value.trim() } : {};
+    const details = webAcl ? { method: body ? "POST" : "GET", ...(body ? { body } : {}), headers: { "user-agent": agent.trim(), ...extra } } : { headers: extra };
     const r = aws.requestToLoadBalancer(t, l, { source, port: Number(port), host: host.trim() || aws.loadBalancerDnsName(l), uri: path, turn, details });
     const from = source === aws.INTERNET ? "Internet" : aws.nameOf(t.instances.find((i) => i.id === source)!) || source;
     recordTest({ label: `${from}: GET ${path} from ${l.name}`, request: r.request, trace: r.trace });
@@ -399,6 +416,7 @@ function Test({ balancer: l }: { balancer: aws.LoadBalancer }) {
           <label>Path<input className="mono" value={uri} onChange={(e) => setUri(e.target.value)} /></label>
           <label>Host header (optional)<input className="mono" value={host} onChange={(e) => setHost(e.target.value)} placeholder="The DNS name" /></label>
           {webAcl && <label>User-Agent header<input className="mono" value={agent} onChange={(e) => setAgent(e.target.value)} /></label>}
+          {looksAtHeaders && <label>Another header (optional)<input className="mono" value={header} onChange={(e) => setHeader(e.target.value)} placeholder="X-Custom-Header: value" /></label>}
           {webAcl && <label>Body, to send a form (optional)<input className="mono" value={body} onChange={(e) => setBody(e.target.value)} placeholder="user=ann&comment=hello" /></label>}
         </div>
         <p className="hint">Send it again to see the next healthy target take its turn. Requests go to the node in the first zone.{webAcl && <> The web ACL <a href={awsHref("webacls", webAcl.id, "rules")}>{webAcl.name}</a> inspects each request first. Try <code>/?q=' OR '1'='1</code> or <code>/?file=../../etc/passwd</code>.</>}</p>
@@ -407,7 +425,7 @@ function Test({ balancer: l }: { balancer: aws.LoadBalancer }) {
       {result && (
         <section className="panel" aria-label="Result">
           <div role="status" className={`banner ${good ? "ok" : "bad"}`}><strong>{a ? `HTTP ${aws.statusLine(a.status)}` : "No answer"}</strong>{a ? `, from ${a.from === "target" ? "a target" : "the load balancer itself"}` : ""}: {a ? a.why : result.trace.summary}</div>
-          {a?.waf && <p>AWS WAF: <strong>{a.waf.action === "block" ? "blocked" : "allowed"}</strong> by {a.waf.by ? <>rule {a.waf.by.rule}{a.waf.by.inGroup && <> (<code>{a.waf.by.inGroup}</code>)</>}</> : "the default action"}{a.waf.counted.length > 0 && <>, counted by {a.waf.counted.map((m) => m.inGroup ?? m.rule).join(", ")}</>}.</p>}
+          <Verdict waf={a?.waf} />
           {a?.body && <p className="mono">{a.body}</p>}
           <h3>Step by step</h3>
           <Steps trace={result.trace} />

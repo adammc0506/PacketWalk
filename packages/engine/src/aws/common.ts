@@ -34,7 +34,7 @@ export const QUOTAS = {
   /** https://docs.aws.amazon.com/waf/latest/developerguide/limits.html. The capacity, reference statements, addresses and transformations are fixed quotas. */
   webAclsPerRegion: 100, ipSetsPerRegion: 100, wcusPerWebAcl: 5000, referenceStatementsPerWebAcl: 50, addressesPerIpSet: 10_000, transformationsPerStatement: 10, charactersPerStringMatch: 200,
   /** https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cloudfront-limits.html */
-  distributionsPerAccount: 500, originsPerDistribution: 100, behaviorsPerDistribution: 75,
+  distributionsPerAccount: 500, originsPerDistribution: 100, behaviorsPerDistribution: 75, customHeadersPerOrigin: 30, distributionsPerWebAcl: 100,
   prefixListsPerRegion: 100, entriesPerPrefixList: 1000,
 } as const;
 

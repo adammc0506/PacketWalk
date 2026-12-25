@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 5.2c by 011d39 at 2026-12-25T13:12:47Z
+Claim: none
 
 ## Claiming a step
 
@@ -195,7 +195,7 @@ Vendor docs, for every step:
 - [x] **5.2a AWS WAF on load balancers.** (5.2 was split.) Regional web ACLs with priority, Allow, Block and Count, IP sets, part of two AWS managed rule groups with overrides, on an Application Load Balancer.
   Request parsing and attack patterns shared with the Azure WAF through `shared/http.ts`.
 - [x] **5.2b CloudFront.** (Split again.) Distributions with origins (an ALB, an S3 bucket) and cache behaviours by path, the default domain name, 502 and 504 for an origin that can't be reached, and CloudFront's managed prefix list, so that an ALB can take requests from CloudFront only.
-- [ ] **5.2c CloudFront: web ACL and secret header.** A web ACL for CloudFront (its own scope, in us-east-1; IP sets have a scope too), and the other half of keeping people from going round it: a custom origin header (`CustomHeaders`) that a listener rule with an HTTP header condition or a web ACL checks.
+- [x] **5.2c CloudFront: web ACL and secret header.** A web ACL for CloudFront (its own scope, in us-east-1; IP sets have a scope too), and the other half of keeping people from going round it: a custom origin header (`CustomHeaders`) that a listener rule with an HTTP header condition or a web ACL checks.
   Done when: tests cover a request blocked at the edge, and an ALB that answers only requests with the header. Then update the text of `KeepOut` in `pages/distributions.tsx` and the hint on the Web ACLs page, which say this isn't simulated yet.
 - [ ] **5.3 Network Firewall.** Firewall endpoints per AZ, stateless then stateful rule groups, domain lists, central inspection VPC on the
   TGW with appliance mode, and symmetric routing. Lab "Inspect traffic between VPCs".
@@ -665,3 +665,14 @@ tabs on a bucket, a box above the VPCs on the map. `regression.cjs`: "aws cloudf
 - Simplified, and mostly said on screen: nothing is cached, error responses included, and the export uses CachingDisabled; changes work at once; one address for viewers and one for origins, both simulated; one origin access control per origin, always signing. The console picks HTTPS only for a load balancer; here it's HTTP only, because listeners have no HTTPS. HTTPS to one is 502 or 504.
   Not simulated: other origins (Network Load Balancers, instances, any other name), VPC origins, origin groups, custom error pages, your own domain names and certificates, cache policies, signed URLs, geographic restrictions, functions, IPv6.
 - `shell.test.ts` expects the new empty list, as in earlier steps.
+
+**5.2c CloudFront: web ACL and secret header (2026-12-25).** `WebAcl.scope` and `IpSet.scope` are "cloudfront", or absent for regional, so older saves load as they were (`scopeOf` in `aws/waf.ts`). `Distribution.webAclId` is set by `setDistributionWebAcl` in `cloudfront.ts`. `answerAtEdge` inspects first; `answer.waf` is the verdict at the edge, `answer.backend.answer.waf` the load balancer's own.
+Load balancer origins have `customHeaders`, listener rules have `headers`, and `headerCheck` in `edge.ts` tries a load balancer with and without them. `toCloudFormationEdge` writes a second template, for us-east-1, whose output is a parameter of the first; Terraform gives those resources a `region`. Tests: `test/aws/edgeProtection.test.ts`. Web: AWS WAF on a distribution's General tab, custom headers
+on its origins, "HTTP header" conditions on listener rules, a resource type for web ACLs and IP sets, "+ WAF" on the map, `pages/wafVerdict.tsx`. `regression.cjs`: "aws edge protection".
+- For 5.3: nothing here touches VPC traffic. A lab "keep people from going round CloudFront" would fit in `aws-delivery`; it isn't a step in this file.
+- Pages used (docs.aws.amazon.com): AmazonCloudFront/latest/DeveloperGuide add-origin-custom-headers, restrict-access-to-load-balancer, cloudfront-limits, distribution-web-awswaf, DownloadDistValuesGeneral, http-403-permission-denied; cloudfront/latest/APIReference UpdateDistribution; waf/latest/developerguide cloudfront-waf-use-cases, web-acl-associating-aws-resource, web-acl-creating,
+  web-acl-setting-body-inspection-limit, waf-oversize-request-components, waf-ip-set-managing, waf-ip-set-creating, limits; waf/latest/APIReference AssociateWebACL, CreateIPSet, DeleteWebACL; elasticloadbalancing/latest/application rule-condition-types; its APIReference RuleCondition, HttpHeaderConditionConfig; CloudFormation WAFv2 WebACL, ListenerRule HttpHeaderConfig, CloudFront Distribution Origin and OriginCustomHeader.
+  Terraform's arguments in `@pulumi/aws` 7.58. cfn-lint accepts both templates (only W3010). Read with WebFetch, from copies up to eleven weeks old.
+- Not settled by the docs: whether AWS WAF comes before the redirect to HTTPS (here it does, and the General tab says so); whether the quotas on custom headers are per origin (they are here); a custom header without a value or there twice (refused); which code a wrong scope gets (WAFInvalidParameterException, and InvalidWebACLId on a distribution);
+  whether CloudFront appends the viewer's address to a custom X-Forwarded-For (here the custom value is what's sent).
+- Simplified: custom headers only for load balancer origins, not buckets; no regex values in header conditions; a header that's there twice in one request isn't possible here. Raising the 16 KB body limit isn't simulated.

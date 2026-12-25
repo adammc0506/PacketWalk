@@ -80,9 +80,9 @@ export function AwsMap({ vpcs }: { vpcs: aws.Vpc[] }) {
         )}
         {front.slice(0, 2).map((d, k) => (
           <a key={d.id} href={awsHref("distributions", d.id)}>
-            <title>{`CloudFront distribution ${aws.labelOf(d)}: ${d.domainName}${d.enabled ? "" : ", disabled"}`}</title>
+            <title>{`CloudFront distribution ${aws.labelOf(d)}: ${d.domainName}${d.webAclId ? ", with a web ACL" : ""}${d.enabled ? "" : ", disabled"}`}</title>
             <rect x={columnX(k)} y={EDGE} width={COL} height={36} rx="8" className={`cdn-box${d.enabled ? "" : " pending"}`} />
-            <text x={columnX(k) + 10} y={EDGE + 15} className="az-name">☁ CloudFront{k === 1 && front.length > 2 ? ` (+${front.length - 2} more)` : ""}{d.enabled ? "" : " (disabled)"}</text>
+            <text x={columnX(k) + 10} y={EDGE + 15} className="az-name">☁ CloudFront{d.webAclId && " + WAF"}{k === 1 && front.length > 2 ? ` (+${front.length - 2} more)` : ""}{d.enabled ? "" : " (disabled)"}</text>
             <text x={columnX(k) + 10} y={EDGE + 30} className="vm-ip">{shown(d, 26)}</text>
           </a>
         ))}
