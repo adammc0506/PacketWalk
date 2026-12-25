@@ -1,9 +1,10 @@
 // What the CloudFormation and Terraform exports share: identifiers, images, and what differs from a network AWS has just made.
-import { isDefaultGroup } from "./securityGroups";
+import { activePeering } from "./peering";
+import { isDefaultGroup, isStaleRule } from "./securityGroups";
 import { gatewayOf } from "./internetGateways";
 import { newDefaultNetworkAcl } from "./defaults";
 import { routeState } from "./routes";
-import { labelOf, shownName, type AwsTopology, type Instance, type NetworkAcl, type OperatingSystem, type Resource, type Route, type RouteTable, type SecurityGroup, type SecurityGroupRule, type TrafficMatch } from "./topology";
+import { labelOf, shownName, type AwsTopology, type Instance, type NetworkAcl, type OperatingSystem, type Resource, type Route, type RouteTable, type SecurityGroup, type SecurityGroupRule, type TrafficMatch, type VpcPeeringConnection } from "./topology";
 
 /**
  * Systems Manager public parameters that always hold the newest image's id. PacketWalk's instances have no image, and an exported one needs one.
@@ -47,6 +48,30 @@ export const nameWords = (r: Resource): string => shownName(r).slice(0, 60);
 export function splitRoutes(t: AwsTopology, rt: RouteTable): { active: Route[]; blackhole: Route[] } {
   return { active: rt.routes.filter((r) => routeState(t, rt, r) === "active"), blackhole: rt.routes.filter((r) => routeState(t, rt, r) === "blackhole") };
 }
+
+/** Why a blackhole route is left out, for a comment. */
+export function blackholeText(t: AwsTopology, { destination, target }: Route, where = ""): string {
+  const pending = t.peeringConnections.some((p) => target.type !== "local" && p.id === target.id && p.status === "pending-acceptance");
+  return `Left out: the blackhole route for ${destination}${where}. Its target, ${target.type === "local" ? "" : target.id}, ${pending ? "isn't accepted yet" : "is gone or detached"}.`;
+}
+
+/** Connections that can be deployed: a failed one can't. */
+export const exportedPeerings = (t: AwsTopology): VpcPeeringConnection[] => t.peeringConnections.filter((p) => p.status !== "failed");
+
+/** The secondary CIDR blocks of both VPCs. They go first: while a request is pending, "the owner of the requester VPC cannot add any CIDR block" (vpc-cidr-blocks.html, VPC user guide). */
+export const blocksBefore = (t: AwsTopology, p: VpcPeeringConnection): { vpcId: string; cidr: string }[] =>
+  [p.requesterVpcId, p.accepterVpcId].flatMap((vpcId) => t.vpcs.find((v) => v.id === vpcId)!.cidrs.slice(1).map((cidr) => ({ vpcId, cidr })));
+
+/** The connection a rule needs, because it names a group in a peer VPC: "the VPC peering connection must be in the `active` state" (vpc-peering-security-groups.html). */
+export function peeringForRule(t: AwsTopology, g: SecurityGroup, r: SecurityGroupRule): VpcPeeringConnection | undefined {
+  const other = "groupId" in r.peer && r.peer.vpcId !== undefined && r.peer.vpcId !== g.vpcId ? r.peer.vpcId : undefined;
+  return other === undefined ? undefined : activePeering(t, g.vpcId, other);
+}
+
+/** A group's rules without the stale ones, which name a group that isn't there or can't be reached. */
+export const liveRules = (t: AwsTopology, g: SecurityGroup): SecurityGroup => ({ ...g, inbound: g.inbound.filter((r) => !isStaleRule(t, g, r)), outbound: g.outbound.filter((r) => !isStaleRule(t, g, r)) });
+export const staleCount = (t: AwsTopology, g: SecurityGroup): number => [...g.inbound, ...g.outbound].filter((r) => isStaleRule(t, g, r)).length;
+export const staleText = (g: SecurityGroup, n: number): string => `Left out: ${n} stale rule${n > 1 ? "s" : ""} of the security group ${commentText(g)}, naming a group in a VPC that isn't peered any more or a group that was deleted.`;
 
 const traffic = ({ protocol, from, to }: TrafficMatch) => [protocol, from, to];
 

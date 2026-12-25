@@ -3,6 +3,7 @@ import { broadcastOf, flag, gatewayOf, maskOf, parseCurl, tokens } from "../shar
 import { dnsServerIp } from "./cidr";
 import { publicIpOf, subnetOf } from "./instances";
 import { networkAclFor, networkAclVerdict } from "./networkAcls";
+import { otherVpcId, peeringsOf } from "./peering";
 import { vpcOf } from "./routes";
 import { nameOf, REGION, type AwsTopology, type Instance, type Subnet, type Vpc } from "./topology";
 import { walk, type AwsTrace, type AwsWalkRequest } from "./walk";
@@ -266,10 +267,12 @@ function traceroute(t: AwsTopology, i: Instance, subnet: Subnet, args: string[],
   return { test: done, lines: [...head, ...lines, ...(notes.length ? ["", ...notes] : []), ...(reached(tr) ? [] : why(tr))] };
 }
 
-/** Commands to try from an instance, aimed at a neighbour in its VPC (one that listens, if any) and at the internet. */
+/** Commands to try from an instance, aimed at a neighbour in its VPC (one that listens, if any), or else in a peered one, and at the internet. */
 export function exampleCommands(t: AwsTopology, i: Instance): string[] {
   const vpcId = subnetOf(t, i)?.vpcId;
-  const others = t.instances.filter((x) => x.id !== i.id && x.state === "running" && subnetOf(t, x)?.vpcId === vpcId);
+  const runningIn = (vpcs: string[]) => t.instances.filter((x) => x.id !== i.id && x.state === "running" && vpcs.includes(subnetOf(t, x)?.vpcId ?? ""));
+  const near = vpcId ? runningIn([vpcId]) : [];
+  const others = near.length || !vpcId ? near : runningIn(peeringsOf(t, vpcId).filter((p) => p.status === "active").map((p) => otherVpcId(p, vpcId)));
   const tcpPort = (x: Instance) => x.listening.find((l) => l.protocol === "tcp")?.port;
   const peer = others.find(tcpPort) ?? others[0];
   const win = i.os === "Windows";

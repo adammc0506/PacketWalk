@@ -1,14 +1,18 @@
-// Adding, changing and deleting routes to internet gateways and NAT gateways.
+// Adding, changing and deleting routes to internet gateways, NAT gateways and VPC peering connections.
 import type { Cidr } from "../shared/ip";
 import { canonicalCidr, cidrCovers } from "./cidr";
-import { noGateway, noNatGateway, noTable, QUOTAS, replace } from "./common";
+import { noGateway, noNatGateway, noPeering, noTable, QUOTAS, replace } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
 import { RESERVED_DESTINATION, routesOf } from "./routes";
 import type { AwsTopology, Route, RouteTable, RouteTarget } from "./topology";
 
 /** The API has a parameter per kind of target, and a route has one target: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateRoute.html */
-export type TargetInput = { gatewayId: string; natGatewayId?: undefined } | { natGatewayId: string; gatewayId?: undefined };
-const targetOf = (x: TargetInput): Exclude<RouteTarget, { type: "local" }> => (x.natGatewayId !== undefined ? { type: "nat-gateway", id: x.natGatewayId } : { type: "internet-gateway", id: x.gatewayId });
+export type TargetInput =
+  | { gatewayId: string; natGatewayId?: undefined; vpcPeeringConnectionId?: undefined }
+  | { natGatewayId: string; gatewayId?: undefined; vpcPeeringConnectionId?: undefined }
+  | { vpcPeeringConnectionId: string; gatewayId?: undefined; natGatewayId?: undefined };
+const targetOf = (x: TargetInput): Exclude<RouteTarget, { type: "local" }> => (x.natGatewayId !== undefined ? { type: "nat-gateway", id: x.natGatewayId }
+  : x.vpcPeeringConnectionId !== undefined ? { type: "vpc-peering-connection", id: x.vpcPeeringConnectionId } : { type: "internet-gateway", id: x.gatewayId });
 
 /** The gateway must be "attached to your VPC": https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateRoute.html */
 function targetProblem(t: AwsTopology, rt: RouteTable, { type, id }: Exclude<RouteTarget, { type: "local" }>): AwsError | null {
@@ -17,6 +21,14 @@ function targetProblem(t: AwsTopology, rt: RouteTable, { type, id }: Exclude<Rou
     const nat = t.natGateways.find((n) => n.id === id);
     if (!nat) return noNatGateway(id).error;
     return nat.vpcId === rt.vpcId ? null : refuse("InvalidParameterValue", `Route table ${rt.id} and NAT gateway ${id} belong to different VPCs.`).error;
+  }
+  if (type === "vpc-peering-connection") {
+    // Any destination is accepted: whether the peer VPC has it shows when traffic gets there (see `throughPeering` in walk.ts). One that's still pending is fine
+    // too: https://docs.aws.amazon.com/vpc/latest/peering/vpc-peering-routing.html. The docs say nothing about a failed one.
+    const p = t.peeringConnections.find((x) => x.id === id);
+    if (!p) return noPeering(id).error;
+    if (p.requesterVpcId !== rt.vpcId && p.accepterVpcId !== rt.vpcId) return refuse("InvalidParameterValue", `Route table ${rt.id} is in ${rt.vpcId}, which isn't one of the two VPCs of ${id}.`).error;
+    return p.status === "failed" ? refuse("InvalidStateTransition", `${id} is failed, so nothing can be routed to it.`).error : null;
   }
   const igw = t.internetGateways.find((g) => g.id === id);
   if (!igw) return noGateway(id).error;
@@ -40,7 +52,7 @@ function insideVpcProblem(t: AwsTopology, rt: RouteTable, cidr: Cidr, target: Ro
   const local = routesOf(t, rt).find((r) => r.target.type === "local" && r.destination !== cidr && cidrCovers(r.destination, cidr));
   if (!local) return null;
   const bad = (message: string): AwsError => ({ code: "InvalidParameterValue", message: `${cidr} is more specific than the local route ${local.destination}. ${message}` });
-  if (target.type === "internet-gateway") return bad("Such a route can't go to an internet gateway: only to a NAT gateway, a network interface or a Gateway Load Balancer endpoint.");
+  if (target.type !== "nat-gateway") return bad(`Such a route can't go to ${target.type === "internet-gateway" ? "an internet gateway" : "a VPC peering connection"}: only to a NAT gateway, a network interface or a Gateway Load Balancer endpoint.`);
   return t.subnets.some((s) => s.vpcId === rt.vpcId && s.cidr === cidr) ? null : bad("Its destination must be the whole CIDR block of one of the VPC's subnets.");
 }
 
@@ -92,6 +104,6 @@ export function routeProblems(t: AwsTopology): (AwsError | null)[] {
     if (r.target.type === "local") return null;
     const destination = canonicalCidr(r.destination);
     if (!destination) return { code: "InvalidParameterValue", message: `'${r.destination}' in ${rt.id} isn't an IPv4 CIDR block.` };
-    return destinationProblem(destination, routesOf(t, { ...rt, routes: rt.routes.slice(0, i) })) ?? (r.target.type === "internet-gateway" ? insideVpcProblem(t, rt, destination, r.target) : null);
+    return destinationProblem(destination, routesOf(t, { ...rt, routes: rt.routes.slice(0, i) })) ?? (r.target.type !== "nat-gateway" ? insideVpcProblem(t, rt, destination, r.target) : null);
   }));
 }

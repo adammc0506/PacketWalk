@@ -104,9 +104,10 @@ export const LAB_GROUPS: LabGroup[] = [
 export const AWS_LAB_GROUPS: LabGroup[] = [
   {
     id: "aws-basics", title: "VPC basics", icon: "i-vnet",
-    blurb: "Routes, the way out to the internet, and the two kinds of firewall rules. Start here.",
+    blurb: "Routes, the way out to the internet, peering, and the two kinds of firewall rules. Start here.",
     labs: [
       { id: "aws-private-subnet-internet", level: "Starter", skill: "NAT gateways and route tables", pair: "nat-gateway-outbound" },
+      { id: "aws-peer-two-vpcs", level: "Starter", skill: "VPC peering, routes on both sides, and why it isn't transitive", pair: "peer-two-vnets" },
       { id: "aws-nacl-return-traffic", level: "Starter", skill: "Network ACLs are stateless, security groups aren't", pair: "nsg-troubleshoot" },
     ],
   },

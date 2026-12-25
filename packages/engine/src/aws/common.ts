@@ -39,6 +39,7 @@ export const noPrefixList = (id: string) => refuse("InvalidPrefixListID.NotFound
 
 export const noGateway = (id: string) => refuse("InvalidInternetGatewayID.NotFound", `The internetGateway ID '${id}' does not exist`);
 export const noNatGateway = (id: string) => refuse("InvalidNatGatewayID.NotFound", `The NAT gateway ID '${id}' does not exist`);
+export const noPeering = (id: string) => refuse("InvalidVpcPeeringConnectionID.NotFound", `The vpcPeeringConnection ID '${id}' does not exist`);
 export const noInstance = (id: string) => refuse("InvalidInstanceID.NotFound", `The instance ID '${id}' does not exist`);
 export const noAllocation = (id: string) => refuse("InvalidAllocationID.NotFound", `The allocation ID '${id}' does not exist`);
 

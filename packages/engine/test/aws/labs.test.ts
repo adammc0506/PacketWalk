@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { aws } from "../../src";
 import { AWS_GALLERY } from "../../../../apps/web/src/aws/gallery";
-import { ACL_LAB, AWS_LABS, NAT_LAB, type AwsLab } from "../../../../apps/web/src/aws/labs";
+import { ACL_LAB, AWS_LABS, NAT_LAB, PEERING_LAB, type AwsLab } from "../../../../apps/web/src/aws/labs";
 import { testMarks } from "../../../../apps/web/src/aws/lastTest";
 import { newSandbox, parseSandbox, parseTopology } from "../../../../apps/web/src/aws/saves";
-import { ACL_LAB_IDS as ACL, aclLab, aclTemplate, NAT_LAB_IDS as NAT, natLab, publicPrivateTemplate } from "../../../../apps/web/src/aws/templates";
+import { ACL_LAB_IDS as ACL, aclLab, aclTemplate, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, peeringTemplate, publicPrivateTemplate } from "../../../../apps/web/src/aws/templates";
 import { AWS_LAB_ORDER } from "../../../../apps/web/src/shared/labCatalogue";
 import { progress } from "../../../../apps/web/src/shared/labSteps";
 
@@ -36,7 +36,7 @@ describe("AWS networks to start from", () => {
     const t = build();
     expect(aws.validate(t)).toEqual([]);
     expect(parseTopology(JSON.stringify(t))).toEqual(t);
-    const ids = [...t.vpcs, ...t.subnets, ...t.routeTables, ...t.securityGroups, ...t.networkAcls, ...t.internetGateways, ...t.natGateways, ...t.instances, ...t.elasticIps].map((r) => r.id);
+    const ids = [...t.vpcs, ...t.subnets, ...t.routeTables, ...t.securityGroups, ...t.networkAcls, ...t.internetGateways, ...t.natGateways, ...t.peeringConnections, ...t.instances, ...t.elasticIps].map((r) => r.id);
     ids.push(...t.instances.map((i) => i.networkInterface.id), ...t.natGateways.flatMap((n) => ("networkInterfaceId" in n ? [n.networkInterfaceId] : [])), ...t.securityGroups.flatMap((g) => [...g.inbound, ...g.outbound].map((r) => r.id)));
     expect(new Set(ids).size).toBe(ids.length);
     // The form of a real id: a prefix and 17 hexadecimal digits, as newId makes them.
@@ -168,5 +168,53 @@ describe("lab: the network ACL forgot the return traffic", () => {
   it("the gallery has it finished", () => {
     expect(aws.runAwsCommand(aclTemplate(), ACL.web, NC).test?.trace.ok).toBe(true);
     expect(aws.runAwsCommand(aclTemplate(), ACL.web, "ping 10.1.1.10").test?.trace.ok).toBe(false);
+  });
+});
+
+describe("lab: peer two VPCs", () => {
+  const NC = "nc -zv 10.20.1.10 5432";
+  const at = (p: Player, command: string) => p.run(PCX.app, command).test!.trace;
+
+  it("starts with app on its own, and data and tools working together", () => {
+    const t = peeringLab();
+    expect(aws.runAwsCommand(t, PCX.app, NC).test?.trace.steps.at(-1)).toMatchObject({ kind: "route-table", code: "NO_ROUTE_TO_DESTINATION" });
+    expect(aws.runAwsCommand(t, PCX.mon, NC).test?.trace.ok).toBe(true);
+  });
+
+  it("can be played to the end, one step at a time", () => {
+    const p = new Player(PEERING_LAB);
+    const ids = PEERING_LAB.steps.map((s) => s.id);
+    const done = (n: number) => expect(p.ticked).toEqual(ids.slice(0, n));
+    expect(at(p, NC).ok).toBe(false);
+    done(1);
+    const pcx = p.act(aws.createPeeringConnection(p.t, { vpcId: PCX.appVpc, peerVpcId: PCX.dataVpc }));
+    done(2);
+    p.act(aws.acceptPeeringConnection(p.t, pcx));
+    done(3);
+    p.act(aws.createRoute(p.t, PCX.appTable, { destination: "10.20.0.0/16", vpcPeeringConnectionId: pcx }));
+    done(4);
+    p.act(aws.createRoute(p.t, PCX.dataTable, { destination: "10.10.0.0/16", vpcPeeringConnectionId: pcx }));
+    done(5);
+    expect(at(p, NC).steps.at(-1)).toMatchObject({ kind: "security-group", code: "ENI_SG_RULES_MISMATCH" });
+    done(5);
+    p.act(aws.addSecurityGroupRule(p.t, PCX.dbGroup, "inbound", { protocol: "tcp", from: 5432, to: 5432, peer: { groupId: PCX.appGroup } }));
+    done(6);
+    expect(at(p, NC).ok).toBe(true);
+    done(7);
+    expect(at(p, "ping 10.30.1.10").ok).toBe(false);
+    done(8);
+    // As the last step says: a route doesn't help.
+    p.act(aws.createRoute(p.t, PCX.appTable, { destination: "10.30.0.0/16", vpcPeeringConnectionId: pcx }));
+    expect(at(p, "ping 10.30.1.10").steps.at(-1)).toMatchObject({ kind: "vpc-peering-connection", code: "PCX_REQUIRES_ADDRESS_IN_VPC_CIDR" });
+    done(8);
+  });
+
+  it("is what the gallery's network does", () => {
+    const t = peeringTemplate();
+    expect(aws.runAwsCommand(t, PCX.app, NC).test?.trace.ok).toBe(true);
+    expect(aws.runAwsCommand(t, PCX.mon, NC).test?.trace.ok).toBe(true);
+    expect(aws.runAwsCommand(t, PCX.app, "ping 10.30.1.10").test?.trace.ok).toBe(false);
+    // The terminal's own examples aim at the peer, when there's nobody closer.
+    expect(aws.exampleCommands(t, t.instances.find((i) => i.id === PCX.app)!)).toContain(NC);
   });
 });

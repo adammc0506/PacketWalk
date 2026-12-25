@@ -1,9 +1,9 @@
 // The network as Terraform, for the hashicorp/aws provider. Argument names and rules come from each resource's page under
 // https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/ (vpc, vpc_ipv4_cidr_block_association, subnet, internet_gateway, eip, nat_gateway,
 // route_table, default_route_table, route, route_table_association, security_group, default_security_group, vpc_security_group_ingress_rule and _egress_rule, network_acl,
-// default_network_acl, ec2_managed_prefix_list, instance and ec2_instance_state).
+// default_network_acl, ec2_managed_prefix_list, vpc_peering_connection, instance and ec2_instance_state).
 import { cidrCovers } from "./cidr";
-import { commentText, gatewayForInstance, IMAGE_PARAMETERS, INSTANCE_TYPE, isUntouchedDefaultAcl, isUntouchedDefaultGroup, namesById, nameWords, splitRoutes, uniqueNames } from "./exportCommon";
+import { blackholeText, blocksBefore, commentText, exportedPeerings, gatewayForInstance, IMAGE_PARAMETERS, INSTANCE_TYPE, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, uniqueNames } from "./exportCommon";
 import { gatewayOf } from "./internetGateways";
 import { isMain } from "./routes";
 import { isDefaultGroup } from "./securityGroups";
@@ -38,11 +38,12 @@ const tagsOf = (tags: Tag[]): Item => ["tags", tags.length ? `{\n${tags.map((g) 
 /** Letters, digits, underscores and hyphens, not starting with a digit: https://developer.hashicorp.com/terraform/language/syntax/configuration */
 const identifier = (wish: string): string => { const name = wish.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, ""); return /^[a-z]/.test(name) ? name : `r_${name}`; };
 
-export function toTerraform(t: AwsTopology): string {
+export function toTerraform(topology: AwsTopology): string {
+  const t: AwsTopology = { ...topology, securityGroups: topology.securityGroups.map((g) => liveRules(topology, g)) };
   // An identifier has to be unique for its resource type only.
   const names = (type: string, fallback: string) => { const name = namesById(uniqueNames(identifier), (r: Resource) => nameWords(r).replace(/[^A-Za-z0-9]+/g, " ").trim() || fallback); return (r: Resource) => `${type}.${name(r)}`; };
   const vpc = names("aws_vpc", "vpc"), subnet = names("aws_subnet", "subnet"), gateway = names("aws_internet_gateway", "igw"), eip = names("aws_eip", "eip"), nat = names("aws_nat_gateway", "nat"),
-    list = names("aws_ec2_managed_prefix_list", "list"), instance = names("aws_instance", "instance"),
+    list = names("aws_ec2_managed_prefix_list", "list"), instance = names("aws_instance", "instance"), peering = names("aws_vpc_peering_connection", "peering"),
     table = names("aws_route_table", "rtb"), mainTable = names("aws_default_route_table", "main"), group = names("aws_security_group", "group"), defaultGroup = names("aws_default_security_group", "default"),
     acl = names("aws_network_acl", "acl"), defaultAcl = names("aws_default_network_acl", "default");
   const vpcOf = (vpcId: string) => vpc(t.vpcs.find((v) => v.id === vpcId)!);
@@ -51,7 +52,7 @@ export function toTerraform(t: AwsTopology): string {
   /** `address` is type.name, as other resources refer to it. */
   const resource = (address: string, items: Item[]) => { const [type, name] = address.split("."); out.push("", `resource "${type}" "${name}" {`, ...hcl(items, 2), "}"); };
   const comment = (text: string) => out.push("", `# ${text}`);
-  const dependsOn = (address?: string): Item => ["depends_on", address && refs([address])];
+  const dependsOn = (address?: string | string[]): Item => { const all = [address ?? []].flat(); return ["depends_on", all.length ? refs([...new Set(all)]) : undefined]; };
 
   for (const p of t.prefixLists) resource(list(p), [
     ["name", str(p.name)], ["address_family", str("IPv4")], ["max_entries", p.maxEntries], tagsOf(p.tags),
@@ -67,6 +68,13 @@ export function toTerraform(t: AwsTopology): string {
       resource(address, [["vpc_id", `${vpc(v)}.id`], ["cidr_block", str(cidr)]]);
     });
   }
+
+  for (const p of exportedPeerings(t)) {
+    // "auto_accept: Accept the peering (both VPCs need to be in the same AWS account and region)."
+    if (p.status === "pending-acceptance") comment(`${commentText(p)} is waiting to be accepted in PacketWalk, and stays that way here. Set auto_accept to true to accept it.`);
+    resource(peering(p), [["vpc_id", `${vpcOf(p.requesterVpcId)}.id`], ["peer_vpc_id", `${vpcOf(p.accepterVpcId)}.id`], ["auto_accept", p.status === "active"], tagsOf(p.tags), dependsOn(blocksBefore(t, p).map((b) => blocks.get(`${b.vpcId} ${b.cidr}`)!))]);
+  }
+  for (const p of t.peeringConnections) if (p.status === "failed") comment(`Left out: the failed peering connection ${commentText(p)}. The CIDR blocks of its VPCs overlap.`);
 
   for (const g of t.internetGateways) resource(gateway(g), [["vpc_id", g.vpcId && `${vpcOf(g.vpcId)}.id`], tagsOf(g.tags)]);
 
@@ -92,8 +100,10 @@ export function toTerraform(t: AwsTopology): string {
       : [(r.peer.groupId === g.id ? ["self", true] : ["security_groups", refs([groupId(r.peer.groupId)])]) as Item]),
     ["description", r.description && str(r.description)],
   ] });
+  const needsPeering = (g: SecurityGroup, rules: SecurityGroupRule[]) => dependsOn(rules.flatMap((r) => { const p = peeringForRule(t, g, r); return p ? [peering(p)] : []; }));
+  for (const g of topology.securityGroups) { const n = staleCount(topology, g); if (n) comment(staleText(g, n)); }
   for (const g of t.securityGroups) {
-    if (adopted(g)) resource(defaultGroup(g), [["vpc_id", `${vpcOf(g.vpcId)}.id`], tagsOf(g.tags), ...g.inbound.map((r) => inline(g, r, "inbound")), ...g.outbound.map((r) => inline(g, r, "outbound"))]);
+    if (adopted(g)) resource(defaultGroup(g), [["vpc_id", `${vpcOf(g.vpcId)}.id`], tagsOf(g.tags), ...g.inbound.map((r) => inline(g, r, "inbound")), ...g.outbound.map((r) => inline(g, r, "outbound")), needsPeering(g, [...g.inbound, ...g.outbound])]);
     if (isDefaultGroup(g)) continue;
     // The provider removes AWS's allow-all outbound rule from a new group, so only the rules below exist.
     resource(group(g), [["name", str(g.name)], ["description", str(g.description)], ["vpc_id", `${vpcOf(g.vpcId)}.id`], tagsOf(g.tags)]);
@@ -104,7 +114,7 @@ export function toTerraform(t: AwsTopology): string {
       resource(`aws_vpc_security_group_${kind}_rule.${group(g).split(".")[1]}_${n + 1}`, [
         ["security_group_id", `${group(g)}.id`], ["ip_protocol", str(r.protocol)], ["from_port", all ? undefined : r.from ?? 0], ["to_port", all ? undefined : r.to ?? 0],
         ...("cidr" in r.peer ? [["cidr_ipv4", str(r.peer.cidr)] as Item] : "prefixListId" in r.peer ? [["prefix_list_id", listId(r.peer.prefixListId)] as Item] : [["referenced_security_group_id", groupId(r.peer.groupId)] as Item]),
-        ["description", r.description && str(r.description)],
+        ["description", r.description && str(r.description)], needsPeering(g, [r]),
       ]);
     });
   }
@@ -152,10 +162,10 @@ export function toTerraform(t: AwsTopology): string {
   }
 
   // -- Route tables
-  const target = (r: Route): Item => { const x = r.target; return x.type === "internet-gateway" ? ["gateway_id", `${gateway(t.internetGateways.find((g) => g.id === x.id)!)}.id`] : ["nat_gateway_id", x.type === "local" ? undefined : `${nat(t.natGateways.find((n) => n.id === x.id)!)}.id`]; };
+  const target = (r: Route): Item => { const x = r.target; return x.type === "internet-gateway" ? ["gateway_id", `${gateway(t.internetGateways.find((g) => g.id === x.id)!)}.id`] : x.type === "vpc-peering-connection" ? ["vpc_peering_connection_id", `${peering(t.peeringConnections.find((p) => p.id === x.id)!)}.id`] : ["nat_gateway_id", x.type === "local" ? undefined : `${nat(t.natGateways.find((n) => n.id === x.id)!)}.id`]; };
   for (const rt of t.routeTables) {
     const { active, blackhole } = splitRoutes(t, rt);
-    for (const r of blackhole) comment(`Left out: the blackhole route for ${r.destination} in ${commentText(rt)}. Its target, ${r.target.type === "local" ? "" : r.target.id}, is gone or detached.`);
+    for (const r of blackhole) comment(blackholeText(t, r, ` in ${commentText(rt)}`));
     if (isMain(t, rt)) {
       // Its page has the routes inline, and says that adopting the table first removes the routes it has: so no separate aws_route resources for this one.
       if (active.length || rt.tags.length) resource(mainTable(rt), [["default_route_table_id", `${vpcOf(rt.vpcId)}.default_route_table_id`], tagsOf(rt.tags), ...active.map((r): Item => ({ block: "route", items: [["cidr_block", str(r.destination)], target(r)] }))]);

@@ -141,7 +141,7 @@ export function LandingPage({ first, labs, onEnter }: { /** The cloud picked to 
   const labList = (
     <section className="lp-section" id="lp-labs">
       <h2>The labs</h2>
-      <p className="lp-section-lede">{aws ? "Two to begin with. More arrive as the AWS side grows." : "From your first peering to a landing zone. Take a topic in order or jump in anywhere."}</p>
+      <p className="lp-section-lede">{aws ? "A few to begin with. More arrive as the AWS side grows." : "From your first peering to a landing zone. Take a topic in order or jump in anywhere."}</p>
       <div className="lp-lab-groups">
         {mine.groups.map((g) => (
           <section key={g.id} className="lp-lab-group">
@@ -193,7 +193,7 @@ export function LandingPage({ first, labs, onEnter }: { /** The cloud picked to 
           </div>
           {aws ? <>
           <p className="lp-lede">
-            Build VPCs with subnets, routes, internet and NAT gateways, instances and firewall rules, then test connections and see exactly what stopped them.
+            Build VPCs with subnets, routes, internet and NAT gateways, and peering, instances and firewall rules, then test connections and see exactly what stopped them.
             The AWS side is still being built, one page at a time. Know Azure? <a href={sharedHref("compare")} onClick={markWelcomed}>See what each thing is called in AWS</a> and what works differently.
           </p>
           <div className="lp-cta">

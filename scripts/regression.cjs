@@ -978,7 +978,107 @@ async function awsReachability(browser) {
   await s.ctx.close();
 }
 
-/** Step 2.4: both AWS labs played from the Labs page, following each step's own link, then the sandbox's gallery. Azure's own labs stay as they were. */
+/** Step 3.1: VPC peering. Two peered VPCs made by hand from a 2.4 save, an overlap, a rule across the connection, and what stays when it's deleted. */
+async function awsPeering(browser) {
+  const label = (t) => `aws peering: ${t}`;
+  const all = [{ number: 100, protocol: "-1", cidr: "0.0.0.0/0", action: "allow" }];
+  const everything = (id) => [{ id, protocol: "-1", peer: { cidr: "0.0.0.0/0" } }];
+  const make = (n, name, net) => {
+    const vpcId = `vpc-${n}`;
+    const tags = (x) => [{ key: "Name", value: x }];
+    return {
+      vpcs: [{ id: vpcId, tags: tags(name), cidrs: [`${net}.0.0/16`], mainRouteTableId: `rtb-${n}`, defaultNetworkAclId: `acl-${n}` }],
+      subnets: [{ id: `subnet-${n}`, tags: tags(`${name}-a`), vpcId, az: "eu-west-2a", cidr: `${net}.1.0/24` }],
+      routeTables: [{ id: `rtb-${n}`, tags: [], vpcId, routes: [] }],
+      securityGroups: [{ id: `sg-${n}`, tags: [], vpcId, name: "default", description: "default VPC security group", inbound: [], outbound: everything(`sgr-${n}`) }],
+      networkAcls: [{ id: `acl-${n}`, tags: [], vpcId, inbound: all, outbound: all }],
+      instances: [{ id: `i-${n}`, tags: tags(`${name}-1`), subnetId: `subnet-${n}`, state: "running", os: "Ubuntu", listening: [{ protocol: "tcp", port: 80 }], networkInterface: { id: `eni-${n}`, privateIp: `${net}.1.10`, securityGroupIds: [`sg-${n}`], autoAssignPublicIp: false } }],
+    };
+  };
+  const parts = [make(1, "shop", "10.1"), make(2, "stock", "10.2"), make(3, "copy", "10.1")];
+  // As 2.4 saved it: no list of peering connections.
+  const topology = { region: "eu-west-2", prefixLists: [], internetGateways: [], natGateways: [], elasticIps: [], ...Object.fromEntries(Object.keys(parts[0]).map((k) => [k, parts.flatMap((p) => p[k])])) };
+  const s = await open(browser, { "packetwalk.aws.sandbox.v1": JSON.stringify({ topology, startId: "empty", visited: [] }) });
+  const main = s.page.locator("main");
+  const button = (name) => main.getByRole("button", { name, exact: true });
+  const submit = (name) => main.locator("form").getByRole("button", { name, exact: true }).click();
+  const field = (name) => main.getByLabel(name, { exact: true });
+  const shows = async (text, what) => check(await until(async () => (await main.innerText()).includes(text)), label(what));
+  const create = async (from, to) => {
+    await go(s, "#/aws/peerings");
+    await button("Create peering connection").first().click();
+    await main.getByRole("combobox", { name: "VPC ID (Requester)", exact: true }).selectOption(from);
+    await main.getByRole("combobox", { name: "VPC ID (Accepter)", exact: true }).selectOption(to);
+    await submit("Create peering connection");
+  };
+  const type = async (line) => { await main.locator(".term-input").fill(line); await main.locator(".term-input").press("Enter"); };
+  const log = main.locator('.term [role="log"]');
+  const says = async (text, what) => check(await until(async () => (await log.locator(":scope > div").last().innerText({ timeout: 1000 }).catch(() => "")).includes(text)), label(what));
+
+  await go(s, "#/aws/peerings");
+  await shows("No peering connections yet", "an older save has none");
+  await create("vpc-1", "vpc-3");
+  await shows("overlap", "matching blocks: the request fails, and says why");
+  check((await button("Accept request").count()) === 0, label("a failed one can't be accepted"));
+  await button("Skip the 2 hours").click();
+  await headingIs(s, label("and is gone after its two hours"), (h) => h === "Peering connections", false);
+  await create("vpc-1", "vpc-2");
+  await shows("Pending acceptance", "a good request waits");
+  const id = (await s.page.evaluate(() => window.location.hash)).split("/")[3];
+  await go(s, "#/aws/map");
+  check((await main.locator(".aws-map .peering-box.pending").count()) === 2, label("the map shows it as pending, in both VPCs"));
+  await go(s, `#/aws/peerings/${id}`);
+  await button("Accept request").click();
+  await shows("Active, but no route leads to it yet", "accepted, and it says what's missing");
+  await everyTab(s, "aws peering connection");
+  for (const [table, cidr] of [["rtb-1", "10.2.0.0/16"], ["rtb-2", "10.1.0.0/16"]]) {
+    await go(s, `#/aws/routetables/${table}/routes`);
+    check((await field("Destination").inputValue()) === cidr, label(`${table}: the form suggests ${cidr}`));
+    await submit("Add route");
+    check(await until(async () => (await main.locator("tbody tr", { hasText: id }).innerText({ timeout: 1000 }).catch(() => "")).includes("Active")), label(`${table}: the route is active`));
+  }
+  await go(s, "#/aws/instances/i-1/terminal");
+  await type("nc -zv 10.2.1.10 80");
+  await says("timed out", "stock-1's security group still says no");
+  await go(s, "#/aws/securitygroups/sg-2/inbound");
+  await button("Add rule").click();
+  await field("Port range").fill("80");
+  await main.getByRole("combobox", { name: "Source type", exact: true }).selectOption("groupId");
+  await main.getByRole("combobox", { name: "Source", exact: true }).selectOption({ label: "A group in a peered VPC (type its ID)" });
+  await field("Security group ID").fill("sg-3");
+  await submit("Save rule");
+  await shows("InvalidGroup.NotFound", "a group in a VPC that isn't peered is refused");
+  await field("Security group ID").fill("sg-1");
+  await submit("Save rule");
+  await shows("in shop", "one in the peered VPC is accepted, and named with its VPC");
+  await go(s, "#/aws/instances/i-1/terminal");
+  await type("nc -zv 10.2.1.10 80");
+  await says("succeeded", "then shop-1 reaches stock-1");
+  await go(s, "#/aws/map");
+  check((await main.locator(".aws-map .path.ok .path-line").count()) === 1 && (await main.locator(".aws-map .on-path.ok").count()) === 4, label("the map draws the path through both badges"));
+  await go(s, "#/aws/reachability");
+  await main.getByRole("combobox", { name: "Destination", exact: true }).selectOption("i-2");
+  await submit("Create and analyze path");
+  await shows("Peering connection pcx-", "Reachability Analyzer lists the connection");
+  await go(s, "#/aws/export");
+  await shows("AWS::EC2::VPCPeeringConnection", "the export has it");
+  await go(s, `#/aws/vpcs/vpc-1`);
+  check((await main.locator(`a[href="#/aws/peerings/${id}"]`).count()) === 1, label("the VPC's page links to it"));
+  await s.page.reload();
+  await go(s, `#/aws/peerings/${id}`);
+  await button("Delete peering connection").click();
+  await headingIs(s, label("deleted, and back to the list"), (h) => h === "Peering connections", false);
+  await go(s, "#/aws/routetables/rtb-1/routes");
+  await shows("Blackhole", "its routes become blackholes");
+  await go(s, "#/aws/securitygroups/sg-2/inbound");
+  await shows("(stale)", "and the rule is stale");
+  await go(s, "#/aws/export");
+  await shows("stale rule", "the export leaves the stale rule out, and says so");
+  noErrors(s, "aws peering");
+  await s.ctx.close();
+}
+
+/** Step 2.4: every AWS lab played from the Labs page, following each step's own link, then the sandbox's gallery. Azure's own labs stay as they were. */
 async function awsLabs(browser) {
   const s = await open(browser, fixture("save-lab-half-done.json"));
   const main = s.page.locator("main");
@@ -1005,6 +1105,24 @@ async function awsLabs(browser) {
       () => type("curl https://checkip.amazonaws.com"),
       async () => { await pick("Source type", "Internet gateways"); await pick("Destination", "app-1"); await field("Destination port").fill("8080"); await submit("Create and analyze path"); },
     ],
+    "Peer two VPCs": [
+      () => type("nc -zv 10.20.1.10 5432"),
+      async () => { await button("Create peering connection").click(); await pick("VPC ID (Requester)", "app"); await pick("VPC ID (Accepter)", "data"); await submit("Create peering connection"); },
+      async () => { await main.locator("tbody tr", { hasText: "Pending acceptance" }).locator("a[href^='#/aws/peerings/']").click(); await button("Accept request").click(); },
+      async () => { await field("Destination").fill("10.20.0.0/16"); await submit("Add route"); },
+      async () => { const f = main.getByRole("combobox", { name: "Target", exact: true }); await f.selectOption({ index: 1 }); await field("Destination").fill("10.10.0.0/16"); await submit("Add route"); },
+      async () => {
+        await button("Add rule").click();
+        await main.getByRole("combobox", { name: "Type", exact: true }).selectOption("Custom TCP");
+        await field("Port range").fill("5432");
+        await main.getByRole("combobox", { name: "Source type", exact: true }).selectOption("groupId");
+        await pick("Source", "A group in a peered VPC");
+        await field("Security group ID").fill("sg-000000000000000c1");
+        await submit("Save rule");
+      },
+      () => type("nc -zv 10.20.1.10 5432"),
+      () => type("ping 10.30.1.10"),
+    ],
     "The network ACL forgot the return traffic": [
       () => type("nc -zv 10.1.1.10 8080"),
       () => {},
@@ -1020,6 +1138,8 @@ async function awsLabs(browser) {
       () => type("ping 10.1.1.10"),
     ],
   };
+  /** Subnets in each lab's network and each gallery template: two, unless it's listed here. */
+  const SUBNETS = { "Peer two VPCs": 3, "Three VPCs, two peering connections": 3 };
   check(JSON.stringify(Object.keys(PLAY)) === JSON.stringify(expected.awsLabs), label("every lab is played"));
   await go(s, "#/aws");
   for (const [n, title] of expected.awsLabs.entries()) {
@@ -1044,7 +1164,7 @@ async function awsLabs(browser) {
       if (!check(await until(async () => (await s.page.locator(".guide-count").textContent({ timeout: 1000 }).catch(() => "")) === want), label(`"${title}": step ${i + 1} ticks`), true)) return;
     }
     await go(s, "#/aws/map");
-    check((await main.locator(".aws-map .subnet-box").count()) === 2 && (await main.locator(".path-caption").count()) === 1, label(`"${title}": the map draws the network and the last test`), true);
+    check((await main.locator(".aws-map .subnet-box").count()) === (SUBNETS[title] ?? 2) && (await main.locator(".path-caption").count()) === 1, label(`"${title}": the map draws the network and the last test`), true);
     await go(s, "#/aws");
     check(await until(async () => (await main.locator(".banner.ok", { hasText: "Lab complete." }).count()) === 1), label(`"${title}" completes`));
   }
@@ -1052,7 +1172,7 @@ async function awsLabs(browser) {
   await headingIs(s, label("still in the lab after a reload"), (h) => h === "Console Home");
   check((await main.locator(".banner.ok", { hasText: "Lab complete." }).count()) === 1, label("still complete after a reload"));
   await go(s, "#/labs");
-  check(await until(async () => (await main.locator(".lab-done").count()) === expected.awsLabs.length), label("both are marked finished"));
+  check(await until(async () => (await main.locator(".lab-done").count()) === expected.awsLabs.length), label("all are marked finished"));
   await go(s, "#/aws");
   await button("Reset lab").click();
   check(await until(async () => (await main.locator("ol.steps > li.done").count()) === 0), label("Reset lab starts it again"));
@@ -1067,7 +1187,7 @@ async function awsLabs(browser) {
     check(await until(async () => (await main.locator(".gallery-item.active strong").innerText()) === title) && s.dialogs.length === 1, label(`template "${title}" starts, after asking`));
     for (const page of ["instances", "subnets", "routetables", "networkacls", "map", "export"]) { await go(s, `#/aws/${page}`); await headingIs(s, label(`template "${title}", ${page}`), realPage); }
     await go(s, "#/aws/subnets");
-    check((await main.locator("table.grid tbody tr").count()) === (title === expected.awsGallery[0] ? 0 : 2), label(`template "${title}": its subnets are listed`), true);
+    check((await main.locator("table.grid tbody tr").count()) === (title === expected.awsGallery[0] ? 0 : SUBNETS[title] ?? 2), label(`template "${title}": its subnets are listed`), true);
     await go(s, "#/aws");
   }
   await button("Labs").click();
@@ -1087,7 +1207,7 @@ async function awsLabs(browser) {
   const started = Date.now();
   const browser = await chromium.launch();
   // Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

@@ -60,6 +60,9 @@ export const RESERVED_DESTINATION: Cidr = "169.254.168.0/22";
  */
 export function routeState(t: AwsTopology, rt: RouteTable, { target }: Route): "active" | "blackhole" {
   if (target.type === "local") return "active";
+  // "You can add a route for a VPC peering connection that's in the `pending-acceptance` state. However, the route has a state of `blackhole`, and has no effect
+  // until the VPC peering connection is in the `active` state": https://docs.aws.amazon.com/vpc/latest/peering/vpc-peering-routing.html
+  if (target.type === "vpc-peering-connection") return t.peeringConnections.some((p) => p.id === target.id && p.status === "active" && (p.requesterVpcId === rt.vpcId || p.accepterVpcId === rt.vpcId)) ? "active" : "blackhole";
   // "If you delete a NAT gateway, the NAT gateway routes remain in a blackhole status": https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-working-with.html
   const targets = target.type === "internet-gateway" ? t.internetGateways : t.natGateways;
   return targets.some((g) => g.id === target.id && g.vpcId === rt.vpcId) ? "active" : "blackhole";

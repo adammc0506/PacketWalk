@@ -2,7 +2,7 @@
 import { aws } from "@packetwalk/engine";
 import type { LabStepText, LabText } from "../shared/labSteps";
 import { awsHref } from "../shared/nav";
-import { ACL_LAB_IDS as ACL, aclLab, NAT_LAB_IDS as NAT, natLab } from "./templates";
+import { ACL_LAB_IDS as ACL, aclLab, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab } from "./templates";
 
 export interface AwsLabContext {
   t: aws.AwsTopology;
@@ -157,6 +157,96 @@ export const ACL_LAB: AwsLab = {
   ],
 };
 
-export const AWS_LABS: AwsLab[] = [NAT_LAB, ACL_LAB];
+const DB_IP = "10.20.1.10";
+const MON_IP = "10.30.1.10";
+/** The request between app and data, whoever sent it. */
+const appData = (t: aws.AwsTopology) => aws.peeringsOf(t, PCX.appVpc).find((p) => p.status !== "failed" && aws.otherVpcId(p, PCX.appVpc) === PCX.dataVpc);
+/** The subnet of an instance sends traffic for `ip` over that connection, and it's active. */
+function overPeering(t: aws.AwsTopology, instanceId: string, ip: string): boolean {
+  const subnet = t.subnets.find((s) => s.id === t.instances.find((i) => i.id === instanceId)?.subnetId);
+  const used = subnet && aws.effectiveRoutes(t, subnet);
+  const route = used && aws.matchRoute(used.routes, ip);
+  const p = appData(t);
+  return !!p && !!route && route.target.type === "vpc-peering-connection" && route.target.id === p.id && aws.routeState(t, used.table, route) === "active";
+}
+function dbAllowsApp(t: aws.AwsTopology): boolean {
+  const eni = (id: string) => t.instances.find((i) => i.id === id)?.networkInterface;
+  const app = eni(PCX.app), db = eni(PCX.db);
+  const groups = t.securityGroups.filter((g) => db?.securityGroupIds.includes(g.id));
+  return !!app && !!aws.activePeering(t, PCX.appVpc, PCX.dataVpc) && aws.securityGroupVerdict(t, groups, "inbound", { protocol: "tcp", port: 5432, remoteIp: app.privateIp, remoteGroups: app.securityGroupIds }).allowed;
+}
+
+/*
+ * From https://docs.aws.amazon.com/vpc/latest/peering/: vpc-peering-basics.html (the steps, "transitive peering relationships are not supported"),
+ * accept-vpc-peering-connection.html ("you can both create and accept the request yourself"), vpc-peering-routing.html and vpc-peering-security-groups.html.
+ */
+export const PEERING_LAB: AwsLab = {
+  id: "aws-peer-two-vpcs",
+  title: "Peer two VPCs",
+  goal: `app-1 (10.10.1.10) in the VPC app needs the database db-1 (${DB_IP}, TCP 5432) in the VPC data. Connect the two VPCs, then find out whether app-1 can also reach mon-1 (${MON_IP}) in the VPC tools, which is already peered with data.`,
+  hint: "A peering connection is only a link. Each VPC needs a route that leads to it, one for the request and one for the reply, and security groups still decide who gets in.",
+  doneText: "app-1 reaches db-1 over the peering connection, and nothing else in tools. A peering connection links exactly two VPCs: for many VPCs that all have to talk, a transit gateway saves you a connection per pair.",
+  template: peeringLab,
+  steps: [
+    {
+      id: "see-failure", title: "See app-1 fail to reach the database",
+      todo: `Open app-1's Terminal and run nc -zv ${DB_IP} 5432.`,
+      why: "VPCs are separate networks. app's route table only has the local route, so nothing in it leads to 10.20.0.0/16.",
+      link: awsHref("instances", PCX.app, "terminal"), linkLabel: "Open app-1's terminal",
+      done: (c) => c.visited.includes(`test:${PCX.app}:${DB_IP}`),
+    },
+    {
+      id: "request", title: "Request a peering connection",
+      todo: "Create a peering connection with app as the requester and data as the accepter.",
+      why: "It works because 10.10.0.0/16 and 10.20.0.0/16 don't overlap. With overlapping blocks the request would fail at once, and no setting gets around that.",
+      link: awsHref("peerings"), linkLabel: "Open Peering connections",
+      done: (c) => !!appData(c.t),
+    },
+    {
+      id: "accept", title: "Accept it",
+      todo: "Open the new connection and choose Accept request.",
+      why: "The accepter's owner has to agree. Here you own both VPCs, so you accept your own request. Until then the connection is pending and carries nothing.",
+      link: awsHref("peerings"), linkLabel: "Open Peering connections",
+      done: (c) => appData(c.t)?.status === "active",
+    },
+    {
+      id: "route-there", title: "Add the route there",
+      todo: "In app-routes, add a route for 10.20.0.0/16 with the peering connection as its target.",
+      why: "Azure adds peering routes for you. AWS doesn't, in either VPC. Without this one app-1's request never leaves its own VPC.",
+      link: awsHref("routetables", PCX.appTable, "routes"), linkLabel: "Open app-routes",
+      done: (c) => overPeering(c.t, PCX.app, DB_IP),
+    },
+    {
+      id: "route-back", title: "Add the route back",
+      todo: "In data-routes, add a route for 10.10.0.0/16 to the same peering connection. The table already has one to tools: leave it.",
+      why: "The reply needs a route of its own. If you forget it, the request arrives and the answer is lost, which looks exactly like a blocked request from app-1's side.",
+      link: awsHref("routetables", PCX.dataTable, "routes"), linkLabel: "Open data-routes",
+      done: (c) => overPeering(c.t, PCX.db, "10.10.1.10"),
+    },
+    {
+      id: "allow-group", title: "Let app-1's security group in",
+      todo: `In the inbound rules of db, db-1's security group, add a rule: Custom TCP, port 5432, source type Security group. Choose the group in a peered VPC and type ${PCX.appGroup}, the ID of app-1's group.`,
+      why: "Over an active peering connection in the same Region, a rule can name a group in the other VPC. It covers every instance that has that group, whatever its address, so it's tighter than allowing all of 10.10.0.0/16.",
+      link: awsHref("securitygroups", PCX.dbGroup, "inbound"), linkLabel: "Open db's inbound rules",
+      done: (c) => dbAllowsApp(c.t),
+    },
+    {
+      id: "prove-it", title: "Prove it works",
+      todo: `Run nc -zv ${DB_IP} 5432 on app-1 again.`,
+      why: "Private address to private address, with no internet gateway or NAT gateway involved. The network map draws the path across both VPCs.",
+      link: awsHref("instances", PCX.app, "terminal"), linkLabel: "Open app-1's terminal",
+      done: (c) => c.visited.includes(`pass:${PCX.app}:${DB_IP}:tcp-5432`),
+    },
+    {
+      id: "not-transitive", title: "Try to reach the VPC behind it",
+      todo: `On app-1, run ping ${MON_IP}.`,
+      why: "It fails, although data reaches both VPCs. You could add a route for 10.30.0.0/16 to app-routes, but the connection only carries traffic for data's own addresses. app and tools need a peering connection of their own, or a transit gateway.",
+      link: awsHref("instances", PCX.app, "terminal"), linkLabel: "Open app-1's terminal",
+      done: (c) => c.visited.some((m) => m.startsWith("fail-at:") && m.includes(`:${PCX.app}:${MON_IP}:`)),
+    },
+  ],
+};
+
+export const AWS_LABS: AwsLab[] = [NAT_LAB, PEERING_LAB, ACL_LAB];
 /** The first lab stands in for one that doesn't exist, such as one in a damaged save. */
 export const awsLabById = (id: string | undefined): AwsLab => AWS_LABS.find((l) => l.id === id) ?? AWS_LABS[0];

@@ -14,6 +14,7 @@ import { InternetGatewayPage, InternetGatewaysPage } from "./pages/internetGatew
 import { AwsMapPage } from "./pages/map";
 import { NatGatewayPage, NatGatewaysPage } from "./pages/natGateways";
 import { NetworkAclPage, NetworkAclsPage } from "./pages/networkAcls";
+import { PeeringPage, PeeringsPage } from "./pages/peerings";
 import { PrefixListPage, PrefixListsPage } from "./pages/prefixLists";
 import { ReachabilityPage } from "./pages/reachability";
 import { RouteTablePage, RouteTablesPage } from "./pages/routeTables";
@@ -40,6 +41,7 @@ function AwsPage({ route: [kind, id, tab] }: { route: string[] }) {
   if (kind === "routetables") return id ? <RouteTablePage key={id} id={id} tab={tab} /> : <RouteTablesPage />;
   if (kind === "internetgateways") return id ? <InternetGatewayPage key={id} id={id} tab={tab} /> : <InternetGatewaysPage />;
   if (kind === "natgateways") return id ? <NatGatewayPage key={id} id={id} tab={tab} /> : <NatGatewaysPage />;
+  if (kind === "peerings") return id ? <PeeringPage key={id} id={id} tab={tab} /> : <PeeringsPage />;
   if (kind === "elasticips") return id ? <ElasticIpPage key={id} id={id} tab={tab} /> : <ElasticIpsPage />;
   if (kind === "instances") return id ? <InstancePage key={id} id={id} tab={tab} /> : <InstancesPage />;
   if (kind === "securitygroups") return id ? <SecurityGroupPage key={id} id={id} tab={tab} /> : <SecurityGroupsPage />;

@@ -9,6 +9,7 @@ import { instanceProblems, instancesInVpc } from "./instances";
 import { internetGatewayProblems } from "./internetGateways";
 import { natGatewayProblems, natGatewaysInVpc } from "./natGateways";
 import { networkAclProblems } from "./networkAcls";
+import { newCidrAndPeerings, peeringProblems, peeringsOf } from "./peering";
 import { prefixListProblems } from "./prefixLists";
 import { routeProblems } from "./routeActions";
 import { routesOf } from "./routes";
@@ -39,13 +40,16 @@ export function createVpc(t: AwsTopology, input: { name?: string; cidr: string }
  * Refused until its instances are terminated and its NAT gateways deleted. Deletes the VPC's subnets, route tables, security groups, network ACLs and internet gateway with it, as the
  * console does (the API and CLI ask for them to be deleted first):
  * https://docs.aws.amazon.com/vpc/latest/userguide/delete-vpc.html
+ * Its peering connections go too: https://docs.aws.amazon.com/vpc/latest/peering/delete-vpc-peering-connection.html, which says so of active ones, and of requests to
+ * another account. We do the same with a request inside the account. Routes to them, and rules that name the VPC's groups, stay in the other VPC.
  */
 export function deleteVpc(t: AwsTopology, id: string): Result {
   if (!t.vpcs.some((v) => v.id === id)) return noVpc(id);
   const first = whatToRemove(instancesInVpc(t, id), natGatewaysInVpc(t, id));
   if (first) return refuse("DependencyViolation", `The vpc '${id}' has dependencies and cannot be deleted. ${first}`);
+  const peerings = peeringsOf(t, id);
   return { topology: {
-    ...t, vpcs: t.vpcs.filter((v) => v.id !== id), internetGateways: t.internetGateways.filter((g) => g.vpcId !== id),
+    ...t, vpcs: t.vpcs.filter((v) => v.id !== id), peeringConnections: t.peeringConnections.filter((p) => !peerings.includes(p)), internetGateways: t.internetGateways.filter((g) => g.vpcId !== id),
     subnets: t.subnets.filter((s) => s.vpcId !== id), routeTables: t.routeTables.filter((r) => r.vpcId !== id),
     securityGroups: t.securityGroups.filter((g) => g.vpcId !== id), networkAcls: t.networkAcls.filter((a) => a.vpcId !== id),
   } };
@@ -69,7 +73,9 @@ export function associateVpcCidr(t: AwsTopology, vpcId: string, cidr: string): R
   // Its local route has to fit in every route table: "You cannot associate a CIDR block if this results in you exceeding your quotas" (vpc-cidr-blocks.html).
   const full = t.routeTables.find((r) => r.vpcId === vpcId && routesOf(t, r).length >= QUOTAS.routesPerRouteTable);
   if (full) return refuse("RouteLimitExceeded", `${labelOf(full)} has reached the default quota of ${QUOTAS.routesPerRouteTable} routes, so it has no room for the local route of ${canonicalCidr(cidr)}.`);
-  return { topology: { ...t, vpcs: replace(t.vpcs, vpcId, { cidrs: [...vpc.cidrs, canonicalCidr(cidr)!] }) } };
+  const peered = newCidrAndPeerings(t, vpcId, canonicalCidr(cidr)!);
+  if (peered.error) return { error: peered.error };
+  return { topology: { ...t, vpcs: replace(t.vpcs, vpcId, { cidrs: [...vpc.cidrs, canonicalCidr(cidr)!] }), peeringConnections: t.peeringConnections.map((p) => (peered.fails.includes(p.id) ? { ...p, status: "failed" } : p)) } };
 }
 
 /**
@@ -169,7 +175,7 @@ export function setTags(t: AwsTopology, id: string, tags: Tag[]): Result {
   return { topology: {
     ...t, vpcs: set(t.vpcs), subnets: set(t.subnets), routeTables: set(t.routeTables),
     securityGroups: set(t.securityGroups), networkAcls: set(t.networkAcls), prefixLists: set(t.prefixLists),
-    internetGateways: set(t.internetGateways), natGateways: set(t.natGateways), instances: set(t.instances), elasticIps: set(t.elasticIps),
+    internetGateways: set(t.internetGateways), natGateways: set(t.natGateways), peeringConnections: set(t.peeringConnections), instances: set(t.instances), elasticIps: set(t.elasticIps),
   } };
 }
 
@@ -189,7 +195,7 @@ export function validate(t: AwsTopology): AwsError[] {
     problems.push(subnetCidrProblem(s.cidr, vpc, t.subnets.slice(0, i).filter((x) => x.vpcId === vpc.id)));
     if (s.routeTableId) { const r = associateRouteTable(t, s.id, s.routeTableId); if (r.error) add(r); }
   });
-  problems.push(...securityGroupProblems(t), ...networkAclProblems(t), ...prefixListProblems(t), ...internetGatewayProblems(t), ...routeProblems(t), ...instanceProblems(t), ...natGatewayProblems(t), ...elasticIpProblems(t));
-  for (const r of [...t.vpcs, ...t.subnets, ...t.routeTables, ...t.securityGroups, ...t.networkAcls, ...t.prefixLists, ...t.internetGateways, ...t.natGateways, ...t.instances, ...t.elasticIps]) problems.push(tagProblem(r.tags));
+  problems.push(...securityGroupProblems(t), ...networkAclProblems(t), ...prefixListProblems(t), ...internetGatewayProblems(t), ...routeProblems(t), ...instanceProblems(t), ...natGatewayProblems(t), ...elasticIpProblems(t), ...peeringProblems(t));
+  for (const r of [...t.vpcs, ...t.subnets, ...t.routeTables, ...t.securityGroups, ...t.networkAcls, ...t.prefixLists, ...t.internetGateways, ...t.natGateways, ...t.peeringConnections, ...t.instances, ...t.elasticIps]) problems.push(tagProblem(r.tags));
   return problems.filter((p): p is AwsError => !!p);
 }

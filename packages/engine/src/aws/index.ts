@@ -8,6 +8,7 @@ export * from "./vpc";
 export * from "./routeActions";
 export * from "./internetGateways";
 export * from "./natGateways";
+export * from "./peering";
 export * from "./instances";
 export * from "./elasticIps";
 export { QUOTAS, tagProblem } from "./common";

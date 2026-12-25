@@ -94,6 +94,8 @@ function RouteTargetLink({ route }: { route: aws.Route }) {
   const { target } = route;
   const nat = target.type === "nat-gateway" ? t.natGateways.find((n) => n.id === target.id) : undefined;
   if (nat) return <ResourceLink page="natgateways" of={nat} />;
+  const peering = target.type === "vpc-peering-connection" ? t.peeringConnections.find((p) => p.id === target.id) : undefined;
+  if (peering) return <ResourceLink page="peerings" of={peering} />;
   const igw = target.type === "internet-gateway" ? t.internetGateways.find((g) => g.id === target.id) : undefined;
   return igw ? <ResourceLink page="internetgateways" of={igw} /> : <span className="mono">{aws.targetLabel(route)}</span>;
 }
@@ -101,16 +103,21 @@ function RouteTargetLink({ route }: { route: aws.Route }) {
 /** Add a route, or send an existing one to another target. */
 function RouteForm({ table, run }: { table: aws.RouteTable; run: ReturnType<typeof useAction>["run"] }) {
   const { topology: t } = useAwsStore();
-  const [destination, setDestination] = useState("0.0.0.0/0");
+  const [typed, setDestination] = useState<string>();
   const [picked, setPicked] = useState("");
   const igw = aws.gatewayOf(t, table.vpcId);
   const nats = aws.natGatewaysInVpc(t, table.vpcId);
-  // A NAT gateway keeps its VPC's internet gateway attached, so without one there's no other target either.
-  if (!igw) return <div className="panel"><p>To send traffic out of the VPC, <a href={awsHref("internetgateways")}>create an internet gateway</a> and attach it to this VPC. Then you can add a route to it here.</p></div>;
-  const there = table.routes.find((r) => r.destination === aws.canonicalCidr(destination));
+  const peerings = aws.peeringsOf(t, table.vpcId).filter((p) => p.status !== "failed");
+  // A NAT gateway keeps its VPC's internet gateway attached, so without one there's no NAT gateway either.
+  if (!igw && !peerings.length) return <div className="panel"><p>To send traffic out of the VPC, <a href={awsHref("internetgateways")}>create an internet gateway</a> and attach it to this VPC. Then you can add a route to it here. To reach another VPC, <a href={awsHref("peerings")}>create a peering connection</a>.</p></div>;
   const nat = nats.find((n) => n.id === picked);
-  const chosen = nat ?? igw;
-  const to = nat ? { natGatewayId: nat.id } : { gatewayId: igw.id };
+  const peering = nat ? undefined : peerings.find((p) => p.id === picked) ?? (igw ? undefined : peerings[0]);
+  const chosen: aws.Resource = nat ?? peering ?? igw!;
+  const peer = peering && t.vpcs.find((v) => v.id === aws.otherVpcId(peering, table.vpcId));
+  // What the target is usually for, until something is typed: the peer's block, or everything else.
+  const destination = typed ?? peer?.cidrs[0] ?? "0.0.0.0/0";
+  const there = table.routes.find((r) => r.destination === aws.canonicalCidr(destination));
+  const to: aws.TargetInput = nat ? { natGatewayId: nat.id } : peering ? { vpcPeeringConnectionId: peering.id } : { gatewayId: chosen.id };
   const elsewhere = there && !(there.target.type !== "local" && there.target.id === chosen.id);
   return (
     <form className="panel" onSubmit={(e) => { e.preventDefault(); run((d) => (elsewhere ? aws.replaceRoute(d, table.id, there.destination, to) : aws.createRoute(d, table.id, { destination, ...to }))); }}>
@@ -118,11 +125,12 @@ function RouteForm({ table, run }: { table: aws.RouteTable; run: ReturnType<type
       <div className="form-grid">
         <label>Destination<input className="mono" value={destination} onChange={(e) => setDestination(e.target.value)} required /></label>
         <label>Target<select value={chosen.id} onChange={(e) => setPicked(e.target.value)}>
-          <option value={igw.id}>Internet Gateway: {aws.labelOf(igw)}</option>
+          {igw && <option value={igw.id}>Internet Gateway: {aws.labelOf(igw)}</option>}
           {nats.map((n) => <option key={n.id} value={n.id}>NAT Gateway: {aws.labelOf(n)}</option>)}
+          {peerings.map((p) => <option key={p.id} value={p.id}>Peering Connection: {aws.labelOf(p)}</option>)}
         </select></label>
       </div>
-      <p className="hint">{elsewhere ? "This destination already has a route. Saving changes where it goes." : `0.0.0.0/0 is every IPv4 address that no more specific route covers. ${nat ? "A route to a NAT gateway gives the subnets that use this table a way out, and they stay private. The destination can also be the whole block of a subnet in this VPC." : "A route to an internet gateway makes every subnet that uses this table public."}`}</p>
+      <p className="hint">{elsewhere ? "This destination already has a route. Saving changes where it goes." : peer ? `The CIDR block of ${aws.nameOf(peer) || peer.id}, or a part of it. The other VPC needs a route back to this one, or replies have nowhere to go.${peering.status === "active" ? "" : " The request isn't accepted yet, so until then the route is a blackhole."}` : `0.0.0.0/0 is every IPv4 address that no more specific route covers. ${nat ? "A route to a NAT gateway gives the subnets that use this table a way out, and they stay private. The destination can also be the whole block of a subnet in this VPC." : "A route to an internet gateway makes every subnet that uses this table public."}`}</p>
       <div className="actions"><button className="cmd primary" type="submit">{elsewhere ? "Change route" : "Add route"}</button></div>
     </form>
   );

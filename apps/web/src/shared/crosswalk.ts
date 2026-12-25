@@ -40,7 +40,7 @@ export const CROSSWALK: CrossTopic[] = [
       sources: [`${LEARN}virtual-network/virtual-networks-udr-overview`, `${AWS}vpc/latest/userguide/configure-subnets.html`],
     },
     {
-      id: "peering", azure: { name: "VNet peering", page: "vnets" }, aws: { name: "VPC peering connections", page: "peerings" },
+      id: "peering", azure: { name: "VNet peering", page: "vnets" }, aws: { name: "VPC peering connections", page: "peerings", built: true },
       difference: "Neither is transitive. Azure adds the routes for you once both links exist, and can share a VPN or ExpressRoute gateway across the peering. In AWS the other owner accepts a request, each side adds its own routes, and a peer can't use your internet gateway, NAT or VPN.",
       sources: [`${LEARN}virtual-network/virtual-network-peering-overview`, `${LEARN}virtual-network/virtual-networks-faq`, `${AWS}vpc/latest/peering/vpc-peering-basics.html`],
     },

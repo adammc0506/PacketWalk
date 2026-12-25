@@ -1,10 +1,10 @@
 // The network as a CloudFormation template (YAML). Property names, types and what's required come from each type's own page in the template reference:
 // https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-vpc.html, and in the same place -vpccidrblock, -subnet, -routetable, -route,
 // -internetgateway, -vpcgatewayattachment, -eip, -natgateway, -securitygroup, -securitygroupingress, -securitygroupegress, -networkacl, -networkaclentry,
-// -subnetnetworkaclassociation, -subnetroutetableassociation, -prefixlist and -instance.html.
+// -subnetnetworkaclassociation, -subnetroutetableassociation, -prefixlist, -vpcpeeringconnection and -instance.html.
 // Functions are written in full (`Ref:`, `Fn::GetAtt:`), not as `!Ref`, because our YAML reader has no tags.
 import { cidrCovers } from "./cidr";
-import { commentText, gatewayForInstance, IMAGE_PARAMETERS, INSTANCE_TYPE, isUntouchedDefaultAcl, isUntouchedDefaultGroup, namesById, nameWords, splitRoutes, uniqueNames } from "./exportCommon";
+import { blackholeText, blocksBefore, commentText, exportedPeerings, gatewayForInstance, IMAGE_PARAMETERS, INSTANCE_TYPE, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, uniqueNames } from "./exportCommon";
 import { gatewayOf } from "./internetGateways";
 import { networkAclFor } from "./networkAcls";
 import { isMain, routeTableFor } from "./routes";
@@ -43,16 +43,17 @@ const protocolNumber = (m: TrafficMatch): number => ({ tcp: 6, udp: 17, icmp: 1 
 
 const imageParameter = (os: OperatingSystem) => `${logicalId(os)}Image`;
 
-export function toCloudFormation(t: AwsTopology): string {
+export function toCloudFormation(topology: AwsTopology): string {
+  const t: AwsTopology = { ...topology, securityGroups: topology.securityGroups.map((g) => liveRules(topology, g)) };
   const unique = uniqueNames(logicalId);
   for (const os of Object.keys(IMAGE_PARAMETERS) as OperatingSystem[]) unique(imageParameter(os));
   unique("InstanceType");
   const names = (kind: string) => namesById(unique, (r: Resource) => `${kind} ${nameWords(r)}`);
-  const [vpc, subnet, table, gateway, eip, nat, group, acl, list, instance] = ["Vpc", "Subnet", "RouteTable", "InternetGateway", "ElasticIp", "NatGateway", "SecurityGroup", "NetworkAcl", "PrefixList", "Instance"].map(names);
+  const [vpc, subnet, table, gateway, eip, nat, group, acl, list, instance, peering] = ["Vpc", "Subnet", "RouteTable", "InternetGateway", "ElasticIp", "NatGateway", "SecurityGroup", "NetworkAcl", "PrefixList", "Instance", "Peering"].map(names);
 
   const lines: string[] = [];
   const comment = (text: string) => lines.push(`  # ${text}`);
-  const resource = (id: string, type: string, properties: { [key: string]: Yaml | undefined }, dependsOn?: string) =>
+  const resource = (id: string, type: string, properties: { [key: string]: Yaml | undefined }, dependsOn?: string | string[]) =>
     lines.push(...toYaml({ [id]: { Type: `AWS::EC2::${type}`, DependsOn: dependsOn, ...(Object.values(properties).some((p) => p !== undefined && !(Array.isArray(p) && !p.length)) ? { Properties: properties } : {}) } }, 2));
   const vpcRef = (vpcId: string) => ref(vpc(t.vpcs.find((v) => v.id === vpcId)!));
 
@@ -81,6 +82,13 @@ export function toCloudFormation(t: AwsTopology): string {
     }
   }
 
+  for (const p of exportedPeerings(t)) {
+    // "If the requester and acceptor VPCs are in the same account, the peering request is accepted without a peering role" (-vpcpeeringconnection.html).
+    if (p.status === "pending-acceptance") comment(`${commentText(p)} is waiting to be accepted in PacketWalk. CloudFormation accepts it as part of the deployment.`);
+    resource(peering(p), "VPCPeeringConnection", { VpcId: vpcRef(p.requesterVpcId), PeerVpcId: vpcRef(p.accepterVpcId), Tags: tagList(p.tags) }, blocksBefore(t, p).map((b) => blocks.get(`${b.vpcId} ${b.cidr}`)!));
+  }
+  for (const p of t.peeringConnections) if (p.status === "failed") comment(`Left out: the failed peering connection ${commentText(p)}. The CIDR blocks of its VPCs overlap.`);
+
   for (const g of t.internetGateways) {
     resource(gateway(g), "InternetGateway", { Tags: tagList(g.tags) });
     if (!g.vpcId) continue;
@@ -98,6 +106,7 @@ export function toCloudFormation(t: AwsTopology): string {
   const ports = (m: TrafficMatch) => (m.from === undefined ? {} : { FromPort: m.from, ToPort: m.to });
   const peerOf = (peer: RulePeer, end: "Source" | "Destination") => ("cidr" in peer ? { CidrIp: peer.cidr } : "groupId" in peer ? { [`${end}SecurityGroupId`]: groupRef(peer.groupId) } : { [`${end}PrefixListId`]: ref(list(t.prefixLists.find((p) => p.id === peer.prefixListId)!)) });
   const rule = (r: SecurityGroupRule, direction: Direction) => ({ IpProtocol: r.protocol, ...ports(r), ...peerOf(r.peer, direction === "inbound" ? "Source" : "Destination"), Description: r.description });
+  const peeringName = (g: SecurityGroup, r: SecurityGroupRule) => { const p = peeringForRule(t, g, r); return p && peering(p); };
   const namesGroup = (r: SecurityGroupRule) => "groupId" in r.peer;
   const exported = t.securityGroups.filter((g) => !isUntouchedDefaultGroup(g));
   const groupName = (g: SecurityGroup): string => {
@@ -108,6 +117,7 @@ export function toCloudFormation(t: AwsTopology): string {
     for (let n = 2; taken.includes(name); n++) name = `packetwalk-default-${n}`;
     return name;
   };
+  for (const g of topology.securityGroups) { const n = staleCount(topology, g); if (n) comment(staleText(g, n)); }
   for (const g of exported) {
     if (isDefaultGroup(g)) comment(`The default security group ${commentText(g)} has changed rules. A template can't remove the ones AWS starts it with, so this group takes its place.`);
     const outbound: Yaml[] = g.outbound.filter((r) => !namesGroup(r)).map((r) => rule(r, "outbound"));
@@ -124,7 +134,7 @@ export function toCloudFormation(t: AwsTopology): string {
   // Rules that name a group are resources of their own: two groups naming each other in embedded rules is "a circular dependency, which CloudFormation doesn't allow" (-securitygroup.html).
   for (const g of exported) for (const direction of ["inbound", "outbound"] as const) for (const r of g[direction].filter(namesGroup)) {
     const kind = direction === "inbound" ? "Ingress" : "Egress";
-    resource(unique(`${group(g)} ${kind}`), `SecurityGroup${kind}`, { GroupId: groupRef(g.id), ...rule(r, direction) });
+    resource(unique(`${group(g)} ${kind}`), `SecurityGroup${kind}`, { GroupId: groupRef(g.id), ...rule(r, direction) }, peeringName(g, r));
   }
 
   // -- Network ACLs
@@ -187,10 +197,10 @@ export function toCloudFormation(t: AwsTopology): string {
     for (const r of active) {
       if (r.target.type === "local") continue;
       const { type, id } = r.target;
-      const target = type === "internet-gateway" ? { GatewayId: ref(gateway(t.internetGateways.find((g) => g.id === id)!)) } : { NatGatewayId: ref(nat(t.natGateways.find((n) => n.id === id)!)) };
+      const target = type === "internet-gateway" ? { GatewayId: ref(gateway(t.internetGateways.find((g) => g.id === id)!)) } : type === "vpc-peering-connection" ? { VpcPeeringConnectionId: ref(peering(t.peeringConnections.find((p) => p.id === id)!)) } : { NatGatewayId: ref(nat(t.natGateways.find((n) => n.id === id)!)) };
       resource(unique(`${table(rt)} Route ${r.destination === "0.0.0.0/0" ? "Default" : r.destination}`), "Route", { RouteTableId: ref(table(rt)), DestinationCidrBlock: r.destination, ...target }, type === "internet-gateway" ? attachments.get(id) : undefined);
     }
-    for (const r of blackhole) comment(`Left out: the blackhole route for ${r.destination}. Its target, ${r.target.type === "local" ? "" : r.target.id}, is gone or detached.`);
+    for (const r of blackhole) comment(blackholeText(t, r));
   }
   for (const s of t.subnets) {
     const used = routeTableFor(t, s)?.table;

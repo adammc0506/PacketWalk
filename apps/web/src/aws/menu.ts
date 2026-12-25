@@ -21,7 +21,9 @@ export const AWS_MENU: MenuGroup[] = [
     link("elasticips", "Elastic IPs", "i-eip"),
     // nat-gateway-working-with.html, in the VPC user guide.
     link("natgateways", "NAT gateways", "i-nat"),
-    // work-with-cust-managed-prefix-lists.html, in the same guide.
+    // https://docs.aws.amazon.com/vpc/latest/peering/create-vpc-peering-connection.html ("In the navigation pane, choose Peering connections").
+    link("peerings", "Peering connections", "i-peer"),
+    // work-with-cust-managed-prefix-lists.html, in the VPC user guide.
     link("prefixlists", "Managed prefix lists", "i-pl"),
   ] },
   // https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/changing-security-group.html ("In the navigation pane, choose Instances").

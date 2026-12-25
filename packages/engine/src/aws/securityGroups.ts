@@ -2,6 +2,7 @@
 import { cidrContains } from "../shared/ip";
 import { canonicalCidr } from "./cidr";
 import { noGroup, noPrefixList, noVpc, QUOTAS, replace } from "./common";
+import { activePeering } from "./peering";
 import { refuse, type AwsError, type Result } from "./errors";
 import { matchesTraffic, sameTraffic, trafficMatch, type TrafficSample } from "./rules";
 import { labelOf, newId, type AwsTopology, type Direction, type Instance, type RulePeer, type SecurityGroup, type SecurityGroupRule, type TrafficMatch } from "./topology";
@@ -60,7 +61,9 @@ export function deleteSecurityGroup(t: AwsTopology, id: string): Result {
   if (isDefaultGroup(group)) return refuse("CannotDelete", `The security group '${id}' is its VPC's default group. You can't delete it, but you can change its rules.`);
   const members = instancesInGroup(t, id);
   if (members.length) return refuse("DependencyViolation", `The security group '${id}' has a dependent object: ${members.map(labelOf).join(", ")} ${members.length > 1 ? "use" : "uses"} it. Change the security groups there first.`);
-  const users = groupsReferencing(t, id);
+  // Rules in a peer VPC don't stop it: "if the owner of the peer VPC deletes the referenced security group, the security group rule becomes stale".
+  // https://docs.aws.amazon.com/vpc/latest/peering/vpc-peering-security-groups.html
+  const users = groupsReferencing(t, id).filter((g) => g.vpcId === group.vpcId);
   if (users.length) return refuse("DependencyViolation", `The security group '${id}' has a dependent object: rules in ${users.map(labelOf).join(", ")} refer to it. Remove them first.`);
   return { topology: { ...t, securityGroups: t.securityGroups.filter((g) => g.id !== id) } };
 }
@@ -72,10 +75,20 @@ export function deleteSecurityGroup(t: AwsTopology, id: string): Result {
 export const ruleCount = (t: AwsTopology, rules: SecurityGroupRule[]): number =>
   rules.reduce((n, { peer }) => n + ("prefixListId" in peer ? t.prefixLists.find((p) => p.id === peer.prefixListId)?.maxEntries ?? 1 : 1), 0);
 
+/**
+ * "a rule that references a deleted security group in the same VPC or in a peer VPC, or that references a security group in a peer VPC for which the VPC peering
+ * connection has been deleted". It stays until someone removes it, and works again if the VPCs are peered again: vpc-peering-security-groups.html, as above.
+ */
+export function isStaleRule(t: AwsTopology, group: SecurityGroup, { peer }: Pick<SecurityGroupRule, "peer">): boolean {
+  if (!("groupId" in peer)) return false;
+  const other = t.securityGroups.find((g) => g.id === peer.groupId);
+  return !other || (other.vpcId !== group.vpcId && !activePeering(t, group.vpcId, other.vpcId));
+}
+
 const samePeer = (a: RulePeer, b: RulePeer) => JSON.stringify(a) === JSON.stringify(b);
 
-/** A rule in its stored form, or the refusal. `others` are the group's rules in the same direction, without the one being replaced. */
-function checkRule(t: AwsTopology, group: SecurityGroup, input: SecurityGroupRuleInput, others: SecurityGroupRule[]): { rule: Omit<SecurityGroupRule, "id">; error?: undefined } | { error: AwsError } {
+/** A rule in its stored form, or the refusal. `others` are the group's rules in the same direction, without the one being replaced. `stored`: it's there already, so it may be stale. */
+function checkRule(t: AwsTopology, group: SecurityGroup, input: SecurityGroupRuleInput, others: SecurityGroupRule[], stored = false): { rule: Omit<SecurityGroupRule, "id">; error?: undefined } | { error: AwsError } {
   const traffic = trafficMatch(input, "security-group");
   if (traffic.error) return traffic;
   let peer = input.peer;
@@ -86,9 +99,14 @@ function checkRule(t: AwsTopology, group: SecurityGroup, input: SecurityGroupRul
   } else if ("groupId" in peer) {
     const { groupId } = peer;
     const other = t.securityGroups.find((g) => g.id === groupId);
-    if (!other) return noGroup(groupId);
-    // Same VPC only, until VPC peering exists (step 3.1): "Security group referencing" on security-group-rules.html.
-    if (other.vpcId !== group.vpcId) return refuse("InvalidGroup.NotFound", `You have specified two resources that belong to different networks: ${groupId} isn't in ${group.vpcId}.`);
+    const mayBeStale = stored && !!peer.vpcId && peer.vpcId !== group.vpcId;
+    if (!other && !mayBeStale) return noGroup(groupId);
+    // The same VPC, or one it's peered with ("Security group referencing" on security-group-rules.html), and then "the VPC peering connection must be in the `active`
+    // state": https://docs.aws.amazon.com/vpc/latest/peering/vpc-peering-security-groups.html
+    if (other && other.vpcId !== group.vpcId) {
+      if (!activePeering(t, group.vpcId, other.vpcId) && !mayBeStale) return refuse("InvalidGroup.NotFound", `You have specified two resources that belong to different networks: ${groupId} isn't in ${group.vpcId}, or in a VPC with an active peering connection to it.`);
+      peer = { groupId, vpcId: other.vpcId };
+    } else if (other) peer = { groupId };
   } else if (!t.prefixLists.some((p) => p.id === (peer as { prefixListId: string }).prefixListId)) return noPrefixList(peer.prefixListId);
   const description = input.description?.trim();
   const text = textProblem("rule's description", description ?? "");
@@ -153,7 +171,7 @@ export function securityGroupProblems(t: AwsTopology): (AwsError | null)[] {
   t.securityGroups.forEach((g, i) => {
     if (!t.vpcs.some((v) => v.id === g.vpcId)) { problems.push(noVpc(g.vpcId).error); return; }
     problems.push(nameProblem({ ...t, securityGroups: t.securityGroups.slice(0, i) }, g));
-    for (const d of ["inbound", "outbound"] as const) g[d].forEach((r, j) => problems.push(checkRule(t, g, r, g[d].slice(0, j)).error ?? null));
+    for (const d of ["inbound", "outbound"] as const) g[d].forEach((r, j) => problems.push(checkRule(t, g, r, g[d].slice(0, j), true).error ?? null));
   });
   return problems;
 }

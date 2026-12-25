@@ -70,7 +70,7 @@ export function VpcPage({ id, tab = "details" }: { id: string; tab?: string }) {
   return (
     <AwsBlade page="vpcs" list="Your VPCs" resource={vpc} type="VPC" icon="i-vnet" tabs={TABS} tab={tab}
       actions={<DeleteButton label="Delete VPC" back={awsHref("vpcs")} run={run} action={(d) => aws.deleteVpc(d, id)}
-        confirmText={`Delete ${aws.labelOf(vpc)}? Its ${subnets.length} subnet(s) and ${tables.length} route table(s), and its security groups, network ACLs and internet gateway, are deleted with it, as in the AWS console.`} />}>
+        confirmText={`Delete ${aws.labelOf(vpc)}? Its ${subnets.length} subnet(s) and ${tables.length} route table(s), and its security groups, network ACLs, internet gateway and peering connections, are deleted with it, as in the AWS console.`} />}>
       <Refusal error={error} onDismiss={clear} />
       {tab === "details" && (
         <Essentials rows={[
@@ -82,6 +82,7 @@ export function VpcPage({ id, tab = "details" }: { id: string; tab?: string }) {
           ["Default network ACL", <ResourceLink page="networkacls" of={t.networkAcls.find((a) => a.id === vpc.defaultNetworkAclId)} />],
           ["Internet gateway", aws.gatewayOf(t, id) ? <ResourceLink page="internetgateways" of={aws.gatewayOf(t, id)} /> : "None attached"],
           ["NAT gateways", aws.natGatewaysInVpc(t, id).length ? aws.natGatewaysInVpc(t, id).map((n, i) => <span key={n.id}>{i > 0 && ", "}<ResourceLink page="natgateways" of={n} /></span>) : "None"],
+          ["Peering connections", aws.peeringsOf(t, id).length ? aws.peeringsOf(t, id).map((p, i) => <span key={p.id}>{i > 0 && ", "}<ResourceLink page="peerings" of={p} /></span>) : "None"],
           ["Subnets", <a href={awsHref("vpcs", id, "subnets")}>{subnets.length}</a>],
           ["Route tables", tables.length],
           ["Amazon DNS server", <span className="mono">{aws.dnsServerIp(vpc)}</span>],
@@ -122,7 +123,7 @@ function Cidrs({ vpc }: { vpc: aws.Vpc }) {
       <form className="panel" onSubmit={(e) => { e.preventDefault(); if (run((t) => aws.associateVpcCidr(t, vpc.id, cidr))) setCidr(""); }}>
         <h2>Add new IPv4 CIDR</h2>
         <label>IPv4 CIDR block<input className="mono" value={cidr} onChange={(e) => setCidr(e.target.value)} placeholder="10.1.0.0/16" required /></label>
-        <p className="hint">Every route table in the VPC gets a local route for it. Which ranges you can add depends on the ones you have: a VPC in 10.0.0.0/8 can't add 192.168.0.0/16, for example.</p>
+        <p className="hint">Every route table in the VPC gets a local route for it. Which ranges you can add depends on the ones you have: a VPC in 10.0.0.0/8 can't add 192.168.0.0/16, for example. In a peered VPC it can't overlap the peer's blocks.</p>
         <div className="actions"><button className="cmd primary" type="submit">Add CIDR</button></div>
       </form>
     </>

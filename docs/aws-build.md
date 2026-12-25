@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 3.1 by 9105a8e5 at 2026-12-25T05:12:47Z
+Claim: none
 
 ## Claiming a step
 
@@ -161,7 +161,7 @@ Vendor docs, for every step:
 
 ### Milestone 3: peering and Transit Gateway
 
-- [ ] **3.1 VPC peering.** Request and accept, routes on both sides, overlap refusal, no transitive or edge-to-edge use, security group
+- [x] **3.1 VPC peering.** Request and accept, routes on both sides, overlap refusal, no transitive or edge-to-edge use, security group
   references across it. Lab "Peer two VPCs" (pairs with "Peer two VNets").
 - [ ] **3.2 Transit Gateway.** Attachments with one subnet per AZ, default association and propagation, several TGW route tables, static and
   blackhole routes, the AZ rule, appliance mode (verify). Walk goes through it. Private NAT gateways,
@@ -353,7 +353,7 @@ part, "aws export", which starts from a 1.3b save.
 - **When a later step adds a resource or property, add it to both exporters and to the `REFERENCE` and `ARGUMENTS` tables in the test**: the test fails for a type or property that isn't in them, and for a table entry nothing uses.
 - What a VPC comes with: unchanged defaults are left to AWS. Changed ones become new resources in CloudFormation (it can't reach the main route table, and can't remove a default group's or ACL's first rules), and `aws_default_*` resources in Terraform.
 - For 8.1: `Ref` and `Fn::GetAtt` are written in full because `shared/yaml.ts` refuses tags. Import has to read `!Ref` too, turn the CloudFormation replacements ("packetwalk-default", the extra main table) back into defaults, and drop the 127.0.0.1/32 egress rule, which stands for "no outbound rules".
-- To check by hand: `EXPORT_DIR=<dir> npx vitest run test/aws/export.test.ts` in `packages/engine` writes both files. Then `cfn-lint -r eu-west-2 main.yaml` (pip, AWS's own tool, checks against its schemas) gives only W3010, the zone names we write on purpose. No Terraform binary here, so `terraform validate` was not run.
+- To check by hand: `EXPORT_DIR=<dir> npx vitest run test/aws/export.test.ts` in `packages/engine` writes both files. Then `cfn-lint main.yaml -r eu-west-2` (pip, AWS's own tool, checks against its schemas) gives only W3010, the zone names we write on purpose. No Terraform binary here, so `terraform validate` was not run.
 - Pages used (docs.aws.amazon.com): CloudFormation TemplateReference aws-resource-ec2- vpc, vpccidrblock, subnet, routetable, route, subnetroutetableassociation, internetgateway, vpcgatewayattachment, eip, natgateway, securitygroup, securitygroupingress, securitygroupegress, networkaclentry, subnetnetworkaclassociation, prefixlist,
   instance; aws-properties-ec2-instance-networkinterface, aws-properties-ec2-networkaclentry-icmp, aws-attribute-dependson; UserGuide resources-section-structure, format-version-structure, systems-manager-parameter-types; EC2 finding-an-ami-parameter-store; CLI cloudformation deploy. Ubuntu's image: ubuntu.com tutorial, linked in the code.
   developer.hashicorp.com: expressions/strings, syntax/configuration.
@@ -416,3 +416,18 @@ has a new part, "aws labs", which plays them in the browser and starts every gal
   The CloudFormation pages other than NatGateway were checked with cfn-lint, which holds AWS's schemas: only the expected W3010. The review of milestone 4 should start with this list.
 - The docs still disagree on detaching an internet gateway: delete-igw says no resources with public or Elastic IP addresses, API_DetachInternetGateway says no running instances with them. We follow the API page, as in 1.3a.
 - WebFetch gives an answer about a page, not the page, and errors-overview is long: ask for codes with `offset` 0, 50000 and 90000, or codes in the middle seem to be missing.
+
+**3.1 VPC peering (2026-12-25).** Engine, `packages/engine/src/aws/peering.ts`: `createPeeringConnection`, `accept...`, `reject...`, `delete...`, `peeringsOf`, `otherVpcId`, `activePeering`; `throughPeering`, `peerHolder` and `routeBack` in `walk.ts`; `isStaleRule` in `securityGroups.ts`. Tests: `test/aws/peering.test.ts`, with
+200 random peered networks where the walk and the analyzer must agree. Web: `pages/peerings.tsx`, the route and rule forms, a badge in both VPCs on the map, the lab `aws-peer-two-vpcs` and its gallery network. `regression.cjs` has a new part, "aws peering", which starts from a 2.4 save.
+- For 3.2: a leg's `via` is "vpc", "internet" or the peering connection itself: add the transit gateway there, in `routeBack`, `peerHolder`, `targetProblem`, `routeState`, `KINDS`, the DISCONNECTED_VPCS check, `RouteForm` and the map's `sideOf`. A rule's peer has `vpcId` when its group is in another VPC. Through a transit gateway only inbound
+  rules can name such a group (security-group-rules.html), and only with security group referencing on (SG_REFERENCING_SUPPORT).
+- NAT gateways do use peering: "Client, NAT, Peering, Destination" is supported, and the reply gets back "even without return routes configured in the destination VPC" (nat-gateway-basics.html). Client, peering, NAT isn't.
+- For 4.1: `AllowDnsResolutionFromRemoteVpc` and names across peering (vpc-peering-dns.html, not read yet). The Amazon DNS server of a peer VPC can't be asked, which the walk already says.
+- Pages used (docs.aws.amazon.com): vpc/latest/peering vpc-peering-basics, create-, accept- and delete-vpc-peering-connection, vpc-peering-routing, vpc-peering-security-groups, vpc-peering-connection-quotas, peering-configurations-full-access and -partial-access (its response traffic example is a test); vpc/userguide vpc-cidr-blocks,
+  delete-vpc, deleting-security-groups, security-group-rules, nat-gateway-basics, route-table-options; vpc/reachability how-reachability-analyzer-works, explanation-codes; EC2 API CreateVpcPeeringConnection, DeleteVpcPeeringConnection, VpcPeeringConnection, VpcPeeringConnectionStateReason, ReferencedSecurityGroup, errors-overview; EC2
+  UserGuide deleting-security-group; CLI reject-vpc-peering-connection; CloudFormation VPCPeeringConnection and Route. Terraform's page was read in `@pulumi/aws` 7.58, as in 1.4.
+- The docs disagree on deleting a security group: deleting-security-groups says no rule in another group may name it, the peering guide says the peer's rule "becomes stale". So only rules in the same VPC block it here.
+- Not settled by the docs: peering a VPC with itself (InvalidParameterValue), a route to a failed connection (InvalidStateTransition), the code for adding a block while a request is pending (OperationNotPermitted), a pending request inside one account when a VPC is deleted (it goes too), and whether traceroute shows the connection
+  (it doesn't here). Messages are our wording.
+- Simplified, and said on screen: a rejected or deleted connection disappears at once, a failed one when you skip its two hours, and requests don't expire. No other accounts or Regions. A peering connection can't be an end of an analysis, though AWS allows it. The quotas (50 active, 25 outstanding) can't be reached with five VPCs.
+- `shell.test.ts` expects the new empty list, as in earlier steps. Unlike CloudFormation, which accepts a request by itself, the Terraform export keeps a pending one pending.

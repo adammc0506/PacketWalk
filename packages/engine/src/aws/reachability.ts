@@ -9,6 +9,7 @@
 //   source port whose reply gets back is enough, where the walk wants every port the client may pick.
 // - It stops at an internet gateway, which can be the source or the destination but not a component in between (IGW_NAT_REFLECTION).
 import { publicIpOf } from "./instances";
+import { activePeering } from "./peering";
 import { reservedAddresses } from "./cidr";
 import { cidrContains } from "../shared/ip";
 import type { AwsTopology, Direction, Instance, InternetGateway, NatGateway, NetworkAcl } from "./topology";
@@ -31,7 +32,7 @@ export interface AnalysisRequest {
   port: number;
 }
 
-export type PathComponentKind = "instance" | "network-interface" | "security-group" | "network-acl" | "route-table" | "nat-gateway" | "internet-gateway";
+export type PathComponentKind = "instance" | "network-interface" | "security-group" | "network-acl" | "route-table" | "nat-gateway" | "vpc-peering-connection" | "internet-gateway";
 export interface PathComponent { kind: PathComponentKind; id: string; detail?: string }
 
 export interface Explanation {
@@ -75,6 +76,7 @@ export const EXPLANATIONS: Record<Explanation["code"], string> = {
   NGW_REQUIRES_SOURCE_IN_VPC: "A NAT gateway only passes on traffic that starts in its own VPC.",
   NO_PATH: "There's no path from the source to the destination, for example because nothing has the address.",
   NO_ROUTE_TO_DESTINATION: "The route table has no route that leads to the destination.",
+  PCX_REQUIRES_ADDRESS_IN_VPC_CIDR: "A VPC peering connection only carries traffic to and from addresses of the two VPCs it connects.",
   REGIONAL_NGW_ROUTE_AZ_RESTRICTION: "The regional NAT gateway doesn't cover the Availability Zone the traffic comes from.",
   SUBNET_ACL_RESTRICTION: "The subnet's network ACL doesn't let this traffic in or out.",
   UNASSOCIATED_COMPONENT: "The component isn't associated with a VPC.",
@@ -98,7 +100,7 @@ function labelAt(t: AwsTopology, id: string): string {
   const end = endAt(t, id);
   return !end ? id : "igw" in end ? short(end.igw) : end.eni ? `${short(end.instance)}'s network interface` : short(end.instance);
 }
-const KINDS: Partial<Record<AwsStepKind, PathComponentKind>> = { "security-group": "security-group", "network-acl": "network-acl", "route-table": "route-table", "nat-gateway": "nat-gateway", "internet-gateway": "internet-gateway", instance: "instance" };
+const KINDS: Partial<Record<AwsStepKind, PathComponentKind>> = { "security-group": "security-group", "network-acl": "network-acl", "route-table": "route-table", "nat-gateway": "nat-gateway", "vpc-peering-connection": "vpc-peering-connection", "internet-gateway": "internet-gateway", instance: "instance" };
 
 class AnalysisWalk extends Walk {
   forward: PathComponent[] = [];
@@ -162,6 +164,8 @@ class AnalysisWalk extends Walk {
   override throughInternetGateway(from: Node, dstIp: string, ports: Ports): void {
     const { igw, publicIp } = this.egress(from, dstIp);
     if (igw.id === this.ask.destination) { this.legs.push({ from, via: "internet", srcIp: publicIp, dstIp, ports }); return; }
+    // The destination is another VPC's gateway, and the traffic left through its own.
+    if (this.t.internetGateways.some((g) => g.id === this.ask.destination)) this.stop("internet-gateway", short(igw), `The traffic leaves through ${short(igw)}, the internet gateway of its own VPC, and not through ${labelAt(this.t, this.ask.destination)}.`, `The path to ${dstIp} goes through ${short(igw)}, not through ${labelAt(this.t, this.ask.destination)}.`, { id: igw.id, code: "NO_PATH" });
     if (publicHolder(this.t, dstIp)) {
       this.stop("internet-gateway", short(igw), `${dstIp} is a public address of this account, so the traffic would go out through the internet gateway and back in.`, `The path to ${dstIp} goes through the internet gateway and back in, which Reachability Analyzer doesn't support.`, { id: igw.id, code: "IGW_NAT_REFLECTION" });
     }
@@ -182,8 +186,9 @@ class AnalysisWalk extends Walk {
     for (const end of [from, to]) if (end && "igw" in end && !end.igw.vpcId) this.refuse("UNASSOCIATED_COMPONENT", `${short(end.igw)} isn't attached to a VPC.`, end.igw.id, "internet-gateway");
     const vpcOfEnd = (e: End) => ("igw" in e ? e.igw.vpcId! : vpcIdOf(e.node));
     const vpcId = vpcOfEnd(from);
-    // "The source and destination resources must be in the same VPC or in VPCs that are connected" (how-reachability-analyzer-works.html).
-    if (to && vpcOfEnd(to) !== vpcId) this.refuse("DISCONNECTED_VPCS", `${labelAt(t, source)} is in ${vpcId}, and ${labelAt(t, destination)} is in ${vpcOfEnd(to)}. Nothing connects the two.`);
+    // "The source and destination resources must be in the same VPC or in VPCs that are connected through a VPC peering connection or a transit gateway"
+    // (how-reachability-analyzer-works.html).
+    if (to && vpcOfEnd(to) !== vpcId && !activePeering(t, vpcId, vpcOfEnd(to))) this.refuse("DISCONNECTED_VPCS", `${labelAt(t, source)} is in ${vpcId}, and ${labelAt(t, destination)} is in ${vpcOfEnd(to)}. Nothing connects the two.`);
 
     if ("igw" in from) this.fromGateway(from.igw, vpcId, to);
     else {
@@ -203,7 +208,7 @@ class AnalysisWalk extends Walk {
         const subnet = t.subnets.find((s) => s.vpcId === vpcId && cidrContains(s.cidr, ip));
         if (subnet && reservedAddresses(subnet.cidr).some((r) => r.ip === ip)) this.refuse("NO_PATH", `AWS keeps ${ip} for itself in ${short(subnet)}, so no resource has it.`);
       }
-      const at = privateHolder(t, vpcId, ip);
+      const at = privateHolder(t, vpcId, ip) ?? this.peerHolder(from.node, ip);
       this.securityGroups(i, "outbound", ip, at?.type === "instance" ? at.at.networkInterface.securityGroupIds : []);
       this.send(from.node, ip, ANY_PORT, i.networkInterface.securityGroupIds);
     }
@@ -239,7 +244,7 @@ class AnalysisWalk extends Walk {
     if (!instance && inAny([...PRIVATE_BLOCKS, ...NOT_HOSTS], ip!)) this.refuse("IGW_EXPECTS_PUBLIC_ADDRESS", `${ip} isn't a public address.`);
     const holder = ip ? publicHolder(t, ip) : undefined;
     if (!holder || vpcIdOf(holder) !== vpcId) {
-      const who = instance ? `${short(instance)} has no public IPv4 address` : `No network interface in the VPC has the public address ${ip}`;
+      const who = instance && holder ? `${short(instance)} is in another VPC, and the gateway only serves its own` : instance ? `${short(instance)} has no public IPv4 address` : `No network interface in the VPC has the public address ${ip}`;
       this.refuse("IGW_PRIVATE_IP_ASSOCIATION_FOR_INGRESS", `${who}, so the internet gateway has nowhere to send the traffic.`, igw.id, "internet-gateway");
     }
     this.enter(holder, ip!, client, ANY_PORT);

@@ -41,7 +41,7 @@ export interface Subnet extends Resource {
 }
 
 /** Where a route sends traffic. */
-export type RouteTarget = { type: "local" } | { type: "internet-gateway" | "nat-gateway"; id: string };
+export type RouteTarget = { type: "local" } | { type: "internet-gateway" | "nat-gateway" | "vpc-peering-connection"; id: string };
 export interface Route { destination: Cidr; target: RouteTarget }
 
 export interface RouteTable extends Resource {
@@ -59,8 +59,11 @@ export interface TrafficMatch {
   to?: number;
 }
 
-/** Who a security group rule is about: exactly one of these. */
-export type RulePeer = { cidr: Cidr } | { prefixListId: string } | { groupId: string };
+/**
+ * Who a security group rule is about: a CIDR block, a prefix list or a security group. `vpcId` is there only for a group in another VPC, like `vpcId` in the API (a rule's referenced group):
+ * https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ReferencedSecurityGroup.html. It stays when the rule becomes stale.
+ */
+export type RulePeer = { cidr: Cidr } | { prefixListId: string } | { groupId: string; vpcId?: string };
 
 /** Security group rules only allow. */
 export interface SecurityGroupRule extends TrafficMatch { id: string; peer: RulePeer; description?: string }
@@ -115,6 +118,13 @@ export interface RegionalNatGateway extends NatGatewayBase {
 }
 export type NatGateway = ZonalNatGateway | RegionalNatGateway;
 
+/** Between two VPCs of the account. The statuses AWS only passes through (initiating-request, provisioning, deleting) or shows for a while afterwards (rejected, deleted) are skipped. */
+export interface VpcPeeringConnection extends Resource {
+  requesterVpcId: string;
+  accepterVpcId: string;
+  status: "pending-acceptance" | "active" | "failed";
+}
+
 export type OperatingSystem = "Amazon Linux" | "Ubuntu" | "Windows";
 /** A port something on the instance answers on. Simulated: AWS knows nothing about it. */
 export interface ListeningPort { protocol: "tcp" | "udp"; port: number }
@@ -165,11 +175,12 @@ export interface AwsTopology {
   prefixLists: PrefixList[];
   internetGateways: InternetGateway[];
   natGateways: NatGateway[];
+  peeringConnections: VpcPeeringConnection[];
   instances: Instance[];
   elasticIps: ElasticIp[];
 }
 
-export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], internetGateways: [], natGateways: [], instances: [], elasticIps: [] });
+export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], internetGateways: [], natGateways: [], peeringConnections: [], instances: [], elasticIps: [] });
 
 /**
  * Fill in what a save from an older version lacks. Everything already in it is kept.
@@ -200,5 +211,5 @@ export const shownName = (r: Resource & { name?: string }): string => r.name || 
 export const labelOf = (r: Resource & { name?: string }): string => (shownName(r) ? `${shownName(r)} (${r.id})` : r.id);
 
 /** A new id in the form AWS uses, such as vpc-010e1791024eb0af9: https://docs.aws.amazon.com/cli/latest/reference/ec2/create-vpc.html */
-export const newId = (prefix: "vpc" | "subnet" | "rtb" | "sg" | "sgr" | "acl" | "pl" | "igw" | "nat" | "i" | "eni" | "eipalloc"): string =>
+export const newId = (prefix: "vpc" | "subnet" | "rtb" | "sg" | "sgr" | "acl" | "pl" | "igw" | "nat" | "pcx" | "i" | "eni" | "eipalloc"): string =>
   `${prefix}-0${Array.from({ length: 16 }, () => Math.floor(Math.random() * 16).toString(16)).join("")}`;

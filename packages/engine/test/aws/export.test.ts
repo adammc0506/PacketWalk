@@ -57,10 +57,17 @@ function everything() {
   const server = go((t) => aws.runInstance(t, { name: "server", subnetId: pub, os: "Ubuntu", securityGroupIds: [web, dflt] }));
   const off = go((t) => aws.runInstance(t, { name: "off", subnetId: priv, os: "Windows", securityGroupIds: [db], associatePublicIp: false }));
   go((t) => aws.stopInstance(t, off));
+  const data = go((t) => aws.createVpc(t, { name: "data", cidr: "10.7.0.0/16" }));
+  const pcx = go((t) => aws.createPeeringConnection(t, { name: "app-data", vpcId: vpc, peerVpcId: data }));
+  go((t) => aws.acceptPeeringConnection(t, pcx));
+  go((t) => aws.createRoute(t, main, { destination: "10.7.0.0/16", vpcPeeringConnectionId: pcx }));
+  go((t) => aws.createRoute(t, table, { destination: "10.7.0.0/16", vpcPeeringConnectionId: pcx }));
+  const far = go((t) => aws.createSecurityGroup(t, { vpcId: data, name: "far", description: "In the peer VPC" }));
+  go((t) => aws.addSecurityGroupRule(t, far, "inbound", { protocol: "tcp", from: 5432, to: 5432, peer: { groupId: db } }));
   const ip = go((t) => aws.allocateAddress(t));
   go((t) => aws.associateAddress(t, ip, server));
   expect(aws.validate(t)).toEqual([]);
-  return { t, vpc, main, table, web, db, dflt, gone };
+  return { t, vpc, main, table, web, db, dflt, gone, pcx, far, data };
 }
 
 /**
@@ -74,7 +81,8 @@ const REFERENCE: Record<string, string> = {
   InternetGateway: "Tags",
   VPCGatewayAttachment: "InternetGatewayId VpcId! VpnGatewayId",
   RouteTable: "Tags VpcId!",
-  Route: "DestinationCidrBlock DestinationPrefixListId GatewayId NatGatewayId RouteTableId!",
+  Route: "DestinationCidrBlock DestinationPrefixListId GatewayId NatGatewayId RouteTableId! VpcPeeringConnectionId",
+  VPCPeeringConnection: "AssumeRoleRegion PeerOwnerId PeerRegion PeerRoleArn PeerVpcId! Tags VpcId!",
   SubnetRouteTableAssociation: "RouteTableId! SubnetId!",
   EIP: "Domain InstanceId Tags",
   NatGateway: "AllocationId AvailabilityMode AvailabilityZoneAddresses ConnectivityType PrivateIpAddress SubnetId Tags VpcId",
@@ -88,7 +96,7 @@ const REFERENCE: Record<string, string> = {
   Instance: "ImageId InstanceType NetworkInterfaces Tags",
 };
 
-type Resource = { Type: string; DependsOn?: string; Properties?: Record<string, any> };
+type Resource = { Type: string; DependsOn?: string | string[]; Properties?: Record<string, any> };
 const template = (t: aws.AwsTopology) => yamlToJs(parseYaml(aws.toCloudFormation(t))) as { Parameters?: Record<string, any>; Resources: Record<string, Resource> };
 const ofType = (r: Record<string, Resource>, type: string) => Object.entries(r).filter(([, x]) => x.Type === `AWS::EC2::${type}`).map(([id, x]) => ({ id, ...x, p: x.Properties ?? {} }));
 /** Every logical id a value refers to. */
@@ -113,7 +121,7 @@ describe("CloudFormation export", () => {
 
   it("refers only to what's in the template, without going round in circles", () => {
     const { Resources, Parameters } = template(everything().t);
-    const needs = new Map(Object.entries(Resources).map(([id, r]) => [id, [...refsIn(r.Properties), ...(r.DependsOn ? [r.DependsOn] : [])].filter((x) => !Parameters?.[x])]));
+    const needs = new Map(Object.entries(Resources).map(([id, r]) => [id, [...refsIn(r.Properties), ...[r.DependsOn ?? []].flat()].filter((x) => !Parameters?.[x])]));
     for (const [id, list] of needs) for (const x of list) expect(Object.keys(Resources), `${id} needs ${x}`).toContain(x);
     while (needs.size) {
       const ready = [...needs].filter(([, list]) => list.every((x) => !needs.has(x)));
@@ -140,7 +148,7 @@ describe("CloudFormation export", () => {
     const main = ofType(r, "Route").find((x) => x.p.GatewayId)!.p.RouteTableId.Ref;
     expect(ofType(r, "SubnetRouteTableAssociation").map((x) => x.p.RouteTableId.Ref)).toContain(main);
     expect(ofType(r, "SubnetNetworkAclAssociation")).toHaveLength(2);
-    expect(ofType(r, "SecurityGroup").map((x) => x.p.GroupName).sort()).toEqual(["db", "packetwalk-default", "web"]);
+    expect(ofType(r, "SecurityGroup").map((x) => x.p.GroupName).sort()).toEqual(["db", "far", "packetwalk-default", "web"]);
     // Its rule from the group itself now names the replacement.
     const own = ofType(r, "SecurityGroup").find((x) => x.p.GroupName === "packetwalk-default")!.id;
     expect(ofType(r, "SecurityGroupIngress").filter((x) => x.p.GroupId["Fn::GetAtt"][0] === own).map((x) => x.p.SourceSecurityGroupId["Fn::GetAtt"][0])).toContain(own);
@@ -197,6 +205,35 @@ describe("CloudFormation export", () => {
     expect(Object.keys(Parameters!)).toEqual(["InstanceType", "UbuntuImage", "WindowsImage"]);
   });
 
+  it("peers VPCs once their blocks are there, and waits with the rules that need it", () => {
+    const { t, pcx, data, far } = everything();
+    const { Resources: r } = template(t);
+    const [p] = ofType(r, "VPCPeeringConnection");
+    // While a request is pending the requester's VPC can't get another block, so the secondary one goes first.
+    expect(p.DependsOn).toEqual([ofType(r, "VPCCidrBlock")[0].id]);
+    expect(p.p).toEqual({ VpcId: { Ref: ofType(r, "VPC")[0].id }, PeerVpcId: { Ref: "VpcData" }, Tags: [{ Key: "Name", Value: "app-data" }] });
+    expect(ofType(r, "Route").filter((x) => x.p.VpcPeeringConnectionId?.Ref === p.id)).toHaveLength(2);
+    const waiting = ofType(r, "SecurityGroupIngress").filter((x) => x.DependsOn);
+    expect(waiting.map((x) => [x.DependsOn, x.p.GroupId["Fn::GetAtt"][0]])).toEqual([[p.id, "SecurityGroupFar"]]);
+    const tf = config(t);
+    expect(tf.of("aws_vpc_peering_connection").map((x) => [x.get("auto_accept"), x.get("depends_on")])).toEqual([["true", expect.stringContaining("aws_vpc_ipv4_cidr_block_association.")]]);
+    expect(tf.of("aws_vpc_security_group_ingress_rule").filter((x) => x.name.startsWith("far")).map((x) => x.get("depends_on"))).toEqual([expect.stringContaining("aws_vpc_peering_connection.app_data")]);
+    // Without the connection the routes are blackholes and the rule is stale: both are left out, and said so.
+    const cut = ok(aws.deletePeeringConnection(t, pcx));
+    for (const text of [aws.toCloudFormation(cut), aws.toTerraform(cut)]) {
+      expect(text).toContain(`Left out: the blackhole route for 10.7.0.0/16`);
+      expect(text).toContain(`Left out: 1 stale rule of the security group far (${far})`);
+      expect(text).not.toMatch(/PeeringConnectionId|peering_connection_id/);
+    }
+    // A request that waits: CloudFormation accepts it by itself, Terraform is told not to.
+    const asked = ok(aws.createPeeringConnection(cut, { vpcId: data, peerVpcId: t.vpcs[0].id, name: "again" }));
+    expect(aws.toCloudFormation(asked)).toMatch(/# again \(pcx-\w+\) is waiting to be accepted/);
+    expect(config(asked).of("aws_vpc_peering_connection")[0].get("auto_accept")).toBe("false");
+    // A group that went with its VPC.
+    const gone = ok(aws.deleteVpc(ok(aws.addSecurityGroupRule(t, t.securityGroups.find((g) => g.name === "web")!.id, "inbound", { protocol: "tcp", from: 1, to: 1, peer: { groupId: far } })), data));
+    for (const text of [aws.toCloudFormation(gone), aws.toTerraform(gone)]) expect(text).toContain("Left out: 1 stale rule of the security group web");
+  });
+
   it("is still a template when there's nothing in the network", () => {
     expect(template(aws.emptyTopology()).Resources).toEqual({});
   });
@@ -211,8 +248,9 @@ const ARGUMENTS: Record<string, string> = {
   aws_eip: "domain instance tags",
   aws_nat_gateway: "allocation_id availability_mode private_ip subnet_id tags vpc_id",
   aws_route_table: "tags vpc_id",
-  aws_default_route_table: "default_route_table_id route.cidr_block route.gateway_id route.nat_gateway_id tags",
-  aws_route: "destination_cidr_block gateway_id nat_gateway_id route_table_id",
+  aws_default_route_table: "default_route_table_id route.cidr_block route.gateway_id route.nat_gateway_id route.vpc_peering_connection_id tags",
+  aws_route: "destination_cidr_block gateway_id nat_gateway_id route_table_id vpc_peering_connection_id",
+  aws_vpc_peering_connection: "auto_accept peer_vpc_id tags vpc_id",
   aws_route_table_association: "route_table_id subnet_id",
   aws_security_group: "description name tags vpc_id",
   aws_default_security_group: ["ingress", "egress"].flatMap((b) => ["cidr_blocks", "description", "from_port", "prefix_list_ids", "protocol", "security_groups", "self", "to_port"].map((a) => `${b}.${a}`)).join(" ") + " tags vpc_id",
@@ -256,7 +294,7 @@ describe("Terraform export", () => {
     const { of } = config(everything().t);
     const [main] = of("aws_default_route_table");
     expect(main.get("default_route_table_id")).toMatch(/^aws_vpc\.\w+\.default_route_table_id$/);
-    expect(main.body.blocks.map((b) => show(b.body.attrs.get("gateway_id")!))).toEqual(["aws_internet_gateway.igw.id"]);
+    expect(main.body.blocks.map((b) => show((b.body.attrs.get("gateway_id") ?? b.body.attrs.get("vpc_peering_connection_id"))!))).toEqual(["aws_internet_gateway.igw.id", "aws_vpc_peering_connection.app_data.id"]);
     const [group] = of("aws_default_security_group");
     expect(group.body.blocks.map((b) => [b.type, ...["self", "security_groups", "cidr_blocks"].filter((k) => b.body.attrs.has(k))])).toEqual([["ingress", "self"], ["ingress", "security_groups"], ["egress", "cidr_blocks"]]);
     const [acl] = of("aws_default_network_acl");
@@ -277,7 +315,7 @@ describe("Terraform export", () => {
     expect(name).toMatchObject({ k: "str", v: 'app: "prod" #1 ${x}', interpolated: false });
     expect(aws.toTerraform(t)).toContain('#1 $${x}"');
     expect(of("aws_ec2_instance_state").map((r) => [r.get("instance_id"), r.get("state")])).toEqual([["aws_instance.off.id", '"stopped"']]);
-    expect(of("aws_route").map((r) => r.get("destination_cidr_block"))).toEqual(['"0.0.0.0/0"', '"198.51.100.0/24"']);
+    expect(of("aws_route").map((r) => r.get("destination_cidr_block"))).toEqual(['"0.0.0.0/0"', '"198.51.100.0/24"', '"10.7.0.0/16"']);
     expect(aws.toTerraform(t)).toContain("# Left out: the blackhole route for 192.0.2.0/24");
   });
 

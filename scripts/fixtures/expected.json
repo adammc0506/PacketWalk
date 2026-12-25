@@ -275,11 +275,13 @@
   ],
   "awsLabs": [
     "Give a private subnet internet access",
+    "Peer two VPCs",
     "The network ACL forgot the return traffic"
   ],
   "awsGallery": [
     "Empty account",
     "Public and private subnets",
+    "Three VPCs, two peering connections",
     "Private subnet behind a network ACL"
   ],
   "awsMenu": [
@@ -322,6 +324,11 @@
       "label": "NAT gateways",
       "address": "#/aws/natgateways",
       "heading": "NAT gateways"
+    },
+    {
+      "label": "Peering connections",
+      "address": "#/aws/peerings",
+      "heading": "Peering connections"
     },
     {
       "label": "Managed prefix lists",
