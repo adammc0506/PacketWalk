@@ -15,7 +15,7 @@ import { activePeering } from "./peering";
 import { shareTransitGateway } from "./transitGateways";
 import { reservedAddresses } from "./cidr";
 import { cidrContains } from "../shared/ip";
-import type { AwsTopology, Direction, Instance, InternetGateway, NatGateway, NetworkAcl, TransitGateway, TransitGatewayVpnAttachment } from "./topology";
+import type { AwsTopology, Direction, Instance, InternetGateway, NatGateway, NetworkAcl, TransitGateway, TransitGatewayDxAttachment, TransitGatewayVpnAttachment } from "./topology";
 import { networkAclVerdict } from "./networkAcls";
 import {
   groupIdsOf, hostServiceAt, inAny, INTERNET_CLIENT_IP, isAddress, nodeOf, NOT_HOSTS, isTransit, portEdges, PRIVATE_BLOCKS, privateHolder, publicHolder, short, Stop, vpcIdOf, Walk,
@@ -205,7 +205,7 @@ class AnalysisWalk extends Walk {
     this.unsimulated(`The traffic gets as far as the virtual private gateway ${id}. AWS's documentation doesn't say what the result is for ${dstIp}, an address on premises. Test it from the instance's terminal instead.`);
   }
 
-  override transitToSite(_from: Node, { tgw }: { tgw: TransitGateway }, _target: TransitGatewayVpnAttachment, dstIp: string): void {
+  override transitToSite(_from: Node, { tgw }: { tgw: TransitGateway }, _target: TransitGatewayVpnAttachment | TransitGatewayDxAttachment, dstIp: string): void {
     this.unsimulated(`The traffic gets as far as the transit gateway ${tgw.id}. AWS's documentation doesn't say what the result is for ${dstIp}, an address on premises. Test it from the instance's terminal instead.`);
   }
 

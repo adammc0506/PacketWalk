@@ -1,12 +1,13 @@
-// Transit gateways: a router between VPCs and VPN connections, with attachments and route tables of its own.
-// Rules: https://docs.aws.amazon.com/vpc/latest/tgw/how-transit-gateways-work.html, unless another page is named. An attachment is to a VPC, or to a VPN connection (vpn.ts makes and deletes those).
+// Transit gateways: a router between VPCs, VPN connections and Direct Connect gateways, with attachments and route tables of its own.
+// Rules: https://docs.aws.amazon.com/vpc/latest/tgw/how-transit-gateways-work.html, unless another page is named. An attachment is to a VPC, to a VPN connection (vpn.ts makes and deletes those), or to a Direct Connect gateway (directConnect.ts).
 // The page with the API's error codes (see errors.ts) has none for transit gateways, so refusals use its general ones.
 import { cidrContains, cidrsOverlap, nextFreeIp, parseCidr, type Cidr } from "../shared/ip";
 import { canonicalCidr } from "./cidr";
 import { nameTag, noSubnet, noVpc, QUOTAS, replace, tagProblem } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
+import { siteCidrsOf, vifsOfDxGateway, vifUp } from "./directConnect";
 import { usedIps } from "./instances";
-import { labelOf, newId, type AnyTgwAttachment, type AwsTopology, type RouteTable, type Subnet, type TransitGateway, type TransitGatewayAttachment, type TransitGatewayRouteTable, type TransitGatewayVpnAttachment, type Vpc, type VpnConnection } from "./topology";
+import { labelOf, newId, type AnyTgwAttachment, type AwsTopology, type RouteTable, type Subnet, type TransitGateway, type TransitGatewayAttachment, type TransitGatewayDxAttachment, type TransitGatewayRouteTable, type TransitGatewayVpnAttachment, type Vpc, type VpnConnection } from "./topology";
 import { connectionUp, customerGatewayOf, remoteCidrs } from "./vpn";
 
 const missing = (what: string, id: string) => refuse("InvalidParameterValue", `The ${what} '${id}' does not exist.`);
@@ -17,10 +18,16 @@ const noTgwTable = (id: string) => missing("transit gateway route table", id);
 /** Those to VPCs. */
 export const attachmentsOf = (t: AwsTopology, tgwId: string): TransitGatewayAttachment[] => t.transitGatewayAttachments.filter((a) => a.transitGatewayId === tgwId);
 export const vpnAttachmentsOf = (t: AwsTopology, tgwId: string): TransitGatewayVpnAttachment[] => t.transitGatewayVpnAttachments.filter((a) => a.transitGatewayId === tgwId);
-export const allAttachmentsOf = (t: AwsTopology, tgwId: string): AnyTgwAttachment[] => [...attachmentsOf(t, tgwId), ...vpnAttachmentsOf(t, tgwId)];
+export const dxAttachmentsOf = (t: AwsTopology, tgwId: string): TransitGatewayDxAttachment[] => t.transitGatewayDxAttachments.filter((a) => a.transitGatewayId === tgwId);
+export const allAttachmentsOf = (t: AwsTopology, tgwId: string): AnyTgwAttachment[] => [...attachmentsOf(t, tgwId), ...vpnAttachmentsOf(t, tgwId), ...dxAttachmentsOf(t, tgwId)];
+/** All of them, of every transit gateway. */
+export const everyAttachment = (t: AwsTopology): AnyTgwAttachment[] => [...t.transitGatewayAttachments, ...t.transitGatewayVpnAttachments, ...t.transitGatewayDxAttachments];
 export const isVpnAttachment = (a: AnyTgwAttachment): a is TransitGatewayVpnAttachment => "vpnConnectionId" in a;
-/** An attachment of either kind. */
-export const anyAttachment = (t: AwsTopology, id: string | undefined): AnyTgwAttachment | undefined => t.transitGatewayAttachments.find((a) => a.id === id) ?? t.transitGatewayVpnAttachments.find((a) => a.id === id);
+export const isDxAttachment = (a: AnyTgwAttachment): a is TransitGatewayDxAttachment => "dxGatewayId" in a;
+export const isVpcAttachment = (a: AnyTgwAttachment): a is TransitGatewayAttachment => "vpcId" in a;
+/** An attachment of any kind. */
+export const anyAttachment = (t: AwsTopology, id: string | undefined): AnyTgwAttachment | undefined => everyAttachment(t).find((a) => a.id === id);
+export const dxAttachmentBetween = (t: AwsTopology, dxGatewayId: string | undefined, tgwId: string): TransitGatewayDxAttachment | undefined => t.transitGatewayDxAttachments.find((a) => a.dxGatewayId === dxGatewayId && a.transitGatewayId === tgwId);
 export const connectionOf = (t: AwsTopology, a: TransitGatewayVpnAttachment): VpnConnection | undefined => t.vpnConnections.find((c) => c.id === a.vpnConnectionId);
 export const attachmentsInVpc = (t: AwsTopology, vpcId: string): TransitGatewayAttachment[] => t.transitGatewayAttachments.filter((a) => a.vpcId === vpcId);
 /** "A transit gateway cannot have more than one VPC attachment to the same VPC": https://docs.aws.amazon.com/vpc/latest/tgw/transit-gateway-quotas.html */
@@ -136,13 +143,24 @@ export function withVpnAttachment(t: AwsTopology, tgw: TransitGateway, vpnConnec
   };
 }
 
-/** Without an attachment of either kind, and without its propagations. */
-const without = (t: AwsTopology, id: string): AwsTopology => ({
+/** The attachment that is a Direct Connect gateway's association. The same defaults apply to it. */
+export function withDxAttachment(t: AwsTopology, tgw: TransitGateway, dxGatewayId: string, allowedPrefixes: Cidr[]): { topology: AwsTopology; id: string } {
+  const id = newId("tgw-attach");
+  const attachment: TransitGatewayDxAttachment = { id, tags: [], transitGatewayId: tgw.id, dxGatewayId, allowedPrefixes, ...(tgw.associationDefaultRouteTableId ? { routeTableId: tgw.associationDefaultRouteTableId } : {}) };
+  return { id, topology: {
+    ...t, transitGatewayDxAttachments: [...t.transitGatewayDxAttachments, attachment],
+    transitGatewayRouteTables: t.transitGatewayRouteTables.map((r) => (r.id === tgw.propagationDefaultRouteTableId ? { ...r, propagatingIds: [...r.propagatingIds, id] } : r)),
+  } };
+}
+
+/** Without an attachment of any kind, and without its propagations. */
+export const withoutTgwAttachment = (t: AwsTopology, id: string): AwsTopology => ({
   ...t, transitGatewayAttachments: t.transitGatewayAttachments.filter((a) => a.id !== id), transitGatewayVpnAttachments: t.transitGatewayVpnAttachments.filter((a) => a.id !== id),
+  transitGatewayDxAttachments: t.transitGatewayDxAttachments.filter((a) => a.id !== id),
   transitGatewayRouteTables: t.transitGatewayRouteTables.map((r) => (r.propagatingIds.includes(id) ? { ...r, propagatingIds: r.propagatingIds.filter((x) => x !== id) } : r)),
 });
 /** "To delete a VPN attachment", delete the VPN connection: https://docs.aws.amazon.com/vpc/latest/tgw/delete-vpn-attachment.html */
-export const withoutVpnAttachment = (t: AwsTopology, vpnConnectionId: string): AwsTopology => t.transitGatewayVpnAttachments.filter((a) => a.vpnConnectionId === vpnConnectionId).reduce((x, a) => without(x, a.id), t);
+export const withoutVpnAttachment = (t: AwsTopology, vpnConnectionId: string): AwsTopology => t.transitGatewayVpnAttachments.filter((a) => a.vpnConnectionId === vpnConnectionId).reduce((x, a) => withoutTgwAttachment(x, a.id), t);
 
 /** Appliance mode, and which subnets it uses: https://docs.aws.amazon.com/vpc/latest/tgw/modify-vpc-attachment.html */
 export function modifyVpcAttachment(t: AwsTopology, id: string, change: { subnetIds?: string[]; applianceMode?: boolean }): Result {
@@ -162,7 +180,7 @@ export function modifyVpcAttachment(t: AwsTopology, id: string, change: { subnet
 /** Its association and propagations go with it. Static routes to it stay and turn into blackholes, like a VPC's route to it: see `tgwRoutesOf`. */
 export function deleteVpcAttachment(t: AwsTopology, id: string): Result {
   if (!t.transitGatewayAttachments.some((a) => a.id === id)) return noAttachment(id);
-  return { topology: without(t, id) };
+  return { topology: withoutTgwAttachment(t, id) };
 }
 
 export function createTgwRouteTable(t: AwsTopology, input: { name?: string; transitGatewayId: string }): Result {
@@ -185,7 +203,7 @@ export function deleteTgwRouteTable(t: AwsTopology, id: string): Result {
   if (!table) return noTgwTable(id);
   const roles = defaultRolesOf(t, table);
   if (roles.association || roles.propagation) return refuse("OperationNotPermitted", `${id} is the default ${[roles.association && "association", roles.propagation && "propagation"].filter(Boolean).join(" and ")} route table of ${table.transitGatewayId}, which can't be deleted.`);
-  const used = [...t.transitGatewayAttachments, ...t.transitGatewayVpnAttachments].filter((a) => a.routeTableId === id);
+  const used = everyAttachment(t).filter((a) => a.routeTableId === id);
   if (used.length) return refuse("DependencyViolation", `${id} still has associations. Delete those of ${used.map(labelOf).join(", ")} first.`);
   return { topology: { ...t, transitGatewayRouteTables: t.transitGatewayRouteTables.filter((r) => r.id !== id) } };
 }
@@ -209,7 +227,7 @@ export function associateTgwRouteTable(t: AwsTopology, tableId: string, attachme
   if (found.error) return { error: found.error };
   const now = found.attachment.routeTableId;
   if (now) return refuse("Resource.AlreadyAssociated", `${attachmentId} is already associated with ${now}. Delete that association first.`);
-  return { topology: { ...t, transitGatewayAttachments: replace(t.transitGatewayAttachments, attachmentId, { routeTableId: tableId }), transitGatewayVpnAttachments: replace(t.transitGatewayVpnAttachments, attachmentId, { routeTableId: tableId }) } };
+  return { topology: { ...t, transitGatewayAttachments: replace(t.transitGatewayAttachments, attachmentId, { routeTableId: tableId }), transitGatewayVpnAttachments: replace(t.transitGatewayVpnAttachments, attachmentId, { routeTableId: tableId }), transitGatewayDxAttachments: replace(t.transitGatewayDxAttachments, attachmentId, { routeTableId: tableId }) } };
 }
 
 export function disassociateTgwRouteTable(t: AwsTopology, tableId: string, attachmentId: string): Result {
@@ -217,7 +235,7 @@ export function disassociateTgwRouteTable(t: AwsTopology, tableId: string, attac
   if (found.error) return { error: found.error };
   if (found.attachment.routeTableId !== tableId) return refuse("InvalidParameterValue", `${attachmentId} isn't associated with ${tableId}.`);
   const clear = <T extends AnyTgwAttachment>(list: T[]): T[] => list.map((a) => { if (a.id !== attachmentId) return a; const { routeTableId: _was, ...rest } = a; return rest as T; });
-  return { topology: { ...t, transitGatewayAttachments: clear(t.transitGatewayAttachments), transitGatewayVpnAttachments: clear(t.transitGatewayVpnAttachments) } };
+  return { topology: { ...t, transitGatewayAttachments: clear(t.transitGatewayAttachments), transitGatewayVpnAttachments: clear(t.transitGatewayVpnAttachments), transitGatewayDxAttachments: clear(t.transitGatewayDxAttachments) } };
 }
 
 /** "An attachment can propagate its routes to one or more route tables", whichever one it's associated with. A VPN connection with static routing may be turned on here too, but has nothing to propagate: see `tgwRoutesOf`. */
@@ -259,7 +277,7 @@ export function propagationBlocked(t: AwsTopology, a: TransitGatewayAttachment):
   return before.find((v) => v.cidrs.some((c) => vpc?.cidrs.some((d) => cidrsOverlap(c, d))));
 }
 
-export interface TgwRoute { destination: Cidr; type: "static" | "propagated"; /** Absent on a route made as a blackhole. */ attachmentId?: string; /** With ECMP: the other VPN attachments that share the traffic. */ also?: string[]; state: "active" | "blackhole" }
+export interface TgwRoute { destination: Cidr; type: "static" | "propagated"; /** Absent on a route made as a blackhole. */ attachmentId?: string; /** With ECMP: the other attachments of the same kind that share the traffic. */ also?: string[]; state: "active" | "blackhole" }
 
 /**
  * What's in a transit gateway route table, most specific first. "For a VPC attachment, the CIDR blocks of the VPC are propagated", and "when a static route and a
@@ -272,11 +290,18 @@ export interface TgwRoute { destination: Cidr; type: "static" | "propagated"; /*
  * - A static route to a connection that's down is a blackhole, and still keeps the propagated route out. The guide doesn't say so: it's from AWS's own forum, https://repost.aws/questions/QUVRhZgm0NQsOUPO53eXx3cw/aws-transit-gateway-backup-vpn-path-behavior. Traffic is lost either way.
  * - For the same block: static, "VPC-propagated routes", then "Site-to-Site VPN-propagated routes". "AWS Transit Gateway only shows a preferred route."
  * - Two VPN connections with the same block share the traffic (ECMP), if it's on and their ASNs are the same: "BGP Multipath AS-Path Relax is not supported, so you can't use ECMP over different Autonomous System Numbers". Otherwise "AWS can't guarantee a consistent route prioritization order": here the older one wins, as on a virtual private gateway.
+ *
+ * Direct Connect gateway attachments:
+ * - "When dynamic routing is used with a VPN attachment [...] or a Direct Connect gateway attachment, you can propagate the routes learned from the on-premises router through BGP". Without a virtual interface that's up there's none.
+ * - For the same block "Direct Connect gateway-propagated routes" come after VPC-propagated ones and before those of VPN connections: "the Site-to-Site VPN, which is the backup route, will only display when the Direct Connect gateway is no longer advertised". A VPN connection's static route comes before both.
+ * - Attachments to several Direct Connect gateways "automatically support ECMP [...] when the network prefix, prefix length, and AS_PATH are exactly the same". Whether a path has the Direct Connect gateway's ASN in it isn't said, so both that and the router's have to be the same here. Otherwise the older one wins, as above.
+ * - A static route to one stays active while its virtual interfaces are down: the attachment is still there, and no page says otherwise. Traffic is lost all the same: see `overDxGateway` in walk.ts.
  */
 export function tgwRoutesOf(t: AwsTopology, table: TransitGatewayRouteTable): TgwRoute[] {
   const attachments = attachmentsOf(t, table.transitGatewayId);
   const vpns = vpnAttachmentsOf(t, table.transitGatewayId).flatMap((a) => { const c = connectionOf(t, a); return c && connectionUp(c) ? [{ id: a.id, connection: c, asn: customerGatewayOf(t, c)?.bgpAsn }] : []; });
-  const fixed = table.routes.map((r): TgwRoute => ({ ...r, type: "static", state: [...attachments, ...vpns].some((a) => a.id === r.attachmentId) ? "active" : "blackhole" }));
+  const direct = dxAttachmentsOf(t, table.transitGatewayId);
+  const fixed = table.routes.map((r): TgwRoute => ({ ...r, type: "static", state: [...attachments, ...vpns, ...direct].some((a) => a.id === r.attachmentId) ? "active" : "blackhole" }));
   const propagated = attachments.filter((a) => table.propagatingIds.includes(a.id) && !propagationBlocked(t, a))
     .flatMap((a) => (t.vpcs.find((v) => v.id === a.vpcId)?.cidrs ?? []).map((destination): TgwRoute => ({ destination, type: "propagated", attachmentId: a.id, state: "active" })));
   const ecmp = t.transitGateways.find((g) => g.id === table.transitGatewayId)?.vpnEcmp !== false;
@@ -285,8 +310,17 @@ export function tgwRoutesOf(t: AwsTopology, table: TransitGatewayRouteTable): Tg
     const also = ecmp ? learned.filter((b) => b.destination === destination && b.id !== id && b.asn === asn).map((b) => b.id) : [];
     return { destination, type: "propagated", attachmentId: id, ...(also.length ? { also } : {}), state: "active" };
   });
+  const heard = direct.filter((a) => table.propagatingIds.includes(a.id)).flatMap((a) => {
+    const asn = t.dxGateways.find((g) => g.id === a.dxGatewayId)?.amazonSideAsn;
+    const routes = vifsOfDxGateway(t, a.dxGatewayId).filter((v) => vifUp(t, v)).flatMap((v) => siteCidrsOf(t, v).map((destination) => ({ id: a.id, destination, path: `${asn} ${v.bgpAsn}` })));
+    return routes.filter((r, i) => routes.findIndex((x) => x.destination === r.destination) === i);
+  });
+  const overDx = heard.filter((a, i) => heard.findIndex((b) => b.destination === a.destination) === i).map(({ id, path, destination }): TgwRoute => {
+    const also = heard.filter((b) => b.destination === destination && b.id !== id && b.path === path).map((b) => b.id);
+    return { destination, type: "propagated", attachmentId: id, ...(also.length ? { also } : {}), state: "active" };
+  });
   /** In order of priority. */
-  const ranked = [...fixed, ...propagated, ...overVpn];
+  const ranked = [...fixed, ...propagated, ...overDx, ...overVpn];
   // Static routes are unique in a table, and VPCs whose blocks overlap don't both propagate.
   return ranked.filter((r, i) => ranked.findIndex((x) => x.destination === r.destination) === i).sort((a, b) => parseCidr(b.destination).prefix - parseCidr(a.destination).prefix);
 }
@@ -320,10 +354,12 @@ export function transitGatewayProblems(t: AwsTopology): (AwsError | null)[] {
     t.transitGatewayVpnAttachments.slice(0, i).some((x) => x.vpnConnectionId === a.vpnConnectionId) ? bad(`${a.vpnConnectionId} has more than one attachment.`) : null,
     a.routeTableId && !tgwTablesOf(t, a.transitGatewayId).some((r) => r.id === a.routeTableId) ? noTgwTable(a.routeTableId).error : null,
   ]);
+  // The rest of an association with a Direct Connect gateway is checked in `directConnectProblems`.
+  const direct = t.transitGatewayDxAttachments.map((a) => (a.routeTableId && !tgwTablesOf(t, a.transitGatewayId).some((r) => r.id === a.routeTableId) ? noTgwTable(a.routeTableId).error : null));
   const routes = t.transitGatewayRouteTables.flatMap((r) => [
     t.transitGateways.some((g) => g.id === r.transitGatewayId) ? null : noTgw(r.transitGatewayId).error,
     ...r.propagatingIds.map((id) => (allAttachmentsOf(t, r.transitGatewayId).some((a) => a.id === id) ? null : noAttachment(id).error)),
     ...r.routes.map((x, i) => (canonicalCidr(x.destination) !== x.destination ? bad(`'${x.destination}' in ${r.id} isn't an IPv4 CIDR block.`) : r.routes.slice(0, i).some((y) => y.destination === x.destination) ? bad(`${r.id} has two static routes for ${x.destination}.`) : null)),
   ]);
-  return [...tables, ...attachments, ...vpns, ...routes];
+  return [...tables, ...attachments, ...vpns, ...direct, ...routes];
 }

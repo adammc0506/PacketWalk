@@ -37,7 +37,7 @@ function resourceOf(t: aws.AwsTopology, { kind, id }: { kind: aws.PathComponentK
     case "vpc-peering-connection": return at("peerings", find(t.peeringConnections));
     case "network-firewall": return at("firewalls", find(t.networkFirewalls));
     case "vpc-endpoint": return at("endpoints", find(t.vpcEndpoints));
-    case "transit-gateway-attachment": return at("tgwattachments", find([...t.transitGatewayAttachments, ...t.transitGatewayVpnAttachments]));
+    case "transit-gateway-attachment": return at("tgwattachments", find(aws.everyAttachment(t)));
     case "transit-gateway-route-table": return at("tgwroutetables", find(t.transitGatewayRouteTables));
     case "internet-gateway": return at("internetgateways", find(t.internetGateways));
   }

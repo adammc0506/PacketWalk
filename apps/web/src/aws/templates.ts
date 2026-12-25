@@ -431,3 +431,36 @@ export function dxTemplate(): aws.AwsTopology {
     virtualInterfaces: [{ id: L.vif, tags: [], name: "data-centre", connectionId: L.line, vlan: 101, bgpAsn: aws.DEFAULT_CUSTOMER_ASN, dxGatewayId: L.gateway, amazonAddress: "169.254.100.1/29", customerAddress: "169.254.100.2/29", customerGatewayId: L.cgw, bgpUp: true }],
   };
 }
+
+/** Ids and addresses in the gallery network "Direct Connect to many VPCs". Everything else has the ids of the two VPCs, 7a and 7b. */
+export const DX_TGW_IDS = {
+  hub: id("tgw", "7a0"), table: id("tgw-rtb", "7a0"), onPremises: id("tgw-rtb", "7a1"), dxAttachment: id("tgw-attach", "7c0"), cgw: id("cgw", "7a0"), line: "dxcon-pwalk002", vif: "dxvif-pwalk002", gateway: "7a000000-0000-4000-8000-000000000001",
+  orders: id("i", "7a1"), stock: id("i", "7b1"), files: id("host", "7a1"), ordersIp: "10.150.1.10", stockIp: "10.160.1.10", filesIp: "192.168.1.20",
+};
+
+/**
+ * Two VPCs on one transit gateway, and a data centre that reaches both over one transit virtual interface. The Direct Connect gateway has an ASN of its own, because the transit gateway's "must be different"
+ * (https://docs.aws.amazon.com/directconnect/latest/UserGuide/create-transit-vif-for-gateway.html), and one wide allowed prefix for both VPCs, as in the example at the end of
+ * https://docs.aws.amazon.com/directconnect/latest/UserGuide/allowed-to-prefixes.html. What comes from on premises has a route table of its own.
+ */
+export function dxTransitTemplate(): aws.AwsTopology {
+  const L = DX_TGW_IDS;
+  const place = (n: string, net: string, name: string) => smallVpc(n, net, name, `${name}-1`, 443, [{ id: id("sgr", `${n}11`), protocol: "tcp", from: 443, to: 443, peer: { cidr: "192.168.0.0/16" } }]);
+  const [a, b] = [place("7a", "10.150", "orders"), place("7b", "10.160", "stock")];
+  const attach = (n: string, net: string, name: string, t: aws.AwsTopology): aws.TransitGatewayAttachment => ({ ...named("tgw-attach", `${n}0`, `${name}-attachment`), transitGatewayId: L.hub, vpcId: t.vpcs[0].id, applianceMode: false, routeTableId: L.table, interfaces: [{ subnetId: t.subnets[0].id, id: id("eni", `${n}2`), privateIp: `${net}.1.20` }] });
+  const vpcs = [attach("7a", "10.150", "orders", a), attach("7b", "10.160", "stock", b)];
+  return {
+    ...a, vpcs: [...a.vpcs, ...b.vpcs], networkAcls: [...a.networkAcls, ...b.networkAcls], subnets: [...a.subnets, ...b.subnets], securityGroups: [...a.securityGroups, ...b.securityGroups], instances: [...a.instances, ...b.instances],
+    routeTables: [...a.routeTables, ...b.routeTables].map((r) => ({ ...r, routes: [{ destination: "192.168.0.0/16", target: { type: "transit-gateway", id: L.hub } }] })),
+    transitGateways: [named("tgw", "7a0", "hub")], transitGatewayAttachments: vpcs,
+    transitGatewayDxAttachments: [{ ...named("tgw-attach", "7c0", "data-centre"), transitGatewayId: L.hub, dxGatewayId: L.gateway, allowedPrefixes: ["10.0.0.0/8"], routeTableId: L.onPremises }],
+    transitGatewayRouteTables: [
+      { ...named("tgw-rtb", "7a0", "vpcs"), transitGatewayId: L.hub, propagatingIds: [L.dxAttachment], routes: [] },
+      { ...named("tgw-rtb", "7a1", "on-premises"), transitGatewayId: L.hub, propagatingIds: vpcs.map((x) => x.id), routes: [] },
+    ],
+    customerGateways: [{ ...named("cgw", "7a0", "data-centre"), ipAddress: "198.51.100.77", bgpAsn: aws.DEFAULT_CUSTOMER_ASN, site: { cidrs: ["192.168.0.0/16"], hosts: [{ id: L.files, name: "files-1", ip: L.filesIp, listening: [{ protocol: "tcp", port: 445 }] }] } }],
+    dxConnections: [{ id: L.line, tags: [], name: "london-1", location: aws.DX_LOCATION, bandwidth: "1Gbps", linkUp: true }],
+    dxGateways: [{ id: L.gateway, tags: [], name: "to-hub", amazonSideAsn: 64513, associations: [] }],
+    virtualInterfaces: [{ id: L.vif, tags: [], type: "transit", name: "data-centre", connectionId: L.line, vlan: 101, bgpAsn: aws.DEFAULT_CUSTOMER_ASN, dxGatewayId: L.gateway, amazonAddress: "169.254.100.1/29", customerAddress: "169.254.100.2/29", customerGatewayId: L.cgw, bgpUp: true }],
+  };
+}

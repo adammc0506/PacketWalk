@@ -17,7 +17,7 @@ import { gatewayTableOf, isMain } from "./routes";
 import { isDefaultGroup } from "./securityGroups";
 import { isAwsManagedList, serviceOf } from "./services";
 import { policyDocument } from "./vpcEndpoints";
-import { anyAttachment, attachmentBetween, connectionOf, isVpnAttachment } from "./transitGateways";
+import { anyAttachment, attachmentBetween, connectionOf, everyAttachment, isDxAttachment, isVpnAttachment } from "./transitGateways";
 import { vpnAttachmentOf } from "./vpn";
 import { CLOUDFRONT_WAF_REGION, scopeOf } from "./waf";
 import { gatewayEndpoints, interfaceEndpoints, REGION, type AnyTgwAttachment, type AwsTopology, type CacheBehavior, type Direction, type ListenerAction, type NetworkAcl, type NetworkAclEntry, type Resource, type Route, type SecurityGroup, type SecurityGroupRule, type Tag, type WafAction, type WafScope, type WafStatement } from "./topology";
@@ -79,7 +79,7 @@ export function toTerraform(topology: AwsTopology): string {
     endpoint = names("aws_vpc_endpoint", "endpoint"), bucket = names("aws_s3_bucket", "bucket"), resolver = names("aws_route53_resolver_endpoint", "resolver"), rule = names("aws_route53_resolver_rule", "rule"),
     balancer = names("aws_lb", "lb"), targetGroup = names("aws_lb_target_group", "targets"), listener = names("aws_lb_listener", "listener"), webAcl = names("aws_wafv2_web_acl", "web_acl"), ipSet = names("aws_wafv2_ip_set", "ip_set"), distribution = names("aws_cloudfront_distribution", "distribution"),
     ruleGroup = names("aws_networkfirewall_rule_group", "rule_group"), firewallPolicy = names("aws_networkfirewall_firewall_policy", "policy"), firewall = names("aws_networkfirewall_firewall", "firewall"),
-    customerGateway = names("aws_customer_gateway", "cgw"), vpnGateway = names("aws_vpn_gateway", "vgw"), vpnConnection = names("aws_vpn_connection", "vpn"), dxConnection = names("aws_dx_connection", "connection"), dxGateway = names("aws_dx_gateway", "dx_gateway"), dxInterface = names("aws_dx_private_virtual_interface", "vif"),
+    customerGateway = names("aws_customer_gateway", "cgw"), vpnGateway = names("aws_vpn_gateway", "vgw"), vpnConnection = names("aws_vpn_connection", "vpn"), dxConnection = names("aws_dx_connection", "connection"), dxGateway = names("aws_dx_gateway", "dx_gateway"), dxPrivate = names("aws_dx_private_virtual_interface", "vif"), dxTransit = names("aws_dx_transit_virtual_interface", "vif"),
     acl = names("aws_network_acl", "acl"), defaultAcl = names("aws_default_network_acl", "default");
   const vpcOf = (vpcId: string) => vpc(t.vpcs.find((v) => v.id === vpcId)!);
 
@@ -154,8 +154,8 @@ export function toTerraform(topology: AwsTopology): string {
     for (const r of c.staticRoutes) resource(`aws_vpn_connection_route.${vpnRoute(`${vpnConnection(c).split(".")[1]} to ${r === "0.0.0.0/0" ? "default" : r}`)}`, [["vpn_connection_id", `${vpnConnection(c)}.id`], ["destination_cidr_block", str(r)]]);
   }
 
-  // -- Direct Connect. The provider's pages: dx_connection, dx_gateway, dx_gateway_association and dx_private_virtual_interface. bgp_asn goes up to 2147483646, and bgp_asn_long is a string.
-  const dxAssociation = uniqueNames(identifier), dxAssociations = new Map<string, string>();
+  // -- Direct Connect. The provider's pages: dx_connection, dx_gateway, dx_gateway_association, dx_private_virtual_interface and dx_transit_virtual_interface. bgp_asn goes up to 2147483646, and bgp_asn_long is a string.
+  const dxAssociation = uniqueNames(identifier), dxAssociations = new Map<string, string>(), dxHubs = new Map<string, string>();
   for (const c of t.dxConnections) {
     comment(DX_TEXT(c));
     resource(dxConnection(c), [["name", str(c.name)], ["location", str(c.location)], ["bandwidth", str(c.bandwidth)], tagsOf(c.tags)]);
@@ -167,8 +167,15 @@ export function toTerraform(topology: AwsTopology): string {
       dxAssociations.set(a.vpnGatewayId, address);
       resource(address, [["dx_gateway_id", `${dxGateway(g)}.id`], ["associated_gateway_id", `${vgw}.id`], ["allowed_prefixes", refs(a.allowedPrefixes.map(str))]]);
     }
+    // "The ID of the Transit Gateway Attachment when the type is `transitGateway`": transit_gateway_attachment_id, in version 6 of the provider (Pulumi's page for GatewayAssociation, made from its schema).
+    for (const a of t.transitGatewayDxAttachments.filter((x) => x.dxGatewayId === g.id)) {
+      const hub = tgw(t.transitGateways.find((x) => x.id === a.transitGatewayId)!), name = dxAssociation(`${dxGateway(g).split(".")[1]} ${hub.split(".")[1]}`), address = `aws_dx_gateway_association.${name}`;
+      dxHubs.set(a.id, name);
+      resource(address, [["dx_gateway_id", `${dxGateway(g)}.id`], ["associated_gateway_id", `${hub}.id`], ["allowed_prefixes", refs(a.allowedPrefixes.map(str))]]);
+      for (const x of a.tags) resource(`aws_ec2_tag.${vpnTag(`${name} attachment ${x.key}`)}`, [["resource_id", `${address}.transit_gateway_attachment_id`], ["key", str(x.key)], ["value", str(x.value)]]);
+    }
   }
-  for (const v of t.virtualInterfaces) resource(dxInterface(v), [
+  for (const v of t.virtualInterfaces) resource(v.type === "transit" ? dxTransit(v) : dxPrivate(v), [
     ["name", str(v.name)], ["connection_id", `${dxConnection(t.dxConnections.find((c) => c.id === v.connectionId)!)}.id`], ["vlan", v.vlan], ["address_family", str("ipv4")], v.bgpAsn > 2147483646 ? ["bgp_asn_long", str(String(v.bgpAsn))] : ["bgp_asn", v.bgpAsn],
     ["amazon_address", str(v.amazonAddress)], ["customer_address", str(v.customerAddress)],
     v.dxGatewayId ? ["dx_gateway_id", `${dxGateway(t.dxGateways.find((g) => g.id === v.dxGatewayId)!)}.id`] : ["vpn_gateway_id", `${vpnGateway(t.vpnGateways.find((g) => g.id === v.vpnGatewayId)!)}.id`], tagsOf(v.tags),
@@ -198,13 +205,14 @@ export function toTerraform(topology: AwsTopology): string {
   for (const a of t.transitGatewayAttachments) attachmentNames(tgwAttachment(a).split(".")[1], a.id);
   /** Its name, and an expression for its id. A VPN connection's comes with the connection. */
   const attachmentIn = (a: AnyTgwAttachment): { name: string; id: string } => {
+    if (isDxAttachment(a)) return { name: attachmentNames(`dx ${dxHubs.get(a.id)}`, a.id), id: `aws_dx_gateway_association.${dxHubs.get(a.id)}.transit_gateway_attachment_id` };
     const address = isVpnAttachment(a) ? vpnConnection(connectionOf(t, a)!) : tgwAttachment(a);
     return isVpnAttachment(a) ? { name: attachmentNames(`vpn ${address.split(".")[1]}`, a.id), id: `${address}.transit_gateway_attachment_id` } : { name: attachmentNames(address.split(".")[1], a.id), id: `${address}.id` };
   };
   for (const r of t.transitGatewayRouteTables) {
     resource(tgwTable(r), [["transit_gateway_id", `${tgw(t.transitGateways.find((g) => g.id === r.transitGatewayId)!)}.id`], tagsOf(r.tags)]);
     const name = tgwTable(r).split(".")[1];
-    for (const a of [...t.transitGatewayAttachments, ...t.transitGatewayVpnAttachments]) {
+    for (const a of everyAttachment(t)) {
       const at = attachmentIn(a);
       const both: Item[] = [["transit_gateway_attachment_id", at.id], ["transit_gateway_route_table_id", `${tgwTable(r)}.id`]];
       if (a.routeTableId === r.id) resource(`aws_ec2_transit_gateway_route_table_association.${at.name}`, both);

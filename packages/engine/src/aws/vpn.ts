@@ -6,10 +6,10 @@
 import { cidrContains, cidrsOverlap, intToIp, parseCidr, type Cidr } from "../shared/ip";
 import { canonicalCidr } from "./cidr";
 import { nameTag, noTable, noVpc, QUOTAS, replace, tagProblem } from "./common";
-import { advertisedOver, isVif, siteCidrsOf, vifsOfCustomer, vifsOfVpnGateway, vifUp, withoutAssociation, type SiteLink } from "./directConnect";
+import { advertisedOver, isVif, siteCidrsOf, vifsOfCustomer, vifsOfDxGateway, vifsOfVpnGateway, vifUp, withoutAssociation, type SiteLink } from "./directConnect";
 import { refuse, type AwsError, type Result } from "./errors";
 import { freePublicIp, publicIpOf } from "./instances";
-import { attachmentsOf, connectionOf, isVpnAttachment, anyAttachment, noTgw, TGW_ASN, tgwRoutesOf, vpnAttachmentsOf, withoutVpnAttachment, withVpnAttachment } from "./transitGateways";
+import { attachmentsOf, connectionOf, isVpnAttachment, anyAttachment, isDxAttachment, noTgw, TGW_ASN, tgwRoutesOf, vpnAttachmentsOf, withoutVpnAttachment, withVpnAttachment } from "./transitGateways";
 import { labelOf, newId, type AwsTopology, type CustomerGateway, type ListeningPort, type OnPremisesHost, type RouteTable, type TransitGatewayVpnAttachment, type VpnConnection, type VpnGateway } from "./topology";
 
 export const noVpnGateway = (id: string) => refuse("InvalidVpnGatewayID.NotFound", `The vpnGateway ID '${id}' does not exist`);
@@ -292,7 +292,7 @@ export function setDeviceRoutes(t: AwsTopology, id: string, cidrs: string[]): Re
 /** What a connection tells its virtual private gateway: its static routes, or what the device advertises with BGP. PacketWalk's device advertises every block of its site. */
 export const remoteCidrs = (t: AwsTopology, c: VpnConnection): Cidr[] => (c.staticRoutesOnly ? c.staticRoutes : customerGatewayOf(t, c)?.site.cidrs ?? []);
 
-/** `connection` is a VPN connection or a private virtual interface. `gatewayId`, for the latter: the virtual private gateway the route leads to, because a Direct Connect gateway can have many. */
+/** `connection` is a VPN connection or a virtual interface. `gatewayId`, for the latter: the virtual private gateway or transit gateway the route leads to, because a Direct Connect gateway can have many. */
 export interface VpnRoute<L extends SiteLink = SiteLink> { destination: Cidr; connection: L; gatewayId?: string }
 const longestFirst = <T extends { destination: Cidr }>(routes: T[]): T[] => [...routes].sort((a, b) => parseCidr(b.destination).prefix - parseCidr(a.destination).prefix);
 
@@ -320,17 +320,20 @@ export function propagatedRoutes(t: AwsTopology, rt: RouteTable): { destination:
  * What the customer gateway device sends into its tunnels, most specific first. With static routing its own routes; with BGP the VPC's blocks, which it receives from the virtual private gateway: the BGP section of Juniper_Troubleshooting.html shows it with a VPC's 10.110.0.0/16.
  * On a transit gateway, "the routes in the route table associated with the VPN attachment [...] are advertised to the customer gateway through BGP" (https://docs.aws.amazon.com/vpc/latest/tgw/how-transit-gateways-work.html), other VPN connections' too (vpn-limits.html). Blackholes aren't counted: no page
  * says whether they're advertised, and nothing gets through one. A device ignores routes that have been through its own AS (RFC 4271, section 9.1.2), such as what it advertised itself.
- * Over a virtual interface it learns what `advertisedOver` says. Which way it prefers when both have the same block is up to whoever configures it: here Direct Connect, as AWS advises (a higher local preference for it: https://repost.aws/knowledge-center/direct-connect-asymmetric-routing).
+ * Over a virtual interface it learns what `advertisedOver` says, also when a VPN connection beside it has more specific routes: then those win (https://repost.aws/knowledge-center/dx-configure-dx-and-vpn-failover-tgw). Which way it prefers when both have the same block is up to whoever configures it: here Direct Connect, as AWS advises (a higher local preference for it: https://repost.aws/knowledge-center/direct-connect-asymmetric-routing).
  */
 export function deviceRoutesOf(t: AwsTopology, cgw: CustomerGateway): VpnRoute[] {
   const advertised = (connection: VpnConnection): Cidr[] => {
     const table = t.transitGatewayRouteTables.find((r) => r.id === vpnAttachmentOf(t, connection)?.routeTableId);
     return (table ? tgwRoutesOf(t, table) : []).filter((r) => {
       const from = anyAttachment(t, r.attachmentId), other = from && isVpnAttachment(from) ? connectionOf(t, from) : undefined;
+      // What another router advertised over Direct Connect has that router's ASN in its path. A static route starts at the transit gateway.
+      const heard = from && isDxAttachment(from) && r.type === "propagated" ? vifsOfDxGateway(t, from.dxGatewayId).filter((v) => vifUp(t, v) && siteCidrsOf(t, v).includes(r.destination)) : [];
+      if (heard.some((v) => v.customerGatewayId === cgw.id || v.bgpAsn === cgw.bgpAsn)) return false;
       return r.state === "active" && !(other && (other.customerGatewayId === cgw.id || customerGatewayOf(t, other)?.bgpAsn === cgw.bgpAsn));
     }).map((r) => r.destination);
   };
-  const direct = vifsOfCustomer(t, cgw.id).filter((v) => vifUp(t, v)).flatMap((connection) => advertisedOver(t, connection).filter((r) => !r.filtered).map((r): VpnRoute => ({ destination: r.destination, connection, gatewayId: r.vpnGatewayId })));
+  const direct = vifsOfCustomer(t, cgw.id).filter((v) => vifUp(t, v)).flatMap((connection) => advertisedOver(t, connection).filter((r) => !r.filtered).map((r): VpnRoute => ({ destination: r.destination, connection, gatewayId: r.vpnGatewayId ?? r.transitGatewayId })));
   return longestFirst<VpnRoute>([...direct, ...connectionsOfCustomer(t, cgw.id).filter(connectionUp).flatMap((connection): VpnRoute[] => {
     if (connection.transitGatewayId && !connection.staticRoutesOnly) return advertised(connection).map((destination) => ({ destination, connection }));
     const vpcId = t.vpnGateways.find((g) => g.id === connection.vpnGatewayId)?.vpcId;

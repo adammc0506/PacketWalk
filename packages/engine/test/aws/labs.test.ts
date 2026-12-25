@@ -4,7 +4,7 @@ import { AWS_GALLERY } from "../../../../apps/web/src/aws/gallery";
 import { ACL_LAB, ALB_LAB, AWS_LABS, INSPECT_LAB, NAT_LAB, PEERING_LAB, RESOLVER_LAB, S3_LAB, TGW_LAB, VPN_LAB, type AwsLab } from "../../../../apps/web/src/aws/labs";
 import { httpMark, lookupMark, testMarks } from "../../../../apps/web/src/aws/lastTest";
 import { newSandbox, parseSandbox, parseTopology } from "../../../../apps/web/src/aws/saves";
-import { ACL_LAB_IDS as ACL, aclLab, aclTemplate, DX_IDS as DX, dxTemplate, ALB_LAB_IDS as ALB, albLab, albTemplate, INSPECT_LAB_IDS as FW, inspectLab, inspectTemplate, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, peeringTemplate, publicPrivateTemplate, RESOLVER_LAB_IDS as RES, resolverLab, resolverTemplate, S3_LAB_IDS as S3, s3Lab, s3Template, TGW_LAB_IDS as TGW, tgwLab, tgwTemplate, VPN_LAB_IDS as VPN, vpnLab, vpnTemplate } from "../../../../apps/web/src/aws/templates";
+import { ACL_LAB_IDS as ACL, aclLab, aclTemplate, DX_IDS as DX, DX_TGW_IDS as DXT, dxTemplate, dxTransitTemplate, ALB_LAB_IDS as ALB, albLab, albTemplate, INSPECT_LAB_IDS as FW, inspectLab, inspectTemplate, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, peeringTemplate, publicPrivateTemplate, RESOLVER_LAB_IDS as RES, resolverLab, resolverTemplate, S3_LAB_IDS as S3, s3Lab, s3Template, TGW_LAB_IDS as TGW, tgwLab, tgwTemplate, VPN_LAB_IDS as VPN, vpnLab, vpnTemplate } from "../../../../apps/web/src/aws/templates";
 import { AWS_LAB_ORDER } from "../../../../apps/web/src/shared/labCatalogue";
 import { progress } from "../../../../apps/web/src/shared/labSteps";
 
@@ -677,6 +677,22 @@ describe("lab: the branch can't reach the VPC", () => {
     expect([from(p, VPN.office).ok, from(p, VPN.till).ok]).toEqual([true, true]);
     p.act(aws.setTunnels(p.t, VPN.vpn, [false, false]));
     expect(from(p, VPN.office).ok).toBe(false);
+  });
+});
+
+describe("gallery: Direct Connect to many VPCs", () => {
+  const go = (t: aws.AwsTopology, source: string, destinationIp: string, port: number) => aws.walk(t, { source, destinationIp, protocol: "tcp", port });
+  it("joins the data centre to both VPCs, and not the VPCs to each other", () => {
+    const t = dxTransitTemplate();
+    expect(aws.validate(t)).toEqual([]);
+    expect([go(t, DXT.files, DXT.ordersIp, 443), go(t, DXT.files, DXT.stockIp, 443), go(t, DXT.orders, DXT.filesIp, 445), go(t, DXT.stock, DXT.filesIp, 445)].map((tr) => tr.ok)).toEqual([true, true, true, true]);
+    expect(go(t, DXT.orders, DXT.stockIp, 443).ok).toBe(false);
+  });
+  it("loses stock when the allowed prefix is orders' block, as its description says", () => {
+    const r = aws.setAllowedPrefixes(dxTransitTemplate(), DXT.gateway, DXT.hub, ["10.150.0.0/16"]);
+    expect(r.error).toBeUndefined();
+    const t = (r as { topology: aws.AwsTopology }).topology;
+    expect([go(t, DXT.files, DXT.ordersIp, 443).ok, go(t, DXT.files, DXT.stockIp, 443).ok, go(t, DXT.stock, DXT.filesIp, 445).ok]).toEqual([true, false, false]);
   });
 });
 

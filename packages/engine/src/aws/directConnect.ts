@@ -1,5 +1,5 @@
-// AWS Direct Connect: dedicated connections, private virtual interfaces, and Direct Connect gateways with the virtual private gateways associated with them.
-// Pages without a full address are in https://docs.aws.amazon.com/directconnect/latest/UserGuide/. Transit virtual interfaces aren't here yet; public ones, hosted connections, LAGs, MACsec, SiteLink, IPv6 and rate limits aren't simulated.
+// AWS Direct Connect: dedicated connections, private and transit virtual interfaces, and Direct Connect gateways with the virtual private gateways or transit gateways associated with them.
+// Pages without a full address are in https://docs.aws.amazon.com/directconnect/latest/UserGuide/. Public virtual interfaces, hosted connections, LAGs, MACsec, SiteLink, IPv6 and rate limits aren't simulated.
 //
 // The other end is the network behind a customer gateway, the simulated one that VPN connections use too (see vpn.ts), so that one site can have both. AWS itself needs no customer gateway for Direct Connect.
 // Simulated as well: the cross connect in the Direct Connect location (`linkUp`), and the BGP session on the site's own router (`bgpUp`), which advertises every block of the site.
@@ -7,7 +7,8 @@ import { cidrsOverlap, intToIp, parseCidr, type Cidr } from "../shared/ip";
 import { canonicalCidr, cidrCovers } from "./cidr";
 import { newUuid, QUOTAS, replace, tagProblem } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
-import { labelOf, type AwsTopology, type CustomerGateway, type DxConnection, type DxGateway, type Tag, type VirtualInterface, type VpnConnection, type VpnGateway } from "./topology";
+import { labelOf, type AwsTopology, type CustomerGateway, type DxConnection, type DxGateway, type Tag, type TransitGateway, type VirtualInterface, type VpnConnection, type VpnGateway } from "./topology";
+import { attachmentsOf, dxAttachmentBetween, TGW_ASN, withDxAttachment, withoutTgwAttachment } from "./transitGateways";
 import { amazonAsnProblem, connectionsOfCustomer, connectionsOfGateway, connectionUp, customerGatewayOf, DEFAULT_AMAZON_ASN, vpcsBehind } from "./vpn";
 
 /** The one code its actions have for a bad request, "One or more parameters are not valid": https://docs.aws.amazon.com/directconnect/latest/APIReference/API_CreatePrivateVirtualInterface.html */
@@ -42,7 +43,12 @@ export function gatewaysOfVif(t: AwsTopology, v: VirtualInterface): VpnGateway[]
   const ids = v.vpnGatewayId ? [v.vpnGatewayId] : t.dxGateways.find((g) => g.id === v.dxGatewayId)?.associations.map((a) => a.vpnGatewayId) ?? [];
   return t.vpnGateways.filter((g) => ids.includes(g.id));
 }
-export const vpcsBehindLink = (t: AwsTopology, x: SiteLink): string[] => (isVif(x) ? gatewaysOfVif(t, x).flatMap((g) => g.vpcId ?? []) : vpcsBehind(t, x));
+/** The attachments of a Direct Connect gateway to transit gateways, which are its associations with them. */
+export const dxAssociationsOf = (t: AwsTopology, dxGatewayId: string | undefined) => t.transitGatewayDxAttachments.filter((a) => a.dxGatewayId === dxGatewayId);
+/** The transit gateways at AWS's end of a transit virtual interface. */
+export const hubsOfVif = (t: AwsTopology, v: VirtualInterface): TransitGateway[] => (v.type === "transit" ? dxAssociationsOf(t, v.dxGatewayId).flatMap((a) => t.transitGateways.filter((g) => g.id === a.transitGatewayId)) : []);
+/** For a transit gateway: every VPC it attaches, as with `vpcsBehind`. */
+export const vpcsBehindLink = (t: AwsTopology, x: SiteLink): string[] => (isVif(x) ? [...gatewaysOfVif(t, x).flatMap((g) => g.vpcId ?? []), ...hubsOfVif(t, x).flatMap((g) => attachmentsOf(t, g.id).map((a) => a.vpcId))] : vpcsBehind(t, x));
 
 /** "available: The network link is up and the connection is ready for use", and "pending: The connection has been approved and is being initialized": https://docs.aws.amazon.com/directconnect/latest/APIReference/API_CreateConnection.html. One whose link has failed would be "down"; PacketWalk doesn't keep the two apart. */
 export const dxConnectionState = (c: DxConnection): "available" | "pending or down" => (c.linkUp ? "available" : "pending or down");
@@ -88,16 +94,39 @@ function peerAddresses(t: AwsTopology): { amazonAddress: string; customerAddress
   for (let n = 0; ; n++) { const at = (host: number) => `${intToIp(network + 8 * n + host)}/29`; if (!used.has(at(1))) return { amazonAddress: at(1), customerAddress: at(2) }; }
 }
 
-export interface PrivateVifInput { name: string; connectionId: string; vlan: number; bgpAsn: number; /** One of these two. */ vpnGatewayId?: string; dxGatewayId?: string; /** Whose network is at the other end. Simulated. */ customerGatewayId: string; tags?: Tag[] }
+interface VifInput { name: string; connectionId: string; vlan: number; bgpAsn: number; /** Whose network is at the other end. Simulated. */ customerGatewayId: string; tags?: Tag[] }
+export interface PrivateVifInput extends VifInput { /** One of these two. */ vpnGatewayId?: string; dxGatewayId?: string }
+export interface TransitVifInput extends VifInput { dxGatewayId: string }
 
 /**
  * "A private virtual interface can be connected to either a Direct Connect gateway or a Virtual Private Gateway (VGW)": https://docs.aws.amazon.com/directconnect/latest/APIReference/API_CreatePrivateVirtualInterface.html
  * WorkingWithVirtualInterfaces.html has the rest: a VLAN "that's not already in use on your connection", "between 1 and 4094"; and "You can't use the same ASN for the customer gateway and virtual gateway/Direct Connect gateway on the virtual interface".
  * The ASN: "The valid values are 1 to 4294967294" (create-private-vif.html). It starts without a BGP session: the router has to be configured first. See `setVifBgp`.
  */
-export function createPrivateVif(t: AwsTopology, input: PrivateVifInput): Result {
+export const createPrivateVif = (t: AwsTopology, input: PrivateVifInput): Result => createVif(t, input, false);
+
+/**
+ * "A transit virtual interface should be used to access one or more transit gateways associated with Direct Connect gateways": https://docs.aws.amazon.com/directconnect/latest/APIReference/API_CreateTransitVirtualInterface.html
+ * It always ends at a Direct Connect gateway (create-transit-vif-for-gateway.html). The VLAN, the ASNs and the addresses are as for a private one.
+ */
+export const createTransitVif = (t: AwsTopology, input: TransitVifInput): Result => createVif(t, input, true);
+
+/**
+ * Both kinds on one Direct Connect gateway: it can't have a transit gateway when it "is already associated with a virtual private gateway or is attached to a private virtual interface" (direct-connect-transit-gateways.html). No page says which request is refused when the virtual interface comes last,
+ * only that a Direct Connect gateway carries traffic between transit virtual interfaces and transit gateways, and private ones and virtual private gateways. So it's refused here.
+ */
+function mixedVif(t: AwsTopology, g: DxGateway, transit: boolean): AwsError | null {
+  const [vgw, hub] = [g.associations[0]?.vpnGatewayId, dxAssociationsOf(t, g.id)[0]?.transitGatewayId];
+  if (transit && vgw) return bad(`${labelOf(g)} is associated with the virtual private gateway ${vgw}. A transit virtual interface needs a Direct Connect gateway for transit gateways.`).error;
+  if (!transit && hub) return bad(`${labelOf(g)} is associated with the transit gateway ${hub}. A private virtual interface needs a Direct Connect gateway for virtual private gateways.`).error;
+  const other = vifsOfDxGateway(t, g.id).find((v) => (v.type === "transit") !== transit);
+  return other ? bad(`${labelOf(g)} already has a ${transit ? "private" : "transit"} virtual interface, ${labelOf(other)}. Use another Direct Connect gateway for this one.`).error : null;
+}
+
+function createVif(t: AwsTopology, input: PrivateVifInput, transit: boolean): Result {
   const name = input.name.trim(), tags = input.tags ?? [];
   if (!t.dxConnections.some((c) => c.id === input.connectionId)) return noConnection(input.connectionId);
+  if (transit && (input.vpnGatewayId || !input.dxGatewayId)) return bad("A transit virtual interface needs a Direct Connect gateway.");
   if (!input.vpnGatewayId === !input.dxGatewayId) return bad("A private virtual interface needs a virtual private gateway or a Direct Connect gateway, and not both.");
   const end = input.dxGatewayId ? t.dxGateways.find((g) => g.id === input.dxGatewayId) : t.vpnGateways.find((g) => g.id === input.vpnGatewayId);
   if (!end) return input.dxGatewayId ? noDxGateway(input.dxGatewayId) : bad(`The virtual private gateway '${input.vpnGatewayId}' does not exist.`);
@@ -107,11 +136,13 @@ export function createPrivateVif(t: AwsTopology, input: PrivateVifInput): Result
   if (twin) return bad(`VLAN ${input.vlan} is already in use on ${input.connectionId}, by ${labelOf(twin)}.`);
   if (!Number.isInteger(input.bgpAsn) || input.bgpAsn < 1 || input.bgpAsn > 4294967294) return bad(`${input.bgpAsn} isn't an ASN between 1 and 4294967294.`);
   if (input.bgpAsn === end.amazonSideAsn) return bad(`${end.id} has the ASN ${end.amazonSideAsn} too. The two sides of the BGP session need different ones.`);
-  if (there.length >= QUOTAS.virtualInterfacesPerDxConnection) return bad(`A dedicated connection has at most ${QUOTAS.virtualInterfacesPerDxConnection} private virtual interfaces.`);
+  const most = transit ? QUOTAS.transitInterfacesPerDxConnection : QUOTAS.virtualInterfacesPerDxConnection;
+  if (there.filter((v) => (v.type === "transit") === transit).length >= most) return bad(`A dedicated connection has at most ${most} ${transit ? "transit" : "private"} virtual interfaces.`);
+  if (there.length >= QUOTAS.allInterfacesPerDxConnection) return bad(`A dedicated connection has at most ${QUOTAS.allInterfacesPerDxConnection} virtual interfaces in all.`);
   if (input.dxGatewayId && vifsOfDxGateway(t, input.dxGatewayId).length >= QUOTAS.virtualInterfacesPerDxGateway) return bad(`A Direct Connect gateway has at most ${QUOTAS.virtualInterfacesPerDxGateway} virtual interfaces.`);
-  const problem = nameProblem(name, 100) ?? tagProblem(tags);
+  const problem = (input.dxGatewayId ? mixedVif(t, end as DxGateway, transit) : null) ?? nameProblem(name, 100) ?? tagProblem(tags);
   if (problem) return { error: problem };
-  const v: VirtualInterface = { id: dxId("dxvif"), tags, name, connectionId: input.connectionId, vlan: input.vlan, bgpAsn: input.bgpAsn, ...(input.dxGatewayId ? { dxGatewayId: input.dxGatewayId } : { vpnGatewayId: input.vpnGatewayId }), ...peerAddresses(t), customerGatewayId: input.customerGatewayId, bgpUp: false };
+  const v: VirtualInterface = { id: dxId("dxvif"), tags, ...(transit ? { type: "transit" as const } : {}), name, connectionId: input.connectionId, vlan: input.vlan, bgpAsn: input.bgpAsn, ...(input.dxGatewayId ? { dxGatewayId: input.dxGatewayId } : { vpnGatewayId: input.vpnGatewayId }), ...peerAddresses(t), customerGatewayId: input.customerGatewayId, bgpUp: false };
   return { topology: { ...t, virtualInterfaces: [...t.virtualInterfaces, v] }, id: v.id };
 }
 
@@ -132,20 +163,22 @@ export function createDxGateway(t: AwsTopology, input: { name: string; amazonSid
   return { topology: { ...t, dxGateways: [...t.dxGateways, g] }, id: g.id };
 }
 
-/** "You must first delete all virtual interfaces that are attached to the Direct Connect gateway and disassociate all virtual private gateways": https://docs.aws.amazon.com/directconnect/latest/APIReference/API_DeleteDirectConnectGateway.html */
+/** "You must first delete all virtual interfaces that are attached to the Direct Connect gateway and disassociate all virtual private gateways", and transit gateways alike: https://docs.aws.amazon.com/directconnect/latest/APIReference/API_DeleteDirectConnectGateway.html */
 export function deleteDxGateway(t: AwsTopology, id: string): Result {
   const g = t.dxGateways.find((x) => x.id === id);
   if (!g) return noDxGateway(id);
   const vifs = vifsOfDxGateway(t, id);
   if (vifs.length) return bad(`${id} still has virtual interfaces. Delete ${vifs.map(labelOf).join(", ")} first.`);
-  if (g.associations.length) return bad(`${id} is still associated with ${g.associations.map((a) => a.vpnGatewayId).join(", ")}. Disassociate that first.`);
+  const left = [...g.associations.map((a) => a.vpnGatewayId), ...dxAssociationsOf(t, id).map((a) => a.transitGatewayId)];
+  if (left.length) return bad(`${id} is still associated with ${left.join(", ")}. Disassociate that first.`);
   return { topology: { ...t, dxGateways: t.dxGateways.filter((x) => x.id !== id) } };
 }
 
-/** The API lets you leave the list out, and no page of AWS's says what is advertised then. So it has to be given here, and the form starts with the VPC's own blocks. */
-function prefixesProblem(prefixes: string[]): AwsError | null {
+/** For a transit gateway "this parameter is required" (API_CreateDirectConnectGatewayAssociation.html). For a virtual private gateway the API lets you leave the list out, and no page of AWS's says what is advertised then. So it has to be given here, and the form starts with the VPC's own blocks. */
+function prefixesProblem(prefixes: string[], transit = false): AwsError | null {
   const wrong = prefixes.find((p) => !canonicalCidr(p));
   if (wrong !== undefined) return bad(`'${wrong.trim()}' isn't an IPv4 CIDR block, such as 10.0.0.0/16.`).error;
+  if (transit && !prefixes.length) return bad("An association with a transit gateway needs allowed prefixes.").error;
   return prefixes.length ? null : bad("Give at least one allowed prefix. PacketWalk doesn't simulate an empty list, because AWS doesn't document what it does.").error;
 }
 const canonical = (prefixes: string[]): Cidr[] => [...new Set(prefixes.map((p) => canonicalCidr(p)!))];
@@ -153,13 +186,18 @@ const canonical = (prefixes: string[]): Cidr[] => [...new Set(prefixes.map((p) =
 /**
  * "The virtual private gateway must be attached to a VPC and must not be associated with another Direct Connect gateway": https://docs.aws.amazon.com/directconnect/latest/APIReference/API_CreateDirectConnectGatewayAssociation.html
  * "The VPCs to which you connect through a Direct Connect gateway cannot have overlapping CIDR blocks" (virtualgateways.html). For a block added to a VPC later the page only says to "ensure" it, so that isn't refused: see `deviceRoute` in walk.ts.
+ * "You cannot attach a Direct Connect gateway to a virtual private gateway when the Direct Connect gateway is already associated with a Transit Gateway" (same page). For a transit gateway: see `associateTransitGateway`.
  */
-export function associateDxGateway(t: AwsTopology, id: string, vpnGatewayId: string, allowedPrefixes: string[]): Result {
+export function associateDxGateway(t: AwsTopology, id: string, gatewayId: string, allowedPrefixes: string[]): Result {
   const g = t.dxGateways.find((x) => x.id === id);
   if (!g) return noDxGateway(id);
+  if (gatewayId.startsWith("tgw-")) return associateTransitGateway(t, g, gatewayId, allowedPrefixes);
+  const vpnGatewayId = gatewayId;
   const vgw = t.vpnGateways.find((x) => x.id === vpnGatewayId);
   if (!vgw) return bad(`The virtual private gateway '${vpnGatewayId}' does not exist.`);
   if (!vgw.vpcId) return bad(`${vpnGatewayId} isn't attached to a VPC. Attach it first.`);
+  const hub = dxAssociationsOf(t, id)[0] ?? vifsOfDxGateway(t, id).find((v) => v.type === "transit");
+  if (hub) return bad(`${labelOf(g)} ${"transitGatewayId" in hub ? `is associated with the transit gateway ${hub.transitGatewayId}` : `has a transit virtual interface, ${labelOf(hub)}`}. It can't have virtual private gateways too: use another Direct Connect gateway for those.`);
   const other = dxGatewayOfVpnGateway(t, vpnGatewayId);
   if (other) return bad(`${vpnGatewayId} is already associated with ${labelOf(other)}. A virtual private gateway can have one Direct Connect gateway.`);
   const blocksOf = (gatewayId: string) => t.vpcs.find((v) => v.id === t.vpnGateways.find((x) => x.id === gatewayId)?.vpcId)?.cidrs ?? [];
@@ -170,18 +208,58 @@ export function associateDxGateway(t: AwsTopology, id: string, vpnGatewayId: str
   return problem ? { error: problem } : { topology: { ...t, dxGateways: replace(t.dxGateways, id, { associations: [...g.associations, { vpnGatewayId, allowedPrefixes: canonical(allowedPrefixes) }] }) } };
 }
 
+/** "Allowed prefix overlaps are not allowed when multiple Transit Gateways are associated with a Direct Connect gateway": 0.0.0.0/0 for one leaves nothing for another (allowed-to-prefixes.html). And at most 200 "prefixes per AWS Transit Gateway from AWS to on-premise on a transit virtual interface" (limits.html). */
+function transitPrefixesProblem(t: AwsTopology, dxGatewayId: string, tgwId: string, prefixes: string[]): AwsError | null {
+  const problem = prefixesProblem(prefixes, true);
+  if (problem) return problem;
+  const wanted = canonical(prefixes);
+  if (wanted.length > QUOTAS.allowedPrefixesPerTransitGateway) return bad(`A transit gateway can have at most ${QUOTAS.allowedPrefixesPerTransitGateway} allowed prefixes. Use a wider block for several VPCs.`).error;
+  for (const a of dxAssociationsOf(t, dxGatewayId)) {
+    const clash = a.transitGatewayId !== tgwId && wanted.find((p) => a.allowedPrefixes.some((q) => cidrsOverlap(p, q)));
+    if (clash) return bad(`${clash} overlaps with an allowed prefix of ${a.transitGatewayId}, which is associated with the same Direct Connect gateway.`).error;
+  }
+  return null;
+}
+
+/**
+ * With a transit gateway, which then has an attachment for it: "An association between the Direct Connect gateway and the transit gateway" (https://docs.aws.amazon.com/vpc/latest/tgw/tgw-dcg-attachments.html).
+ * - Not when it's "already associated with a virtual private gateway or is attached to a private virtual interface" (direct-connect-transit-gateways.html).
+ * - The two ASNs "must be different. For example, if you use the default ASN 64512 for both [...], the association request fails" (create-transit-vif-for-gateway.html).
+ */
+function associateTransitGateway(t: AwsTopology, g: DxGateway, tgwId: string, allowedPrefixes: string[]): Result {
+  const tgw = t.transitGateways.find((x) => x.id === tgwId);
+  if (!tgw) return bad(`The transit gateway '${tgwId}' does not exist.`);
+  const vif = vifsOfDxGateway(t, g.id).find((v) => v.type !== "transit");
+  if (g.associations.length || vif) return bad(`${labelOf(g)} ${vif ? `has a private virtual interface, ${labelOf(vif)}` : `is associated with the virtual private gateway ${g.associations[0].vpnGatewayId}`}. It can't have transit gateways too: use another Direct Connect gateway for those.`);
+  if (dxAttachmentBetween(t, g.id, tgwId)) return bad(`${tgwId} is already associated with ${labelOf(g)}.`);
+  if (g.amazonSideAsn === TGW_ASN) return bad(`${labelOf(g)} and ${tgwId} both have the ASN ${TGW_ASN}. They need different ones. PacketWalk's transit gateways always have this one, and a Direct Connect gateway keeps the one it was created with: create another with its own ASN, such as 64513.`);
+  if (dxAssociationsOf(t, g.id).length >= QUOTAS.transitGatewaysPerDxGateway) return bad(`A Direct Connect gateway has at most ${QUOTAS.transitGatewaysPerDxGateway} transit gateways.`);
+  if (t.transitGatewayDxAttachments.filter((a) => a.transitGatewayId === tgwId).length >= QUOTAS.dxGatewaysPerTransitGateway) return bad(`A transit gateway has at most ${QUOTAS.dxGatewaysPerTransitGateway} Direct Connect gateways.`);
+  const problem = transitPrefixesProblem(t, g.id, tgwId, allowedPrefixes);
+  return problem ? { error: problem } : withDxAttachment(t, tgw, g.id, canonical(allowedPrefixes));
+}
+
 /** "Add or remove prefixes from the association": https://docs.aws.amazon.com/directconnect/latest/APIReference/API_UpdateDirectConnectGatewayAssociation.html */
-export function setAllowedPrefixes(t: AwsTopology, id: string, vpnGatewayId: string, allowedPrefixes: string[]): Result {
+export function setAllowedPrefixes(t: AwsTopology, id: string, gatewayId: string, allowedPrefixes: string[]): Result {
   const g = t.dxGateways.find((x) => x.id === id);
   if (!g) return noDxGateway(id);
+  const hub = dxAttachmentBetween(t, id, gatewayId);
+  if (hub) {
+    const wrong = transitPrefixesProblem(t, id, gatewayId, allowedPrefixes);
+    return wrong ? { error: wrong } : { topology: { ...t, transitGatewayDxAttachments: replace(t.transitGatewayDxAttachments, hub.id, { allowedPrefixes: canonical(allowedPrefixes) }) } };
+  }
+  const vpnGatewayId = gatewayId;
   if (!g.associations.some((a) => a.vpnGatewayId === vpnGatewayId)) return bad(`${vpnGatewayId} isn't associated with ${id}.`);
   const problem = prefixesProblem(allowedPrefixes);
   return problem ? { error: problem } : { topology: { ...t, dxGateways: replace(t.dxGateways, id, { associations: g.associations.map((a) => (a.vpnGatewayId === vpnGatewayId ? { ...a, allowedPrefixes: canonical(allowedPrefixes) } : a)) }) } };
 }
 
+/** A transit gateway's attachment goes with it. Static routes to that stay, as blackholes: see `tgwRoutesOf`. */
 export function disassociateDxGateway(t: AwsTopology, id: string, vpnGatewayId: string): Result {
   const g = t.dxGateways.find((x) => x.id === id);
   if (!g) return noDxGateway(id);
+  const hub = dxAttachmentBetween(t, id, vpnGatewayId);
+  if (hub) return { topology: withoutTgwAttachment(t, hub.id) };
   return g.associations.some((a) => a.vpnGatewayId === vpnGatewayId) ? { topology: withoutAssociation(t, vpnGatewayId) } : bad(`${vpnGatewayId} isn't associated with ${id}.`);
 }
 
@@ -193,12 +271,15 @@ export const withoutAssociation = (t: AwsTopology, vpnGatewayId: string): AwsTop
 /** What the site's router advertises to AWS over a virtual interface: in PacketWalk every block of its network. */
 export const siteCidrsOf = (t: AwsTopology, v: VirtualInterface): Cidr[] => t.customerGateways.find((g) => g.id === v.customerGatewayId)?.site.cidrs ?? [];
 
-export interface AdvertisedRoute { destination: Cidr; vpnGatewayId: string; /** The allowed prefixes keep it from being advertised. */ filtered: boolean }
+/** One of the two gateways: the one it leads to. */
+export interface AdvertisedRoute { destination: Cidr; vpnGatewayId?: string; transitGatewayId?: string; /** The allowed prefixes keep it from being advertised. */ filtered: boolean }
 /**
  * What AWS advertises to the site's router. Through a Direct Connect gateway the allowed prefixes are a filter: "When the allowed prefixes list is set to 10.0.0.0/15, you do receive 10.0.0.0/16", and with 10.0.0.0/24 or 22.0.0.0/24 "you do not receive any route". What's advertised is
  * always the VPC's own block, never the prefix in the list (allowed-to-prefixes.html). Straight to a virtual private gateway there's no filter: https://aws.amazon.com/premiumsupport/knowledge-center/direct-connect-vpc-bgp/
+ * With transit gateways the prefixes in the list are advertised themselves, whatever the VPCs have: with VPC 10.0.0.0/16 and 10.0.0.0/24, 22.0.0.0/24 or 10.0.0.0/8 in the list, that's what the router receives (same page, "Transit Gateway associations").
  */
 export function advertisedOver(t: AwsTopology, v: VirtualInterface): AdvertisedRoute[] {
+  if (v.type === "transit") return dxAssociationsOf(t, v.dxGatewayId).flatMap((a) => a.allowedPrefixes.map((destination) => ({ destination, transitGatewayId: a.transitGatewayId, filtered: false })));
   const allowed = (id: string) => t.dxGateways.find((g) => g.id === v.dxGatewayId)?.associations.find((a) => a.vpnGatewayId === id)?.allowedPrefixes;
   return gatewaysOfVif(t, v).flatMap((g) => (t.vpcs.find((x) => x.id === g.vpcId)?.cidrs ?? []).map((destination) => ({ destination, vpnGatewayId: g.id, filtered: !!v.dxGatewayId && !allowed(g.id)?.some((p) => cidrCovers(p, destination)) })));
 }
@@ -213,7 +294,8 @@ export function directConnectProblems(t: AwsTopology): (AwsError | null)[] {
         // Two VPCs can come to overlap later, by a block added to one of them.
         return e && !e.message.includes(" overlaps with the VPC of ") ? e : null;
       }).find((e) => e) ?? null),
-    ...t.virtualInterfaces.map((v, i) => createPrivateVif({ ...t, virtualInterfaces: t.virtualInterfaces.slice(0, i) }, v).error ?? null),
+    ...t.virtualInterfaces.map((v, i) => createVif({ ...t, virtualInterfaces: t.virtualInterfaces.slice(0, i) }, v, v.type === "transit").error ?? null),
+    ...t.transitGatewayDxAttachments.map((a, i) => associateDxGateway({ ...t, transitGatewayDxAttachments: t.transitGatewayDxAttachments.slice(0, i) }, a.dxGatewayId, a.transitGatewayId, a.allowedPrefixes).error ?? null),
   ];
 }
 

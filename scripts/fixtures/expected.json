@@ -299,6 +299,7 @@
     "Traffic between VPCs through a firewall",
     "A branch over a Site-to-Site VPN",
     "Direct Connect with a VPN as backup",
+    "Direct Connect to many VPCs",
     "Private subnet behind a network ACL"
   ],
   "awsMenu": [

@@ -12,11 +12,11 @@
 // And aws-resource-cloudfront-distribution.html (with aws-properties-cloudfront-distribution-distributionconfig.html, -origin.html, -customoriginconfig.html, -s3originconfig.html and -cachebehavior.html), aws-resource-cloudfront-originaccesscontrol.html (with
 // aws-properties-cloudfront-originaccesscontrol-originaccesscontrolconfig.html) and aws-resource-s3-bucketpolicy.html.
 // And aws-resource-ec2-customergateway.html, -vpngateway.html, -vpnconnection.html, -vpnconnectionroute.html and -vpngatewayroutepropagation.html.
-// And aws-resource-directconnect-connection.html, -directconnectgateway.html, -directconnectgatewayassociation.html and -privatevirtualinterface.html, with aws-properties-directconnect-privatevirtualinterface-bgppeer.html.
+// And aws-resource-directconnect-connection.html, -directconnectgateway.html, -directconnectgatewayassociation.html, -privatevirtualinterface.html and -transitvirtualinterface.html, with aws-properties-directconnect-privatevirtualinterface-bgppeer.html.
 // And aws-resource-networkfirewall-rulegroup.html, -firewallpolicy.html (with aws-properties-networkfirewall-firewallpolicy-firewallpolicy.html) and -firewall.html.
 // Functions are written in full (`Ref:`, `Fn::GetAtt:`), not as `!Ref`, because our YAML reader has no tags.
 import { cidrCovers } from "./cidr";
-import { DX_TEXT, SITE_TEXT, EMPTY_GROUP_TEXT, FIREWALL_TEXT, PROTOCOL_NUMBERS, STATELESS_ACTIONS, EDGE_FILE, EDGE_TEXT, OBJECTS_TEXT, readersOf, goneReaderText, GONE_ORIGIN_TEXT, DISTRIBUTION_TEXT, CLOUDFRONT_POLICIES, balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, wafMetric, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames, VPN_ATTACHMENT_TEXT } from "./exportCommon";
+import { DX_ATTACHMENT_TEXT, DX_TEXT, SITE_TEXT, EMPTY_GROUP_TEXT, FIREWALL_TEXT, PROTOCOL_NUMBERS, STATELESS_ACTIONS, EDGE_FILE, EDGE_TEXT, OBJECTS_TEXT, readersOf, goneReaderText, GONE_ORIGIN_TEXT, DISTRIBUTION_TEXT, CLOUDFRONT_POLICIES, balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, wafMetric, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames, VPN_ATTACHMENT_TEXT } from "./exportCommon";
 import { bucketPolicyFor, originBalancer, originBucket } from "./cloudfront";
 import { allowedMethods } from "./edge";
 import { peeringDns } from "./dns";
@@ -30,7 +30,7 @@ import { gatewayTableOf, isMain, routeTableFor } from "./routes";
 import { isDefaultGroup } from "./securityGroups";
 import { isAwsManagedList, serviceOf } from "./services";
 import { policyDocument } from "./vpcEndpoints";
-import { anyAttachment, attachmentBetween } from "./transitGateways";
+import { anyAttachment, attachmentBetween, everyAttachment } from "./transitGateways";
 import { vpnAttachmentOf } from "./vpn";
 import { CLOUDFRONT_WAF_REGION, scopeOf } from "./waf";
 import { gatewayEndpoints, interfaceEndpoints, REGION, shownName, type AwsTopology, type CacheBehavior, type Direction, type Distribution, type DistributionOrigin, type ListenerAction, type LoadBalancer, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Resource, type RulePeer, type SecurityGroup, type SecurityGroupRule, type Tag, type TargetGroup, type TrafficMatch, type WafAction, type WafScope, type WafStatement } from "./topology";
@@ -145,8 +145,13 @@ export function toCloudFormation(topology: AwsTopology): string {
   /** The web ACLs that distributions have, by id: they're in the other template. */
   const aclParameters = new Map(t.webAcls.filter((a) => t.distributions.some((d) => d.webAclId === a.id)).map((a) => [a.id, { name: unique(`${webAcl(a)} Arn`), acl: a }]));
 
-  /** The ids of VPN connections' transit gateway attachments, by attachment: see VPN_ATTACHMENT_TEXT. */
-  const vpnAttachments = new Map(t.transitGatewayVpnAttachments.map((a) => { const c = t.vpnConnections.find((x) => x.id === a.vpnConnectionId)!; return [a.id, { name: unique(`${vpnConnection(c)} AttachmentId`), condition: unique(`Has ${vpnConnection(c)} Attachment`), connection: c }]; }));
+  /** The ids of transit gateway attachments that no resource returns, by attachment: see VPN_ATTACHMENT_TEXT and DX_ATTACHMENT_TEXT. */
+  const attachmentParameter = (a: Resource, of: string, r: Resource, what: string, type: string) => [a.id, { name: unique(`${of} AttachmentId`), condition: unique(`Has ${of} Attachment`), of, resource: r, what, type }] as const;
+  const givenAttachments = new Map([
+    ...t.transitGatewayVpnAttachments.map((a) => { const c = t.vpnConnections.find((x) => x.id === a.vpnConnectionId)!; return attachmentParameter(a, vpnConnection(c), c, "the VPN connection", "vpn"); }),
+    // A Direct Connect gateway can have several transit gateways.
+    ...t.transitGatewayDxAttachments.map((a) => { const g = t.dxGateways.find((x) => x.id === a.dxGatewayId)!; return attachmentParameter(a, `${dxGateway(g)} ${tgw(t.transitGateways.find((x) => x.id === a.transitGatewayId)!)}`, g, "the Direct Connect gateway", "direct-connect-gateway"); }),
+  ]);
 
   const lines: string[] = [];
   const comment = (text: string) => lines.push(`  # ${text}`);
@@ -223,7 +228,7 @@ export function toCloudFormation(topology: AwsTopology): string {
     resource(attachments.get(g.id)!, "VPCGatewayAttachment", { VpcId: vpcRef(g.vpcId), VpnGatewayId: ref(vpnGateway(g)) });
   }
   for (const c of t.vpnConnections) {
-    const given = vpnAttachments.get(vpnAttachmentOf(t, c)?.id ?? "");
+    const given = givenAttachments.get(vpnAttachmentOf(t, c)?.id ?? "");
     if (given) comment(VPN_ATTACHMENT_TEXT(c, given.name));
     resource(vpnConnection(c), "VPNConnection", { Type: "ipsec.1", CustomerGatewayId: ref(customerGateway(t.customerGateways.find((g) => g.id === c.customerGatewayId)!)), ...(c.transitGatewayId ? { TransitGatewayId: ref(tgw(t.transitGateways.find((g) => g.id === c.transitGatewayId)!)) } : { VpnGatewayId: ref(vpnGateway(t.vpnGateways.find((g) => g.id === c.vpnGatewayId)!)) }), StaticRoutesOnly: c.staticRoutesOnly, Tags: tagList(c.tags) });
     for (const r of c.staticRoutes) resource(unique(`${vpnConnection(c)} Route ${r === "0.0.0.0/0" ? "Default" : r}`), "VPNConnectionRoute", { VpnConnectionId: ref(vpnConnection(c)), DestinationCidrBlock: r });
@@ -243,9 +248,14 @@ export function toCloudFormation(topology: AwsTopology): string {
       dxAssociations.set(a.vpnGatewayId, unique(`${dxGateway(g)} ${vgw} Association`));
       resource(dxAssociations.get(a.vpnGatewayId)!, "AWS::DirectConnect::DirectConnectGatewayAssociation", { DirectConnectGatewayId: getAtt(dxGateway(g), "DirectConnectGatewayId"), AssociatedGatewayId: ref(vgw), AllowedPrefixesToDirectConnectGateway: a.allowedPrefixes }, attachments.get(a.vpnGatewayId));
     }
+    for (const a of t.transitGatewayDxAttachments.filter((x) => x.dxGatewayId === g.id)) {
+      const hub = tgw(t.transitGateways.find((x) => x.id === a.transitGatewayId)!);
+      comment(DX_ATTACHMENT_TEXT(g, givenAttachments.get(a.id)!.name));
+      resource(unique(`${dxGateway(g)} ${hub} Association`), "AWS::DirectConnect::DirectConnectGatewayAssociation", { DirectConnectGatewayId: getAtt(dxGateway(g), "DirectConnectGatewayId"), AssociatedGatewayId: ref(hub), AllowedPrefixesToDirectConnectGateway: a.allowedPrefixes });
+    }
   }
   for (const v of t.virtualInterfaces) {
-    resource(dxInterface(v), "AWS::DirectConnect::PrivateVirtualInterface", {
+    resource(dxInterface(v), `AWS::DirectConnect::${v.type === "transit" ? "Transit" : "Private"}VirtualInterface`, {
       VirtualInterfaceName: v.name, ConnectionId: getAtt(dxConnection(t.dxConnections.find((c) => c.id === v.connectionId)!), "ConnectionId"), Vlan: v.vlan,
       ...(v.dxGatewayId ? { DirectConnectGatewayId: getAtt(dxGateway(t.dxGateways.find((g) => g.id === v.dxGatewayId)!), "DirectConnectGatewayId") } : { VirtualGatewayId: ref(vpnGateway(t.vpnGateways.find((g) => g.id === v.vpnGatewayId)!)) }),
       BgpPeers: [{ AddressFamily: "ipv4", Asn: String(v.bgpAsn), AmazonAddress: v.amazonAddress, CustomerAddress: v.customerAddress }], Tags: tagList(v.tags),
@@ -269,13 +279,13 @@ export function toCloudFormation(topology: AwsTopology): string {
     TransitGatewayId: ref(tgw(t.transitGateways.find((g) => g.id === a.transitGatewayId)!)), VpcId: vpcRef(a.vpcId), SubnetIds: a.interfaces.map((n) => ref(subnet(t.subnets.find((s) => s.id === n.subnetId)!))),
     Options: { ApplianceModeSupport: a.applianceMode ? "enable" : "disable" }, Tags: tagList(a.tags),
   });
-  const attachmentRef = (a: Resource): Yaml => ref(vpnAttachments.get(a.id)?.name ?? tgwAttachment(a));
-  const condition = (a: Resource | undefined) => a && vpnAttachments.get(a.id)?.condition;
-  const attachmentName = (a: Resource) => { const given = vpnAttachments.get(a.id); return given ? `${vpnConnection(given.connection)} Attachment` : tgwAttachment(a); };
+  const attachmentRef = (a: Resource): Yaml => ref(givenAttachments.get(a.id)?.name ?? tgwAttachment(a));
+  const condition = (a: Resource | undefined) => a && givenAttachments.get(a.id)?.condition;
+  const attachmentName = (a: Resource) => { const given = givenAttachments.get(a.id); return given ? `${given.of} Attachment` : tgwAttachment(a); };
   for (const r of t.transitGatewayRouteTables) {
     resource(tgwTable(r), "TransitGatewayRouteTable", { TransitGatewayId: ref(tgw(t.transitGateways.find((g) => g.id === r.transitGatewayId)!)), Tags: tagList(r.tags) });
     const both = (a: Resource) => ({ TransitGatewayAttachmentId: attachmentRef(a), TransitGatewayRouteTableId: ref(tgwTable(r)) });
-    for (const a of [...t.transitGatewayAttachments, ...t.transitGatewayVpnAttachments]) {
+    for (const a of everyAttachment(t)) {
       if (a.routeTableId === r.id) resource(unique(`${attachmentName(a)} Association`), "TransitGatewayRouteTableAssociation", both(a), undefined, condition(a));
       if (r.propagatingIds.includes(a.id)) resource(unique(`${tgwTable(r)} From ${attachmentName(a)}`), "TransitGatewayRouteTablePropagation", both(a), undefined, condition(a));
     }
@@ -544,8 +554,8 @@ export function toCloudFormation(topology: AwsTopology): string {
   for (const { name, service } of listParameters.values()) parameters[name] = { Type: "String", Description: `The ID of AWS's own prefix list ${service.serviceName}. To find it: aws ec2 describe-managed-prefix-lists --filters Name=prefix-list-name,Values=${service.serviceName}` };
   for (const { name, acl: a } of aclParameters.values()) parameters[name] = { Type: "String", Description: `The ARN of the web ACL ${a.name}, from the outputs of the stack made with ${EDGE_FILE}` };
   // Empty the first time: "Has..." below leaves out what needs it.
-  for (const { name, connection } of vpnAttachments.values()) parameters[name] = { Type: "String", Default: "", Description: `The ID of the transit gateway attachment of ${shownName(connection) || "the VPN connection"}, once it's there. To find it: aws ec2 describe-transit-gateway-attachments --filters Name=resource-type,Values=vpn` };
-  const conditions: { [key: string]: Yaml } = Object.fromEntries([...vpnAttachments.values()].map(({ name, condition: has }) => [has, { "Fn::Not": [{ "Fn::Equals": [ref(name), ""] }] }]));
+  for (const { name, resource: r, what, type } of givenAttachments.values()) parameters[name] = { Type: "String", Default: "", Description: `The ID of the transit gateway attachment of ${shownName(r) || what}, once it's there. To find it: aws ec2 describe-transit-gateway-attachments --filters Name=resource-type,Values=${type}` };
+  const conditions: { [key: string]: Yaml } = Object.fromEntries([...givenAttachments.values()].map(({ name, condition: has }) => [has, { "Fn::Not": [{ "Fn::Equals": [ref(name), ""] }] }]));
   const given = [...[...listParameters.values()].map((p) => `${p.name}=<pl-...>`), ...[...aclParameters.values()].map((p) => `${p.name}=<arn:aws:wafv2:...>`)];
   const hasResources = lines.some((l) => !l.startsWith("  #"));
   return [

@@ -9,13 +9,14 @@ import { picked, ZonePicker, zonesOf } from "./pickers";
 import { AwsBlade, AwsNotFound, DeleteButton, Name, Refusal, ResourceLink, useAction } from "../ui";
 
 const byId = <T extends aws.Resource>(list: T[], id?: string) => list.find((r) => r.id === id);
-/** What an attachment connects: a VPC with its blocks, or a VPN connection. */
+/** What an attachment connects: a VPC with its blocks, a VPN connection, or a Direct Connect gateway. */
 function resourceLabel(t: aws.AwsTopology, a: aws.AnyTgwAttachment): string {
   if (aws.isVpnAttachment(a)) { const c = aws.connectionOf(t, a); return c ? `VPN ${aws.nameOf(c) || c.id}` : a.vpnConnectionId; }
+  if (aws.isDxAttachment(a)) return `Direct Connect ${t.dxGateways.find((g) => g.id === a.dxGatewayId)?.name ?? a.dxGatewayId}`;
   const v = byId(t.vpcs, a.vpcId);
   return v ? `${aws.nameOf(v) || v.id}, ${v.cidrs.join(", ")}` : a.vpcId;
 }
-const Resource = ({ of: a }: { of: aws.AnyTgwAttachment }) => { const { topology: t } = useAwsStore(); return aws.isVpnAttachment(a) ? <ResourceLink page="vpnconnections" of={aws.connectionOf(t, a)} /> : <ResourceLink page="vpcs" of={byId(t.vpcs, a.vpcId)} />; };
+const Resource = ({ of: a }: { of: aws.AnyTgwAttachment }) => { const { topology: t } = useAwsStore(); return aws.isVpnAttachment(a) ? <ResourceLink page="vpnconnections" of={aws.connectionOf(t, a)} /> : aws.isDxAttachment(a) ? <ResourceLink page="dxgateways" of={byId(t.dxGateways, a.dxGatewayId)} /> : <ResourceLink page="vpcs" of={byId(t.vpcs, a.vpcId)} />; };
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
 // -- Transit gateways
@@ -108,8 +109,8 @@ export function TransitGatewayPage({ id, tab = "details" }: { id: string; tab?: 
 
 function NextSteps({ tgw }: { tgw: aws.TransitGateway }) {
   const { topology: t } = useAwsStore();
-  const attachments = aws.attachmentsOf(t, tgw.id), vpns = aws.vpnAttachmentsOf(t, tgw.id);
-  if (attachments.length + vpns.length < 2) return <div className="banner aws-after">{vpns.length ? "Only a VPN connection is attached. A VPC gives it somewhere to send traffic." : attachments.length ? "One VPC is attached. A second one gives it somewhere to send traffic." : "Nothing is attached yet."} <a href={awsHref("transitgateways", tgw.id, "attachments")}>Attach a VPC</a></div>;
+  const attachments = aws.attachmentsOf(t, tgw.id), vpns = aws.vpnAttachmentsOf(t, tgw.id), direct = aws.dxAttachmentsOf(t, tgw.id);
+  if (attachments.length + vpns.length + direct.length < 2) return <div className="banner aws-after">{direct.length ? "Only a Direct Connect gateway is attached. A VPC gives it somewhere to send traffic." : vpns.length ? "Only a VPN connection is attached. A VPC gives it somewhere to send traffic." : attachments.length ? "One VPC is attached. A second one gives it somewhere to send traffic." : "Nothing is attached yet."} <a href={awsHref("transitgateways", tgw.id, "attachments")}>Attach a VPC</a></div>;
   const bare = attachments.flatMap((a) => t.vpcs.filter((v) => v.id === a.vpcId && !aws.tablesWithTgw(t, tgw.id).some((r) => r.vpcId === v.id)));
   if (!bare.length) return null;
   return <div className="banner aws-after">AWS doesn't add routes to your VPCs for you. No route table in {bare.map((v, i) => <span key={v.id}>{i > 0 && ", "}<a href={awsHref("routetables", v.mainRouteTableId, "routes")}>{aws.nameOf(v) || v.id}</a></span>)} leads to this transit gateway yet.</div>;
@@ -148,7 +149,7 @@ export function AttachmentsPage() {
     <BladeLayout home={awsHref()} crumbs={[{ label: "Transit gateway attachments" }]} title="Transit gateway attachments" type="What's connected to your transit gateways" icon="i-tgw"
       commands={<Cmd onClick={() => setCreating(true)}>Create transit gateway attachment</Cmd>}>
       {creating && <CreateAttachment onClose={() => setCreating(false)} />}
-      <AttachmentGrid list={[...t.transitGatewayAttachments, ...t.transitGatewayVpnAttachments]} />
+      <AttachmentGrid list={aws.everyAttachment(t)} />
     </BladeLayout>
   );
 }
@@ -166,9 +167,9 @@ function AttachmentGrid({ list }: { list: aws.AnyTgwAttachment[] }) {
               <td><Name of={a} /></td>
               <td className="mono"><a href={awsHref("tgwattachments", a.id)}>{a.id}</a></td>
               <td><ResourceLink page="transitgateways" of={byId(t.transitGateways, a.transitGatewayId)} /></td>
-              <td>{aws.isVpnAttachment(a) ? "VPN" : "VPC"}</td>
+              <td>{aws.isVpnAttachment(a) ? "VPN" : aws.isDxAttachment(a) ? "Direct Connect Gateway" : "VPC"}</td>
               <td><Resource of={a} /></td>
-              <td>{aws.isVpnAttachment(a) ? "–" : aws.attachmentSubnets(t, a).map((s) => s.az).join(", ")}</td>
+              <td>{aws.isVpcAttachment(a) ? aws.attachmentSubnets(t, a).map((s) => s.az).join(", ") : "–"}</td>
               <td>{a.routeTableId ? <ResourceLink page="tgwroutetables" of={byId(t.transitGatewayRouteTables, a.routeTableId)} /> : "None"}</td>
             </tr>
           ))}
@@ -211,7 +212,7 @@ function CreateAttachment({ tgwId, onClose }: { tgwId?: string; onClose: () => v
       {vpn ? <p className="hint">This creates a Site-to-Site VPN connection, and the attachment comes with it. {!t.customerGateways.length ? <>It needs a <a href={awsHref("customergateways")}>customer gateway</a> for your own site first.</> : fixed ? "With static routing nothing is propagated: add static routes for your own network to the transit gateway's route tables afterwards." : "With BGP your device and the transit gateway tell each other their routes, once a tunnel is up."}</p> : <>
       <ZonePicker vpcId={vpcId} value={chosen} onChange={setZones} />
       <label className="check"><input type="checkbox" checked={applianceMode} onChange={(e) => setAppliance(e.target.checked)} /> Appliance mode support</label>
-      <p className="hint">The transit gateway takes one address in each subnet you pick, and serves that whole Availability Zone. Anything in a zone you leave out can't reach it. AWS recommends a small subnet of its own for this, such as a /28. Appliance mode is for a VPC with a firewall that must see both directions of a connection. Direct Connect and peering attachments aren't simulated.</p></>}
+      <p className="hint">The transit gateway takes one address in each subnet you pick, and serves that whole Availability Zone. Anything in a zone you leave out can't reach it. AWS recommends a small subnet of its own for this, such as a /28. Appliance mode is for a VPC with a firewall that must see both directions of a connection. For Direct Connect, associate the transit gateway with a <a href={awsHref("dxgateways")}>Direct Connect gateway</a> instead. Peering attachments aren't simulated.</p></>}
       <div className="actions"><button className="cmd primary" type="submit">Create transit gateway attachment</button><button className="cmd" type="button" onClick={onClose}>Cancel</button></div>
     </form>
   );
@@ -223,6 +224,8 @@ export function AttachmentPage({ id, tab = "details" }: { id: string; tab?: stri
   const a = byId(t.transitGatewayAttachments, id);
   const vpn = byId(t.transitGatewayVpnAttachments, id);
   if (vpn) return <VpnAttachmentPage attachment={vpn} tab={tab} />;
+  const direct = byId(t.transitGatewayDxAttachments, id);
+  if (direct) return <DxAttachmentPage attachment={direct} tab={tab} />;
   if (!a) return <AwsNotFound what="transit gateway attachment" page="tgwattachments" list="Transit gateway attachments" />;
   const vpc = byId(t.vpcs, a.vpcId);
   const blocked = aws.propagationBlocked(t, a);
@@ -283,6 +286,35 @@ function VpnAttachmentPage({ attachment: a, tab }: { attachment: aws.TransitGate
           {!a.routeTableId && <div className="banner aws-after">No route table is associated, so whatever comes from on premises is dropped. Open a <a href={awsHref("tgwroutetables")}>transit gateway route table</a> and create an association.</div>}
           {c?.staticRoutesOnly && !fixedIn.length && <div className="banner aws-after">The connection uses static routing, so it propagates nothing. Until a <a href={awsHref("transitgateways", a.transitGatewayId, "routetables")}>route table of the transit gateway</a> has a static route to this attachment{site ? `, for ${site}` : ""}, nothing goes on premises.</div>}
           <p className="hint aws-after">The attachment comes and goes with its VPN connection: to delete it, delete the <a href={awsHref("vpnconnections", a.vpnConnectionId)}>connection</a>. The associated table routes what comes from on premises, and with BGP the customer gateway device learns the routes in it.</p>
+        </>
+      )}
+    </AwsBlade>
+  );
+}
+
+/** The association with a Direct Connect gateway makes and deletes it: https://docs.aws.amazon.com/directconnect/latest/UserGuide/associate-tgw-with-direct-connect-gateway.html */
+function DxAttachmentPage({ attachment: a, tab }: { attachment: aws.TransitGatewayDxAttachment; tab: string }) {
+  const { topology: t } = useAwsStore();
+  const vifs = aws.vifsOfDxGateway(t, a.dxGatewayId), up = vifs.some((v) => aws.vifUp(t, v));
+  const tables = aws.tgwTablesOf(t, a.transitGatewayId).filter((r) => r.propagatingIds.includes(a.id));
+  return (
+    <AwsBlade page="tgwattachments" list="Transit gateway attachments" resource={a} type="Transit gateway attachment" icon="i-tgw" tabs={[{ key: "details", label: "Details" }]} tab={tab} actions={null}>
+      {tab === "details" && (
+        <>
+          <Essentials rows={[
+            ["Transit gateway attachment ID", <span className="mono">{a.id}</span>],
+            ["State", "Available"],
+            ["Transit gateway", <ResourceLink page="transitgateways" of={byId(t.transitGateways, a.transitGatewayId)} />],
+            ["Resource type", "Direct Connect Gateway"],
+            ["Direct Connect gateway", <Resource of={a} />],
+            ["Virtual interfaces", vifs.length ? vifs.map((v, i) => <span key={v.id}>{i > 0 && ", "}<ResourceLink page="virtualinterfaces" of={v} /> ({aws.vifUp(t, v) ? "available" : "down"})</span>) : "None"],
+            ["Allowed prefixes", <span className="mono">{a.allowedPrefixes.join(", ")}</span>],
+            ["Associated route table", a.routeTableId ? <ResourceLink page="tgwroutetables" of={byId(t.transitGatewayRouteTables, a.routeTableId)} /> : "None"],
+            ["Propagates to", tables.length ? tables.map((r, i) => <span key={r.id}>{i > 0 && ", "}<ResourceLink page="tgwroutetables" of={r} /></span>) : "None"],
+          ]} />
+          {!a.routeTableId && <div className="banner aws-after">No route table is associated, so whatever comes from on premises is dropped. Open a <a href={awsHref("tgwroutetables")}>transit gateway route table</a> and create an association.</div>}
+          {!up && <div className="banner aws-after">{vifs.length ? "No virtual interface is up" : "The Direct Connect gateway has no virtual interface yet"}, so nothing is learned from on premises. <a href={awsHref("virtualinterfaces")}>Go to virtual interfaces</a></div>}
+          <p className="hint aws-after">The attachment comes and goes with the association: to delete it, disassociate the transit gateway in the <a href={awsHref("dxgateways", a.dxGatewayId, "associations")}>Direct Connect gateway</a>. The associated table routes what comes from on premises. The other way it isn't this table but the allowed prefixes that decide what on premises learns.</p>
         </>
       )}
     </AwsBlade>
@@ -412,7 +444,7 @@ export function TgwRouteTablePage({ id, tab = "details" }: { id: string; tab?: s
       )}
       {tab === "propagations" && (
         <>
-          <p>These attachments put their routes in this table, so that whatever uses it can reach them: a VPC its CIDR blocks, and a VPN connection what it learns with BGP. An attachment can propagate to any number of tables.</p>
+          <p>These attachments put their routes in this table, so that whatever uses it can reach them: a VPC its CIDR blocks, and a VPN connection or a Direct Connect gateway what it learns with BGP. An attachment can propagate to any number of tables.</p>
           <Members list={propagating} none="No attachment propagates to this table. It only has static routes." what="propagation" onRemove={(a) => run((d) => aws.setTgwPropagation(d, id, a, false))} />
           <AddMember key={`p${propagating.length}`} title="Create propagation" choices={all.filter((a) => !r.propagatingIds.includes(a.id))} none="Every attachment of the transit gateway propagates to this table already." onAdd={(a) => run((d) => aws.setTgwPropagation(d, id, a, true))} />
         </>
@@ -435,7 +467,7 @@ function Members({ list, none, what, onRemove }: { list: aws.AnyTgwAttachment[];
           {list.map((a) => (
             <tr key={a.id}>
               <td><ResourceLink page="tgwattachments" of={a} /></td>
-              <td>{resourceLabel(t, a)}{what === "propagation" && (aws.isVpnAttachment(a) ? noRoutes(aws.connectionOf(t, a)) : aws.propagationBlocked(t, a) && " (overlaps a VPC attached before it, so no routes)")}</td>
+              <td>{resourceLabel(t, a)}{what === "propagation" && (aws.isVpnAttachment(a) ? noRoutes(aws.connectionOf(t, a)) : aws.isDxAttachment(a) ? !aws.vifsOfDxGateway(t, a.dxGatewayId).some((v) => aws.vifUp(t, v)) && " (no virtual interface is up, so no routes at the moment)" : aws.propagationBlocked(t, a) && " (overlaps a VPC attached before it, so no routes)")}</td>
               <td><button type="button" className="link" aria-label={`Delete the ${what} of ${resourceLabel(t, a)}`} onClick={() => onRemove(a.id)}>Delete {what}</button></td>
             </tr>
           ))}
@@ -494,7 +526,7 @@ function Routes({ table, run }: { table: aws.TransitGatewayRouteTable; run: Retu
         </div>
       )}
       <label className="aws-pick">Which route would an address take?<input className="mono" value={ip} onChange={(e) => setIp(e.target.value)} placeholder="10.2.1.10" /></label>
-      <p className="hint" role="status">{!typed ? "The most specific route that matches wins. For the same block, a static route beats a propagated one, and a VPC's beats a VPN connection's." : !valid ? "Type a full IPv4 address." : !hit ? `No route matches ${typed}, so it's dropped.` : hit.state === "blackhole" ? `${typed} takes ${hit.destination}, a blackhole: it's dropped.` : `${typed} takes ${hit.destination}, to ${resourceLabel(t, target(hit)!)}.`}</p>
+      <p className="hint" role="status">{!typed ? "The most specific route that matches wins. For the same block, a static route beats a propagated one, and a VPC's beats one from on premises, where Direct Connect comes before VPN." : !valid ? "Type a full IPv4 address." : !hit ? `No route matches ${typed}, so it's dropped.` : hit.state === "blackhole" ? `${typed} takes ${hit.destination}, a blackhole: it's dropped.` : `${typed} takes ${hit.destination}, to ${resourceLabel(t, target(hit)!)}.`}</p>
       <form className="panel" onSubmit={(e) => { e.preventDefault(); if (run((d) => aws.createTgwRoute(d, table.id, { destination, attachmentId }))) setDestination(""); }}>
         <h2>Create static route</h2>
         <div className="form-grid">
