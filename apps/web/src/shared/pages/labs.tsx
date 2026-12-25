@@ -69,11 +69,11 @@ export function LabsPage({ home, cloud, labs }: { home: string; /** The cloud wh
                 </li>
               );
             })}
-            {g.cloud === "azure" && g.id === "governance" && !words.length && (
-              <li><a className="lab-card explain" href={href("landingzones")}>
+            {(g.id === "governance" || g.id === "aws-governance") && !words.length && (
+              <li><a className="lab-card explain" href={g.cloud === "aws" ? awsHref("landingzones") : href("landingzones")}>
                 <span className="lab-card-top"><span className="lab-level">Interactive guide</span></span>
                 <strong>Landing zones explained</strong>
-                <span className="lab-card-skill">The big picture first: how an organisation lays out Azure</span>
+                <span className="lab-card-skill">The big picture first: how an organisation lays out {CLOUD_NAMES[g.cloud]}</span>
                 <span className="lab-card-foot">Nothing to set up</span>
               </a></li>
             )}

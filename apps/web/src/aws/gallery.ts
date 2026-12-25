@@ -1,6 +1,6 @@
 // Starting points for the AWS sandbox. "Reset sandbox" goes back to the one it started from.
 import { aws } from "@packetwalk/engine";
-import { aclTemplate, albTemplate, dxTemplate, dxTransitTemplate, inspectTemplate, peeringTemplate, publicPrivateTemplate, resolverTemplate, s3Template, tgwTemplate, vpnTemplate } from "./templates";
+import { aclTemplate, albTemplate, dxTemplate, dxTransitTemplate, inspectTemplate, landingZoneTemplate, peeringTemplate, publicPrivateTemplate, resolverTemplate, s3Template, tgwTemplate, vpnTemplate } from "./templates";
 
 export interface AwsGalleryTemplate { id: string; title: string; description: string; build: () => aws.AwsTopology }
 
@@ -45,6 +45,10 @@ export const AWS_GALLERY: AwsGalleryTemplate[] = [
   {
     id: "direct-connect-transit", title: "Direct Connect to many VPCs", build: dxTransitTemplate,
     description: "A data centre reaches orders-1 and stock-1 on TCP 443 over one transit virtual interface, by way of a Direct Connect gateway and a transit gateway. The two VPCs don't reach each other. Change the allowed prefix from 10.0.0.0/8 to 10.150.0.0/16 and see what breaks.",
+  },
+  {
+    id: "landing-zone", title: "Landing zone with seven accounts", build: landingZoneTemplate,
+    description: "An organization with accounts for security, the network and two workloads. shop-prod and shop-test share the network account's way out to the internet, and can't reach each other. You're sam, in the management account: switch to a role in another account at the top of the page.",
   },
   {
     id: "network-acl", title: "Private subnet behind a network ACL", build: aclTemplate,

@@ -26,9 +26,9 @@ export const listOf = <T>(x: T | T[] | undefined): T[] => (x === undefined ? [] 
  * The condition operators that are simulated, each also with IfExists at the end:
  * https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_condition_operators.html
  */
-export const CONDITION_OPERATORS = ["StringEquals", "StringNotEquals", "StringEqualsIgnoreCase", "StringNotEqualsIgnoreCase", "StringLike", "StringNotLike"] as const;
+export const CONDITION_OPERATORS = ["StringEquals", "StringNotEquals", "StringEqualsIgnoreCase", "StringNotEqualsIgnoreCase", "StringLike", "StringNotLike", "ArnEquals", "ArnNotEquals", "ArnLike", "ArnNotLike"] as const;
 /** The condition keys that are simulated. A tag's key comes after the slash: https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html, and for ec2: ones the EC2 page of the Service Authorization Reference. */
-export const CONDITION_KEYS = ["aws:RequestedRegion", "aws:ResourceTag/", "aws:RequestTag/", "aws:username", "ec2:Region", "ec2:ResourceTag/", "ec2:CreateAction"] as const;
+export const CONDITION_KEYS = ["aws:RequestedRegion", "aws:ResourceTag/", "aws:RequestTag/", "aws:username", "aws:PrincipalArn", "ec2:Region", "ec2:ResourceTag/", "ec2:CreateAction"] as const;
 
 const malformed = (message: string): AwsError => ({ code: "MalformedPolicyDocument", message });
 
@@ -126,6 +126,11 @@ function conditionProblem(c: unknown, variables: boolean): string {
       const k = key.toLowerCase();
       if (!CONDITION_KEYS.some((x) => (x.endsWith("/") ? k.startsWith(x.toLowerCase()) && k.length > x.length : k === x.toLowerCase()))) return `PacketWalk doesn't simulate the condition key '${key}'. It has ${CONDITION_KEYS.map((x) => (x.endsWith("/") ? `${x}tag-key` : x)).join(", ")}.`;
       if (!isText(values)) return `The values of '${key}' are text, or a list of at least one text.`;
+      if (operator.startsWith("Arn")) {
+        if (k !== "aws:principalarn") return `${operator} compares ARNs, and '${key}' isn't one.`;
+        const short = listOf(values).find((v) => v.split(":").length < 6);
+        if (short !== undefined) return `${operator}: '${short}' isn't an ARN with all six parts, such as arn:aws:iam::*:role/name.`;
+      }
       if (variables && listOf(values).some((v) => v.includes("${"))) return `'${key}': PacketWalk doesn't simulate policy variables.`;
     }
   }
@@ -197,6 +202,11 @@ export interface IamRequest {
   resource: string;
   region: string;
   userName?: string;
+  /**
+   * The user or role that asks. "For IAM roles, the request context returns the ARN of the role, not the ARN of the user that assumed the role", nor that of the session:
+   * https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html
+   */
+  principalArn?: string;
   /** Tags the resource has, or gets as it's created. */
   resourceTags?: Tag[];
   /** Tags in the request. */
@@ -209,12 +219,23 @@ export interface IamRequest {
 function contextOf(r: IamRequest): Map<string, string> {
   const context = new Map([["aws:requestedregion", r.region]]);
   if (r.userName) context.set("aws:username", r.userName);
+  if (r.principalArn) context.set("aws:principalarn", r.principalArn);
   const ec2 = r.action.startsWith("ec2:");
   if (ec2) context.set("ec2:region", r.region);
   if (r.createAction) context.set("ec2:createaction", r.createAction);
   for (const g of r.resourceTags ?? []) for (const k of ec2 ? ["aws", "ec2"] : ["aws"]) context.set(`${k}:resourcetag/${g.key.toLowerCase()}`, g.value);
   for (const g of r.requestTags ?? []) context.set(`aws:requesttag/${g.key.toLowerCase()}`, g.value);
   return context;
+}
+
+/**
+ * "Case-sensitive matching of the ARN. Each of the six colon-delimited components of the ARN is checked separately and each can include multi-character match wildcards (*) or single-character match wildcards (?)."
+ * ArnEquals and ArnLike "behave identically", and so do ArnNotEquals and ArnNotLike: https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_condition_operators.html
+ */
+function arnLike(pattern: string, arn: string): boolean {
+  const six = (x: string) => { const parts = x.split(":"); return [...parts.slice(0, 5), parts.slice(5).join(":")]; };
+  const have = six(arn);
+  return six(pattern).every((p, i) => new RegExp(`^${glob(p)}$`).test(have[i]));
 }
 
 /**
@@ -227,7 +248,7 @@ function conditionsMet(s: IamStatement, context: Map<string, string>): boolean {
     const operator = name.replace(/IfExists$/, ""), negated = operator.includes("Not");
     const value = context.get(key.toLowerCase());
     if (value === undefined) return negated || name !== operator;
-    const same = (v: string) => (operator.endsWith("Like") ? new RegExp(`^${glob(v)}$`).test(value) : operator.endsWith("IgnoreCase") ? v.toLowerCase() === value.toLowerCase() : v === value);
+    const same = (v: string) => (operator.startsWith("Arn") ? arnLike(v, value) : operator.endsWith("Like") ? new RegExp(`^${glob(v)}$`).test(value) : operator.endsWith("IgnoreCase") ? v.toLowerCase() === value.toLowerCase() : v === value);
     return listOf(values).some(same) !== negated;
   }));
 }

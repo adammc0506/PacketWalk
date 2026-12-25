@@ -212,6 +212,11 @@ export const CROSSWALK: CrossTopic[] = [
       sources: [`${LEARN}architecture/aws-professional/accounts`, `${AWS}organizations/latest/userguide/orgs_manage_policies_scps.html`],
     },
     {
+      id: "landing-zones", azure: { name: "Landing zones", page: "landingzones" }, aws: { name: "Landing zones", page: "landingzones", built: true },
+      difference: "The same idea, with subscriptions or accounts: a platform team runs security and the shared network, and each workload gets its own. They group workloads differently. Azure has Corp and Online, by whether a workload needs the company's network, and advises against management groups for production and test. AWS's basic structure has exactly those two, Prod and Test.",
+      sources: [`${LEARN}cloud-adoption-framework/ready/landing-zone/design-area/resource-org-management-groups`, `${AWS}whitepapers/latest/organizing-your-aws-environment/recommended-ous-and-accounts.html`, `${AWS}whitepapers/latest/organizing-your-aws-environment/application-ous.html`],
+    },
+    {
       id: "resource-shares", azure: { name: "No direct match" }, aws: { name: "Resource shares (AWS RAM)", page: "resourceshares", built: true },
       difference: "To connect a virtual network of somebody else to your Azure virtual hub, you're given a role in its subscription and connect it yourself. In AWS it's the other way round: you share your transit gateway with an account, an organizational unit or the organization, its owner attaches the VPC, and you accept.",
       sources: [`${LEARN}virtual-wan/cross-tenant-vnet`, `${AWS}vpc/latest/tgw/working-with-transit-gateways.html`],

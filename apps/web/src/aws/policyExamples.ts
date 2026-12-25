@@ -39,7 +39,26 @@ export const trustExamples = (accountId: string, user?: string): { id: string; l
   { id: "service", label: "AWS service: EC2", document: trust({ Service: "ec2.amazonaws.com" }) },
 ];
 
-/** Service control policies to start from. The first three only deny, so FullAWSAccess stays beside them. The last one takes its place. */
+/** The role that CENTRAL_NETWORK makes an exception for. */
+export const NETWORK_ROLE = "NetworkProvisioning";
+/**
+ * The policy of https://docs.aws.amazon.com/prescriptive-guidance/latest/privacy-reference-architecture/restrict-changes-vpc-configurations.html, which "helps prevent VPC configuration drift or unintentional modification", with one role that may.
+ * Without its actions of AWS Global Accelerator, which isn't simulated. The second statement isn't on that page: an administrator could otherwise make a role with that name. It has the ARN of a role as its Resource, as in the example on
+ * https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps_syntax.html
+ */
+export const CENTRAL_NETWORK = text(
+  { Sid: "NetworksAreCentral", Effect: "Deny", Action: ["ec2:AttachInternetGateway", "ec2:CreateInternetGateway", "ec2:CreateVpcPeeringConnection", "ec2:AcceptVpcPeeringConnection", "ec2:CreateVpc", "ec2:CreateSubnet", "ec2:CreateRouteTable", "ec2:CreateRoute", "ec2:AssociateRouteTable", "ec2:ModifyVpcAttribute", "ec2:*TransitGateway*"], Resource: "*",
+    Condition: { ArnNotLike: { "aws:PrincipalArn": [`arn:aws:iam::*:role/${NETWORK_ROLE}`] } } },
+  { Sid: "NobodyTouchesTheRole", Effect: "Deny", Action: ["iam:CreateRole", "iam:DeleteRole", "iam:UpdateAssumeRolePolicy", "iam:AttachRolePolicy", "iam:DetachRolePolicy"], Resource: `arn:aws:iam::*:role/${NETWORK_ROLE}` },
+);
+/** "We recommend that you attach an SCP at the root of your organization that denies" these two: https://docs.aws.amazon.com/organizations/latest/userguide/orgs_best-practices_mgmt-acct.html */
+export const STAY_IN_ORGANIZATION = text({ Sid: "NobodyLeaves", Effect: "Deny", Action: ["organizations:LeaveOrganization", "account:CloseAccount"], Resource: "*" });
+/** Sandboxes are "typically disconnected from your internal networks": https://docs.aws.amazon.com/whitepapers/latest/organizing-your-aws-environment/experimental-ous.html. The choice of actions is ours. */
+export const NO_WAY_IN = text({ Sid: "KeepSandboxesApart", Effect: "Deny", Action: ["ec2:CreateTransitGatewayVpcAttachment", "ec2:CreateVpcPeeringConnection", "ec2:AcceptVpcPeeringConnection", "ec2:CreateVpnConnection"], Resource: "*" });
+/** For the OU Suspended: "Attach an SCP to this OU that denies all actions" (https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_ous_best_practices.html). */
+export const NOTHING_AT_ALL = text({ Sid: "NothingAtAll", Effect: "Deny", Action: "*", Resource: "*" });
+
+/** Service control policies to start from. The last one takes the place of FullAWSAccess. The others only deny, so FullAWSAccess stays beside them. */
 export const SCP_EXAMPLES: { id: string; label: string; document: string }[] = [
   { id: "vpcs", label: "Deny: nobody makes or deletes a VPC", document: text(
     { Sid: "VpcsAreCentral", Effect: "Deny", Action: ["ec2:CreateVpc", "ec2:DeleteVpc"], Resource: "*" },
@@ -51,6 +70,7 @@ export const SCP_EXAMPLES: { id: string; label: string; document: string }[] = [
   { id: "region", label: "Deny: everything outside London, except global services", document: text(
     { Sid: "LondonOnly", Effect: "Deny", NotAction: ["iam:*", "organizations:*", "route53:*", "cloudfront:*", "sts:*"], Resource: "*", Condition: { StringNotEquals: { "aws:RequestedRegion": ["eu-west-2"] } } },
   ) },
+  { id: "central", label: "Deny: only one role changes the networks", document: CENTRAL_NETWORK },
   // The form of the example on https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps_evaluation.html
   { id: "allow", label: "Allow list: only EC2, VPC, load balancing and IAM", document: text(
     { Effect: "Allow", Action: ["ec2:*", "elasticloadbalancing:*", "iam:*"], Resource: "*" },

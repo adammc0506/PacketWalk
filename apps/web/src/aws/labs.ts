@@ -2,7 +2,7 @@
 import { aws, cidrContains } from "@packetwalk/engine";
 import type { LabStepText, LabText } from "../shared/labSteps";
 import { awsHref } from "../shared/nav";
-import { ACL_LAB_IDS as ACL, aclLab, ALB_LAB_IDS as ALB, albLab, INSPECT_LAB_IDS as FW, inspectLab, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, RESOLVER_LAB_IDS as RES, resolverLab, S3_LAB_IDS as S3, s3Lab, TGW_LAB_IDS as TGW, tgwLab, VPN_LAB_IDS as VPN, vpnLab } from "./templates";
+import { ACL_LAB_IDS as ACL, aclLab, ALB_LAB_IDS as ALB, albLab, INSPECT_LAB_IDS as FW, inspectLab, LANDING_ZONE_IDS as LZ, scpLab, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, RESOLVER_LAB_IDS as RES, resolverLab, S3_LAB_IDS as S3, s3Lab, TGW_LAB_IDS as TGW, tgwLab, VPN_LAB_IDS as VPN, vpnLab } from "./templates";
 
 export interface AwsLabContext {
   t: aws.AwsTopology;
@@ -740,6 +740,89 @@ export const VPN_LAB: AwsLab = {
   ],
 };
 
-export const AWS_LABS: AwsLab[] = [NAT_LAB, PEERING_LAB, ACL_LAB, S3_LAB, RESOLVER_LAB, ALB_LAB, TGW_LAB, INSPECT_LAB, VPN_LAB];
+/** What the service control policies leave open to an account's administrator role. */
+const leftOpen = (o: aws.Organization | undefined, account: string, action = "ec2:CreateVpc") =>
+  aws.evaluateScps(o, account, { action, resource: "*", region: aws.regionOf(action), principalArn: `arn:aws:iam::${account}:role/${aws.MEMBER_ROLE}` }).decision === "allow";
+/** Neither of the workloads' accounts can make a VPC of its own. */
+const workloadsHeld = (o: aws.Organization | undefined) => [LZ.shopProd, LZ.shopTest].every((a) => !leftOpen(o, a));
+const networkFree = (o: aws.Organization | undefined) => leftOpen(o, LZ.network);
+/** The same organization with nothing but FullAWSAccess at the root. */
+const withoutRoot = (o: aws.Organization | undefined) => o && { ...o, attachments: o.attachments.filter((a) => a.targetId !== o.rootId || a.policyId === aws.FULL_AWS_ACCESS.id) };
+
+/*
+ * What the steps say comes from these pages in https://docs.aws.amazon.com/:
+ * IAM/latest/UserGuide/troubleshoot_access-denied.html (the refusal names the kind of policy), organizations/latest/userguide/orgs_manage_policies_scps.html ("No permissions are granted by an SCP"; "AWS strongly recommends that you don't
+ * attach SCPs to the root of your organization without thoroughly testing the impact"; "SCPs don't affect users or roles in the management account"), orgs_manage_policies_scps_evaluation.html (a deny at any level counts for everything below),
+ * whitepapers/latest/organizing-your-aws-environment/design-principles-for-your-multi-account-strategy.html ("apply security controls (for example, SCPs) to OUs instead of accounts") and
+ * prescriptive-guidance/latest/security-reference-architecture/network.html (an inspection VPC in the Network account). The policy itself: `CENTRAL_NETWORK` in policyExamples.ts.
+ */
+export const SCP_LAB: AwsLab = {
+  id: "aws-scp-blocks-vpc",
+  title: "An SCP blocks the new VPC",
+  goal: "The network team wants to build an inspection VPC in the account network, and AWS refuses, although its role has AdministratorAccess. Find out what's in the way and fix it, without letting the workload accounts shop-prod and shop-test build networks of their own.",
+  hint: "The refusal says which kind of policy denied the request, and names it. A service control policy counts for everything below the place it's attached to, so ask who should be under this one.",
+  doneText: "The network account builds VPCs again, and the workload accounts still can't. They don't need to: their traffic leaves through the network account's transit gateway and NAT gateway. The policy itself was fine. It was attached one level too high.",
+  template: scpLab,
+  steps: [
+    {
+      id: "see-refusal", title: "See AWS refuse the VPC",
+      todo: "At the top of the page, switch from sam to OrganizationAccountAccessRole · network. Then create a VPC called inspection with the block 10.1.0.0/16, and read the refusal.",
+      why: "It's long, and it says exactly what happened: who asked, for which action, and that there's an explicit deny in a service control policy. The ARN at the end is that policy.",
+      link: awsHref("vpcs"), linkLabel: "Open Your VPCs",
+      done: (c) => c.visited.includes(`scp-refused:${LZ.network}:ec2:CreateVpc`),
+    },
+    {
+      id: "read-role", title: "Rule out the role's own permissions",
+      todo: "Still in the account network, open the Permissions tab of OrganizationAccountAccessRole.",
+      why: "It has AdministratorAccess, which allows everything. More permissions can't help: a service control policy sets the most that anyone in the account may do, and its deny beats every allow.",
+      link: awsHref("iamroles", LZ.networkAdmin, "permissions"), linkLabel: "Open the role",
+      done: (c) => c.visited.some((v) => v === `iamroles/${LZ.networkAdmin}` || v === `iamroles/${LZ.networkAdmin}/permissions`),
+    },
+    {
+      id: "find-policy", title: "Find where the policy is attached",
+      todo: "Open the Policies tab of the account network and look under From above.",
+      why: "Nothing but FullAWSAccess is attached to the account or its organizational unit. central-network is attached to the root, and what's there counts for every member account.",
+      link: awsHref("accounts", LZ.network, "policies"), linkLabel: "Open network's policies",
+      done: (c) => c.visited.includes(`accounts/${LZ.network}/policies`),
+    },
+    {
+      id: "attach-lower", title: "Attach it where it belongs",
+      todo: "Switch back to sam at the top of the page, because only the management account can change policies. Then attach central-network to the organizational unit Workloads.",
+      why: "The policy is meant for the teams that build applications. Attached to Workloads it covers Prod and Test, and every account that's added to them later. Doing this first means they're never without it.",
+      link: awsHref("accounts", LZ.workloads, "policies"), linkLabel: "Open Workloads' policies",
+      done: ({ t: { organization: o } }) => workloadsHeld(o) && (workloadsHeld(withoutRoot(o)) || networkFree(o)),
+    },
+    {
+      id: "detach-root", title: "Take it off the root",
+      todo: "The Targets tab of central-network lists both places now. Detach it from Root, and leave it on Workloads.",
+      why: "AWS advises against attaching a policy to the root before you've tested what it does to every account. Another policy, stay-in-organization, does belong there: no member account should leave or close itself.",
+      link: awsHref("scps", LZ.central, "targets"), linkLabel: "Open central-network's targets",
+      done: ({ t: { organization: o } }) => networkFree(o) && workloadsHeld(o),
+    },
+    {
+      id: "create-vpc", title: "Build the VPC",
+      todo: "Switch to OrganizationAccountAccessRole · network again and create the VPC inspection, 10.1.0.0/16.",
+      why: "Nothing changed in the account or its role. It's only that no policy above it denies this any more.",
+      link: awsHref("vpcs"), linkLabel: "Open Your VPCs",
+      done: ({ t }) => networkFree(t.organization) && t.vpcs.some((v) => v.ownerId === LZ.network && v.id !== LZ.egressVpc),
+    },
+    {
+      id: "still-held", title: "Check that the guardrail still holds",
+      todo: "Pick sam at the top of the page, then OrganizationAccountAccessRole · shop-prod. Try to create a VPC there, such as 10.30.0.0/16. It should be refused.",
+      why: "Test both sides of a fix: what should work now, and what still shouldn't. (You go through sam because shop-prod's role trusts the management account, not the account network.) In shop-prod only the role NetworkProvisioning may build networks. The policy makes an exception for it by its ARN.",
+      link: awsHref("vpcs"), linkLabel: "Open Your VPCs",
+      done: (c) => networkFree(c.t.organization) && workloadsHeld(c.t.organization) && c.visited.includes(`scp-refused:${LZ.shopProd}:ec2:CreateVpc`),
+    },
+    {
+      id: "way-out", title: "See how shop-prod gets out instead",
+      todo: `Still in shop-prod, open shop-1's terminal and run curl ${CHECK_URL}.`,
+      why: "The answer is the public address of a NAT gateway in the account network. shop-prod has no internet gateway: its traffic goes to the transit gateway that network shares with Workloads.",
+      link: awsHref("instances", LZ.shop, "terminal"), linkLabel: "Open shop-1's terminal",
+      done: (c) => networkFree(c.t.organization) && workloadsHeld(c.t.organization) && c.visited.some((v) => v.startsWith(`egress:${LZ.shop}:`)),
+    },
+  ],
+};
+
+export const AWS_LABS: AwsLab[] = [NAT_LAB, PEERING_LAB, ACL_LAB, S3_LAB, RESOLVER_LAB, ALB_LAB, TGW_LAB, INSPECT_LAB, VPN_LAB, SCP_LAB];
 /** The first lab stands in for one that doesn't exist, such as one in a damaged save. */
 export const awsLabById = (id: string | undefined): AwsLab => AWS_LABS.find((l) => l.id === id) ?? AWS_LABS[0];

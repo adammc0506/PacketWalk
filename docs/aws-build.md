@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 7.3 by 0b42a77c at 2026-12-25T22:42:52Z
+Claim: none
 
 ## Claiming a step
 
@@ -228,7 +228,7 @@ Vendor docs, for every step:
   Done when: tests cover the walk both ways between two accounts, who may accept, reject and delete, and security group references across accounts. Then update the hints in `pages/organization.tsx` ("Neither is anything shared") and `pages/export.tsx` ("The organization itself").
 - [x] **7.2c Transit gateway sharing through RAM.** A resource share in the organization, attachments made by a member account, and which account may do what with the transit gateway.
   Done when: tests cover a shared and an unshared gateway, and what the participant can't change.
-- [ ] **7.3 Landing zone.** Starter with security, network and workload accounts from AWS's published guidance, an explainer page like the Azure
+- [x] **7.3 Landing zone.** Starter with security, network and workload accounts from AWS's published guidance, an explainer page like the Azure
   one, and the lab "An SCP blocks the new VPC".
 
 ### Milestone 8: code and pipelines
@@ -883,3 +883,16 @@ In `walk.ts`: `overLink`, `overVif`, `vifDown`, `knownBy`, `oneSite`, and `devic
 - Not simulated, and said on screen: invitations and accounts outside the organization, other resource types, customer managed permissions, different zone names per account, trusted access for Reachability Analyzer (it answers "not simulated" over such a gateway). Not simulated: disabling sharing again (RAM's guide has no way), a Direct Connect gateway in another account than the transit gateway, `ram:` condition keys. A share with the whole organization would also skip an implicit deny in the owner's own account; that can't show here, because attaching needs permission for the VPC and subnets too.
 - Exports take turns: the owner's with the share, the other account's with the attachment, the owner's with the attachment's ID, the other account's with its routes. CloudFormation has nothing that accepts an attachment or enables sharing, so parameters say that it's done. cfn-lint on four of them: only W3010 and W3011. Terraform itself wasn't run.
 - For 7.3: everything a landing zone's network account needs is here. Build the starter with `mergeAccount(accountView(...))` as the tests' `Net` class does. A share with an OU covers accounts that are moved into it.
+
+**7.3 Landing zone (2026-12-25).** Engine: the condition key `aws:PrincipalArn` and the operators `ArnEquals`, `ArnLike` and their negated forms, in `iamPolicies.ts`. Web: `aws/pages/landingZones.tsx` with its facts in `aws/landingZoneMap.ts`, `landingZoneTemplate` and `scpLab` in `templates.ts` (one function; the lab differs in where one policy is attached), `SCP_LAB`, the policies in `policyExamples.ts`. Tests: `labs.test.ts`, the end of `organizations.test.ts`; "aws landing zone" and the lab in `regression.cjs`.
+- **The explainer's parts are in `shared/landingZones.tsx` and `shared/landingZoneMap.ts` now, and Azure's page uses them too.** Its HTML was compared before and after in 101 states (every box, rule, guess and journey): no difference. `except` on a rule is for the management account, which no SCP reaches.
+- A refusal by a policy leaves the marks `refused:<account>:<action>` and `scp-refused:...` for lab steps (`refusalMarks` in `lastTest.ts`), read from the message. The lab's tests play as the store does, with `AccountPlayer`.
+- Switching from a role in one member account to one in another is refused: `OrganizationAccountAccessRole` trusts the management account only. So every text and script goes by way of sam.
+- "Is an action left open?" on an account's page can be asked for one user or role, because a policy can now make an exception for one.
+- Pages used (docs.aws.amazon.com), whitepaper organizing-your-aws-environment: recommended-ous-and-accounts, foundational-ous, application-ous, experimental-ous, procedural-ous, design-principles-for-your-multi-account-strategy. Whitepaper building-scalable-secure-multi-vpc-network-infrastructure: using-nat-gateway-for-centralized-egress. Prescriptive guidance: security-reference-architecture/account-structure and /network, privacy-reference-architecture/restrict-changes-vpc-configurations (the lab's policy).
+  Organizations guide: orgs_manage_policies_scps, _scps_syntax, orgs_best-practices, orgs_best-practices_mgmt-acct, orgs_manage_ous_best_practices, orgs_getting-started_concepts. IAM guide: reference_policies_condition-keys (`aws:PrincipalArn`), reference_policies_elements_condition_operators. Control Tower: what-is-control-tower, how-control-tower-works, account-factory. Learn: cloud-adoption-framework/ready/landing-zone/design-area/resource-org-management-groups (crosswalk: it advises against management groups for production and test).
+- Ours, not AWS's: the second statement of `central-network`, which protects the exempt role, and which actions `no-way-in` denies in sandboxes. Global Accelerator's actions were left out of AWS's policy.
+- Not settled by the docs, so refused as not simulated: an ARN operator with a value that hasn't six parts, or with another key than `aws:PrincipalArn`.
+- Simplified: one zone, where AWS advises a NAT gateway in each. The starter has no shared services account. Not simulated, and said on screen: AWS Control Tower.
+- cfn-lint on the exports of all seven accounts: only W3005, W3010 and W3011. Terraform itself wasn't run.
+- For 8.1: this template is the hardest one to bring back, with seven accounts whose exports take turns. For 8.3: the pipeline's role could be this starter's `NetworkProvisioning`.

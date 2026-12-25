@@ -159,7 +159,7 @@ export function decide(t: AwsTopology, who: IamUser | IamRole, a: Asked, target?
   return evaluatePolicies(policiesOf(t, who), requestOf(who, a, target));
 }
 type Asked = Pick<RequiredAction, "action" | "region" | "createAction">;
-const requestOf = (who: IamUser | IamRole, a: Asked, target?: ActionTarget): IamRequest => ({ action: a.action, region: a.region, resource: target?.arn ?? "*", userName: isRole(who) ? undefined : who.name, resourceTags: target?.tags, requestTags: target?.requestTags, createAction: a.createAction });
+const requestOf = (who: IamUser | IamRole, a: Asked, target?: ActionTarget): IamRequest => ({ action: a.action, region: a.region, resource: target?.arn ?? "*", userName: isRole(who) ? undefined : who.name, principalArn: arnOfIdentity(who), resourceTags: target?.tags, requestTags: target?.requestTags, createAction: a.createAction });
 
 /** A decision, and `scp` when it's the organization that denies it. */
 export interface Judgement extends IamDecision { scp?: true }

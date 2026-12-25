@@ -121,7 +121,7 @@ export function assumeRoleProblem(t: AwsTopology, actor: Actor, role: IamRole): 
   const target = { arn: arnOfIdentity(role), tags: role.tags }, region = regionOf(ASSUME);
   const own = judge(t, actor.identity, { action: ASSUME, region }, target);
   if (own.decision === "explicit-deny" || own.scp) return denied(actor, ASSUME, target.arn, own);
-  const request = { action: ASSUME, resource: target.arn, region, userName: isRole(actor.identity) ? undefined : actor.identity.name, resourceTags: role.tags };
+  const request = { action: ASSUME, resource: target.arn, region, userName: isRole(actor.identity) ? undefined : actor.identity.name, principalArn: arnOfIdentity(actor.identity), resourceTags: role.tags };
   const applying = trustStatements(role.trustPolicy).flatMap((s) => { const how = names(s, actor); return how && statementApplies(s, request) ? [{ effect: s.Effect, how }] : []; });
   const trust = (why: string) => refuse("AccessDenied", `User: ${actor.arn} is not authorized to perform: ${ASSUME} ${why}`).error;
   if (applying.some((x) => x.effect === "Deny")) return trust("with an explicit deny in the role trust policy");

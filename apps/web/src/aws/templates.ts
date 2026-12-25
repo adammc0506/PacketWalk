@@ -1,6 +1,7 @@
 // Networks to start from: the labs' broken ones, and their finished versions for the sandbox's gallery.
 // Written out with fixed ids, so a lab's steps can link to a resource and recognise the marks a test leaves.
 import { aws } from "@packetwalk/engine";
+import { CENTRAL_NETWORK, NETWORK_ROLE, NO_WAY_IN, NOTHING_AT_ALL, STAY_IN_ORGANIZATION } from "./policyExamples";
 
 /** An id in AWS's form, with a readable end: id("vpc", "a1") is "vpc-000000000000000a1". Hexadecimal only. */
 const id = (prefix: string, end: string) => `${prefix}-${end.padStart(17, "0")}`;
@@ -464,3 +465,80 @@ export function dxTransitTemplate(): aws.AwsTopology {
     virtualInterfaces: [{ id: L.vif, tags: [], type: "transit", name: "data-centre", connectionId: L.line, vlan: 101, bgpAsn: aws.DEFAULT_CUSTOMER_ASN, dxGatewayId: L.gateway, amazonAddress: "169.254.100.1/29", customerAddress: "169.254.100.2/29", customerGatewayId: L.cgw, bgpUp: true }],
   };
 }
+
+/** Ids and addresses in the landing zone, and in the lab "An SCP blocks the new VPC". The accounts' networks are 8a (production), 8b (test) and 8e (the way out). */
+export const LANDING_ZONE_IDS = {
+  root: "r-lz01", security: "ou-lz01-security1", infrastructure: "ou-lz01-infra001", workloads: "ou-lz01-workload", prod: "ou-lz01-prod0001", test: "ou-lz01-test0001", sandbox: "ou-lz01-sandbox1", suspended: "ou-lz01-suspend1",
+  logArchive: "111111111111", securityTooling: "222222222222", network: "333333333333", shopProd: "444444444444", shopTest: "555555555555", sandboxAccount: "666666666666",
+  stay: "p-stay0001", central: "p-central1", noWayIn: "p-sandbox1", nothing: "p-suspend1",
+  sam: "AIDALANDINGZONESAM234", networkAdmin: "AROALANDINGZONENET234", shopProdAdmin: "AROALANDINGZONEPRD234",
+  hub: id("tgw", "8e0"), egressVpc: id("vpc", "8e0"), prodVpc: id("vpc", "8a0"), testVpc: id("vpc", "8b0"), shop: id("i", "8a1"), shopTestServer: id("i", "8b1"), shopIp: "10.10.1.10", shopTestIp: "10.20.1.10",
+};
+
+/** The same network in a member account: see `ownerId`. */
+function ownedBy(account: string, t: aws.AwsTopology): aws.AwsTopology {
+  return Object.fromEntries(Object.entries(t).map(([k, v]) => [k, Array.isArray(v) ? v.map((r) => ({ ...r, ownerId: account })) : v])) as unknown as aws.AwsTopology;
+}
+
+/**
+ * An organization as AWS recommends to begin one, with a network account that the workloads share. Accounts and OUs: https://docs.aws.amazon.com/whitepapers/latest/organizing-your-aws-environment/recommended-ous-and-accounts.html,
+ * foundational-ous.html ("Log Archive", "Security Tooling (Audit)", "Create an AWS Transit Gateway resource in the networking account and share it across the accounts [...] using AWS Resource Access Manager") and application-ous.html (Prod and Test).
+ * The way out: "you create a separate egress VPC in the network services account, deploy NAT gateways in the egress VPC, and route all egress traffic from the spoke VPCs to the NAT gateways", with a static route to it and a blackhole
+ * route that keeps the workloads apart: https://docs.aws.amazon.com/whitepapers/latest/building-scalable-secure-multi-vpc-network-infrastructure/using-nat-gateway-for-centralized-egress.html. One zone here, where AWS advises a NAT gateway in each.
+ * `centralAt` is what the lab changes: where the policy is attached that keeps the networks with one role.
+ */
+function landingZone(centralAt: string): aws.AwsTopology {
+  const L = LANDING_ZONE_IDS, hubTable = id("tgw-rtb", "8e1"), backTable = id("tgw-rtb", "8e2");
+  const toHub = (destination: string): aws.Route => ({ destination, target: { type: "transit-gateway", id: L.hub } });
+  const workload = (n: string, net: string, name: string, server: string, account: string) => {
+    const t = smallVpc(n, net, name, server, 443, [{ id: id("sgr", `${n}11`), protocol: "tcp", from: 443, to: 443, peer: { cidr: "10.0.0.0/8" } }]);
+    const attachment: aws.TransitGatewayAttachment = { ...named("tgw-attach", `${n}0`, `${name}-attachment`), accepterTags: [{ key: "Name", value: name }], transitGatewayId: L.hub, vpcId: t.vpcs[0].id, applianceMode: false, routeTableId: hubTable, accepterOwnerId: L.network, interfaces: [{ subnetId: t.subnets[0].id, id: id("eni", `${n}2`), privateIp: `${net}.1.20` }] };
+    return ownedBy(account, { ...t, routeTables: t.routeTables.map((r) => ({ ...r, routes: [toHub(everywhere)] })), transitGatewayAttachments: [attachment] });
+  };
+  const prod = workload("8a", "10.10", "shop-prod", "shop-1", L.shopProd), test = workload("8b", "10.20", "shop-test", "shop-test-1", L.shopTest);
+  const door = withNat("8e", "10.0", publicAndPrivate("8e", "10.0", { vpc: "egress", server: "none" }));
+  const out = ownedBy(L.network, {
+    ...door, instances: [], securityGroups: door.securityGroups.filter((g) => g.name === "default"),
+    subnets: door.subnets.map((s, i) => (i ? { ...s, ...named("subnet", "8e2", "tgw-a") } : s)),
+    routeTables: door.routeTables.map((r) => (r.id === id("rtb", "8e1") ? { ...r, routes: [...r.routes, toHub("10.0.0.0/8")] } : r.id === id("rtb", "8e2") ? { ...r, ...named("rtb", "8e2", "tgw-routes") } : r)),
+    transitGateways: [named("tgw", "8e0", "core")],
+    transitGatewayAttachments: [{ ...named("tgw-attach", "8e0", "egress"), transitGatewayId: L.hub, vpcId: L.egressVpc, applianceMode: false, routeTableId: backTable, interfaces: [{ subnetId: id("subnet", "8e2"), id: id("eni", "8e4"), privateIp: "10.0.1.20" }] }],
+    transitGatewayRouteTables: [
+      { ...named("tgw-rtb", "8e1", "workloads"), transitGatewayId: L.hub, propagatingIds: [], routes: [{ destination: everywhere, attachmentId: id("tgw-attach", "8e0") }, { destination: "10.0.0.0/8" }] },
+      { ...named("tgw-rtb", "8e2", "egress"), transitGatewayId: L.hub, propagatingIds: [id("tgw-attach", "8a0"), id("tgw-attach", "8b0")], routes: [] },
+    ],
+    resourceShares: [{ id: "8e000000-0000-4000-8000-000000000001", tags: [], name: "core network", transitGatewayIds: [L.hub], principals: [L.workloads] }],
+  });
+  const units = ([[L.security, "Security"], [L.infrastructure, "Infrastructure"], [L.workloads, "Workloads"], [L.prod, "Prod", L.workloads], [L.test, "Test", L.workloads], [L.sandbox, "Sandbox"], [L.suspended, "Suspended"]] as const).map(([unit, name, parentId = L.root]) => ({ id: unit, name, parentId }));
+  const accounts = ([[aws.ACCOUNT_ID, "management", L.root], [L.logArchive, "log-archive", L.security], [L.securityTooling, "security-tooling", L.security], [L.network, "network", L.infrastructure], [L.shopProd, "shop-prod", L.prod], [L.shopTest, "shop-test", L.test], [L.sandboxAccount, "sandbox-01", L.sandbox]] as const)
+    .map(([account, name, parentId]) => ({ id: account, name, email: `${name}@example.com`, parentId }));
+  const admin = "arn:aws:iam::aws:policy/AdministratorAccess", trustPolicy = aws.accountTrustPolicy();
+  // The unique ids of roles nobody links to are their account's number, in letters.
+  const unique = (account: string, last: string) => `AROA${account.replace(/\d/g, (d) => "ABCDEFGHIJ"[Number(d)])}${last}2345`.slice(0, 21);
+  const roles: aws.IamRole[] = [
+    ...accounts.slice(1).map((a) => ({ id: a.id === L.network ? L.networkAdmin : a.id === L.shopProd ? L.shopProdAdmin : unique(a.id, "A"), tags: [], ownerId: a.id, name: aws.MEMBER_ROLE, trustPolicy, policyArns: [admin] })),
+    ...[L.shopProd, L.shopTest].map((ownerId) => ({ id: unique(ownerId, "N"), tags: [], ownerId, name: NETWORK_ROLE, description: "The platform team builds a workload's network with it", trustPolicy, policyArns: ["arn:aws:iam::aws:policy/job-function/NetworkAdministrator"] })),
+  ];
+  const parts = [out, prod, test], lists = Object.keys(aws.emptyTopology()).filter((k) => Array.isArray(aws.emptyTopology()[k as keyof aws.AwsTopology]));
+  const joined = Object.fromEntries(lists.map((k) => [k, parts.flatMap((t) => t[k as keyof aws.AwsTopology] as unknown as aws.Resource[])]));
+  return {
+    ...aws.emptyTopology(), ...joined, iamRoles: roles, iamUsers: [{ id: L.sam, tags: [], name: "sam", policyArns: [admin] }], signedInAs: L.sam,
+    organization: {
+      id: "o-landingzone1", rootId: L.root, scpsEnabled: true, ramSharing: true, units, accounts,
+      policies: [
+        { id: L.stay, name: "stay-in-organization", description: "Accounts can't leave the organization or close themselves", document: STAY_IN_ORGANIZATION },
+        { id: L.central, name: "central-network", description: `Networks are built with the role ${NETWORK_ROLE} only`, document: CENTRAL_NETWORK },
+        { id: L.noWayIn, name: "no-way-in", description: "Sandboxes don't connect to other networks", document: NO_WAY_IN },
+        { id: L.nothing, name: "nothing-at-all", description: "For closed accounts, until they're gone", document: NOTHING_AT_ALL },
+      ],
+      attachments: [
+        ...[L.root, ...units.map((u) => u.id), ...accounts.map((a) => a.id)].map((targetId) => ({ policyId: aws.FULL_AWS_ACCESS.id, targetId })),
+        { policyId: L.stay, targetId: L.root }, { policyId: L.central, targetId: centralAt }, { policyId: L.noWayIn, targetId: L.sandbox }, { policyId: L.nothing, targetId: L.suspended },
+      ],
+    },
+  };
+}
+
+/** The policy is attached to the root, so it also stops the account whose job it is to build networks. */
+export const scpLab = () => landingZone(LANDING_ZONE_IDS.root);
+export const landingZoneTemplate = () => landingZone(LANDING_ZONE_IDS.workloads);

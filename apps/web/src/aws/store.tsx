@@ -3,7 +3,7 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { aws } from "@packetwalk/engine";
 import { EMPTY_TERMINAL, type TerminalSession } from "../shared/terminal";
 import { awsLabById } from "./labs";
-import { testMarks, type AwsLastTest } from "./lastTest";
+import { refusalMarks, testMarks, type AwsLastTest } from "./lastTest";
 import { AWS_KEYS, newSandbox, parseGuide, parseSandbox, parseTopology, type AwsGuide, type AwsMode, type AwsSandbox } from "./saves";
 
 /** The part of a network that whoever is signed in works on: the same object each time, as pages compare it. */
@@ -100,7 +100,7 @@ export function AwsStoreProvider({ children }: { children: ReactNode }) {
     // The actions an edit needs follow from its outcome, so something wrong with the edit itself comes first here.
     if (r.error) return { error: r.error };
     const denied = aws.authorize(before, r.topology, r.apiAction);
-    if (denied) return { error: denied };
+    if (denied) { mark(refusalMarks(aws.currentAccountId(before), denied)); return { error: denied }; }
     const next = aws.mergeAccount(current.current, r.topology);
     // The map and the analysis are about one account's network.
     if (aws.currentAccountId(next) !== aws.currentAccountId(current.current)) { setLastTest(null); setAnalysis(null); }

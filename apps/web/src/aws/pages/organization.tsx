@@ -63,7 +63,7 @@ export function AccountsPage() {
             </table>
           </div>
           <HowToGetIn />
-          <p className="hint">Invitations, delegated administrators, IAM Identity Center and resource control policies aren't simulated. Each account has its own networks. They meet over the internet, or over a <a href={awsHref("peerings")}>peering connection</a> that one account asks for and the other accepts. And one account can <a href={awsHref("resourceshares")}>share its transit gateway</a>, so that others attach their VPCs to it.</p>
+          <p className="hint">Invitations, delegated administrators, IAM Identity Center and resource control policies aren't simulated. Each account has its own networks. They meet over the internet, or over a <a href={awsHref("peerings")}>peering connection</a> that one account asks for and the other accepts. And one account can <a href={awsHref("resourceshares")}>share its transit gateway</a>, so that others attach their VPCs to it. How companies arrange their accounts: <a href={awsHref("landingzones")}>landing zones explained</a>.</p>
         </>
       )}
     </BladeLayout>
@@ -213,15 +213,20 @@ function Policies({ o, id, run }: { o: aws.Organization; id: string; run: Return
   );
 }
 
-/** PacketWalk's own: what the service control policies say about one action, for everyone in an account. */
+/** PacketWalk's own: what the service control policies say about one action, for everyone in an account or for one user or role. */
 function Check({ o, id }: { o: aws.Organization; id: string }) {
+  const { whole } = useAwsStore();
   const [action, setAction] = useState("ec2:CreateVpc");
-  const a = action.trim(), d = aws.evaluateScps(o, id, { action: a, resource: "*", region: aws.regionOf(a) });
+  const [asked, setAsked] = useState("");
+  // A policy can make an exception for a role, by aws:PrincipalArn.
+  const people = [...whole.iamRoles, ...whole.iamUsers].filter((x) => aws.ownerOf(x) === id), person = people.find((x) => x.id === asked);
+  const a = action.trim(), d = aws.evaluateScps(o, id, { action: a, resource: "*", region: aws.regionOf(a), principalArn: person && aws.arnOfIdentity(person) });
   const level = d.targetId && <a href={awsHref("accounts", d.targetId, "policies")}>{aws.targetName(o, d.targetId)}</a>;
   return (
     <div className="panel">
       <h2>Is an action left open?</h2>
       <label className="aws-pick">Action<input className="mono" value={action} onChange={(e) => setAction(e.target.value)} /></label>
+      {people.length > 0 && <label className="aws-pick">For<select value={person?.id ?? ""} onChange={(e) => setAsked(e.target.value)}><option value="">Anyone without an exception</option>{people.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></label>}
       <p role="status"><Status value={d.decision === "allow" ? "Allow" : "Deny"} />{" "}
         {d.decision === "allow" ? "No service control policy is in the way. A policy in the account still has to allow it." : d.decision === "explicit-deny" ? <>{d.policy!.name}, attached to {level}, denies it.</> : <>No policy attached to {level} allows it, so it's denied for everything below.</>}</p>
     </div>

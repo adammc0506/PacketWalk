@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { aws } from "../../src";
 import { AWS_GALLERY } from "../../../../apps/web/src/aws/gallery";
-import { ACL_LAB, ALB_LAB, AWS_LABS, INSPECT_LAB, NAT_LAB, PEERING_LAB, RESOLVER_LAB, S3_LAB, TGW_LAB, VPN_LAB, type AwsLab } from "../../../../apps/web/src/aws/labs";
-import { httpMark, lookupMark, testMarks } from "../../../../apps/web/src/aws/lastTest";
+import { ACL_LAB, ALB_LAB, AWS_LABS, INSPECT_LAB, NAT_LAB, PEERING_LAB, RESOLVER_LAB, S3_LAB, SCP_LAB, TGW_LAB, VPN_LAB, type AwsLab } from "../../../../apps/web/src/aws/labs";
+import { httpMark, lookupMark, refusalMarks, testMarks } from "../../../../apps/web/src/aws/lastTest";
 import { newSandbox, parseSandbox, parseTopology } from "../../../../apps/web/src/aws/saves";
-import { ACL_LAB_IDS as ACL, aclLab, aclTemplate, DX_IDS as DX, DX_TGW_IDS as DXT, dxTemplate, dxTransitTemplate, ALB_LAB_IDS as ALB, albLab, albTemplate, INSPECT_LAB_IDS as FW, inspectLab, inspectTemplate, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, peeringTemplate, publicPrivateTemplate, RESOLVER_LAB_IDS as RES, resolverLab, resolverTemplate, S3_LAB_IDS as S3, s3Lab, s3Template, TGW_LAB_IDS as TGW, tgwLab, tgwTemplate, VPN_LAB_IDS as VPN, vpnLab, vpnTemplate } from "../../../../apps/web/src/aws/templates";
+import { ACL_LAB_IDS as ACL, aclLab, aclTemplate, DX_IDS as DX, DX_TGW_IDS as DXT, dxTemplate, dxTransitTemplate, ALB_LAB_IDS as ALB, albLab, albTemplate, INSPECT_LAB_IDS as FW, inspectLab, inspectTemplate, LANDING_ZONE_IDS as LZ, landingZoneTemplate, scpLab, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, peeringTemplate, publicPrivateTemplate, RESOLVER_LAB_IDS as RES, resolverLab, resolverTemplate, S3_LAB_IDS as S3, s3Lab, s3Template, TGW_LAB_IDS as TGW, tgwLab, tgwTemplate, VPN_LAB_IDS as VPN, vpnLab, vpnTemplate } from "../../../../apps/web/src/aws/templates";
+import { LZ as LZM, LZ_JOURNEYS } from "../../../../apps/web/src/aws/landingZoneMap";
 import { AWS_LAB_ORDER } from "../../../../apps/web/src/shared/labCatalogue";
 import { progress } from "../../../../apps/web/src/shared/labSteps";
 
@@ -677,6 +678,133 @@ describe("lab: the branch can't reach the VPC", () => {
     expect([from(p, VPN.office).ok, from(p, VPN.till).ok]).toEqual([true, true]);
     p.act(aws.setTunnels(p.t, VPN.vpn, [false, false]));
     expect(from(p, VPN.office).ok).toBe(false);
+  });
+});
+
+/** Plays with accounts, as the store does: an action runs on the part of whoever is signed in, and a refusal by a policy leaves a mark. */
+class AccountPlayer extends Player {
+  try(action: (t: aws.AwsTopology) => aws.Result): aws.AwsError | undefined {
+    const view = aws.accountView(this.t), r = action(view);
+    if (r.error) return r.error;
+    const refused = aws.authorize(view, r.topology, r.apiAction);
+    if (refused) { this.visited.push(...refusalMarks(aws.currentAccountId(view), refused)); return refused; }
+    this.t = aws.mergeAccount(this.t, r.topology);
+  }
+  go(action: (t: aws.AwsTopology) => aws.Result) { const e = this.try(action); if (e) throw new Error(`${e.code}: ${e.message}`); }
+  /** sam again, and then the role in an account. */
+  as(account?: string, name: string = aws.MEMBER_ROLE) {
+    this.go(aws.switchBack);
+    if (account) this.go((t) => aws.assumeRole(t, this.t.iamRoles.find((r) => r.ownerId === account && r.name === name)!.id));
+  }
+  vpc(cidr: string) { return this.try((t) => aws.createVpc(t, { name: "inspection", cidr })); }
+}
+
+describe("lab: an SCP blocks the new VPC", () => {
+  const ids = SCP_LAB.steps.map((s) => s.id);
+  const attach = (at: string) => (t: aws.AwsTopology) => aws.attachScp(t, LZ.central, at);
+  const detach = (at: string) => (t: aws.AwsTopology) => aws.detachScp(t, LZ.central, at);
+
+  it("can be played to the end, one step at a time, and ends as the gallery's network with one VPC more", () => {
+    const p = new AccountPlayer(SCP_LAB);
+    const done = (n: number) => expect(p.ticked).toEqual(ids.slice(0, n));
+    p.as(LZ.network);
+    expect(p.vpc("10.1.0.0/16")?.message).toMatch(/ec2:CreateVpc .* with an explicit deny in a service control policy: arn:.*\/p-central1$/); done(1);
+    p.open(`iamroles/${LZ.networkAdmin}/permissions`); done(2);
+    p.open(`accounts/${LZ.network}/policies`); done(3);
+    // Only the management account may.
+    expect(p.try(attach(LZ.workloads))?.code).toBe("AccessDeniedException"); done(3);
+    p.as(); p.go(attach(LZ.workloads)); done(4);
+    p.go(detach(LZ.root)); done(5);
+    p.as(LZ.network); expect(p.vpc("10.1.0.0/16")).toBeUndefined(); done(6);
+    p.as(LZ.shopProd); expect(p.vpc("10.30.0.0/16")?.code).toBe("UnauthorizedOperation"); done(7);
+    expect(p.run(LZ.shop, CURL).test?.trace.egressIp).toBe("203.0.113.20"); done(8);
+    expect(aws.validate(p.t)).toEqual([]);
+    const attachments = (t: aws.AwsTopology) => t.organization!.attachments.map((a) => `${a.policyId} ${a.targetId}`).sort();
+    expect(attachments(p.t)).toEqual(attachments(landingZoneTemplate()));
+  });
+
+  it("isn't solved by dropping the policy, or by switching service control policies off", () => {
+    for (const fix of [detach(LZ.root), (t: aws.AwsTopology) => aws.setScpsEnabled(t, false), (t: aws.AwsTopology) => aws.updateScp(t, LZ.central, JSON.stringify({ Version: "2012-10-17", Statement: { Effect: "Deny", Action: "ec2:DeleteVpc", Resource: "*" } }))]) {
+      const p = new AccountPlayer(SCP_LAB);
+      p.go(fix);
+      p.as(LZ.network); expect(p.vpc("10.1.0.0/16")).toBeUndefined();
+      expect(p.ticked).toEqual(["create-vpc"]);
+    }
+  });
+
+  it("attaching it to Prod and Test works too, and so does an exception for the network account", () => {
+    const both = new AccountPlayer(SCP_LAB);
+    both.go(attach(LZ.prod)); expect(both.ticked).toEqual([]);
+    both.go(attach(LZ.test)); expect(both.ticked).toEqual(["attach-lower"]);
+    both.go(detach(LZ.root)); expect(both.ticked).toEqual(["attach-lower", "detach-root"]);
+    const exception = new AccountPlayer(SCP_LAB), text = exception.t.organization!.policies.find((x) => x.id === LZ.central)!.document;
+    exception.go((t) => aws.updateScp(t, LZ.central, text.replace('"arn:aws:iam::*:role/NetworkProvisioning"\n', `"arn:aws:iam::*:role/NetworkProvisioning", "arn:aws:iam::${LZ.network}:role/*"\n`)));
+    expect(exception.ticked).toEqual(["attach-lower", "detach-root"]);
+  });
+
+  it("an exception for the administrator role lets the workloads in as well, so it doesn't count", () => {
+    const p = new AccountPlayer(SCP_LAB), text = p.t.organization!.policies.find((x) => x.id === LZ.central)!.document;
+    p.go((t) => aws.updateScp(t, LZ.central, text.replace("*:role/NetworkProvisioning\"\n", "*:role/OrganizationAccountAccessRole\"\n")));
+    p.as(LZ.shopProd); expect(p.vpc("10.30.0.0/16")).toBeUndefined();
+    expect(p.ticked).toEqual([]);
+  });
+});
+
+describe("gallery: landing zone", () => {
+  const zone = () => new AccountPlayer({ ...SCP_LAB, template: landingZoneTemplate });
+  it("lets both workloads out through the network account, and not to each other", () => {
+    const p = zone();
+    for (const i of [LZ.shop, LZ.shopTestServer]) expect(p.run(i, CURL).test?.trace.egressIp).toBe("203.0.113.20");
+    expect(p.run(LZ.shop, `nc -zv ${LZ.shopTestIp} 443`).test?.trace.ok).toBe(false);
+    expect(p.run(LZ.shopTestServer, `nc -zv ${LZ.shopIp} 443`).test?.trace.ok).toBe(false);
+  });
+  it("lets one role build a workload's network, and nobody there touch that role", () => {
+    const p = zone();
+    p.as(LZ.shopProd);
+    expect(p.vpc("10.30.0.0/16")?.message).toContain("p-central1");
+    const role = p.t.iamRoles.find((r) => r.ownerId === LZ.shopProd && r.name === "NetworkProvisioning")!.id;
+    expect(p.try((t) => aws.deleteRole(t, role))?.message).toContain("p-central1");
+    expect(p.try((t) => aws.updateTrustPolicy(t, role, aws.accountTrustPolicy(LZ.shopProd)))?.message).toContain("p-central1");
+    p.go((t) => aws.createRole(t, { name: "other", trustPolicy: aws.accountTrustPolicy(LZ.shopProd) }));
+    p.as(LZ.shopProd, "NetworkProvisioning");
+    expect(p.vpc("10.30.0.0/16")).toBeUndefined();
+  });
+  it("shares the transit gateway with the workloads, not with the sandbox, which can't attach to it either", () => {
+    const p = zone();
+    const sees = (account: string) => { p.as(account); return aws.sharedTransitGateways(aws.accountView(p.t)).length; };
+    expect([LZ.shopProd, LZ.shopTest, LZ.sandboxAccount, LZ.logArchive].map(sees)).toEqual([1, 1, 0, 0]);
+    p.as(LZ.sandboxAccount);
+    expect(p.vpc("10.40.0.0/16")).toBeUndefined();
+    const ask = (account: string, action: string) => aws.evaluateScps(p.t.organization, account, { action, resource: "*", region: "eu-west-2" }).decision;
+    expect(ask(LZ.sandboxAccount, "ec2:CreateTransitGatewayVpcAttachment")).toBe("explicit-deny");
+    for (const a of [LZ.logArchive, LZ.network, LZ.shopProd]) expect(ask(a, "organizations:LeaveOrganization")).toBe("explicit-deny");
+    p.as(); p.go((t) => aws.moveAccount(t, LZ.sandboxAccount, LZ.suspended));
+    expect(ask(LZ.sandboxAccount, "ec2:DescribeVpcs")).toBe("explicit-deny");
+  });
+  it("starts the lab one attachment away from it", () => {
+    expect(scpLab().organization!.attachments.filter((a) => a.policyId === LZ.central)).toEqual([{ policyId: LZ.central, targetId: LZ.root }]);
+    expect({ ...scpLab(), organization: undefined }).toEqual({ ...landingZoneTemplate(), organization: undefined });
+  });
+});
+
+describe("AWS landing zones explained", () => {
+  it("has a sound tree, and scopes, answers and labs that exist", () => {
+    for (const n of LZM.nodes) if (n.parent) expect(LZM.node(n.parent), n.id).toBeDefined();
+    for (const a of LZM.assignments) for (const s of [...a.scopes, ...(a.except ?? [])]) expect(LZM.node(s), a.id).toBeDefined();
+    for (const s of LZM.scenarios) expect(LZM.childrenOf(s.answer).some((c) => c.kind === "subscription"), s.text).toBe(true);
+    for (const j of LZ_JOURNEYS) if (j.lab) expect(AWS_LAB_ORDER).toContain(j.lab.id);
+  });
+  it("shows the starter: its policies and share are where the page says, and its accounts are in the same places", () => {
+    const t = landingZoneTemplate(), o = t.organization!, name = (x: string) => aws.targetName(o, x).toLowerCase();
+    for (const [rule, policy] of [["central", LZ.central], ["stay", LZ.stay], ["apart", LZ.noWayIn], ["nothing", LZ.nothing]]) {
+      expect(LZM.assignments.find((a) => a.id === rule)!.scopes, rule).toEqual(o.attachments.filter((a) => a.policyId === policy).map((a) => name(a.targetId)));
+      // And it reaches the accounts that the engine says it stops.
+      const action = { central: "ec2:CreateVpc", stay: "account:CloseAccount", apart: "ec2:CreateVpnConnection", nothing: "s3:GetObject" }[rule]!;
+      for (const a of o.accounts) expect(aws.evaluateScps(o, a.id, { action, resource: "*", region: "eu-west-2" }).decision !== "allow", `${rule} ${a.name}`).toBe(LZM.applies(LZM.assignments.find((x) => x.id === rule)!, a.name));
+    }
+    expect(LZM.assignments.find((a) => a.id === "share")!.scopes).toEqual(t.resourceShares[0].principals.map(name));
+    for (const a of o.accounts) expect(LZM.node(a.name).parent, a.name).toBe(name(a.parentId));
+    for (const u of o.units) expect(LZM.node(name(u.id)).parent, u.name).toBe(name(u.parentId));
   });
 });
 

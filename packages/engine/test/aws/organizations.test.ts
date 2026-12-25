@@ -432,3 +432,50 @@ describe("service control policies: rules of their own", () => {
     expect([d.decision, d.targetId]).toEqual(["explicit-deny", dev]);
   });
 });
+
+describe("an exception for a role, by its ARN", () => {
+  // The condition of https://docs.aws.amazon.com/prescriptive-guidance/latest/privacy-reference-architecture/restrict-changes-vpc-configurations.html
+  const except = (operator: string, ...arns: string[]) => deny("ec2:CreateVpc", { Condition: { [operator]: { "aws:PrincipalARN": arns } } });
+
+  it("counts for the role, not the session or the user behind it, and for nobody else", () => {
+    const n = net(), dev = n.account("dev");
+    n.scp("central", except("ArnNotLike", "arn:aws:iam::*:role/Organization*", "arn:aws:iam::*:role/other"), n.o.rootId);
+    n.enter(dev);
+    expect(n.no(vpc())).toBe("allowed");
+    for (const arns of [["arn:aws:iam::*:user/sam"], [`arn:aws:sts::${dev}:assumed-role/OrganizationAccountAccessRole/sam`], [`arn:aws:iam::${aws.ACCOUNT_ID}:role/*`], ["arn:aws:iam::*:role/organization*"]]) {
+      const m = net(), it = m.account("dev");
+      m.scp("central", except("ArnNotLike", ...arns), it);
+      m.enter(it);
+      expect(m.no(vpc()), arns[0]).toMatch(/explicit deny in a service control policy/);
+    }
+  });
+
+  // "ArnEquals and ArnLike behave identically", "each of the six colon-delimited components of the ARN is checked separately" (reference_policies_elements_condition_operators.html)
+  it("ARN operators match part by part, with wildcards in either form", () => {
+    const has = (operator: string, pattern: string, principalArn?: string) => aws.evaluatePolicies([{ name: "p", arn: "", document: JSON.parse(allow("ec2:*", { Condition: { [operator]: { "aws:PrincipalArn": pattern } } })) }], { action: "ec2:CreateVpc", resource: "*", region: "eu-west-2", principalArn }).decision === "allow";
+    const role = "arn:aws:iam::111122223333:role/admin";
+    for (const [like, unlike] of [["ArnLike", "ArnNotLike"], ["ArnEquals", "ArnNotEquals"]]) {
+      for (const [pattern, yes] of [[role, true], ["arn:aws:iam::*:role/ad*", true], ["arn:aws:iam::11112222333?:role/admin", true], ["arn:aws:iam::*:role/Admin", false], ["arn:aws:iam:*:role/admin:x", false]] as const) {
+        expect(has(like, pattern, role), `${like} ${pattern}`).toBe(yes);
+        expect(has(unlike, pattern, role), `${unlike} ${pattern}`).toBe(!yes);
+      }
+      // "the right key is not present, the condition is true" for a negated one
+      expect([has(like, role), has(unlike, role), has(`${like}IfExists`, role)]).toEqual([false, true, true]);
+    }
+  });
+
+  // The first example under "Condition element" on orgs_manage_policies_scps_syntax.html compares it as text.
+  it("works with string operators too", () => {
+    const n = net(), dev = n.account("dev"), other = n.account("other");
+    for (const a of [dev, other]) n.only(`only-${a}`, allow("ec2:*", { Condition: { StringEquals: { "aws:PrincipalArn": [`arn:aws:iam::${dev}:role/OrganizationAccountAccessRole`] } } }), a);
+    n.enter(dev); expect(n.no(vpc())).toBe("allowed");
+    n.enter(other); expect(n.no(vpc())).toMatch(/no service control policy allows/);
+  });
+
+  it("is refused for what isn't an ARN", () => {
+    const problem = (Condition: object) => aws.policyDocumentProblem(deny("ec2:*", { Condition }), "scp")?.message ?? "";
+    expect(problem({ ArnLike: { "aws:PrincipalArn": "arn:aws:iam::*" } })).toMatch(/six parts/);
+    expect(problem({ ArnLike: { "aws:RequestedRegion": "eu-west-2" } })).toMatch(/isn't one/);
+    expect(problem({ ArnNotEqualsIfExists: { "AWS:principalarn": "arn:aws:iam::*:role/x" } })).toBe("");
+  });
+});

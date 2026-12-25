@@ -96,6 +96,8 @@ export const AWS_MENU: MenuGroup[] = [
   { id: "organizations", label: "AWS Organizations", links: [
     link("accounts", "AWS accounts", "i-org"),
     link("scps", "Service control policies", "i-scp"),
+    // PacketWalk's own page, as on the Azure side.
+    link("landingzones", "Landing zones explained", "i-lz"),
   ] },
   // "Shared by me: Resource shares" and "Shared with me" in the console, which share one page here: https://docs.aws.amazon.com/ram/latest/userguide/getting-started-sharing.html and https://docs.aws.amazon.com/vpc/latest/tgw/share-accept-tgw.html
   { id: "ram", label: "Resource Access Manager", links: [

@@ -141,6 +141,13 @@ export const AWS_LAB_GROUPS: LabGroup[] = [
       { id: "aws-vpn-branch", level: "Intermediate", skill: "Site-to-Site VPN: route propagation and static IP prefixes", pair: "vpn-branch" },
     ],
   },
+  {
+    id: "aws-governance", title: "Many accounts", icon: "i-org",
+    blurb: "Accounts, organizational units and the policies on them: who may build what, and where.",
+    labs: [
+      { id: "aws-scp-blocks-vpc", level: "Intermediate", skill: "Service control policies, where they're attached, and working across accounts", pair: "landing-zone-corp" },
+    ],
+  },
 ];
 
 /** The lab in the other cloud that teaches the same idea, whichever side is asked. */

@@ -1231,6 +1231,12 @@ async function awsLabs(browser) {
     await pick("Choose attachment", vpc);
     await submit("Create association");
   };
+  /** sam, or his role in one of the organization's accounts. */
+  const actAs = async (account) => {
+    // By way of sam: a role in one account isn't trusted by the next.
+    for (const name of ["sam", ...(account ? [`OrganizationAccountAccessRole · ${account}`] : [])]) await s.page.locator("header .account select").selectOption({ label: name });
+  };
+  const newVpc = async (cidr) => { await button("Create VPC").click(); await field("IPv4 CIDR block").fill(cidr); await submit("Create VPC"); };
   const PLAY = {
     "Give a private subnet internet access": [
       () => type("curl https://checkip.amazonaws.com"),
@@ -1376,6 +1382,16 @@ async function awsLabs(browser) {
       },
       () => type("nc -zv 10.120.1.10 22"),
     ],
+    "An SCP blocks the new VPC": [
+      async () => { await actAs("network"); await newVpc("10.1.0.0/16"); check(await until(async () => (await main.locator('[role="alert"]').first().innerText().catch(() => "")).includes("with an explicit deny in a service control policy")), label("the network account's administrator is stopped by a service control policy")); },
+      () => {},
+      () => {},
+      async () => { await actAs(); await pick("Policy", "central-network"); await submit("Attach policy"); },
+      () => button("Detach from Root").click(),
+      async () => { await actAs("network"); await newVpc("10.1.0.0/16"); check(await until(async () => /^#\/aws\/vpcs\/vpc-/.test(await s.page.evaluate(() => window.location.hash))), label("then the VPC is there")); },
+      async () => { await actAs("shop-prod"); await newVpc("10.30.0.0/16"); },
+      async () => { await type("curl https://checkip.amazonaws.com"); check(await until(async () => (await main.locator('.term [role="log"]').innerText()).includes("203.0.113.20")), label("shop-1 leaves from the network account's NAT gateway")); },
+    ],
     "The branch can't reach the VPC": [
       () => submit("Test connection"),
       () => {},
@@ -1392,7 +1408,7 @@ async function awsLabs(browser) {
     ],
   };
   /** Subnets in each lab's network and each gallery template: two, unless it's listed here. */
-  const SUBNETS = { "Every target is unhealthy behind the ALB": 4, "Web servers behind an Application Load Balancer": 4, "Peer two VPCs": 3, "The VPC can't resolve on-premises names": 3, "Names from another network's DNS server": 3, "Three VPCs, two peering connections": 3, "Keep dev apart from prod": 3, "Dev and prod apart, with shared services": 3, "Inspect traffic between VPCs": 6, "Traffic between VPCs through a firewall": 6, "The branch can't reach the VPC": 1, "A branch over a Site-to-Site VPN": 1, "Direct Connect with a VPN as backup": 1, "Direct Connect to many VPCs": 2 };
+  const SUBNETS = { "An SCP blocks the new VPC": 1, "Landing zone with seven accounts": 0, "Every target is unhealthy behind the ALB": 4, "Web servers behind an Application Load Balancer": 4, "Peer two VPCs": 3, "The VPC can't resolve on-premises names": 3, "Names from another network's DNS server": 3, "Three VPCs, two peering connections": 3, "Keep dev apart from prod": 3, "Dev and prod apart, with shared services": 3, "Inspect traffic between VPCs": 6, "Traffic between VPCs through a firewall": 6, "The branch can't reach the VPC": 1, "A branch over a Site-to-Site VPN": 1, "Direct Connect with a VPN as backup": 1, "Direct Connect to many VPCs": 2 };
   check(JSON.stringify(Object.keys(PLAY)) === JSON.stringify(expected.awsLabs), label("every lab is played"));
   await go(s, "#/aws");
   for (const [n, title] of expected.awsLabs.entries()) {
@@ -3335,6 +3351,57 @@ async function awsIam(browser) {
   await s.ctx.close();
 }
 
+/** Step 7.3: the page that explains landing zones, clicked through, and the starter it opens. */
+async function awsLandingZone(browser) {
+  const s = await open(browser);
+  const main = s.page.locator("main");
+  const label = (t) => `aws landing zone: ${t}`;
+  const button = (name) => main.getByRole("button", { name, exact: true });
+  const detail = () => main.locator('[aria-labelledby="lz-tree"] .lz-detail').innerText();
+  const node = (name) => main.locator(".lz-tree .lz-node:not(p .lz-node)").filter({ hasText: new RegExp(`^${name}(,|$)`) });
+  const shot = async (name) => { if (process.env.SHOTS) await s.page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true }); };
+  await go(s, "#/aws/landingzones");
+  await headingIs(s, "aws landing zone: the page opens", (h) => h === "Landing zones explained", false);
+  check((await main.locator(".lz-areas > li").count()) === 6 && (await main.locator(".lz-areas > li").evaluateAll((l) => new Set(l.map((x) => x.getBoundingClientRect().top)).size)) === 1, label("the tree's six areas are side by side"));
+  await shot("lz-page");
+  await node("shop-prod").click();
+  check((await detail()).includes("No networks of your own (from Workloads)") && (await detail()).includes("Nobody leaves (from Root)"), label("an account shows what applies and from where"));
+  await button("Follow a rule").click();
+  await main.getByRole("button", { name: "Nobody leaves" }).click();
+  check(await until(async () => (await main.locator(".lz-node.reached").count()) === 15 && (await main.locator(".lz-node.dim").innerText()).startsWith("Management account")), label("a policy at the root reaches everything but the management account"));
+  await shot("lz-rule");
+  await button("Where does it go?").click();
+  await node("Workloads").click();
+  check((await detail()).includes("one level further down"), label("a guess that's one level too high says so"));
+  await node("Prod").click();
+  check((await detail()).includes("Yes, Prod"), label("the right one is right"));
+  for (const j of ["Workload to the internet", "Office to a workload", "Test to production", "Sandbox to a workload"]) {
+    await button(j).click();
+    check((await main.locator(".lz-stop").count()) === (/^(Test|Sandbox)/.test(j) ? 1 : 0), label(`journey: ${j}`));
+    await shot(`lz-${j.split(" ")[0].toLowerCase()}`);
+  }
+  await s.page.setViewportSize({ width: 375, height: 667 });
+  check(await s.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), label("fits a phone"));
+  await shot("lz-phone");
+  await s.page.setViewportSize({ width: 1280, height: 900 });
+  await button("Open the starter in the sandbox").click();
+  await headingIs(s, "aws landing zone: the starter opens on its accounts", (h) => h === "AWS accounts", false);
+  check(await until(async () => (await main.locator("tbody tr").count()) === 15) && s.dialogs.length === 1, label("the root, seven OUs and seven accounts, after asking"));
+  await shot("lz-starter");
+  await go(s, "#/aws/accounts/444444444444/policies");
+  const verdict = async (text) => check(await until(async () => (await main.locator('[role="status"]').innerText()).includes(text)), label(`the check says "${text}"`));
+  await verdict("central-network, attached to Workloads, denies it");
+  await main.getByRole("combobox", { name: "For", exact: true }).selectOption({ label: "NetworkProvisioning" });
+  await verdict("No service control policy is in the way");
+  await shot("lz-check");
+  for (const account of ["network", "shop-prod", "sandbox-01"]) {
+    for (const name of ["sam", `OrganizationAccountAccessRole · ${account}`]) await s.page.locator("header .account select").selectOption({ label: name });
+    for (const page of ["vpcs", "transitgateways", "tgwattachments", "resourceshares", "map", "export"]) { await go(s, `#/aws/${page}`); await headingIs(s, label(`${account}: ${page}`), realPage); if (page === "map") await shot(`lz-map-${account}`); }
+  }
+  noErrors(s, "aws landing zone");
+  await s.ctx.close();
+}
+
 /** Step 7.2a: an organization with a member account. Each account has its own networks, and a service control policy stops even an administrator in it, but never the management account. */
 async function awsOrganization(browser) {
   const s = await open(browser);
@@ -3703,7 +3770,7 @@ async function awsSharedTransit(browser) {
   const started = Date.now();
   const browser = await chromium.launch();
   // ONLY="aws vpn" runs one part, while working on it. Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "aws gateway route table": awsGatewayRouteTable, "aws domain lists": awsDomainLists, "aws central inspection": awsInspection, "aws vpn": awsVpn, "aws direct connect": awsDirectConnect, "aws transit direct connect": awsTransitDirectConnect, "aws transit vpn": awsTransitVpn, "aws iam": awsIam, "aws organization": awsOrganization, "aws account peering": awsAccountPeering, "aws shared transit gateway": awsSharedTransit, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "aws gateway route table": awsGatewayRouteTable, "aws domain lists": awsDomainLists, "aws central inspection": awsInspection, "aws vpn": awsVpn, "aws direct connect": awsDirectConnect, "aws transit direct connect": awsTransitDirectConnect, "aws transit vpn": awsTransitVpn, "aws iam": awsIam, "aws organization": awsOrganization, "aws landing zone": awsLandingZone, "aws account peering": awsAccountPeering, "aws shared transit gateway": awsSharedTransit, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).filter(([name]) => !process.env.ONLY || process.env.ONLY === name).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

@@ -20,6 +20,7 @@ import { IamRolePage, IamRolesPage } from "./pages/iamRoles";
 import { IamPoliciesPage, IamPolicyPage, IamUserPage, IamUsersPage, UserSwitcher } from "./pages/iam";
 import { InternetGatewayPage, InternetGatewaysPage } from "./pages/internetGateways";
 import { AwsMapPage } from "./pages/map";
+import { AwsLandingZonesPage } from "./pages/landingZones";
 import { LoadBalancerPage, LoadBalancersPage } from "./pages/loadBalancers";
 import { TargetGroupPage, TargetGroupsPage } from "./pages/targetGroups";
 import { FirewallPage, FirewallPoliciesPage, FirewallPolicyPage, FirewallsPage, RuleGroupPage, RuleGroupsPage } from "./pages/networkFirewall";
@@ -98,6 +99,7 @@ function AwsPage({ route: [kind, id, tab] }: { route: string[] }) {
   if (kind === "accounts") return id ? <OrganizationTargetPage key={id} id={id} tab={tab} /> : <AccountsPage />;
   if (kind === "resourceshares") return id ? <ResourceSharePage key={id} id={id} tab={tab} /> : <ResourceSharesPage />;
   if (kind === "scps") return id ? <ScpPage key={id} id={id} tab={tab} /> : <ScpsPage />;
+  if (kind === "landingzones") return <AwsLandingZonesPage />;
   if (kind === "reachability") return <ReachabilityPage />;
   if (kind === "export") return <AwsExportPage />;
   return <AwsNotFoundPage />;

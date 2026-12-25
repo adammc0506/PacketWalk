@@ -282,6 +282,7 @@
     "Every target is unhealthy behind the ALB",
     "Keep dev apart from prod",
     "Inspect traffic between VPCs",
+    "An SCP blocks the new VPC",
     "The branch can't reach the VPC"
   ],
   "awsLabsWithoutPair": [
@@ -300,6 +301,7 @@
     "A branch over a Site-to-Site VPN",
     "Direct Connect with a VPN as backup",
     "Direct Connect to many VPCs",
+    "Landing zone with seven accounts",
     "Private subnet behind a network ACL"
   ],
   "awsMenu": [
@@ -507,6 +509,11 @@
       "label": "Service control policies",
       "address": "#/aws/scps",
       "heading": "Service control policies"
+    },
+    {
+      "label": "Landing zones explained",
+      "address": "#/aws/landingzones",
+      "heading": "Landing zones explained"
     },
     {
       "label": "Resource shares",

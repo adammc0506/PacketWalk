@@ -131,13 +131,16 @@ async function cloudSwitch(page, label) {
   await menuScrolls(phone.page, "phone");
   check(phone.errors.length === 0, `phone: no console errors ${phone.errors.join(" | ")}`);
   // No page may scroll sideways on a phone (wide tables and the map scroll inside their own boxes).
-  for (const hash of ["#/", "#/labs", "#/compare", "#/compare/nat-gateway", "#/landingzones", "#/vms/vm-a01", "#/topology", "#/managementgroups", "#/directory/users", "#/devops/connections", "#/policy/overview"]) {
+  const fitsPhone = async (hashes) => { for (const hash of hashes) {
     await phone.page.goto(base + hash);
     await phone.page.waitForTimeout(400);
     const w = await phone.page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth }));
     check(w.scroll <= w.client, `phone: ${hash} has no sideways scroll (${w.scroll}px of ${w.client}px)`);
-  }
+  } };
+  await fitsPhone(["#/", "#/labs", "#/compare", "#/compare/nat-gateway", "#/landingzones", "#/vms/vm-a01", "#/topology", "#/managementgroups", "#/directory/users", "#/devops/connections", "#/policy/overview"]);
   await cloudSwitch(phone.page, "phone");
+  // After the switch, which starts from "no AWS page visited yet".
+  await fitsPhone(["#/aws/landingzones"]);
   check(phone.errors.length === 0, `phone: still no console errors ${phone.errors.join(" | ")}`);
   await phone.ctx.close();
 

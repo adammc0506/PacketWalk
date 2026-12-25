@@ -156,10 +156,10 @@ export function LandingPage({ first, labs, onEnter }: { /** The cloud picked to 
                   </button>
                 </li>
               ))}
-              {!aws && g.id === "governance" && (
+              {(g.id === "governance" || g.id === "aws-governance") && (
                 <li>
-                  <button type="button" className="lp-lab" onClick={() => go(href("landingzones"))}>
-                    <span className="lp-lab-text"><strong>Landing zones explained</strong><span>How an organisation lays out Azure, in one interactive page</span></span>
+                  <button type="button" className="lp-lab" onClick={() => go(aws ? awsHref("landingzones") : href("landingzones"))}>
+                    <span className="lp-lab-text"><strong>Landing zones explained</strong><span>How an organisation lays out {CLOUD_NAMES[cloud]}, in one interactive page</span></span>
                     <span className="lp-lab-level">Guide</span>
                   </button>
                 </li>

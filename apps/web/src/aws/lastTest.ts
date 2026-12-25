@@ -6,6 +6,12 @@ export const lookupMark = (instanceId: string, lookup: NonNullable<aws.AwsComman
 /** The answer a load balancer gave or passed on: `http:src:<load balancer id>:<status>`. */
 export const httpMark = (source: string, { loadBalancerId, status }: NonNullable<aws.AwsCommandResult["http"]>): string => `http:${source}:${loadBalancerId}:${status}`;
 
+/** An edit that the policies refused: `refused:<account>:<action>`, and `scp-refused:` as well when a service control policy did it. None for other refusals. The words are those of `denied` in iam.ts. */
+export function refusalMarks(account: string, error: aws.AwsError): string[] {
+  const action = /is not authorized to perform: (\S+)/.exec(error.message)?.[1];
+  return !action ? [] : [`refused:${account}:${action}`, ...(error.message.includes("a service control policy") || error.message.includes("no service control policy") ? [`scp-refused:${account}:${action}`] : [])];
+}
+
 /** The last connection test, for the map. Without React, so that labs and the engine's tests can use this file. */
 export interface AwsLastTest {
   label: string;
