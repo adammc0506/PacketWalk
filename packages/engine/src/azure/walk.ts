@@ -17,16 +17,11 @@ import { edgeRouteFor, erGatewayForVnet, erGatewayIp, erGateways, erPathFor } fr
 import { FRONT_DOOR_BACKEND_IP, FRONT_DOOR_IP, frontDoorEndpointByHost, fdOriginEnabled, matchFdRoute, originConnection, resolveOriginHost, selectFdOrigin } from "./frontDoor";
 import type { AppGateway, Direction, ErGateway, FdOrigin, FdOriginGroup, FdProtocol, Protocol, Topology, Vm, VpnGateway } from "./types";
 import type { EffectiveRoute } from "./routes";
+import type { Symptom, Trace as SharedTrace, TraceStep as SharedStep } from "../shared/trace";
 
-export type Verdict = "pass" | "fail" | "info";
-export type Symptom = "reply" | "timeout" | "refused";
+export type { Symptom, Verdict } from "../shared/trace";
 
-export interface TraceStep {
-  kind: "nsg" | "route" | "peering" | "appliance" | "firewall" | "host" | "listener" | "return" | "internet" | "service" | "loadbalancer" | "appgateway" | "vpn" | "expressroute" | "frontdoor";
-  resource: string;
-  detail: string;
-  verdict: Verdict;
-}
+export type TraceStep = SharedStep<"nsg" | "route" | "peering" | "appliance" | "firewall" | "host" | "listener" | "return" | "internet" | "service" | "loadbalancer" | "appgateway" | "vpn" | "expressroute" | "frontdoor">;
 
 /** Use as sourceVmId to send from a simulated client on the internet. */
 export const INTERNET_SOURCE = "internet";
@@ -50,20 +45,12 @@ export interface WalkRequest {
   http?: import("./types").HttpRequest;
 }
 
-export interface Trace {
-  ok: boolean;
-  symptom: Symptom;
-  /** One sentence, shown in the terminal and explain panel. */
-  summary: string;
-  steps: TraceStep[];
-  /** VMs and firewalls that forwarded the traffic, in order. */
-  hops: string[];
+/** `hops` are the VMs and firewalls that forwarded the traffic, and `egressIp` is the public address it left Azure with. */
+export interface Trace extends SharedTrace<TraceStep> {
   /** The flow as it arrived at the destination (after any NAT). */
   delivered?: Flow;
   /** When the destination is a storage account: which endpoint answered, and any refusal at the service. */
   service?: ServiceHit;
-  /** For traffic that left Azure: the public IP the internet saw as the source. */
-  egressIp?: string;
   /** When the destination is an application gateway: what an HTTP request gets. */
   gateway?: GatewayHit;
 }

@@ -26,7 +26,7 @@ export const usedIps = (t: AwsTopology, subnetId: string): string[] => [
 export const availableAddresses = (t: AwsTopology, s: Subnet): number => usableAddresses(s.cidr) - usedIps(t, s.id).length;
 
 /** Blocks reserved for documentation (RFC 5737), so a simulated public address is nobody's real one. */
-const PUBLIC_POOL: Cidr[] = ["203.0.113.0/24", "192.0.2.0/24"];
+export const PUBLIC_POOL: Cidr[] = ["203.0.113.0/24", "192.0.2.0/24"];
 
 /** A free simulated public address, never `not` (the one just released). */
 export function freePublicIp(t: AwsTopology, not?: string): string | undefined {

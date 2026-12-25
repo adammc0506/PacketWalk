@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 2.1 by 69d444 at 2026-12-25T02:42Z
+Claim: none
 
 ## Claiming a step
 
@@ -142,7 +142,7 @@ Vendor docs, for every step:
 
 ### Milestone 2: packet walk and Reachability Analyzer
 
-- [ ] **2.1 Walk.** Order: security group out, network ACL out (only when leaving the subnet), route table, target, network ACL in, security
+- [x] **2.1 Walk.** Order: security group out, network ACL out (only when leaving the subnet), route table, target, network ACL in, security
   group in. The reply skips security groups (stateful) but meets both network ACLs again on its ephemeral port. Same `Trace`
   shape as Azure (move the type to `shared`). Covers same subnet, cross subnet, IGW both ways, NAT.
   Done when: tests cover a blocked reply, same-subnet traffic ignoring network ACLs, and an instance with no public IP.
@@ -357,3 +357,15 @@ part, "aws export", which starts from a 1.3b save.
 - The Terraform registry needs JavaScript and the shell can't reach it. Its text was read in the npm package `@pulumi/aws` 7.58 (which carries the provider's docs) and argument names were compared with the 6.25 schema in `@cdktf/provider-aws` 21.22; hence `~> 6.25`.
 - Not settled by the docs: port values in Terraform for a protocol without ports, such as 50. The page says they're required, AWS says it ignores them, so we write 0. Not checked on real AWS.
 - Simplified, and said on screen: public addresses change, blackhole routes are left out, images and `t3.micro` are our choice, no key pair, listening ports aren't exported, and CloudFormation can't start an instance stopped (Terraform stops it after launch).
+
+**2.1 Walk (2026-12-25).** Engine, `packages/engine/src/aws/walk.ts`: `walk(t, { source, destinationIp, protocol, port })` returns an `AwsTrace`. `source` is an instance's id or `INTERNET`. The shape is in `shared/trace.ts`, and Azure's `Trace` now extends it (types only, no behaviour
+change). Tests: `test/aws/walk.test.ts`. No page uses it yet: that's 2.2.
+- For 2.2: `summary` is the sentence for the terminal, `symptom` tells silence from a refused connection, `hops` holds the ids of the NAT gateways and internet gateways for the map, and `egressIp` is what the internet sees. Steps carry the `id` of the resource that decided, and `reply` on the way back.
+  A name has to be resolved first: the walk takes IPv4 addresses only.
+- For 2.3: the analyzer doesn't support a path that goes through an internet gateway and back in (IGW_NAT_REFLECTION on explanation-codes.html), while the walk follows it. That page also has the codes for each failure here, and names the reply's port range (REMAP_EPHEMERAL_PORT).
+- Reply ports: a client picks one from its system's range (Linux 32768-61000, Windows 49152-65535, NAT gateway 1024-65535). The walk needs all of them allowed, and names the first one that isn't. If only some get through, AWS connections fail now and then; here they always fail, and the step says so.
+- Pages used (docs.aws.amazon.com): vpc/userguide vpc-network-acls, custom-network-acl (its IPv4 example is a test), security-group-rules, vpc-security-groups, infrastructure-security, VPC_Internet_Gateway, nat-gateway-basics, nat-gateway-troubleshooting, vpc-nat-gateway, nat-gateways-regional, subnet-route-tables,
+  route-table-options, AmazonDNS-concepts; EC2 UserGuide using-instance-addressing, security-group-connection-tracking; vpc/reachability explanation-codes. WebFetch refused them until a search had returned each address.
+- Not settled by the docs, so the walk says "not simulated": traffic inside a VPC through a regional NAT gateway, and an instance connecting to its own public address. Also unsettled: whether the VPC router's address answers a ping (here nothing does).
+- Not from AWS's docs: the ports of instance metadata, DNS and time sync (80, 53, 123: the protocols' standard ones), ICMP types 8 and 0 (RFC 792), and which addresses no internet host has (IANA).
+- Simplified: every internet host answers everything, the internet client is a Linux one, instances' own firewalls let everything in, a closed UDP port is silence, and a regional NAT gateway covers a zone at once.
