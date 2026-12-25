@@ -584,11 +584,131 @@ async function sharedPages(browser) {
   await s.ctx.close();
 }
 
+/** Step 1.3a: a public and a private subnet, an internet gateway, instances and an Elastic IP address, starting from a 1.2 save. */
+async function awsInternet(browser) {
+  const vpcId = "vpc-0abcdef0123456789";
+  const everything = (id) => [{ id, protocol: "-1", peer: { cidr: "0.0.0.0/0" } }];
+  const subnet = (id, name, cidr) => ({ id, tags: [{ key: "Name", value: name }], vpcId, az: "eu-west-2a", cidr });
+  const topology = {
+    region: "eu-west-2", vpcs: [{ id: vpcId, tags: [{ key: "Name", value: "shop" }], cidrs: ["10.2.0.0/16"], mainRouteTableId: "rtb-main", defaultNetworkAclId: "acl-1" }],
+    subnets: [subnet("subnet-1", "web", "10.2.0.0/24"), subnet("subnet-2", "data", "10.2.1.0/24")],
+    routeTables: [{ id: "rtb-main", tags: [], vpcId, routes: [] }, { id: "rtb-web", tags: [{ key: "Name", value: "web-routes" }], vpcId, routes: [] }],
+    securityGroups: [{ id: "sg-1", tags: [], vpcId, name: "default", description: "default VPC security group", inbound: [], outbound: everything("sgr-1") }, { id: "sg-2", tags: [], vpcId, name: "web", description: "web", inbound: [], outbound: everything("sgr-2") }],
+    networkAcls: [{ id: "acl-1", tags: [], vpcId, inbound: [], outbound: [] }], prefixLists: [],
+  };
+  const s = await open(browser, { "packetwalk.aws.sandbox.v1": JSON.stringify({ topology, startId: "empty", visited: [] }) });
+  const main = s.page.locator("main");
+  const label = (t) => `aws internet: ${t}`;
+  const button = (name) => main.getByRole("button", { name, exact: true });
+  const submit = (name) => main.locator("form").getByRole("button", { name, exact: true }).click();
+  const field = (name) => main.getByLabel(name, { exact: true });
+  const refused = async (code, what) => check(await until(async () => (await main.locator('[role="alert"]').first().innerText({ timeout: 1000 }).catch(() => "")).startsWith(code)), label(`${what} is refused with ${code}`));
+  const shows = async (text, what) => check(await until(async () => (await main.innerText()).includes(text)), label(what));
+  const here = () => s.page.evaluate(() => window.location.hash);
+  const publicIp = async () => ((await main.locator(".essentials div", { hasText: "Public IPv4 address" }).last().innerText()).match(/\d+\.\d+\.\d+\.\d+/) ?? [""])[0];
+
+  await go(s, "#/aws/internetgateways");
+  await button("Create internet gateway").click();
+  await field("Name tag (optional)").fill("edge");
+  await submit("Create internet gateway");
+  await headingIs(s, label("the new gateway opens"), (h) => h === "edge | Details", false);
+  const gateway = await here();
+  await shows("Detached", "a new gateway is detached");
+  await submit("Attach internet gateway");
+  await shows("Attached, but no route uses it yet", "it attaches to the VPC");
+  await everyTab(s, "aws internet gateway");
+  // A route table with a route to it makes a subnet public.
+  await go(s, "#/aws/routetables/rtb-web/associations");
+  await main.getByRole("checkbox", { name: /web/ }).first().check();
+  await go(s, "#/aws/subnets/subnet-1");
+  await shows("Private: its route table", "a subnet without a route to the gateway is private");
+  await go(s, "#/aws/routetables/rtb-web/routes");
+  await field("Destination").fill("10.2.1.0/24");
+  await submit("Add route");
+  await refused("InvalidParameterValue", "a route more specific than the local one");
+  await field("Destination").fill("0.0.0.0/0");
+  await submit("Add route");
+  check(await until(async () => (await main.locator("table.grid tbody tr").count()) === 2), label("the route is added"));
+  await go(s, "#/aws/subnets");
+  check((await main.locator("tbody tr", { hasText: "subnet-1" }).innerText()).includes("Public") && (await main.locator("tbody tr", { hasText: "subnet-2" }).innerText()).includes("Private"), label("only the subnet with the route is public"));
+  // Instances.
+  await go(s, "#/aws/instances");
+  await button("Launch instance").click();
+  await field("Name (optional)").fill("web-1");
+  await main.locator("label", { hasText: "Auto-assign public IP" }).locator("select").selectOption("yes");
+  await field("Listening ports (simulated)").fill("http");
+  await submit("Launch instance");
+  await refused("InvalidParameterValue", "a port that isn't a number");
+  await field("Listening ports (simulated)").fill("80, 443");
+  await submit("Launch instance");
+  await headingIs(s, label("the new instance opens"), (h) => h === "web-1 | Details", false);
+  const instance = await here();
+  await shows("10.2.0.4", "it has the first free private address");
+  const first = await publicIp();
+  await everyTab(s, "aws instance");
+  await go(s, gateway);
+  await button("Detach from VPC").click();
+  await refused("DependencyViolation", "detaching the gateway from under a public instance");
+  await go(s, instance);
+  await button("Stop instance").click();
+  await shows("Stopped", "it stops");
+  check((await publicIp()) === "", label("stopping takes its public address"));
+  await button("Start instance").click();
+  await shows("(auto-assigned)", "it starts with a public address");
+  check(first !== "" && (await publicIp()) !== first, label("and that is a different one"));
+  await go(s, `${instance.replace("/details", "")}/security`);
+  await main.getByRole("checkbox", { name: /web/ }).check();
+  await submit("Save");
+  check(await until(async () => /sg-1.*sg-2/s.test(await main.locator("p").first().innerText())), label("a second security group is added"));
+  await go(s, "#/aws/securitygroups/sg-2");
+  await button("Delete security group").click();
+  await refused("DependencyViolation", "deleting a security group in use");
+  // An Elastic IP address stays.
+  await go(s, "#/aws/elasticips");
+  await button("Allocate Elastic IP address").click();
+  await field("Name tag (optional)").fill("site");
+  await submit("Allocate");
+  await headingIs(s, label("the new address opens"), (h) => h === "site | Details", false);
+  const address = await here();
+  await submit("Associate");
+  await shows("10.2.0.4", "it's associated with the instance");
+  await everyTab(s, "aws elastic ip");
+  await go(s, address);
+  await button("Release Elastic IP address").click();
+  await refused("InvalidIPAddress.InUse", "releasing an address in use");
+  await go(s, instance);
+  const fixed = await publicIp();
+  await button("Stop instance").click();
+  await shows("Stopped", "it stops again");
+  check(fixed !== "" && (await publicIp()) === fixed, label("its Elastic IP address survives a stop"));
+  // The map, a reload, and the way down.
+  await go(s, "#/aws/map");
+  check(await until(async () => (await main.locator(".aws-map .instance-box").count()) === 1 && (await main.locator(".aws-map .igw-box").count()) === 1), label("the map shows the instance and the gateway"));
+  await s.page.reload();
+  check(await until(async () => (await main.locator(".aws-map .instance-box.stopped").count()) === 1), label("the map is the same after a reload"));
+  await go(s, `#/aws/vpcs/${vpcId}`);
+  await button("Delete VPC").click();
+  await refused("DependencyViolation", "deleting a VPC with an instance in it");
+  await go(s, gateway);
+  await button("Detach from VPC").click();
+  await shows("Detached", "the gateway detaches once nothing running has a public address");
+  await go(s, "#/aws/routetables/rtb-web/routes");
+  await shows("Blackhole", "its route becomes a blackhole");
+  await go(s, instance);
+  await button("Terminate (delete) instance").click();
+  await headingIs(s, label("back to the list after terminating"), (h) => h === "Instances", false);
+  await go(s, `#/aws/vpcs/${vpcId}`);
+  await button("Delete VPC").click();
+  await headingIs(s, label("the VPC can be deleted then"), (h) => h === "Your VPCs", false);
+  noErrors(s, "aws internet");
+  await s.ctx.close();
+}
+
 (async () => {
   const started = Date.now();
   const browser = await chromium.launch();
   // Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

@@ -16,8 +16,15 @@ export const AWS_MENU: MenuGroup[] = [
     link("vpcs", "Your VPCs", "i-vnet"),
     link("subnets", "Subnets", "i-subnet"),
     link("routetables", "Route tables", "i-rt"),
+    // working-with-igw.html, in the same guide, and working-with-eips.html in the EC2 user guide.
+    link("internetgateways", "Internet gateways", "i-igw"),
+    link("elasticips", "Elastic IPs", "i-eip"),
     // work-with-cust-managed-prefix-lists.html, in the same guide.
     link("prefixlists", "Managed prefix lists", "i-pl"),
+  ] },
+  // https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/changing-security-group.html ("In the navigation pane, choose Instances").
+  { id: "ec2", label: "EC2", links: [
+    link("instances", "Instances", "i-instance"),
   ] },
   // create-network-acl.html and creating-security-groups.html, in the same guide.
   { id: "security", label: "Security", links: [

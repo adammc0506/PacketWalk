@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 1.3 by 8d8c73bf at 2026-12-25T01:12:35Z
+Claim: none
 
 ## Claiming a step
 
@@ -131,10 +131,13 @@ Vendor docs, for every step:
 - [x] **1.2 Security groups and network ACLs.** Rules by CIDR, prefix list or another group; default group and default network ACL
   (initial rules verified); custom network ACL starts denying everything (verified). Rule editor for both.
   Done when: tests cover allow-only union, first-match order, and the final `*`.
-- [ ] **1.3 Instances, internet and NAT.** EC2 instances with a primary ENI, listening ports and an OS; internet gateway attach; Elastic
-  and auto-assigned public IPs; zonal and regional NAT gateways; a route to a deleted target becomes blackhole (verify).
+- [x] **1.3a Instances and internet gateways.** (1.3 was split.) EC2 instances with a primary ENI, listening ports and an OS; internet gateway
+  attach; Elastic and auto-assigned public IPs; adding routes; a route to a detached or deleted gateway becomes a blackhole.
   Done when: a subnet is labelled public only because its route table reaches an internet gateway.
-- [ ] **1.4 Export.** CloudFormation YAML and Terraform aws for everything in 1.1-1.3, on an Export page.
+- [ ] **1.3b NAT gateways.** Zonal (public subnet, Elastic IP address) and regional, as route targets; a route to a deleted one becomes a blackhole;
+  a route more specific than the local one, for a whole subnet's block, to a NAT gateway. Crosswalk row `nat-gateway`, map, search.
+  Done when: tests cover both kinds, their quotas and refusals, and a private subnet's default route to each.
+- [ ] **1.4 Export.** CloudFormation YAML and Terraform aws for everything in 1.1-1.3b, on an Export page.
   Done when: our YAML and HCL readers parse both outputs; property names checked against the CloudFormation reference.
 
 ### Milestone 2: packet walk and Reachability Analyzer
@@ -311,3 +314,17 @@ labels, console types), `defaults.ts` (what every VPC comes with), `common.ts` (
 - Not settled by the docs: whether the `*` rule counts towards the 20 rules (we count numbered rules only), and the error codes for deleting the default network ACL (we use OperationNotPermitted) and for prefix list quotas and sizes. Messages are our wording.
 - Not simulated: IPv6, `MaxRules`, a group associated with several VPCs, copying a group, restoring a prefix list version (said on screen).
 - Fixed on the way: a refused action, such as Delete, showed nothing on the Tags tab of any AWS page. `regression.cjs` has a new part, "aws security", which starts from a 1.1 save.
+
+**1.3a Instances and internet gateways (2026-12-25).** Engine, `packages/engine/src/aws`: `internetGateways.ts`, `routeActions.ts` (`createRoute`, `replaceRoute`, `deleteRoute`), `instances.ts` (`runInstance`, stop, start, terminate, `publicIpOf`,
+`availableAddresses`), `elasticIps.ts`; `routeState` and `isPublicSubnet` in `routes.ts`. Tests: `test/aws/instances.test.ts`. Web: `internetGateways`, `instances`, `elasticIps`; Routes tab, subnet page and map extended.
+- For 1.3b: `RouteTarget` has `nat-gateway` already, always a blackhole so far. Widen the `gatewayId` input of the route actions and `routeProblems`, let `destinationProblem` allow a whole subnet's block for a NAT gateway, add its private address to
+  `usedIps`, give `ElasticIp` a `natGatewayId` beside `instanceId`, refuse `deleteSubnet`, `deleteVpc` and `detachInternetGateway` where the docs say so, and add the target to `RouteForm`.
+- For 1.4: images and instance types aren't in the model, and an exported instance needs an image. For 2.1: use `matchRoute` (it never matches 169.254.168.0/22) with `routeState`; an instance's groups are in `networkInterface.securityGroupIds`; a stopped one answers nothing.
+- Pages used (docs.aws.amazon.com): vpc/userguide working-with-igw, VPC_Internet_Gateway, configure-subnets, subnet-route-tables, WorkWithRouteTables, create-vpc-route-table, route-table-options, amazon-vpc-limits, delete-vpc, subnet-deleting, deleting-security-groups,
+  vpc-eip-overview; EC2 UserGuide using-instance-addressing, ec2-instance-lifecycle, how-ec2-instance-stop-start-works, elastic-ip-addresses-eip, working-with-eips, changing-security-group, using-eni, ec2-instance-launch-parameters; EC2 API CreateRoute, ReplaceRoute, Route,
+  DetachInternetGateway, DeleteInternetGateway, RunInstances, AssociateAddress, DisassociateAddress, ReleaseAddress, ModifySubnetAttribute, ModifyNetworkInterfaceAttribute, errors-overview. Compare row `public-ip`: Learn, ip-services/public-ip-addresses.
+- The docs disagree: errors-overview says an Elastic IP address in use can't be associated again (Resource.AlreadyAssociated), API_AssociateAddress says "reassociation is automatic". We follow the API page.
+- Not settled by the docs: a code for a VPC that already has a gateway, or for touching a local route (we use InvalidParameterValue); stopping a stopped instance (we change nothing, and the page doesn't offer it); whether a blackhole route still makes a subnet "public" (we say no).
+- Detaching is refused for running instances with a public address only, as the API page says. Stopped ones with an Elastic IP address don't block it here; not checked on real AWS.
+- Simplified, and said on screen: no pending, stopping or terminated states, images, instance types, key pairs or storage; primary interface only; no network interface targets or prefix list destinations. A free private address is the lowest one. Public addresses come from RFC 5737 ranges.
+- `shell.test.ts` expects the three new empty lists, as in 1.1 and 1.2. `regression.cjs` has a new part, "aws internet", which starts from a 1.2 save.

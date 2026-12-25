@@ -1,0 +1,62 @@
+// Internet gateways: created on their own, then attached to one VPC. They do nothing until a route points at them.
+import { nameTag, noGateway, noVpc, QUOTAS, replace, tagProblem } from "./common";
+import { refuse, type AwsError, type Result } from "./errors";
+import { instancesInVpc, publicIpOf } from "./instances";
+import { labelOf, newId, type AwsTopology, type InternetGateway } from "./topology";
+
+export const gatewayOf = (t: AwsTopology, vpcId: string): InternetGateway | undefined => t.internetGateways.find((g) => g.vpcId === vpcId);
+
+/** It starts detached: https://docs.aws.amazon.com/vpc/latest/userguide/working-with-igw.html */
+export function createInternetGateway(t: AwsTopology, input: { name?: string } = {}): Result {
+  if (t.internetGateways.length >= QUOTAS.internetGatewaysPerRegion) return refuse("InternetGatewayLimitExceeded", `The maximum number of internet gateways has been reached (${QUOTAS.internetGatewaysPerRegion} per Region by default).`);
+  const tagError = tagProblem(nameTag(input.name));
+  if (tagError) return { error: tagError };
+  const igw: InternetGateway = { id: newId("igw"), tags: nameTag(input.name) };
+  return { topology: { ...t, internetGateways: [...t.internetGateways, igw] }, id: igw.id };
+}
+
+/**
+ * "You can attach only one internet gateway to a VPC at a time": https://docs.aws.amazon.com/vpc/latest/userguide/amazon-vpc-limits.html
+ * and "you also cannot attach an internet gateway to more than one VPC at a time": Resource.AlreadyAssociated on
+ * https://docs.aws.amazon.com/AWSEC2/latest/APIReference/errors-overview.html, which has no code of its own for the first.
+ */
+export function attachInternetGateway(t: AwsTopology, id: string, vpcId: string): Result {
+  const igw = t.internetGateways.find((g) => g.id === id);
+  if (!igw) return noGateway(id);
+  if (!t.vpcs.some((v) => v.id === vpcId)) return noVpc(vpcId);
+  if (igw.vpcId) return refuse("Resource.AlreadyAssociated", `${id} is already attached to ${igw.vpcId}. Detach it first.`);
+  const other = gatewayOf(t, vpcId);
+  if (other) return refuse("InvalidParameterValue", `${vpcId} already has an internet gateway attached: ${labelOf(other)}. A VPC can have one at a time.`);
+  return { topology: { ...t, internetGateways: replace(t.internetGateways, id, { vpcId }) } };
+}
+
+/**
+ * "The VPC must not contain any running instances with Elastic IP addresses or public IPv4 addresses":
+ * https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DetachInternetGateway.html
+ * Routes to it stay, as blackhole routes (see `routeState`).
+ */
+export function detachInternetGateway(t: AwsTopology, id: string): Result {
+  const igw = t.internetGateways.find((g) => g.id === id);
+  if (!igw) return noGateway(id);
+  if (!igw.vpcId) return refuse("Gateway.NotAttached", `${id} is not attached to a VPC.`);
+  const mapped = instancesInVpc(t, igw.vpcId).filter((i) => i.state === "running" && publicIpOf(t, i));
+  if (mapped.length) return refuse("DependencyViolation", `${igw.vpcId} has running instances with a public address: ${mapped.map(labelOf).join(", ")}. Stop or terminate them, or take the address away, before detaching the gateway.`);
+  return { topology: { ...t, internetGateways: t.internetGateways.map((g) => { if (g.id !== id) return g; const { vpcId: _was, ...rest } = g; return rest; }) } };
+}
+
+/** "You must detach the internet gateway from the VPC before you can delete it": https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DeleteInternetGateway.html */
+export function deleteInternetGateway(t: AwsTopology, id: string): Result {
+  const igw = t.internetGateways.find((g) => g.id === id);
+  if (!igw) return noGateway(id);
+  if (igw.vpcId) return refuse("DependencyViolation", `The internetGateway '${id}' has dependencies and cannot be deleted. Detach it from ${igw.vpcId} first.`);
+  return { topology: { ...t, internetGateways: t.internetGateways.filter((g) => g.id !== id) } };
+}
+
+/** For `validate`: what the actions above would have refused. */
+export function internetGatewayProblems(t: AwsTopology): (AwsError | null)[] {
+  return t.internetGateways.map((g, i) => {
+    if (!g.vpcId) return null;
+    const { vpcId, ...detached } = g;
+    return attachInternetGateway({ ...t, internetGateways: [...t.internetGateways.slice(0, i), detached] }, g.id, vpcId).error ?? null;
+  });
+}

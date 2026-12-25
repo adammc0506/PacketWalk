@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { aws, ipToInt } from "@packetwalk/engine";
+import { aws, cidrContains, ipToInt } from "@packetwalk/engine";
 import { Equivalent } from "../../shared/equivalent";
 import { awsHref } from "../../shared/nav";
 import { BladeLayout, Cmd, Empty, Essentials } from "../../shared/ui";
@@ -56,7 +56,11 @@ function CreateRouteTable({ onClose }: { onClose: () => void }) {
 }
 
 /** Routes, most specific first, with a box that shows which one an address would take. */
-export function RoutesView({ routes }: { routes: aws.Route[] }) {
+export function RoutesView({ table, onRemove }: { table: aws.RouteTable; /** With it, each added route can be removed. */ onRemove?: (destination: string) => void }) {
+  const { topology: t } = useAwsStore();
+  const routes = aws.routesOf(t, table);
+  const stateOf = (r: aws.Route) => aws.routeState(t, table, r);
+  const reserved = (address: string) => cidrContains(aws.RESERVED_DESTINATION, address);
   const [ip, setIp] = useState("");
   let valid = false;
   try { ipToInt(ip.trim()); valid = /^\d+(\.\d+){3}$/.test(ip.trim()); } catch { /* still typing */ }
@@ -65,15 +69,51 @@ export function RoutesView({ routes }: { routes: aws.Route[] }) {
     <>
       <div className="grid-wrap">
         <table className="grid">
-          <thead><tr><th>Destination</th><th>Target</th></tr></thead>
-          <tbody>{routes.map((r) => <tr key={r.destination} aria-selected={r === hit}><td className="mono">{r.destination}</td><td className="mono">{aws.targetLabel(r)}</td></tr>)}</tbody>
+          <thead><tr><th>Destination</th><th>Target</th><th>Status</th>{onRemove && <th><span className="sr-only">Actions</span></th>}</tr></thead>
+          <tbody>{routes.map((r) => (
+            <tr key={r.destination} aria-selected={r === hit}>
+              <td className="mono">{r.destination}</td>
+              <td><RouteTargetLink route={r} /></td>
+              <td>{stateOf(r) === "active" ? "Active" : "Blackhole"}</td>
+              {onRemove && <td>{r.target.type !== "local" && <button type="button" className="link" aria-label={`Remove the route to ${r.destination}`} onClick={() => onRemove(r.destination)}>Remove</button>}</td>}
+            </tr>
+          ))}</tbody>
         </table>
       </div>
       <label className="aws-pick">Which route would an address take?<input className="mono" value={ip} onChange={(e) => setIp(e.target.value)} placeholder="10.0.1.20" /></label>
       <p className="hint" role="status">
-        {!ip.trim() ? "The most specific route that matches wins." : !valid ? "Type a full IPv4 address." : hit ? `${ip.trim()} takes ${hit.destination}, to ${aws.targetLabel(hit)}.` : `No route matches ${ip.trim()}, so this table has nowhere to send it.`}
+        {!ip.trim() ? "The most specific route that matches wins." : !valid ? "Type a full IPv4 address." : reserved(ip.trim()) ? `${aws.RESERVED_DESTINATION} is reserved by AWS for services such as instance metadata. No route forwards it.` : hit ? `${ip.trim()} takes ${hit.destination}, to ${aws.targetLabel(hit)}.${stateOf(hit) === "blackhole" ? " That target isn't available, so the traffic goes nowhere." : ""}` : `No route matches ${ip.trim()}, so this table has nowhere to send it.`}
       </p>
     </>
+  );
+}
+
+/** A route's target, as a link while it still exists. */
+function RouteTargetLink({ route }: { route: aws.Route }) {
+  const { topology: t } = useAwsStore();
+  const { target } = route;
+  const igw = target.type === "internet-gateway" ? t.internetGateways.find((g) => g.id === target.id) : undefined;
+  return igw ? <ResourceLink page="internetgateways" of={igw} /> : <span className="mono">{aws.targetLabel(route)}</span>;
+}
+
+/** Add a route, or send an existing one to another target. */
+function RouteForm({ table, run }: { table: aws.RouteTable; run: ReturnType<typeof useAction>["run"] }) {
+  const { topology: t } = useAwsStore();
+  const [destination, setDestination] = useState("0.0.0.0/0");
+  const igw = aws.gatewayOf(t, table.vpcId);
+  if (!igw) return <div className="panel"><p>To send traffic out of the VPC, <a href={awsHref("internetgateways")}>create an internet gateway</a> and attach it to this VPC. Then you can add a route to it here.</p></div>;
+  const there = table.routes.find((r) => r.destination === aws.canonicalCidr(destination));
+  const elsewhere = there && !(there.target.type === "internet-gateway" && there.target.id === igw.id);
+  return (
+    <form className="panel" onSubmit={(e) => { e.preventDefault(); run((d) => (elsewhere ? aws.replaceRoute(d, table.id, there.destination, igw.id) : aws.createRoute(d, table.id, { destination, gatewayId: igw.id }))); }}>
+      <h2>Add route</h2>
+      <div className="form-grid">
+        <label>Destination<input className="mono" value={destination} onChange={(e) => setDestination(e.target.value)} required /></label>
+        <label>Target<select defaultValue={igw.id}><option value={igw.id}>Internet Gateway: {aws.labelOf(igw)}</option></select></label>
+      </div>
+      <p className="hint">{elsewhere ? "This destination already has a route. Saving changes where it goes." : "0.0.0.0/0 is every IPv4 address that no more specific route covers. A route to an internet gateway makes every subnet that uses this table public."}</p>
+      <div className="actions"><button className="cmd primary" type="submit">{elsewhere ? "Change route" : "Add route"}</button></div>
+    </form>
   );
 }
 
@@ -107,8 +147,9 @@ export function RouteTablePage({ id, tab = "details" }: { id: string; tab?: stri
       )}
       {tab === "routes" && (
         <>
-          <RoutesView routes={routes} />
-          <p className="hint">The local routes keep the VPC connected inside and follow its CIDR blocks. Adding routes comes with internet gateways and NAT gateways, which aren't built yet. Replacing a local route's target isn't simulated.</p>
+          <RoutesView table={rt} onRemove={(destination) => run((d) => aws.deleteRoute(d, id, destination))} />
+          <RouteForm table={rt} run={run} />
+          <p className="hint">The local routes keep the VPC connected inside and follow its CIDR blocks. A blackhole route is one whose target is gone or detached. NAT gateways as targets aren't built yet. Network interfaces as targets, prefix lists as destinations, and replacing a local route's target aren't simulated.</p>
         </>
       )}
       {tab === "associations" && (

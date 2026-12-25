@@ -5,6 +5,7 @@ import { awsHref } from "../../shared/nav";
 import { BladeLayout, Cmd, Empty, Essentials } from "../../shared/ui";
 import { useAwsStore } from "../store";
 import { AwsBlade, AwsNotFound, DeleteButton, Name, Refusal, ResourceLink, useAction } from "../ui";
+import { InstanceTable } from "./instances";
 import { draftOf, matchOf, TrafficFields, TryTraffic } from "./ruleForm";
 
 export function SecurityGroupsPage() {
@@ -61,7 +62,7 @@ function CreateSecurityGroup({ onClose }: { onClose: () => void }) {
   );
 }
 
-const TABS = [{ key: "details", label: "Details" }, { key: "inbound", label: "Inbound rules" }, { key: "outbound", label: "Outbound rules" }];
+const TABS = [{ key: "details", label: "Details" }, { key: "inbound", label: "Inbound rules" }, { key: "outbound", label: "Outbound rules" }, { key: "instances", label: "Instances" }];
 
 export function SecurityGroupPage({ id, tab = "details" }: { id: string; tab?: string }) {
   const { topology: t } = useAwsStore();
@@ -83,11 +84,13 @@ export function SecurityGroupPage({ id, tab = "details" }: { id: string; tab?: s
             ["VPC", <ResourceLink page="vpcs" of={aws.vpcOf(t, g)} />],
             ["Inbound rules", <a href={awsHref("securitygroups", id, "inbound")}>{size("inbound")}</a>],
             ["Outbound rules", <a href={awsHref("securitygroups", id, "outbound")}>{size("outbound")}</a>],
+            ["Used by", <a href={awsHref("securitygroups", id, "instances")}>{aws.instancesInGroup(t, id).length} instance(s)</a>],
             ["Named in rules of", users.length ? users.map((u, i) => <span key={u.id}>{i > 0 && ", "}<ResourceLink page="securitygroups" of={u} /></span>) : "No other group"],
           ]} />
           <p className="hint">All the rules are checked, in no order, and traffic gets through when any one of them allows it. There are no deny rules. Replies always get through: security groups are stateful. They can't block DNS requests to the Amazon DNS server.</p>
         </>
       )}
+      {tab === "instances" && <InstanceTable instances={aws.instancesInGroup(t, id)} empty="No instance uses this security group." />}
       {(tab === "inbound" || tab === "outbound") && <Rules key={tab} group={g} direction={tab} />}
     </AwsBlade>
   );

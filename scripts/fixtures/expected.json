@@ -300,9 +300,24 @@
       "heading": "Route tables"
     },
     {
+      "label": "Internet gateways",
+      "address": "#/aws/internetgateways",
+      "heading": "Internet gateways"
+    },
+    {
+      "label": "Elastic IPs",
+      "address": "#/aws/elasticips",
+      "heading": "Elastic IPs"
+    },
+    {
       "label": "Managed prefix lists",
       "address": "#/aws/prefixlists",
       "heading": "Managed prefix lists"
+    },
+    {
+      "label": "Instances",
+      "address": "#/aws/instances",
+      "heading": "Instances"
     },
     {
       "label": "Security groups",

@@ -36,9 +36,11 @@ export interface Subnet extends Resource {
   routeTableId?: string;
   /** The network ACL someone associated. Without one the subnet uses the VPC's default network ACL. */
   networkAclId?: string;
+  /** "Auto-assign public IPv4 address": what new instances here get unless their launch says otherwise. Absent means no. */
+  mapPublicIpOnLaunch?: boolean;
 }
 
-/** Where a route sends traffic. Step 1.3 adds the resources behind `internet-gateway` and `nat-gateway`, and the actions that add such routes. */
+/** Where a route sends traffic. Step 1.3b adds NAT gateways; until then a `nat-gateway` target never exists. */
 export type RouteTarget = { type: "local" } | { type: "internet-gateway" | "nat-gateway"; id: string };
 export interface Route { destination: Cidr; target: RouteTarget }
 
@@ -90,6 +92,46 @@ export interface PrefixList extends Resource {
   version: number;
 }
 
+export interface InternetGateway extends Resource {
+  /** The VPC it's attached to. One gateway has at most one VPC, and one VPC at most one gateway. */
+  vpcId?: string;
+}
+
+export type OperatingSystem = "Amazon Linux" | "Ubuntu" | "Windows";
+/** A port something on the instance answers on. Simulated: AWS knows nothing about it. */
+export interface ListeningPort { protocol: "tcp" | "udp"; port: number }
+
+/** An instance's primary network interface. It comes and goes with the instance; secondary ones aren't simulated. */
+export interface NetworkInterface {
+  id: string;
+  /** Kept until the instance is terminated, also while it's stopped. */
+  privateIp: string;
+  /** One to five of the VPC's groups. */
+  securityGroupIds: string[];
+  /** Whether AWS gives it a public address of its own when it launches, starts, or loses its Elastic IP address. */
+  autoAssignPublicIp: boolean;
+  /** The auto-assigned public address. None while the instance is stopped or has an Elastic IP address. See `publicIpOf`. */
+  autoPublicIp?: string;
+  /** The auto-assigned address it had before, which it can't get back. */
+  lastPublicIp?: string;
+}
+
+export interface Instance extends Resource {
+  subnetId: string;
+  /** The states in between (pending, stopping, shutting-down) are skipped. A terminated instance is gone at once. */
+  state: "running" | "stopped";
+  os: OperatingSystem;
+  networkInterface: NetworkInterface;
+  listening: ListeningPort[];
+}
+
+/** A public address allocated to the account. Its id is its allocation ID. */
+export interface ElasticIp extends Resource {
+  publicIp: string;
+  /** The instance whose primary network interface it's associated with. */
+  instanceId?: string;
+}
+
 export type Direction = "inbound" | "outbound";
 
 /** Everything in the simulated AWS account. */
@@ -101,9 +143,12 @@ export interface AwsTopology {
   securityGroups: SecurityGroup[];
   networkAcls: NetworkAcl[];
   prefixLists: PrefixList[];
+  internetGateways: InternetGateway[];
+  instances: Instance[];
+  elasticIps: ElasticIp[];
 }
 
-export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [] });
+export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], internetGateways: [], instances: [], elasticIps: [] });
 
 /**
  * Fill in what a save from an older version lacks. Everything already in it is kept.
@@ -134,5 +179,5 @@ export const shownName = (r: Resource & { name?: string }): string => r.name || 
 export const labelOf = (r: Resource & { name?: string }): string => (shownName(r) ? `${shownName(r)} (${r.id})` : r.id);
 
 /** A new id in the form AWS uses, such as vpc-010e1791024eb0af9: https://docs.aws.amazon.com/cli/latest/reference/ec2/create-vpc.html */
-export const newId = (prefix: "vpc" | "subnet" | "rtb" | "sg" | "sgr" | "acl" | "pl"): string =>
+export const newId = (prefix: "vpc" | "subnet" | "rtb" | "sg" | "sgr" | "acl" | "pl" | "igw" | "i" | "eni" | "eipalloc"): string =>
   `${prefix}-0${Array.from({ length: 16 }, () => Math.floor(Math.random() * 16).toString(16)).join("")}`;

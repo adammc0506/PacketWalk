@@ -70,7 +70,7 @@ export function VpcPage({ id, tab = "details" }: { id: string; tab?: string }) {
   return (
     <AwsBlade page="vpcs" list="Your VPCs" resource={vpc} type="VPC" icon="i-vnet" tabs={TABS} tab={tab}
       actions={<DeleteButton label="Delete VPC" back={awsHref("vpcs")} run={run} action={(d) => aws.deleteVpc(d, id)}
-        confirmText={`Delete ${aws.labelOf(vpc)}? Its ${subnets.length} subnet(s) and ${tables.length} route table(s), and its security groups and network ACLs, are deleted with it, as in the AWS console.`} />}>
+        confirmText={`Delete ${aws.labelOf(vpc)}? Its ${subnets.length} subnet(s) and ${tables.length} route table(s), and its security groups, network ACLs and internet gateway, are deleted with it, as in the AWS console.`} />}>
       <Refusal error={error} onDismiss={clear} />
       {tab === "details" && (
         <Essentials rows={[
@@ -80,6 +80,7 @@ export function VpcPage({ id, tab = "details" }: { id: string; tab?: string }) {
           ["Main route table", <ResourceLink page="routetables" of={tables.find((r) => r.id === vpc.mainRouteTableId)} />],
           ["Default security group", <ResourceLink page="securitygroups" of={t.securityGroups.find((g) => g.vpcId === id && aws.isDefaultGroup(g))} />],
           ["Default network ACL", <ResourceLink page="networkacls" of={t.networkAcls.find((a) => a.id === vpc.defaultNetworkAclId)} />],
+          ["Internet gateway", aws.gatewayOf(t, id) ? <ResourceLink page="internetgateways" of={aws.gatewayOf(t, id)} /> : "None attached"],
           ["Subnets", <a href={awsHref("vpcs", id, "subnets")}>{subnets.length}</a>],
           ["Route tables", tables.length],
           ["Amazon DNS server", <span className="mono">{aws.dnsServerIp(vpc)}</span>],

@@ -2,9 +2,10 @@ import { useState } from "react";
 import { aws } from "@packetwalk/engine";
 import { Equivalent } from "../../shared/equivalent";
 import { awsHref } from "../../shared/nav";
-import { BladeLayout, Cmd, Empty, Essentials } from "../../shared/ui";
+import { BladeLayout, Cmd, Empty, Essentials, Toggle } from "../../shared/ui";
 import { useAwsStore } from "../store";
 import { AwsBlade, AwsNotFound, DeleteButton, Name, Refusal, ResourceLink, useAction } from "../ui";
+import { InstanceTable } from "./instances";
 import { EntriesTable } from "./networkAcls";
 import { RoutesView } from "./routeTables";
 
@@ -27,7 +28,7 @@ export function SubnetTable({ subnets, showVpc }: { subnets: aws.Subnet[]; showV
   return (
     <div className="grid-wrap">
       <table className="grid">
-        <thead><tr><th>Name</th><th>Subnet ID</th>{showVpc && <th>VPC</th>}<th>IPv4 CIDR</th><th>Available IPv4 addresses</th><th>Availability Zone</th><th>Route table</th><th>Network ACL</th></tr></thead>
+        <thead><tr><th>Name</th><th>Subnet ID</th>{showVpc && <th>VPC</th>}<th>IPv4 CIDR</th><th>Type</th><th>Available IPv4 addresses</th><th>Availability Zone</th><th>Route table</th><th>Network ACL</th></tr></thead>
         <tbody>
           {subnets.map((s) => {
             const used = aws.routeTableFor(t, s);
@@ -37,7 +38,8 @@ export function SubnetTable({ subnets, showVpc }: { subnets: aws.Subnet[]; showV
                 <td className="mono"><a href={awsHref("subnets", s.id)}>{s.id}</a></td>
                 {showVpc && <td><ResourceLink page="vpcs" of={aws.vpcOf(t, s)} /></td>}
                 <td className="mono">{s.cidr}</td>
-                <td>{aws.usableAddresses(s.cidr).toLocaleString("en-GB")}</td>
+                <td>{aws.isPublicSubnet(t, s) ? "Public" : "Private"}</td>
+                <td>{aws.availableAddresses(t, s).toLocaleString("en-GB")}</td>
                 <td>{s.az}</td>
                 <td><ResourceLink page="routetables" of={used?.table} />{used && !used.explicit && " (main)"}</td>
                 <td><ResourceLink page="networkacls" of={aws.networkAclFor(t, s)} />{!s.networkAclId && " (default)"}</td>
@@ -75,7 +77,7 @@ export function CreateSubnet({ vpcId, onClose }: { vpcId?: string; onClose: () =
   );
 }
 
-const TABS = [{ key: "details", label: "Details" }, { key: "routetable", label: "Route table" }, { key: "networkacl", label: "Network ACL" }];
+const TABS = [{ key: "details", label: "Details" }, { key: "instances", label: "Instances" }, { key: "routetable", label: "Route table" }, { key: "networkacl", label: "Network ACL" }];
 
 export function SubnetPage({ id, tab = "details" }: { id: string; tab?: string }) {
   const { topology: t } = useAwsStore();
@@ -94,11 +96,14 @@ export function SubnetPage({ id, tab = "details" }: { id: string; tab?: string }
             ["Subnet ID", <span className="mono">{s.id}</span>],
             ["VPC", <ResourceLink page="vpcs" of={aws.vpcOf(t, s)} />],
             ["IPv4 CIDR", <span className="mono">{s.cidr}</span>],
-            ["Available IPv4 addresses", aws.usableAddresses(s.cidr).toLocaleString("en-GB")],
+            ["Type", aws.isPublicSubnet(t, s) ? "Public: its route table has a route to an internet gateway" : "Private: its route table has no route to an attached internet gateway"],
+            ["Available IPv4 addresses", aws.availableAddresses(t, s).toLocaleString("en-GB")],
             ["Availability Zone", s.az],
             ["Route table", <ResourceLink page="routetables" of={used?.table} />],
             ["Network ACL", <ResourceLink page="networkacls" of={acl} />],
           ]} />
+          <div className="aws-after"><Toggle label="Auto-assign public IPv4 address" checked={!!s.mapPublicIpOnLaunch} onChange={(on) => run((d) => aws.setAutoAssignPublicIp(d, id, on))} /></div>
+          <p className="hint">For instances launched here from now on, unless their launch says otherwise. It doesn't make the subnet public: only a route to an internet gateway does.</p>
           <h2 className="section-title">Reserved addresses</h2>
           <p className="hint">Five addresses in every subnet can't be given to a resource.</p>
           <div className="grid-wrap"><table className="grid"><thead><tr><th>Address</th><th>Used for</th></tr></thead>
@@ -106,6 +111,7 @@ export function SubnetPage({ id, tab = "details" }: { id: string; tab?: string }
           </table></div>
         </>
       )}
+      {tab === "instances" && <InstanceTable instances={t.instances.filter((i) => i.subnetId === id)} empty="No instances in this subnet." />}
       {tab === "routetable" && used && (
         <>
           <p>
@@ -117,7 +123,7 @@ export function SubnetPage({ id, tab = "details" }: { id: string; tab?: string }
               {t.routeTables.filter((r) => r.vpcId === s.vpcId).map((r) => <option key={r.id} value={r.id}>{aws.labelOf(r)}{aws.isMain(t, r) ? ", main" : ""}</option>)}
             </select>
           </label>
-          <RoutesView routes={used.routes} />
+          <RoutesView table={used.table} />
         </>
       )}
       {tab === "networkacl" && acl && (

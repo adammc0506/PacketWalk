@@ -11,6 +11,12 @@ export const QUOTAS = {
   networkAclsPerVpc: 200,
   /** Inbound and outbound are counted apart. */
   rulesPerNetworkAcl: 20,
+  internetGatewaysPerRegion: 5,
+  /** Also on https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/elastic-ip-addresses-eip.html */
+  elasticIpsPerRegion: 5,
+  /** "Routes per route table (non-propagated routes)". We count the added routes, not the local ones. */
+  routesPerRouteTable: 500,
+  securityGroupsPerInterface: 5,
   prefixListsPerRegion: 100, entriesPerPrefixList: 1000,
 } as const;
 
@@ -24,6 +30,10 @@ export const replace = <T extends Resource>(list: T[], id: string, change: Parti
 export const noGroup = (id: string) => refuse("InvalidGroup.NotFound", `The security group '${id}' does not exist`);
 export const noAcl = (id: string) => refuse("InvalidNetworkAclID.NotFound", `The networkAcl ID '${id}' does not exist`);
 export const noPrefixList = (id: string) => refuse("InvalidPrefixListID.NotFound", `The prefix list ID '${id}' does not exist`);
+
+export const noGateway = (id: string) => refuse("InvalidInternetGatewayID.NotFound", `The internetGateway ID '${id}' does not exist`);
+export const noInstance = (id: string) => refuse("InvalidInstanceID.NotFound", `The instance ID '${id}' does not exist`);
+export const noAllocation = (id: string) => refuse("InvalidAllocationID.NotFound", `The allocation ID '${id}' does not exist`);
 
 /** Limits on tags: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/Using_Tags.html */
 export function tagProblem(tags: Tag[]): AwsError | null {

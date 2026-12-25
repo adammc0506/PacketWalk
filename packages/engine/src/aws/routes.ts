@@ -1,5 +1,5 @@
 // Which route table a subnet uses, what's in it, and which route a packet takes.
-import { cidrContains, parseCidr } from "../shared/ip";
+import { cidrContains, parseCidr, type Cidr } from "../shared/ip";
 import type { AwsTopology, Route, RouteTable, Subnet, Vpc } from "./topology";
 
 /**
@@ -46,7 +46,32 @@ export function effectiveRoutes(t: AwsTopology, subnet: Subnet): { table: RouteT
  * https://docs.aws.amazon.com/vpc/latest/userguide/route-tables-priority.html
  * Expects `routes` as `routesOf` returns them, most specific first.
  */
-export const matchRoute = (routes: Route[], ip: string): Route | undefined => routes.find((r) => cidrContains(r.destination, ip));
+export const matchRoute = (routes: Route[], ip: string): Route | undefined => (cidrContains(RESERVED_DESTINATION, ip) ? undefined : routes.find((r) => cidrContains(r.destination, ip)));
+
+/**
+ * For services such as instance metadata and the Amazon DNS server. No route can be for part of it, and a wider route doesn't cover it:
+ * "packets destined for addresses in 169.254.168.0/22 will not be forwarded". https://docs.aws.amazon.com/vpc/latest/userguide/subnet-route-tables.html
+ */
+export const RESERVED_DESTINATION: Cidr = "169.254.168.0/22";
+
+/**
+ * "The `blackhole` state indicates that the route's target isn't available (for example, the specified gateway isn't attached to the VPC ...)".
+ * The route itself stays: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_Route.html
+ */
+export function routeState(t: AwsTopology, rt: RouteTable, { target }: Route): "active" | "blackhole" {
+  if (target.type === "local") return "active";
+  return target.type === "internet-gateway" && t.internetGateways.some((g) => g.id === target.id && g.vpcId === rt.vpcId) ? "active" : "blackhole";
+}
+
+/**
+ * Public means one thing: the subnet's route table has a route to an internet gateway. Its name, its instances' public addresses and the
+ * auto-assign setting don't count. https://docs.aws.amazon.com/vpc/latest/userguide/configure-subnets.html ("Subnet types").
+ * A blackhole route doesn't count either: there's no gateway at the end of it.
+ */
+export function isPublicSubnet(t: AwsTopology, subnet: Subnet): boolean {
+  const table = routeTableFor(t, subnet)?.table;
+  return !!table?.routes.some((r) => r.target.type === "internet-gateway" && routeState(t, table, r) === "active");
+}
 
 export const targetLabel = (r: Route): string => (r.target.type === "local" ? "local" : r.target.id);
 

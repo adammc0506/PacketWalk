@@ -57,14 +57,19 @@ export const CROSSWALK: CrossTopic[] = [
   ] },
   { id: "internet", title: "Servers and the internet", rows: [
     {
-      id: "instances", azure: { name: "Virtual machines", page: "vms" }, aws: { name: "EC2 instances", page: "instances" },
+      id: "instances", azure: { name: "Virtual machines", page: "vms" }, aws: { name: "EC2 instances", page: "instances", built: true },
       difference: "In an older Azure virtual network, a VM with no outbound method set up still gets a default outbound address; new ones use private subnets, where it doesn't. EC2 has no such fallback: without a public IPv4 address it can't use the internet gateway, so it needs a NAT gateway.",
       sources: [`${LEARN}virtual-network/ip-services/default-outbound-access`, `${AWS}vpc/latest/userguide/VPC_Internet_Gateway.html`],
     },
     {
-      id: "internet-gateway", azure: { name: "Nothing to create: a system route to the internet" }, aws: { name: "Internet gateways", page: "internetgateways" },
+      id: "internet-gateway", azure: { name: "Nothing to create: a system route to the internet" }, aws: { name: "Internet gateways", page: "internetgateways", built: true },
       difference: "In AWS you attach an internet gateway to the VPC and add a route to it. That route is the only thing that makes a subnet public.",
       sources: [`${LEARN}virtual-network/virtual-networks-udr-overview`, `${AWS}vpc/latest/userguide/configure-subnets.html`],
+    },
+    {
+      id: "public-ip", azure: { name: "Public IP addresses (no page of their own here)" }, aws: { name: "Elastic IPs", page: "elasticips", built: true },
+      difference: "Azure's Standard public IP addresses are static, so they stay the same when the VM stops. The address AWS assigns to an instance by itself is lost when it stops, and starting brings a different one. Only an Elastic IP address stays.",
+      sources: [`${LEARN}virtual-network/ip-services/public-ip-addresses`, `${AWS}AWSEC2/latest/UserGuide/using-instance-addressing.html`],
     },
     {
       id: "nat-gateway", azure: { name: "NAT gateways", page: "natgateways" }, aws: { name: "NAT gateways", page: "natgateways" },
