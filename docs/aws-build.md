@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 7.1 by 50242e6f at 2026-12-25T19:42Z
+Claim: none
 
 ## Claiming a step
 
@@ -213,14 +213,16 @@ Vendor docs, for every step:
 - [x] **6.1b VPN on a transit gateway.** A VPN connection as a transit gateway attachment: association, propagation (BGP only; static routes by hand), the walk in both directions between on premises and several VPCs, and ECMP.
 - [x] **6.1c Lab.** "The branch can't reach the VPC" (pairs with the Azure lab `vpn-branch`), with a gallery network.
 - [x] **6.2a Direct Connect to virtual private gateways.** (6.2 was split.) Dedicated connections, private virtual interfaces, Direct Connect gateways with allowed prefixes, preference over VPN, and a gallery template with VPN as backup.
-- [x] **6.2b2b Direct Connect to transit gateways.** Transit virtual interfaces, a transit gateway associated with a Direct Connect gateway (an attachment of its own kind), allowed prefixes that are advertised as they are, and preference over VPN in the transit gateway's route tables (verify).
+- [x] **6.2b Direct Connect to transit gateways.** Transit virtual interfaces, a transit gateway associated with a Direct Connect gateway (an attachment of its own kind), allowed prefixes that are advertised as they are, and preference over VPN in the transit gateway's route tables (verify).
   Done when: tests cover the allowed-prefix examples for transit gateways in allowed-to-prefixes.html, the walk both ways to several VPCs, and VPN as backup. Then update the hints in `pages/directConnect.tsx` that say transit isn't simulated yet.
 - [x] **6.2c Correctness review.** The review that ends milestone 6 (see "Vendor docs", point 5): load balancing, WAF, CloudFront, Network Firewall, VPN and Direct Connect.
 
 ### Milestone 7: identity and governance
 
-- [ ] **7.1 IAM.** Users, roles, policies in JSON, evaluation order with explicit deny, and an account switcher that assumes roles. Edits are
-  refused with AWS's own message. Conditions limited to a listed few.
+- [x] **7.1a IAM users and policies.** (7.1 was split.) Users, customer managed policies in JSON with versions, six AWS managed policies, evaluation with explicit deny, a listed few conditions, and a switcher for who is signed in.
+  Every edit in the AWS side is refused with AWS's own message when the user's policies don't allow its API actions.
+- [ ] **7.1b IAM roles and export.** Roles with a trust policy (Principal, sts:AssumeRole), switching to a role from the switcher, the role's permissions instead of the user's, and users, roles and policies in the CloudFormation and Terraform exports.
+  Done when: a user who may assume a role gets its permissions and loses their own; both sides (the user's policy and the trust policy) are tested; the export hint about IAM on the export page is gone, and the crosswalk row says roles again.
 - [ ] **7.2 Organizations.** Accounts, OUs, SCPs (they limit, never grant; the management account is exempt: verify). Resources live in
   accounts; cross-account peering and TGW sharing through RAM.
 - [ ] **7.3 Landing zone.** Starter with security, network and workload accounts from AWS's published guidance, an explainer page like the Azure
@@ -816,3 +818,18 @@ In `walk.ts`: `overLink`, `overVif`, `vifDown`, `knownBy`, `oneSite`, and `devic
   disassociate-nat-gateway-address, create-tgw, tgw-best-design-practices, ChangeResourceRecordSets, ResourceRecordSet, AssociateResolverRule, resolver-forwarding-outbound-queries-managing, the S3 and IAM pages of 4.2a and the SQS page. From milestones 5 and 6: waf web-acl-processing-order, web-acl-rule-actions, web-acl-rule-group-override-options and waf-rule-statement-transformation;
   CloudFront using-https-viewers-to-cloudfront, managed policies, restrict-access-to-load-balancer; Network Firewall asymmetric-routing, stream-exception-policy, stateful-rule-groups-domain-names and the VPC guide's gateway-route-tables; Direct Connect create-private-vif, create-transit-vif-for-gateway; the CloudFormation and Terraform pages. All were read when their steps were built.
 - For later reviews: ask WebFetch for exact quotes of named parts. "The entire page verbatim" often gets a summary, and that isn't enough to compare a rule with.
+
+**7.1a IAM users and policies (2026-12-25).** Engine: `iamPolicies.ts` (the policy language: `policyDocumentProblem`, `resourceMatches`, `evaluatePolicies`), `iamManaged.ts` (AWS's policies), `iamActions.ts` (`requiredActions`), `iam.ts` (users, policies, `signIn`, `decide`, `authorize`). Web: `pages/iam.tsx`, `policyExamples.ts`. State: `iamUsers`, `iamPolicies` and `signedInAs`, absent in older saves, which are the root user.
+- `requiredActions(before, after)` compares two networks and names the API actions with their ARNs, as Azure's does. `attempt` in the store calls `authorize` after each engine action, so pages need nothing. **Every later step that adds a collection or an editable field has to add it there** (`KINDS` makes a new collection a type error, a new field isn't noticed) and to `iamActions.test.ts`.
+  What only PacketWalk has (listening ports, sites, tunnels, links) needs no permission. `Result.apiAction` is for when the change can't tell: reject or delete a peering connection.
+- The root user can do everything and signing in is no action, so nobody gets stuck. The switcher shows only once there's a user; on a phone it takes the Region label's place.
+- The six AWS managed policies were compared by script with their reference pages: the same, statement by statement.
+- Pages used (docs.aws.amazon.com), IAM guide: reference_policies_evaluation-logic_policy-eval-denyallow, troubleshoot_access-denied, reference_policies_grammar, reference_iam-quotas, reference_policies_elements_condition_operators, _action, _resource, _sid, _notaction, reference_policies_condition-logic-multiple-context-keys-or-values, reference_policies_condition-keys, reference_policies_variables, reference_identifiers,
+  access_policies_managed-vs-inline, access_policies_job-functions, access_policies_manage-edit-console, id_users_remove, id_root-user. IAM API: CreatePolicy, CreatePolicyVersion, DeletePolicy, DeleteUser, AttachUserPolicy. The Service Authorization Reference for EC2, Elastic Load Balancing V2, WAF V2, Network Firewall, Route 53, Route 53 Resolver, Direct Connect, CloudFront, S3 and IAM, and its page on how to read the tables.
+  Also EC2 supported-iam-actions-tagging, errors-overview and API_ReplaceRouteTableAssociation; ELB API_SetRulePriorities; WAF security_iam_service-with-iam; VPC vpc-policy-examples; Direct Connect CommonErrors; the managed policy reference. Read with WebFetch, from copies up to three months old. The EC2 table is 360,000 characters: read it with `offset`.
+- Not settled by the docs, so our choice, each with a comment or here: a new resource's ARN ends in `*`; the image is one made-up AMI; CloudFront and Route 53 requests count as us-east-1 (the page says "some global services, such as IAM"); AccessDenied or AccessDeniedException for services other than EC2 and Direct Connect; the exact words of IAM's own refusals, whose API pages only have codes;
+  which of AWS WAF's two permission settings applies (the first: `elasticloadbalancing:SetWebACL`); "Set as default" and the edit form are two of the console's ways, others aren't there; someone who deletes themselves is the root user again. The quota of users has no figure on the quotas page, so it isn't checked.
+- Simplified: an edit that takes several calls is all or nothing (on AWS the first calls would have gone through); something wrong with the edit itself is reported before a missing permission; only edits are checked, not looking (said on the Users page); permissions a service needs to look things up or make service-linked roles aren't checked.
+- Not simulated, and refused or said on screen: groups, inline policies, permissions boundaries, passwords, access keys, policy variables, other condition operators and keys (`aws:TagKeys`, `aws:SourceIp`, `ec2:Vpc`). Resource-based policies don't grant anyone in the account anything here.
+- For 7.1b: `NamedPolicy` and `decide` take any principal's policies. A trust policy needs a Principal, which `statementProblem` refuses now. For 7.2: `ACCOUNT_ID` is one constant, also written out in `cloudfront.ts` and `loadBalancers.ts`; an SCP is one more list for `evaluatePolicies`. For 7.3's lab: `UnauthorizedOperation` comes back from `attempt`, but leaves no mark yet.
+- In `regression.cjs`: a label around a select has the options' text in its name for Playwright, so use `form select`.

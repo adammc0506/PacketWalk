@@ -3192,11 +3192,89 @@ async function awsTransitVpn(browser) {
   await s.ctx.close();
 }
 
+/** Step 7.1a: IAM users and policies. A user is refused with AWS's message until a policy allows the edit, and a deny beats an allow. */
+async function awsIam(browser) {
+  const s = await open(browser);
+  const main = s.page.locator("main");
+  const label = (t) => `aws iam: ${t}`;
+  const button = (name) => main.getByRole("button", { name, exact: true });
+  const submit = (name) => main.locator("form").getByRole("button", { name, exact: true }).click();
+  const field = (name) => main.getByLabel(name, { exact: true });
+  const who = s.page.locator("header .account select");
+  const shot = async (name) => { if (process.env.SHOTS) await s.page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true }); };
+  const alert = async (text, what) => check(await until(async () => (await main.locator('[role="alert"]').first().innerText().catch(() => "")).includes(text)), label(what));
+  const createVpc = async (cidr) => { await go(s, "#/aws/iamusers"); await go(s, "#/aws/vpcs"); await button("Create VPC").click(); await field("IPv4 CIDR block").fill(cidr); await submit("Create VPC"); };
+  const opened = async (what) => check(await until(async () => /^#\/aws\/vpcs\/vpc-/.test(await s.page.evaluate(() => window.location.hash))), label(what));
+
+  await createVpc("10.0.0.0/16");
+  await opened("the root user creates a VPC");
+  check((await who.count()) === 0, label("no user switcher until there's a user"));
+  await go(s, "#/aws/iamusers");
+  await button("Create user").click();
+  await shot("iam-create-user");
+  await field("User name").fill("sam");
+  await submit("Create user");
+  await headingIs(s, "aws iam: the new user opens", (h) => h === "sam | Permissions", false);
+  await button("Sign in as sam").click();
+  check(await until(async () => (await who.locator("option:checked").innerText()) === "sam"), label("sam is signed in"));
+
+  await createVpc("10.1.0.0/16");
+  await alert("You are not authorized to perform this operation. User: arn:aws:iam::123456789012:user/sam is not authorized to perform: ec2:CreateVpc", "without a policy sam is refused with EC2's message");
+  await shot("iam-refused");
+  await go(s, "#/aws/vpcs");
+  check((await main.locator("table.grid tbody tr").count()) === 1, label("and nothing changed"));
+
+  await who.selectOption({ label: "Root user" });
+  await go(s, "#/aws/iampolicies");
+  await button("Create policy").click();
+  await field("Policy name").fill("builders");
+  const text = await field("Policy document (JSON)").inputValue();
+  await field("Policy document (JSON)").fill(text.replace("Allow", "allow"));
+  await submit("Create policy");
+  await alert("MalformedPolicyDocument", "a wrong policy document is refused");
+  await shot("iam-create-policy");
+  await field("Policy document (JSON)").fill(text);
+  await submit("Create policy");
+  await headingIs(s, "aws iam: the new policy opens", (h) => h === "builders | Permissions", false);
+  await everyTab(s, "aws iam policy", true);
+
+  await go(s, "#/aws/iamusers");
+  await main.locator("tbody tr", { hasText: "sam" }).locator("a").first().click();
+  await main.locator("form select").selectOption({ label: "builders" });
+  await submit("Add permissions");
+  check(await until(async () => (await main.locator("tbody tr", { hasText: "builders" }).count()) === 1), label("the policy is attached"));
+  await shot("iam-user");
+  await everyTab(s, "aws iam user", true);
+  await main.getByRole("link", { name: "Policy simulator" }).click();
+  check(await until(async () => (await main.locator('[role="status"]').innerText()).includes("An explicit deny beats every allow")), label("the simulator names the deny"));
+  await field("Action").fill("ec2:CreateSubnet");
+  check(await until(async () => (await main.locator('[role="status"]').innerText()).includes("Allowed by builders, statement 1")), label("and the allow"));
+  await shot("iam-simulator");
+
+  await who.selectOption({ label: "sam" });
+  await createVpc("10.1.0.0/16");
+  await opened("with the policy sam creates a VPC");
+  await button("Delete VPC").click();
+  await alert("with an explicit deny in an identity-based policy: arn:aws:iam::123456789012:policy/builders", "but the policy's deny stops sam deleting one");
+  await s.page.reload();
+  check(await until(async () => (await who.locator("option:checked").innerText()) === "sam"), label("still signed in after a reload"));
+  await go(s, "#/aws/iampolicies/NetworkAdministrator");
+  await headingIs(s, "aws iam: an AWS managed policy", (h) => h === "NetworkAdministrator");
+  await shot("iam-managed");
+  // A phone: the switcher fits in the top bar.
+  await s.page.setViewportSize({ width: 375, height: 667 });
+  await go(s, "#/aws/iamusers");
+  check(await s.page.evaluate(() => { const bar = document.querySelector(".topbar"); return bar.scrollWidth <= bar.clientWidth && document.documentElement.scrollWidth <= window.innerWidth; }), label("the top bar fits a phone"));
+  await shot("iam-phone");
+  noErrors(s, "aws iam");
+  await s.ctx.close();
+}
+
 (async () => {
   const started = Date.now();
   const browser = await chromium.launch();
   // ONLY="aws vpn" runs one part, while working on it. Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "aws gateway route table": awsGatewayRouteTable, "aws domain lists": awsDomainLists, "aws central inspection": awsInspection, "aws vpn": awsVpn, "aws direct connect": awsDirectConnect, "aws transit direct connect": awsTransitDirectConnect, "aws transit vpn": awsTransitVpn, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "aws gateway route table": awsGatewayRouteTable, "aws domain lists": awsDomainLists, "aws central inspection": awsInspection, "aws vpn": awsVpn, "aws direct connect": awsDirectConnect, "aws transit direct connect": awsTransitDirectConnect, "aws transit vpn": awsTransitVpn, "aws iam": awsIam, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).filter(([name]) => !process.env.ONLY || process.env.ONLY === name).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

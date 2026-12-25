@@ -8,7 +8,7 @@ import type { AwsTopology } from "./topology";
  */
 export interface AwsError { code: string; message: string }
 
-/** An action's outcome: the new topology (the old one is never changed), or why AWS would refuse. */
-export type Result = { topology: AwsTopology; id?: string; error?: undefined } | { error: AwsError };
+/** An action's outcome: the new topology (the old one is never changed), or why AWS would refuse. `apiAction` is there when the change alone doesn't tell which API action it was (see `requiredActions`). */
+export type Result = { topology: AwsTopology; id?: string; apiAction?: string; error?: undefined } | { error: AwsError };
 
 export const refuse = (code: string, message: string): { error: AwsError } => ({ error: { code, message } });

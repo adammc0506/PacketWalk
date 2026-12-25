@@ -190,6 +190,8 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
   .brand-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .cloud-switch a { padding: 3px 8px; }
   .region-name { display: none; }
+  /* With someone to sign in as, there's no room for both. Console Home names the Region too. */
+  .account + .region { display: none; }
   .search-results { position: fixed; top: 40px; left: 8px; right: 8px; }
   /* Little room for the search box: it covers the bar while it's in use. */
   .search:focus-within { position: absolute; inset: 0 8px; z-index: 1; display: flex; align-items: center; background: var(--topbar); }
@@ -550,6 +552,7 @@ fieldset.device-state legend { font-weight: 600; width: 100%; margin-bottom: 4px
 .essentials + .pipeline-stages { margin-top: 12px; }
 
 /* Azure Policy (pages/policy.tsx) */
+.i-user { background: #6b3f8f; } .i-user::before { content: "☺"; font-size: 1.3em; }
 .i-policy { background: #2f6f4f; } .i-policy::before { content: "§"; }
 .inline-field { display: inline-flex; align-items: center; gap: 6px; margin: 0 0 10px; }
 .inline-field select { width: auto; }

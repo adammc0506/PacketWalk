@@ -608,6 +608,24 @@ export interface NetworkFirewall extends Resource {
 
 export type Direction = "inbound" | "outbound";
 
+/** An IAM user. IAM is a global service, so users and policies belong to the account, not to a Region. Rules: iam.ts. Its id is the unique ID AWS gives it, which starts with AIDA. */
+export interface IamUser extends Resource {
+  /** Unique in the account, whatever the case. */
+  name: string;
+  /** The managed policies attached to it, AWS's and the account's own. Inline policies aren't simulated. */
+  policyArns: string[];
+}
+/** A customer managed policy. Its id starts with ANPA. */
+export interface IamPolicy extends Resource {
+  /** Can't be changed, and neither can the description. */
+  name: string;
+  description?: string;
+  /** Up to five, oldest first. `document` is the JSON as it was typed. */
+  versions: { id: number; document: string }[];
+  /** The version in effect. */
+  defaultVersion: number;
+}
+
 /** Everything in the simulated AWS account. */
 export interface AwsTopology {
   region: string;
@@ -647,9 +665,13 @@ export interface AwsTopology {
   networkFirewalls: NetworkFirewall[];
   firewallPolicies: FirewallPolicy[];
   firewallRuleGroups: FirewallRuleGroup[];
+  iamUsers: IamUser[];
+  iamPolicies: IamPolicy[];
+  /** The IAM user who makes the changes, by id. Absent: the account's root user. */
+  signedInAs?: string;
 }
 
-export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayVpnAttachments: [], transitGatewayDxAttachments: [], transitGatewayRouteTables: [], customerGateways: [], vpnGateways: [], vpnConnections: [], dxConnections: [], virtualInterfaces: [], dxGateways: [], instances: [], elasticIps: [], vpcEndpoints: [], buckets: [], resolverEndpoints: [], resolverRules: [], loadBalancers: [], targetGroups: [], webAcls: [], ipSets: [], distributions: [], networkFirewalls: [], firewallPolicies: [], firewallRuleGroups: [] });
+export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayVpnAttachments: [], transitGatewayDxAttachments: [], transitGatewayRouteTables: [], customerGateways: [], vpnGateways: [], vpnConnections: [], dxConnections: [], virtualInterfaces: [], dxGateways: [], instances: [], elasticIps: [], vpcEndpoints: [], buckets: [], resolverEndpoints: [], resolverRules: [], loadBalancers: [], targetGroups: [], webAcls: [], ipSets: [], distributions: [], networkFirewalls: [], firewallPolicies: [], firewallRuleGroups: [], iamUsers: [], iamPolicies: [] });
 
 /**
  * Fill in what a save from an older version lacks. Everything already in it is kept.

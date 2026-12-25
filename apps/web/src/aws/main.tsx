@@ -16,6 +16,7 @@ import { ElasticIpPage, ElasticIpsPage } from "./pages/elasticIps";
 import { AwsExportPage } from "./pages/export";
 import { HostedZonePage, HostedZonesPage } from "./pages/hostedZones";
 import { InstancePage, InstancesPage } from "./pages/instances";
+import { IamPoliciesPage, IamPolicyPage, IamUserPage, IamUsersPage, UserSwitcher } from "./pages/iam";
 import { InternetGatewayPage, InternetGatewaysPage } from "./pages/internetGateways";
 import { AwsMapPage } from "./pages/map";
 import { LoadBalancerPage, LoadBalancersPage } from "./pages/loadBalancers";
@@ -44,6 +45,9 @@ export function AwsSearch() {
 export const RegionLabel = () => (
   <span className="region" title="The Region PacketWalk simulates"><span className="sr-only">Region: </span><span className="region-name">{aws.REGION.name} </span>{aws.REGION.code}</span>
 );
+
+/** The right-hand end of the top bar. */
+export const AwsTools = () => <><UserSwitcher /><RegionLabel /></>;
 
 function AwsPage({ route: [kind, id, tab] }: { route: string[] }) {
   if (!kind) return <ConsoleHomePage />;
@@ -83,6 +87,8 @@ function AwsPage({ route: [kind, id, tab] }: { route: string[] }) {
   if (kind === "hostedzones") return id ? <HostedZonePage key={id} id={id} tab={tab} /> : <HostedZonesPage />;
   if (kind === "resolverendpoints") return id ? <ResolverEndpointPage key={id} id={id} tab={tab} /> : <ResolverEndpointsPage />;
   if (kind === "resolverrules") return id ? <ResolverRulePage key={id} id={id} tab={tab} /> : <ResolverRulesPage />;
+  if (kind === "iamusers") return id ? <IamUserPage key={id} id={id} tab={tab} /> : <IamUsersPage />;
+  if (kind === "iampolicies") return id ? <IamPolicyPage key={id} id={id} tab={tab} /> : <IamPoliciesPage />;
   if (kind === "reachability") return <ReachabilityPage />;
   if (kind === "export") return <AwsExportPage />;
   return <AwsNotFoundPage />;

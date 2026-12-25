@@ -484,6 +484,16 @@
       "heading": "IP sets"
     },
     {
+      "label": "Users",
+      "address": "#/aws/iamusers",
+      "heading": "Users"
+    },
+    {
+      "label": "Policies",
+      "address": "#/aws/iampolicies",
+      "heading": "Policies"
+    },
+    {
       "label": "Reachability Analyzer",
       "address": "#/aws/reachability",
       "heading": "Reachability Analyzer"

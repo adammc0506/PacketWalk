@@ -61,6 +61,7 @@ export function AwsExportPage() {
           PacketWalk's instances have no image or instance type, so the export uses the newest x86 image of each operating system and <code>{aws.INSTANCE_TYPE}</code>, which you can change. Listening ports are simulated and aren't exported, and there's no key pair to sign in with.
           {format === "cloudformation" && t.instances.some((i) => i.state === "stopped") && " Stopped instances will be running after deployment."}
         </p>}
+        {t.iamUsers.length + t.iamPolicies.length > 0 && <p className="hint">IAM users and policies aren't in the template yet.</p>}
         <p className="hint">It hasn't been tested on a real AWS account. Deploying it costs money, above all NAT gateways, instances and public addresses, so delete the {format === "terraform" ? "resources" : "stack"} afterwards.</p>
         <pre className="code" tabIndex={0} aria-label={`${file} contents`}><code>{code}</code></pre>
       </>}

@@ -222,7 +222,7 @@ export const CROSSWALK: CrossTopic[] = [
       sources: [`${LEARN}architecture/aws-professional/accounts`],
     },
     {
-      id: "identity", azure: { name: "Directory and role assignments", page: "directory" }, aws: { name: "IAM users, roles and policies", page: "iam" },
+      id: "identity", azure: { name: "Directory and role assignments", page: "directory" }, aws: { name: "IAM users and policies", page: "iamusers", built: true },
       difference: "In Azure you assign a role at a scope: management group, subscription, resource group or resource. In AWS, policies on the user, role or resource decide, and one explicit deny beats every allow.",
       sources: [`${LEARN}architecture/aws-professional/accounts`, `${AWS}IAM/latest/UserGuide/reference_policies_evaluation-logic.html`],
     },

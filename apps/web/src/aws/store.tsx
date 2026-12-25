@@ -10,7 +10,7 @@ interface AwsStore {
   topology: aws.AwsTopology;
   /** Apply an edit to a copy of the topology. */
   update: (edit: (draft: aws.AwsTopology) => void) => void;
-  /** Run one of the engine's actions. Its new topology is kept, or nothing changes and the refusal comes back. */
+  /** Run one of the engine's actions as whoever is signed in. Its new topology is kept, or nothing changes and the refusal comes back: AWS's, or that the user's policies don't allow it. */
   attempt: (action: (t: aws.AwsTopology) => aws.Result) => { id?: string; error?: aws.AwsError };
   /** Back to the starting network: the lab's, or the gallery template the sandbox started from. */
   reset: () => void;
@@ -84,7 +84,10 @@ export function AwsStoreProvider({ children }: { children: ReactNode }) {
   };
   const attempt = (action: (t: aws.AwsTopology) => aws.Result) => {
     const r = action(current.current);
+    // The actions an edit needs follow from its outcome, so something wrong with the edit itself comes first here.
     if (r.error) return { error: r.error };
+    const denied = aws.authorize(current.current, r.topology, r.apiAction);
+    if (denied) return { error: denied };
     save(r.topology);
     return { id: r.id };
   };

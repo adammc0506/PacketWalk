@@ -86,6 +86,11 @@ export const AWS_MENU: MenuGroup[] = [
     link("webacls", "Web ACLs", "i-waf"),
     link("ipsets", "IP sets", "i-pl"),
   ] },
+  // "In the navigation pane, choose Users" and "choose Policies": https://docs.aws.amazon.com/IAM/latest/UserGuide/id_users_remove.html and access_policies_manage-edit-console.html
+  { id: "iam", label: "IAM", links: [
+    link("iamusers", "Users", "i-user"),
+    link("iampolicies", "Policies", "i-policy"),
+  ] },
   // "Open the Network Manager console", then "In the navigation pane, choose Reachability Analyzer": https://docs.aws.amazon.com/vpc/latest/reachability/getting-started.html
   { id: "networkmanager", label: "Network Manager", links: [
     link("reachability", "Reachability Analyzer", "i-watch"),

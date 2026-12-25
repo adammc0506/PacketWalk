@@ -30,7 +30,7 @@ import { PolicyPage } from "./azure/pages/policy";
 import { useAzureLabs } from "./azure/labSource";
 import { AZURE_MENU } from "./azure/menu";
 import { useAwsLabs } from "./aws/labSource";
-import { AwsMain, AwsSearch, RegionLabel } from "./aws/main";
+import { AwsMain, AwsSearch, AwsTools } from "./aws/main";
 import { AWS_MENU } from "./aws/menu";
 import { AwsStoreProvider } from "./aws/store";
 import { Frame } from "./shared/frame";
@@ -155,7 +155,7 @@ function App() {
   const shared = route[0] === "labs" ? <Labs home={home} cloud={cloud} /> : route[0] === "compare" ? <ComparePage home={home} row={route[1]} /> : null;
   // One Frame for both clouds, not two: replacing it would drop keyboard focus from the switch that was just used.
   return aws ? (
-    <Frame cloud="aws" onPick={pickCloud} address={address} home={home} search={<AwsSearch />} tools={<RegionLabel />} menu={AWS_MENU} current={(shared ? route[0] : route[1]) ?? ""}
+    <Frame cloud="aws" onPick={pickCloud} address={address} home={home} search={<AwsSearch />} tools={<AwsTools />} menu={AWS_MENU} current={(shared ? route[0] : route[1]) ?? ""}
       menuKey="packetwalk.aws.menu.v1" links={[LABS_LINK, COMPARE]}>
       {shared ?? <AwsMain route={route.slice(1)} />}
     </Frame>

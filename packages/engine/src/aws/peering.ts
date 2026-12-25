@@ -58,12 +58,12 @@ export function acceptPeeringConnection(t: AwsTopology, id: string): Result {
   return problem ? { error: problem } : { topology: { ...t, peeringConnections: replace(t.peeringConnections, id, { status: "active" }) } };
 }
 
-const without = (t: AwsTopology, id: string): Result => ({ topology: { ...t, peeringConnections: t.peeringConnections.filter((p) => p.id !== id) } });
+const without = (t: AwsTopology, id: string) => ({ topology: { ...t, peeringConnections: t.peeringConnections.filter((p) => p.id !== id) } });
 
 /** AWS shows a rejected, deleted or failed connection for two hours more, in an account of its own. PacketWalk removes the first two at once. */
 export function rejectPeeringConnection(t: AwsTopology, id: string): Result {
   const problem = waiting(t, id, "rejected");
-  return problem ? { error: problem } : without(t, id);
+  return problem ? { error: problem } : { ...without(t, id), apiAction: "ec2:RejectVpcPeeringConnection" };
 }
 
 /** Either owner, at any time, but "You cannot delete a VPC peering connection that's in the `failed` or `rejected` state": API_DeleteVpcPeeringConnection.html, same reference. */
