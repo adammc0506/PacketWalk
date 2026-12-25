@@ -300,6 +300,21 @@
       "heading": "Route tables"
     },
     {
+      "label": "Managed prefix lists",
+      "address": "#/aws/prefixlists",
+      "heading": "Managed prefix lists"
+    },
+    {
+      "label": "Security groups",
+      "address": "#/aws/securitygroups",
+      "heading": "Security groups"
+    },
+    {
+      "label": "Network ACLs",
+      "address": "#/aws/networkacls",
+      "heading": "Network ACLs"
+    },
+    {
       "label": "Labs",
       "address": "#/labs",
       "heading": "Labs"

@@ -34,18 +34,20 @@ export const Name = ({ of }: { of: aws.Resource }) => <>{aws.nameOf(of) || "–"
 /** Link to a resource by its id, with its name beside it when it has one. */
 export function ResourceLink({ page, of }: { page: string; of?: aws.Resource }) {
   if (!of) return <>–</>;
-  const name = aws.nameOf(of);
+  const name = aws.shownName(of);
   return <><a className="mono" href={awsHref(page, of.id)}>{of.id}</a>{name && ` | ${name}`}</>;
 }
 
 export function AwsBlade(props: { page: string; list: string; resource: aws.Resource; type: string; icon: string; tabs: MenuItem[]; tab: string; actions: ReactNode; children: ReactNode }) {
   const { resource: r, page } = props;
-  const title = aws.nameOf(r) || r.id;
+  const title = aws.shownName(r) || r.id;
   const tabs = [...props.tabs, { key: "tags", label: "Tags" }];
   return (
     <BladeLayout home={awsHref()} crumbs={[{ label: props.list, to: awsHref(page) }, { label: title }]} title={title} type={`${props.type} ${r.id}`} icon={props.icon}
       menu={tabs} active={props.tab} tabHref={(tab) => awsHref(page, r.id, tab)} commands={props.actions}>
-      {props.tab === "tags" ? <TagsTab key={r.id} resource={r} /> : tabs.some((x) => x.key === props.tab) ? props.children : <Empty>There's no tab at this address.</Empty>}
+      {/* The children stay on the Tags tab too: they hold the refusal of an action such as Delete. */}
+      {tabs.some((x) => x.key === props.tab) ? props.children : <Empty>There's no tab at this address.</Empty>}
+      {props.tab === "tags" && <TagsTab key={r.id} resource={r} />}
     </BladeLayout>
   );
 }
@@ -70,7 +72,7 @@ function TagsTab({ resource }: { resource: aws.Resource }) {
   const changed = JSON.stringify(tags) !== JSON.stringify(resource.tags);
   return (
     <form onSubmit={(e) => { e.preventDefault(); run((t) => aws.setTags(t, resource.id, tags)); }}>
-      <p className="hint">The tag with the key <code>Name</code> is the name shown across the console. AWS itself gives it no meaning, so two resources can share a name.</p>
+      <p className="hint">The tag with the key <code>Name</code> is the name shown across the console, except for security groups and prefix lists, which have a name of their own. AWS itself gives it no meaning, so two resources can share a name.</p>
       <Refusal error={error} onDismiss={clear} />
       <div className="grid-wrap">
         <table className="grid">

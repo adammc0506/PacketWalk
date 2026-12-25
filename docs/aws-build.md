@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 1.2 by 252eed at 2026-12-25T00:12Z
+Claim: none
 
 ## Claiming a step
 
@@ -128,8 +128,8 @@ Vendor docs, for every step:
   tables with the `local` route and longest prefix; implicit association with the main table. Validation of sizes, overlap and
   reserved addresses. Lists, create, detail tabs. Map: VPC cards with an AZ column per subnet.
   Done when: a subnet's effective routes are right with and without an explicit association.
-- [ ] **1.2 Security groups and network ACLs.** Rules by CIDR, prefix list or another group; default group and default network ACL
-  (verify their initial rules); custom network ACL starts denying everything (verify). Rule editor for both.
+- [x] **1.2 Security groups and network ACLs.** Rules by CIDR, prefix list or another group; default group and default network ACL
+  (initial rules verified); custom network ACL starts denying everything (verified). Rule editor for both.
   Done when: tests cover allow-only union, first-match order, and the final `*`.
 - [ ] **1.3 Instances, internet and NAT.** EC2 instances with a primary ENI, listening ports and an OS; internet gateway attach; Elastic
   and auto-assigned public IPs; zonal and regional NAT gateways; a route to a deleted target becomes blackhole (verify).
@@ -297,3 +297,17 @@ cloud: `main.tsx` passes each one a `LabSource` per cloud (`azure/labSource.ts`,
 - `shell.test.ts` expected a loaded save to hold only `region`; it now also expects the three empty lists, as 0.4's notes planned. `regression.cjs` has a new part, "aws network", which builds and deletes a VPC.
 - The blank load from 0.2's notes came back once, about a minute after this deploy: `smoke-live.cjs` stopped on its first page. Three more smoke runs and 150 logged loads were all fine. `smoke-live.cjs` now prints which
   downloads hadn't finished when a page stays blank: read that line first next time.
+
+**1.2 Security groups, network ACLs and prefix lists (2026-12-25).** Engine, `packages/engine/src/aws`: `securityGroups.ts`, `networkAcls.ts`, `prefixLists.ts` (actions, verdicts, `...Problems` for `validate`), `rules.ts` (protocol and port matching,
+labels, console types), `defaults.ts` (what every VPC comes with), `common.ts` (`QUOTAS`, tags, "not found" refusals, moved out of `vpc.ts`). Tests: `test/aws/security.test.ts`. Web: `securityGroups`, `networkAcls`, `prefixLists` and the shared `ruleForm.tsx`.
+- For 2.1: `securityGroupVerdict(t, groups, direction, sample)` and `networkAclVerdict(acl, direction, sample)` say which rule decided. The caller passes `remoteGroups` only when the other end is reached by its private address, checks a reply against the network
+  ACLs with a sample of its own, and skips network ACLs inside a subnet. Neither function knows the exemptions (Amazon DNS, DHCP, instance metadata: vpc-network-acls.html), nor that naming a group fails through a middlebox (security-group-rules.html): the walk must.
+- For 1.3: instances need security groups (the default one if none is picked, 5 per interface). `deleteSecurityGroup` must refuse while an interface uses the group. The group page needs a list of its resources.
+- For 3.1: a rule can name a group in the same VPC only (`checkRule`). Peering widens that and brings stale rules. For 4.2: AWS-managed prefix lists and routes to a prefix list; a list in a route table must then block `deletePrefixList` too.
+- Saves from 1.1 get each VPC's default group and network ACL when read, with ids made from the VPC's id, so they don't change between loads. `shell.test.ts` expects the three new empty lists in a loaded save, as in 1.1. A subnet's `networkAclId` is empty when it uses the default one.
+- Pages used (docs.aws.amazon.com): vpc/userguide security-group-rules, default-security-group, creating-, deleting- and working-with-security-group-rules, vpc-network-acls, nacl-rules, default-, custom-, create- and delete-network-acl, network-acl-associations, nacl-examples,
+  managed-prefix-lists, work-with-cust-managed-prefix-lists, working-with-aws-managed-prefix-lists, amazon-vpc-limits, delete-vpc; EC2 API CreateSecurityGroup, AuthorizeSecurityGroupIngress, IpRange, CreateNetworkAcl, CreateNetworkAclEntry, IcmpTypeCode, CreateManagedPrefixList,
+  ModifyManagedPrefixList, errors-overview; EC2 security-group-rules-reference. Compare row for prefix lists: Learn, firewall/ip-groups.
+- Not settled by the docs: whether the `*` rule counts towards the 20 rules (we count numbered rules only), and the error codes for deleting the default network ACL (we use OperationNotPermitted) and for prefix list quotas and sizes. Messages are our wording.
+- Not simulated: IPv6, `MaxRules`, a group associated with several VPCs, copying a group, restoring a prefix list version (said on screen).
+- Fixed on the way: a refused action, such as Delete, showed nothing on the Tags tab of any AWS page. `regression.cjs` has a new part, "aws security", which starts from a 1.1 save.

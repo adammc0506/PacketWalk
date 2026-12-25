@@ -16,5 +16,12 @@ export const AWS_MENU: MenuGroup[] = [
     link("vpcs", "Your VPCs", "i-vnet"),
     link("subnets", "Subnets", "i-subnet"),
     link("routetables", "Route tables", "i-rt"),
+    // work-with-cust-managed-prefix-lists.html, in the same guide.
+    link("prefixlists", "Managed prefix lists", "i-pl"),
+  ] },
+  // create-network-acl.html and creating-security-groups.html, in the same guide.
+  { id: "security", label: "Security", links: [
+    link("securitygroups", "Security groups", "i-sg"),
+    link("networkacls", "Network ACLs", "i-acl"),
   ] },
 ];

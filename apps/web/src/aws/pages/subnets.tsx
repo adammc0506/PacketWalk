@@ -5,6 +5,7 @@ import { awsHref } from "../../shared/nav";
 import { BladeLayout, Cmd, Empty, Essentials } from "../../shared/ui";
 import { useAwsStore } from "../store";
 import { AwsBlade, AwsNotFound, DeleteButton, Name, Refusal, ResourceLink, useAction } from "../ui";
+import { EntriesTable } from "./networkAcls";
 import { RoutesView } from "./routeTables";
 
 export function SubnetsPage() {
@@ -26,7 +27,7 @@ export function SubnetTable({ subnets, showVpc }: { subnets: aws.Subnet[]; showV
   return (
     <div className="grid-wrap">
       <table className="grid">
-        <thead><tr><th>Name</th><th>Subnet ID</th>{showVpc && <th>VPC</th>}<th>IPv4 CIDR</th><th>Available IPv4 addresses</th><th>Availability Zone</th><th>Route table</th></tr></thead>
+        <thead><tr><th>Name</th><th>Subnet ID</th>{showVpc && <th>VPC</th>}<th>IPv4 CIDR</th><th>Available IPv4 addresses</th><th>Availability Zone</th><th>Route table</th><th>Network ACL</th></tr></thead>
         <tbody>
           {subnets.map((s) => {
             const used = aws.routeTableFor(t, s);
@@ -39,6 +40,7 @@ export function SubnetTable({ subnets, showVpc }: { subnets: aws.Subnet[]; showV
                 <td>{aws.usableAddresses(s.cidr).toLocaleString("en-GB")}</td>
                 <td>{s.az}</td>
                 <td><ResourceLink page="routetables" of={used?.table} />{used && !used.explicit && " (main)"}</td>
+                <td><ResourceLink page="networkacls" of={aws.networkAclFor(t, s)} />{!s.networkAclId && " (default)"}</td>
               </tr>
             );
           })}
@@ -73,7 +75,7 @@ export function CreateSubnet({ vpcId, onClose }: { vpcId?: string; onClose: () =
   );
 }
 
-const TABS = [{ key: "details", label: "Details" }, { key: "routetable", label: "Route table" }];
+const TABS = [{ key: "details", label: "Details" }, { key: "routetable", label: "Route table" }, { key: "networkacl", label: "Network ACL" }];
 
 export function SubnetPage({ id, tab = "details" }: { id: string; tab?: string }) {
   const { topology: t } = useAwsStore();
@@ -81,6 +83,7 @@ export function SubnetPage({ id, tab = "details" }: { id: string; tab?: string }
   const s = t.subnets.find((x) => x.id === id);
   if (!s) return <AwsNotFound what="subnet" page="subnets" list="Subnets" />;
   const used = aws.effectiveRoutes(t, s);
+  const acl = aws.networkAclFor(t, s);
   return (
     <AwsBlade page="subnets" list="Subnets" resource={s} type="Subnet" icon="i-subnet" tabs={TABS} tab={tab}
       actions={<DeleteButton label="Delete subnet" back={awsHref("subnets")} run={run} action={(d) => aws.deleteSubnet(d, id)} confirmText={`Delete ${aws.labelOf(s)}?`} />}>
@@ -94,6 +97,7 @@ export function SubnetPage({ id, tab = "details" }: { id: string; tab?: string }
             ["Available IPv4 addresses", aws.usableAddresses(s.cidr).toLocaleString("en-GB")],
             ["Availability Zone", s.az],
             ["Route table", <ResourceLink page="routetables" of={used?.table} />],
+            ["Network ACL", <ResourceLink page="networkacls" of={acl} />],
           ]} />
           <h2 className="section-title">Reserved addresses</h2>
           <p className="hint">Five addresses in every subnet can't be given to a resource.</p>
@@ -114,6 +118,20 @@ export function SubnetPage({ id, tab = "details" }: { id: string; tab?: string }
             </select>
           </label>
           <RoutesView routes={used.routes} />
+        </>
+      )}
+      {tab === "networkacl" && acl && (
+        <>
+          <p>Uses <ResourceLink page="networkacls" of={acl} />{s.networkAclId ? "." : ", the VPC's default network ACL."} Its rules apply to traffic entering or leaving this subnet, not to traffic within it.</p>
+          <label className="aws-pick">Edit network ACL association
+            <select value={acl.id} onChange={(e) => run((d) => aws.associateNetworkAcl(d, id, e.target.value))}>
+              {t.networkAcls.filter((a) => a.vpcId === s.vpcId).map((a) => <option key={a.id} value={a.id}>{aws.labelOf(a)}{aws.isDefaultAcl(t, a) ? ", default" : ""}</option>)}
+            </select>
+          </label>
+          <h2 className="section-title">Inbound rules</h2>
+          <EntriesTable acl={acl} direction="inbound" />
+          <h2 className="section-title">Outbound rules</h2>
+          <EntriesTable acl={acl} direction="outbound" />
         </>
       )}
     </AwsBlade>

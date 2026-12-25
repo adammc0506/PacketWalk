@@ -5,3 +5,8 @@ export * from "./errors";
 export * from "./cidr";
 export * from "./routes";
 export * from "./vpc";
+export { QUOTAS, tagProblem } from "./common";
+export * from "./rules";
+export * from "./securityGroups";
+export * from "./networkAcls";
+export * from "./prefixLists";

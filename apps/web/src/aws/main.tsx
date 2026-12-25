@@ -7,7 +7,10 @@ import { AwsNotFoundPage, ConsoleHomePage } from "./pages/home";
 import { awsSearch } from "./search";
 import { useAwsStore } from "./store";
 import { AwsMapPage } from "./pages/map";
+import { NetworkAclPage, NetworkAclsPage } from "./pages/networkAcls";
+import { PrefixListPage, PrefixListsPage } from "./pages/prefixLists";
 import { RouteTablePage, RouteTablesPage } from "./pages/routeTables";
+import { SecurityGroupPage, SecurityGroupsPage } from "./pages/securityGroups";
 import { SubnetPage, SubnetsPage } from "./pages/subnets";
 import { VpcPage, VpcsPage } from "./pages/vpcs";
 
@@ -28,6 +31,9 @@ function AwsPage({ route: [kind, id, tab] }: { route: string[] }) {
   if (kind === "vpcs") return id ? <VpcPage key={id} id={id} tab={tab} /> : <VpcsPage />;
   if (kind === "subnets") return id ? <SubnetPage key={id} id={id} tab={tab} /> : <SubnetsPage />;
   if (kind === "routetables") return id ? <RouteTablePage key={id} id={id} tab={tab} /> : <RouteTablesPage />;
+  if (kind === "securitygroups") return id ? <SecurityGroupPage key={id} id={id} tab={tab} /> : <SecurityGroupsPage />;
+  if (kind === "networkacls") return id ? <NetworkAclPage key={id} id={id} tab={tab} /> : <NetworkAclsPage />;
+  if (kind === "prefixlists") return id ? <PrefixListPage key={id} id={id} tab={tab} /> : <PrefixListsPage />;
   return <AwsNotFoundPage />;
 }
 

@@ -2,19 +2,17 @@
 import type { Cidr } from "../shared/ip";
 import { canonicalCidr, cidrCovers, subnetCidrProblem, vpcCidrProblem } from "./cidr";
 import { refuse, type AwsError, type Result } from "./errors";
+import { nameTag, noSubnet, noTable, noVpc, QUOTAS, replace, tagProblem } from "./common";
+import { newDefaultNetworkAcl, newDefaultSecurityGroup } from "./defaults";
+import { networkAclProblems } from "./networkAcls";
+import { prefixListProblems } from "./prefixLists";
+import { securityGroupProblems } from "./securityGroups";
 import { AVAILABILITY_ZONES, labelOf, newId, type AwsTopology, type Resource, type RouteTable, type Subnet, type Tag, type Vpc } from "./topology";
 
-/** Default quotas. AWS raises them on request; PacketWalk doesn't. https://docs.aws.amazon.com/vpc/latest/userguide/amazon-vpc-limits.html */
-export const QUOTAS = { vpcsPerRegion: 5, subnetsPerVpc: 200, cidrsPerVpc: 5, routeTablesPerVpc: 200 } as const;
-
-const nameTag = (name?: string): Tag[] => (name?.trim() ? [{ key: "Name", value: name.trim() }] : []);
-const noVpc = (id: string) => refuse("InvalidVpcID.NotFound", `The vpc ID '${id}' does not exist`);
-const noSubnet = (id: string) => refuse("InvalidSubnetID.NotFound", `The subnet ID '${id}' does not exist`);
-const noTable = (id: string) => refuse("InvalidRouteTableID.NotFound", `The routeTable ID '${id}' does not exist`);
-
-const replace = <T extends Resource>(list: T[], id: string, change: Partial<T>): T[] => list.map((x) => (x.id === id ? { ...x, ...change } : x));
-
-/** A new VPC comes with its main route table: https://docs.aws.amazon.com/vpc/latest/userguide/subnet-route-tables.html */
+/**
+ * A new VPC comes with its main route table, its default security group and its default network ACL:
+ * https://docs.aws.amazon.com/vpc/latest/userguide/subnet-route-tables.html, default-security-group.html and default-network-acl.html
+ */
 export function createVpc(t: AwsTopology, input: { name?: string; cidr: string }): Result {
   if (t.vpcs.length >= QUOTAS.vpcsPerRegion) return refuse("VpcLimitExceeded", `The maximum number of VPCs has been reached (${QUOTAS.vpcsPerRegion} per Region by default).`);
   const tagError = tagProblem(nameTag(input.name));
@@ -22,12 +20,17 @@ export function createVpc(t: AwsTopology, input: { name?: string; cidr: string }
   const problem = vpcCidrProblem(input.cidr);
   if (problem) return { error: problem };
   const main: RouteTable = { id: newId("rtb"), tags: [], vpcId: newId("vpc"), routes: [] };
-  const vpc: Vpc = { id: main.vpcId, tags: nameTag(input.name), cidrs: [canonicalCidr(input.cidr)!], mainRouteTableId: main.id };
-  return { topology: { ...t, vpcs: [...t.vpcs, vpc], routeTables: [...t.routeTables, main] }, id: vpc.id };
+  const acl = newDefaultNetworkAcl(main.vpcId, newId("acl"));
+  const group = newDefaultSecurityGroup(main.vpcId, newId("sg"), [newId("sgr"), newId("sgr")]);
+  const vpc: Vpc = { id: main.vpcId, tags: nameTag(input.name), cidrs: [canonicalCidr(input.cidr)!], mainRouteTableId: main.id, defaultNetworkAclId: acl.id };
+  return { topology: {
+    ...t, vpcs: [...t.vpcs, vpc], routeTables: [...t.routeTables, main],
+    securityGroups: [...t.securityGroups, group], networkAcls: [...t.networkAcls, acl],
+  }, id: vpc.id };
 }
 
 /**
- * Deletes the VPC's subnets and route tables with it, as the console does (the API and CLI ask for them to be deleted first):
+ * Deletes the VPC's subnets, route tables, security groups and network ACLs with it, as the console does (the API and CLI ask for them to be deleted first):
  * https://docs.aws.amazon.com/vpc/latest/userguide/delete-vpc.html
  */
 export function deleteVpc(t: AwsTopology, id: string): Result {
@@ -35,6 +38,7 @@ export function deleteVpc(t: AwsTopology, id: string): Result {
   return { topology: {
     ...t, vpcs: t.vpcs.filter((v) => v.id !== id),
     subnets: t.subnets.filter((s) => s.vpcId !== id), routeTables: t.routeTables.filter((r) => r.vpcId !== id),
+    securityGroups: t.securityGroups.filter((g) => g.vpcId !== id), networkAcls: t.networkAcls.filter((a) => a.vpcId !== id),
   } };
 }
 
@@ -130,27 +134,15 @@ export function setMainRouteTable(t: AwsTopology, routeTableId: string): Result 
   return { topology: { ...t, vpcs: replace(t.vpcs, rt.vpcId, { mainRouteTableId: rt.id }) } };
 }
 
-/** Limits on tags: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/Using_Tags.html */
-export function tagProblem(tags: Tag[]): AwsError | null {
-  const bad = (message: string): AwsError => ({ code: "InvalidParameterValue", message });
-  if (tags.length > 50) return { code: "TagLimitExceeded", message: "A resource can have at most 50 tags." };
-  const length = (s: string) => [...s].length;
-  for (const { key, value } of tags) {
-    if (!key) return bad("Tag keys can't be empty.");
-    if (length(key) > 128) return bad(`Tag key '${key.slice(0, 20)}...' is longer than 128 characters.`);
-    if (length(value) > 256) return bad(`The value of tag '${key}' is longer than 256 characters.`);
-    if (key.startsWith("aws:")) return bad(`Tag key '${key}' starts with aws:, which is reserved for AWS use.`);
-  }
-  const keys = tags.map((g) => g.key);
-  const twice = keys.find((k, i) => keys.indexOf(k) !== i);
-  return twice === undefined ? null : bad(`Tag key '${twice}' is there twice. Each key can have only one value (keys are case-sensitive).`);
-}
-
 /** Replace all of a resource's tags. */
 export function setTags(t: AwsTopology, id: string, tags: Tag[]): Result {
   const problem = tagProblem(tags);
   if (problem) return { error: problem };
-  return { topology: { ...t, vpcs: replace(t.vpcs, id, { tags }), subnets: replace(t.subnets, id, { tags }), routeTables: replace(t.routeTables, id, { tags }) } };
+  const set = <T extends Resource>(list: T[]): T[] => list.map((x) => (x.id === id ? { ...x, tags } : x));
+  return { topology: {
+    ...t, vpcs: set(t.vpcs), subnets: set(t.subnets), routeTables: set(t.routeTables),
+    securityGroups: set(t.securityGroups), networkAcls: set(t.networkAcls), prefixLists: set(t.prefixLists),
+  } };
 }
 
 /** Everything wrong with a whole network, for ones that weren't built with the actions above (templates now, imports later). */
@@ -169,6 +161,7 @@ export function validate(t: AwsTopology): AwsError[] {
     problems.push(subnetCidrProblem(s.cidr, vpc, t.subnets.slice(0, i).filter((x) => x.vpcId === vpc.id)));
     if (s.routeTableId) { const r = associateRouteTable(t, s.id, s.routeTableId); if (r.error) add(r); }
   });
-  for (const r of [...t.vpcs, ...t.subnets, ...t.routeTables]) problems.push(tagProblem(r.tags));
+  problems.push(...securityGroupProblems(t), ...networkAclProblems(t), ...prefixListProblems(t));
+  for (const r of [...t.vpcs, ...t.subnets, ...t.routeTables, ...t.securityGroups, ...t.networkAcls, ...t.prefixLists]) problems.push(tagProblem(r.tags));
   return problems.filter((p): p is AwsError => !!p);
 }

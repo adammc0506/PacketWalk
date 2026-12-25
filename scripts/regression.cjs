@@ -407,6 +407,122 @@ async function awsNetwork(browser) {
   await s.ctx.close();
 }
 
+/** Step 1.2: security groups, network ACLs and prefix lists, starting from a save made before they existed. */
+async function awsSecurity(browser) {
+  const vpcId = "vpc-0abcdef0123456789";
+  const topology = {
+    region: "eu-west-2", vpcs: [{ id: vpcId, tags: [{ key: "Name", value: "old" }], cidrs: ["10.2.0.0/16"], mainRouteTableId: "rtb-1" }],
+    subnets: [{ id: "subnet-1", tags: [{ key: "Name", value: "web-a" }], vpcId, az: "eu-west-2a", cidr: "10.2.0.0/24" }], routeTables: [{ id: "rtb-1", tags: [], vpcId, routes: [] }],
+  };
+  const s = await open(browser, { "packetwalk.aws.sandbox.v1": JSON.stringify({ topology, startId: "empty", visited: [] }) });
+  const main = s.page.locator("main");
+  const label = (t) => `aws security: ${t}`;
+  const button = (name) => main.getByRole("button", { name, exact: true });
+  const submit = (name) => main.locator("form").getByRole("button", { name, exact: true }).click();
+  const field = (name) => main.getByLabel(name, { exact: true });
+  const refused = async (code, what) => check(await until(async () => (await main.locator('[role="alert"]').innerText({ timeout: 1000 }).catch(() => "")).startsWith(code)), label(`${what} is refused with ${code}`));
+  const rows = async (n, what) => check(await until(async () => (await main.locator("table.grid tbody tr").count()) === n), label(what));
+  const says = async (text, what) => check(await until(async () => (await main.locator('[role="status"]').innerText()).includes(text)), label(what));
+  const here = () => s.page.evaluate(() => window.location.hash);
+  // The old save's VPC has its defaults.
+  await go(s, `#/aws/vpcs/${vpcId}`);
+  await headingIs(s, label("the old save's VPC opens"), (h) => h === "old | Details");
+  check(/default/.test(await main.locator(".essentials").innerText()) && (await main.locator('a[href="#/aws/networkacls/acl-0abcdef0123456789"]').count()) === 1, label("the old save's VPC has a default group and network ACL"));
+  await go(s, "#/aws/securitygroups/sg-0abcdef0123456789");
+  await button("Delete security group").click();
+  await refused("CannotDelete", "deleting the default group");
+  // A prefix list, then a group that uses it.
+  await go(s, "#/aws/prefixlists");
+  await button("Create prefix list").click();
+  await field("Prefix list name").fill("offices");
+  await submit("Create prefix list");
+  await headingIs(s, label("the new prefix list opens"), (h) => h === "offices | Entries", false);
+  const list = await here();
+  await field("CIDR block").fill("203.0.113.9/24");
+  await submit("Add entry");
+  await rows(1, "prefix list entry added");
+  await go(s, "#/aws/securitygroups");
+  await button("Create security group").click();
+  await field("Security group name").fill("default");
+  await field("Description").fill("Web servers");
+  await submit("Create security group");
+  await refused("InvalidGroup.Reserved", "a second default group");
+  await field("Security group name").fill("web");
+  await submit("Create security group");
+  await headingIs(s, label("the new group opens"), (h) => h === "web | Inbound rules", false);
+  const group = await here();
+  await button("Add rule").click();
+  await field("Port range").fill("90-80");
+  await field("Source").fill("0.0.0.0/0");
+  await submit("Save rule");
+  await refused("InvalidPermission.Malformed", "a backwards port range");
+  await main.getByRole("combobox", { name: "Type", exact: true }).selectOption("HTTPS");
+  await submit("Save rule");
+  await rows(1, "HTTPS rule added");
+  await button("Add rule").click();
+  await main.getByRole("combobox", { name: "Type", exact: true }).selectOption("SSH");
+  await main.getByRole("combobox", { name: "Source type", exact: true }).selectOption("prefixListId");
+  await submit("Save rule");
+  await rows(2, "prefix list rule added");
+  await field("Source address").fill("203.0.113.10");
+  await says("Allowed by rule 1 ", "HTTPS is allowed");
+  await field("Destination port").fill("22");
+  await says("Allowed by rule 2 ", "SSH is allowed from the prefix list");
+  await field("Source address").fill("198.51.100.1");
+  await says("Blocked", "SSH is blocked from elsewhere");
+  await everyTab(s, "aws security group");
+  await go(s, list);
+  await everyTab(s, "aws prefix list");
+  await button("Delete prefix list").click();
+  await refused("DependencyViolation", "deleting a prefix list in use");
+  await go(s, group);
+  await button("Edit rule 1").click();
+  await main.getByRole("combobox", { name: "Type", exact: true }).selectOption("HTTP");
+  await submit("Save rule");
+  check(await until(async () => (await main.locator("tbody tr").first().innerText()).startsWith("HTTP\t")), label("a rule is edited"));
+  await button("Delete rule 2").click();
+  await rows(1, "a rule is deleted");
+  // A custom network ACL: denies all, then first match decides.
+  await go(s, "#/aws/networkacls");
+  await button("Create network ACL").click();
+  await field("Name (optional)").fill("strict");
+  await submit("Create network ACL");
+  await headingIs(s, label("the new network ACL opens"), (h) => h === "strict | Inbound rules", false);
+  const acl = await here();
+  await rows(1, "a new network ACL has only the * rule");
+  await field("Source address").fill("192.0.2.5");
+  await says("Denied by rule *", "everything is denied at first");
+  await button("Add new rule").click();
+  await main.getByRole("combobox", { name: "Type", exact: true }).selectOption("HTTPS");
+  await submit("Save rule");
+  await says("Allowed by rule 100", "HTTPS is allowed");
+  await button("Add new rule").click();
+  await field("Rule number").fill("100");
+  await main.getByRole("combobox", { name: "Type", exact: true }).selectOption("All traffic");
+  await submit("Save rule");
+  await refused("NetworkAclEntryAlreadyExists", "a rule number twice");
+  await field("Rule number").fill("90");
+  await main.getByRole("combobox", { name: "Allow or deny", exact: true }).selectOption("deny");
+  await submit("Save rule");
+  await says("Denied by rule 90", "a lower deny wins");
+  await rows(3, "rules listed in number order");
+  await go(s, acl.replace("/inbound", "/associations"));
+  await main.getByRole("checkbox", { name: /web-a/ }).check();
+  check(await until(async () => (await main.locator("tbody tr", { hasText: "web-a" }).innerText()).includes("This one")), label("the subnet is associated"));
+  await everyTab(s, "aws network ACL");
+  await button("Delete network ACL").click();
+  await refused("DependencyViolation", "deleting a network ACL in use");
+  await go(s, "#/aws/subnets/subnet-1/networkacl");
+  await rows(4, "the subnet shows its network ACL's rules");
+  await go(s, "#/aws/map");
+  check(await until(async () => (await main.locator(".aws-map").innerText().catch(() => main.locator(".aws-map").textContent())).includes("strict")), label("the map names the network ACL"));
+  await s.page.reload();
+  await go(s, acl);
+  await rows(3, "still there after a reload");
+  noErrors(s, "aws security");
+  await s.ctx.close();
+}
+
 /** Labs and Compare: shown in the frame of the cloud last used, with working links, filters and "Equivalent in ..." lines. */
 async function sharedPages(browser) {
   const s = await open(browser);
@@ -472,7 +588,7 @@ async function sharedPages(browser) {
   const started = Date.now();
   const browser = await chromium.launch();
   // Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

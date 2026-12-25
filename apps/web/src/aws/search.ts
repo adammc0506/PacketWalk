@@ -15,5 +15,8 @@ export function awsSearch(q: string, t: aws.AwsTopology = aws.emptyTopology()): 
     ...resources("vpcs", "VPC", t.vpcs, (v: aws.Vpc) => v.cidrs),
     ...resources("subnets", "Subnet", t.subnets, (s: aws.Subnet) => [s.cidr]),
     ...resources("routetables", "Route table", t.routeTables),
+    ...resources("securitygroups", "Security group", t.securityGroups, (g: aws.SecurityGroup) => [g.name, g.description]),
+    ...resources("networkacls", "Network ACL", t.networkAcls),
+    ...resources("prefixlists", "Prefix list", t.prefixLists, (p: aws.PrefixList) => [p.name, ...p.entries.map((e) => e.cidr)]),
   ];
 }

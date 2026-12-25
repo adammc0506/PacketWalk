@@ -51,7 +51,7 @@ function CreateVpc({ onClose }: { onClose: () => void }) {
         <label>Name tag (optional)<input value={name} onChange={(e) => setName(e.target.value)} placeholder="my-vpc" /></label>
         <label>IPv4 CIDR block<input className="mono" value={cidr} onChange={(e) => setCidr(e.target.value)} required /></label>
       </div>
-      <p className="hint">Between /16 and /28, best from 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16. This block can't be changed later, but you can add more. A main route table is created with the VPC. IPv6 and IPAM aren't simulated.</p>
+      <p className="hint">Between /16 and /28, best from 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16. This block can't be changed later, but you can add more. A main route table, a default security group and a default network ACL are created with the VPC. IPv6 and IPAM aren't simulated.</p>
       <div className="actions"><button className="cmd primary" type="submit">Create VPC</button><button className="cmd" type="button" onClick={onClose}>Cancel</button></div>
     </form>
   );
@@ -70,7 +70,7 @@ export function VpcPage({ id, tab = "details" }: { id: string; tab?: string }) {
   return (
     <AwsBlade page="vpcs" list="Your VPCs" resource={vpc} type="VPC" icon="i-vnet" tabs={TABS} tab={tab}
       actions={<DeleteButton label="Delete VPC" back={awsHref("vpcs")} run={run} action={(d) => aws.deleteVpc(d, id)}
-        confirmText={`Delete ${aws.labelOf(vpc)}? Its ${subnets.length} subnet(s) and ${tables.length} route table(s) are deleted with it, as in the AWS console.`} />}>
+        confirmText={`Delete ${aws.labelOf(vpc)}? Its ${subnets.length} subnet(s) and ${tables.length} route table(s), and its security groups and network ACLs, are deleted with it, as in the AWS console.`} />}>
       <Refusal error={error} onDismiss={clear} />
       {tab === "details" && (
         <Essentials rows={[
@@ -78,6 +78,8 @@ export function VpcPage({ id, tab = "details" }: { id: string; tab?: string }) {
           ["IPv4 CIDR (primary)", <span className="mono">{vpc.cidrs[0]}</span>],
           ["Secondary CIDRs", <a href={awsHref("vpcs", id, "cidrs")}>{vpc.cidrs.slice(1).join(", ") || "None"}</a>],
           ["Main route table", <ResourceLink page="routetables" of={tables.find((r) => r.id === vpc.mainRouteTableId)} />],
+          ["Default security group", <ResourceLink page="securitygroups" of={t.securityGroups.find((g) => g.vpcId === id && aws.isDefaultGroup(g))} />],
+          ["Default network ACL", <ResourceLink page="networkacls" of={t.networkAcls.find((a) => a.id === vpc.defaultNetworkAclId)} />],
           ["Subnets", <a href={awsHref("vpcs", id, "subnets")}>{subnets.length}</a>],
           ["Route tables", tables.length],
           ["Amazon DNS server", <span className="mono">{aws.dnsServerIp(vpc)}</span>],

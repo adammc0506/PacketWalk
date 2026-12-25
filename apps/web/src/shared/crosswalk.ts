@@ -79,14 +79,19 @@ export const CROSSWALK: CrossTopic[] = [
   ] },
   { id: "security", title: "Security", rows: [
     {
-      id: "security-groups", azure: { name: "Network security groups", page: "nsgs" }, aws: { name: "Security groups", page: "securitygroups" },
+      id: "security-groups", azure: { name: "Network security groups", page: "nsgs" }, aws: { name: "Security groups", page: "securitygroups", built: true },
       difference: "Both are stateful. An Azure group allows or denies in priority order and stops at the first match. An AWS security group has allow rules only, and all of them are checked.",
       sources: [`${LEARN}virtual-network/network-security-groups-overview`, `${AWS}vpc/latest/userguide/infrastructure-security.html`],
     },
     {
-      id: "network-acls", azure: { name: "Network security groups on a subnet", page: "nsgs" }, aws: { name: "Network ACLs", page: "networkacls" },
+      id: "network-acls", azure: { name: "Network security groups on a subnet", page: "nsgs" }, aws: { name: "Network ACLs", page: "networkacls", built: true },
       difference: "A network ACL also allows and denies in order, but it's stateless: replies need a rule of their own. Forgetting that is the classic mistake for someone used to Azure.",
       sources: [`${LEARN}virtual-network/network-security-groups-overview`, `${AWS}vpc/latest/userguide/infrastructure-security.html`],
+    },
+    {
+      id: "prefix-lists", azure: { name: "IP Groups (not simulated)" }, aws: { name: "Managed prefix lists", page: "prefixlists", built: true },
+      difference: "Both are named sets of address ranges. An Azure IP Group is for Azure Firewall rules. An AWS prefix list works in security group rules and route tables, and counts there as its maximum size, not as one rule.",
+      sources: [`${LEARN}firewall/ip-groups`, `${AWS}vpc/latest/userguide/managed-prefix-lists.html`],
     },
     {
       id: "firewall", azure: { name: "Firewalls", page: "firewalls" }, aws: { name: "Network Firewall", page: "firewalls" },

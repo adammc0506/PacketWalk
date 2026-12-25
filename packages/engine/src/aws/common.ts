@@ -1,0 +1,42 @@
+// What every kind of action needs: quotas, "not found" refusals, and names and tags.
+import { refuse, type AwsError } from "./errors";
+import type { Resource, Tag } from "./topology";
+
+/** Default quotas. AWS raises them on request; PacketWalk doesn't. https://docs.aws.amazon.com/vpc/latest/userguide/amazon-vpc-limits.html */
+export const QUOTAS = {
+  vpcsPerRegion: 5, subnetsPerVpc: 200, cidrsPerVpc: 5, routeTablesPerVpc: 200,
+  securityGroupsPerRegion: 2500,
+  /** Inbound and outbound are counted apart. A prefix list counts as its maximum number of entries. */
+  rulesPerSecurityGroup: 60,
+  networkAclsPerVpc: 200,
+  /** Inbound and outbound are counted apart. */
+  rulesPerNetworkAcl: 20,
+  prefixListsPerRegion: 100, entriesPerPrefixList: 1000,
+} as const;
+
+export const nameTag = (name?: string): Tag[] => (name?.trim() ? [{ key: "Name", value: name.trim() }] : []);
+export const noVpc = (id: string) => refuse("InvalidVpcID.NotFound", `The vpc ID '${id}' does not exist`);
+export const noSubnet = (id: string) => refuse("InvalidSubnetID.NotFound", `The subnet ID '${id}' does not exist`);
+export const noTable = (id: string) => refuse("InvalidRouteTableID.NotFound", `The routeTable ID '${id}' does not exist`);
+
+export const replace = <T extends Resource>(list: T[], id: string, change: Partial<T>): T[] => list.map((x) => (x.id === id ? { ...x, ...change } : x));
+
+export const noGroup = (id: string) => refuse("InvalidGroup.NotFound", `The security group '${id}' does not exist`);
+export const noAcl = (id: string) => refuse("InvalidNetworkAclID.NotFound", `The networkAcl ID '${id}' does not exist`);
+export const noPrefixList = (id: string) => refuse("InvalidPrefixListID.NotFound", `The prefix list ID '${id}' does not exist`);
+
+/** Limits on tags: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/Using_Tags.html */
+export function tagProblem(tags: Tag[]): AwsError | null {
+  const bad = (message: string): AwsError => ({ code: "InvalidParameterValue", message });
+  if (tags.length > 50) return { code: "TagLimitExceeded", message: "A resource can have at most 50 tags." };
+  const length = (s: string) => [...s].length;
+  for (const { key, value } of tags) {
+    if (!key) return bad("Tag keys can't be empty.");
+    if (length(key) > 128) return bad(`Tag key '${key.slice(0, 20)}...' is longer than 128 characters.`);
+    if (length(value) > 256) return bad(`The value of tag '${key}' is longer than 256 characters.`);
+    if (key.startsWith("aws:")) return bad(`Tag key '${key}' starts with aws:, which is reserved for AWS use.`);
+  }
+  const keys = tags.map((g) => g.key);
+  const twice = keys.find((k, i) => keys.indexOf(k) !== i);
+  return twice === undefined ? null : bad(`Tag key '${twice}' is there twice. Each key can have only one value (keys are case-sensitive).`);
+}

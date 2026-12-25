@@ -5,7 +5,7 @@ import { BladeLayout, Empty } from "../../shared/ui";
 import { useAwsStore } from "../store";
 
 // Layout, in SVG units.
-const COL = 214, GAP = 10, PAD = 14, HEAD = 56, ZONE = 24, SUB = 66, EDGE = 12;
+const COL = 214, GAP = 10, PAD = 14, HEAD = 56, ZONE = 24, SUB = 83, EDGE = 12;
 const WIDTH = 2 * EDGE + 2 * PAD + aws.AVAILABILITY_ZONES.length * COL + (aws.AVAILABILITY_ZONES.length - 1) * GAP;
 
 /** Shorten `text` to `max` characters; the whole of it stays in the tooltip. */
@@ -16,6 +16,12 @@ const shown = (r: aws.Resource, max: number) => fit(aws.nameOf(r) || r.id, max);
 const tableText = (t: aws.AwsTopology, s: aws.Subnet) => {
   const used = aws.routeTableFor(t, s);
   return !used ? "no route table" : used.explicit ? `${aws.nameOf(used.table) || used.table.id}${aws.isMain(t, used.table) ? " (main)" : ""}` : "main route table";
+};
+
+/** "default", or the network ACL's name or id. */
+const aclText = (t: aws.AwsTopology, s: aws.Subnet) => {
+  const acl = aws.networkAclFor(t, s);
+  return !acl ? "no network ACL" : aws.isDefaultAcl(t, acl) ? "default network ACL" : aws.nameOf(acl) || acl.id;
 };
 
 export function AwsMap({ vpcs }: { vpcs: aws.Vpc[] }) {
@@ -51,11 +57,12 @@ export function AwsMap({ vpcs }: { vpcs: aws.Vpc[] }) {
                     const sy = top + ZONE + j * (SUB + GAP);
                     return (
                       <a key={s.id} href={awsHref("subnets", s.id)}>
-                        <title>{`Subnet ${aws.labelOf(s)}: ${s.cidr}, ${tableText(t, s)}`}</title>
+                        <title>{`Subnet ${aws.labelOf(s)}: ${s.cidr}, ${tableText(t, s)}, ${aclText(t, s)}`}</title>
                         <rect x={x + 6} y={sy} width={COL - 12} height={SUB} rx="8" className="subnet-box" />
                         <text x={x + 16} y={sy + 20} className="subnet-name">{shown(s, 26)}</text>
                         <text x={x + 16} y={sy + 37} className="vm-ip">{s.cidr}</text>
                         <text x={x + 16} y={sy + 54} className="az-name">⇄ {fit(tableText(t, s), 28)}</text>
+                        <text x={x + 16} y={sy + 71} className="az-name">⛨ {fit(aclText(t, s), 28)}</text>
                       </a>
                     );
                   })}
@@ -75,7 +82,7 @@ export function AwsMapPage() {
     <BladeLayout home={awsHref()} crumbs={[{ label: "Network map" }]} title="Network map" type="Live map of this network: click anything to open it" icon="i-map">
       {t.vpcs.length === 0 ? <Empty>Nothing to draw yet. <a href={awsHref("vpcs")}>Create a VPC</a></Empty> : (
         <>
-          <p className="hint">Each subnet sits in one Availability Zone's column. ⇄ is the route table it uses.</p>
+          <p className="hint">Each subnet sits in one Availability Zone's column. ⇄ is the route table it uses, ⛨ its network ACL.</p>
           <AwsMap vpcs={t.vpcs} />
         </>
       )}

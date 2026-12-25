@@ -712,6 +712,12 @@ label.check input { width: auto; }
 
 /* AWS side */
 .i-subnet { background: #2d6f9e; } .i-subnet::before { content: "⊟"; font-size: 1.2em; }
+.i-pl { background: #7a4a12; } .i-pl::before { content: "≔"; font-size: 1.2em; }
+.i-sg { background: #138a5b; } .i-sg::before { content: "◈"; font-size: 1.3em; }
+.i-acl { background: #a4262c; } .i-acl::before { content: "⛨"; font-size: 1.05em; }
+.rule-actions { white-space: nowrap; }
+.rule-actions button + button { margin-left: 12px; }
+.aws-after { margin-top: 14px; }
 .aws-pick { max-width: 460px; margin: 14px 0 6px; }
 .aws-check { width: 18px; height: 18px; padding: 0; }
 .aws-map svg { min-width: 680px; max-width: 1000px; }
