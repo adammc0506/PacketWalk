@@ -13,7 +13,8 @@ import { vpcsOfZone } from "./hostedZones";
 import { vpcsOfRule } from "./resolver";
 import { firewallEndpoint } from "./networkFirewall";
 import { portBounds } from "./firewallInspection";
-import { ACCOUNT_ID, isRole, policyArn } from "./iam";
+import { currentAccountId } from "./accounts";
+import { arnOfPolicy, isRole } from "./iam";
 import { gatewayOf } from "./internetGateways";
 import { gatewayTableOf, isMain } from "./routes";
 import { isDefaultGroup } from "./securityGroups";
@@ -504,12 +505,12 @@ export function toTerraform(topology: AwsTopology): string {
   const REFERENCE = "\u0000";
   /** A policy as an argument. A text that starts with REFERENCE is an expression, not a text. */
   const json = (document: unknown): string => {
-    const text = JSON.stringify(document, null, 2).replace(/"(?:[^"\\]|\\.)*"/g, (x) => { const s = JSON.parse(x) as string; return s.startsWith(REFERENCE) ? s.slice(1) : str(s).replaceAll(ACCOUNT_ID, "${data.aws_caller_identity.current.account_id}"); });
+    const text = JSON.stringify(document, null, 2).replace(/"(?:[^"\\]|\\.)*"/g, (x) => { const s = JSON.parse(x) as string; return s.startsWith(REFERENCE) ? s.slice(1) : str(s).replaceAll(currentAccountId(t), "${data.aws_caller_identity.current.account_id}"); });
     return `jsonencode(${text})`;
   };
   const documents: unknown[] = [t.iamPolicies.map(defaultDocument), t.iamRoles.map((r) => exportedTrust(t, r, () => "").document)];
   let account = false;
-  mapTexts(documents, (s) => { account ||= inThisAccount(s); });
+  mapTexts(documents, (s) => { account ||= inThisAccount(t, s); });
   if (account) out.push("", 'data "aws_caller_identity" "current" {}');
   if (policiesNameIds(t)) comment(POLICY_IDS_TEXT);
   for (const p of t.iamPolicies) {
@@ -518,7 +519,7 @@ export function toTerraform(topology: AwsTopology): string {
   }
   const policyAttachment = { user: uniqueNames(identifier), role: uniqueNames(identifier) };
   const attach = (kind: "user" | "role", address: string, arns: string[]) => arns.forEach((arn) => {
-    const p = t.iamPolicies.find((x) => policyArn(x.name) === arn);
+    const p = t.iamPolicies.find((x) => arnOfPolicy(x) === arn);
     resource(`aws_iam_${kind}_policy_attachment.${policyAttachment[kind](`${address.split(".")[1]} ${arn.split("/").pop()}`)}`, [[kind, `${address}.name`], ["policy_arn", p ? `${iamPolicy(p)}.arn` : str(arn)]]);
   });
   for (const u of t.iamUsers) { resource(iamUser(u), [["name", str(u.name)], tagsOf(u.tags)]); attach("user", iamUser(u), u.policyArns); }

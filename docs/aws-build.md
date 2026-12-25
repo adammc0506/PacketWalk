@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 7.2 by 0d399f25 at 2026-12-25T20:42:47Z
+Claim: none
 
 ## Claiming a step
 
@@ -223,8 +223,11 @@ Vendor docs, for every step:
   Every edit in the AWS side is refused with AWS's own message when the user's policies don't allow its API actions.
 - [x] **7.1b IAM roles and export.** Roles with a trust policy (Principal, sts:AssumeRole), switching to a role from the switcher, the role's permissions instead of the user's, and users, roles and policies in the CloudFormation and Terraform exports.
   Done when: a user who may assume a role gets its permissions and loses their own; both sides (the user's policy and the trust policy) are tested; the export hint about IAM on the export page is gone, and the crosswalk row says roles again.
-- [ ] **7.2 Organizations.** Accounts, OUs, SCPs (they limit, never grant; the management account is exempt: verify). Resources live in
-  accounts; cross-account peering and TGW sharing through RAM.
+- [x] **7.2a Organizations: accounts, OUs and SCPs.** (7.2 was split.) Accounts in a tree of OUs, service control policies that limit and never grant (the management account is exempt), resources that live in one account, and switching to `OrganizationAccountAccessRole` in a member account.
+- [ ] **7.2b Peering between accounts, and the organization in the exports.** A VPC peering connection requested from one account and accepted in the other, with `ownerId` on both sides; accounts, OUs and SCPs in CloudFormation and Terraform.
+  Done when: tests cover the walk both ways between two accounts, who may accept, reject and delete, and security group references across accounts. Then update the hints in `pages/organization.tsx` ("Neither is anything shared") and `pages/export.tsx` ("The organization itself").
+- [ ] **7.2c Transit gateway sharing through RAM.** A resource share in the organization, attachments made by a member account, and which account may do what with the transit gateway.
+  Done when: tests cover a shared and an unshared gateway, and what the participant can't change.
 - [ ] **7.3 Landing zone.** Starter with security, network and workload accounts from AWS's published guidance, an explainer page like the Azure
   one, and the lab "An SCP blocks the new VPC".
 
@@ -844,3 +847,14 @@ In `walk.ts`: `overLink`, `overVif`, `vifDown`, `knownBy`, `oneSite`, and `devic
 - Not settled by the docs, so our choice: the session has the user's name; sts:AssumeRole counts as a request to London (aws:RequestedRegion); white space counts towards the 2,048 characters; a Deny for the account applies to all its users and roles; a role that's deleted while in use gives the user their own permissions back. The console shows its own general message when a switch fails, we show the API's.
 - Simplified, and said on screen: sessions don't end by themselves, only edits are checked. Not simulated: external IDs, MFA, session policies and tags, federation, services that use a role, permissions boundaries, changing a role's description or session length, users and roles of other accounts in a trust policy (the whole account can be named).
 - For 7.2: `names()` in `iamRoles.ts` compares with one `ACCOUNT_ID`; a user of another account needs both policies, also when named directly. An SCP limits roles and users alike, so it belongs in `decide`. For 8.3: a pipeline's role needs a service principal, which no actor matches yet.
+
+**7.2a Organizations: accounts, OUs and SCPs (2026-12-25).** Engine: `organizations.ts` (the organization, accounts, OUs, SCPs, `evaluateScps`), `accounts.ts` (`ownerOf`, `currentAccountId`, `accountView`, `mergeAccount`). `iam.ts` has `judge`: `decide` with the SCPs on top. Web: `pages/organization.tsx`, `SCP_EXAMPLES`. State: `organization`, and `ownerId` on what's in a member account. Tests: `test/aws/organizations.test.ts`; "aws organization" in `regression.cjs`.
+- Everything stays in one `AwsTopology`. **`ownerId` absent means the first account (123456789012), which becomes the management account**, so older saves and networks without an organization are untouched: `accountView` returns the very same object then.
+- Pages get `topology`, which is `accountView`: one account's part, with `whole` pointing at everything. Actions run on that part, so quotas, names and overlapping blocks count per account without any change to them, and `mergeAccount` puts the result back and stamps what's new. Terminals use the store's `whole`. An action that has to look at other accounts uses `wholeOf(t)`, as `createBucket`, `freePublicIp` and `assumeRole` do.
+- The account someone works in follows from the role they switched to, or else the user. A new member account has no root user to sign in with, so the way in is a user of the management account who switches to the account's role.
+- Pages used (docs.aws.amazon.com), Organizations guide: orgs_manage_policies_scps, _scps_evaluation (all seven scenarios are tests), _scps_syntax, orgs_reference_limits, orgs_manage_accounts_create, _access, _access-cross-account-role, _close, move_account_to_ou, orgs_manage_org_delete, orgs_tutorials_basic. API: CreateOrganization, DeleteOrganization, CreateOrganizationalUnit, DeleteOrganizationalUnit, CreateAccount, CreateAccountStatus, MoveAccount, CloseAccount, CreatePolicy, AttachPolicy, DetachPolicy, DeletePolicy, EnablePolicyType.
+  IAM guide: troubleshoot_access-denied, reference_policies_evaluation-logic_policy-eval-denyallow, reference_policies_evaluation-logic-cross-account. Service Authorization Reference: list_awsorganizations. Account Management: manage-acct-closing. WebFetch only opens pages that a WebSearch in the same run has returned (or that a fetched page links to), so search first.
+- Not settled by the docs, so our choice: the SCP syntax page says an Allow can only have `*` as its Resource, and its table lists NotResource for Allow, so that one is refused as not simulated; an OU's name is unique within its parent; requests to Organizations count as us-east-1; the management account can be moved like any other (the page says "accounts in your organization").
+- Simplified, and said on screen: an account is there at once; closing it deletes what's in it and it can't be reopened, and a button lets the 90 days pass; looking at the organization needs no permission. Not simulated: invitations, leaving, delegated administrators, resource control policies, IAM Identity Center, renaming, tags on accounts, OUs and SCPs, the four-day and thirty-day limits.
+- An instance that lists another account's bucket gets AccessDenied: bucket policies here only name distributions.
+- For 7.2b: both VPCs are in this account in `peering.ts` and `requiredActions`; `accountView` filters by owner, so a connection has to show in both accounts' views, and `mergeAccount` replaces everything the view's account owns. For 7.3's lab: the `aws:PrincipalArn` key, which AWS's SCP examples use to exempt a role, isn't simulated.

@@ -202,17 +202,17 @@ export const CROSSWALK: CrossTopic[] = [
   ] },
   { id: "governance", title: "Governance, identity and code", rows: [
     {
-      id: "accounts", azure: { name: "Subscriptions", page: "subscription" }, aws: { name: "AWS accounts", page: "accounts" },
+      id: "accounts", azure: { name: "Subscriptions", page: "subscription" }, aws: { name: "AWS accounts", page: "accounts", built: true },
       difference: "Azure's equivalent of an AWS account is a subscription. AWS runs the organisation from a dedicated management account; Azure does that at the tenant, with no account needed just for management.",
       sources: [`${LEARN}architecture/aws-professional/accounts`],
     },
     {
-      id: "organizations", azure: { name: "Management groups", page: "managementgroups" }, aws: { name: "Organizational units", page: "organization" },
+      id: "organizations", azure: { name: "Management groups", page: "managementgroups" }, aws: { name: "Organizational units", page: "accounts", built: true },
       difference: "Both arrange subscriptions or accounts into a tree that policies are applied to. In AWS, service control policies don't affect the management account.",
       sources: [`${LEARN}architecture/aws-professional/accounts`, `${AWS}organizations/latest/userguide/orgs_manage_policies_scps.html`],
     },
     {
-      id: "policy", azure: { name: "Policy", page: "policy" }, aws: { name: "Service control policies", page: "scps" },
+      id: "policy", azure: { name: "Policy", page: "policy" }, aws: { name: "Service control policies", page: "scps", built: true },
       difference: "Azure Policy looks at a resource's properties, whoever made the change. A service control policy limits what users and roles may do, and never grants anything.",
       sources: [`${LEARN}governance/policy/overview`, `${AWS}organizations/latest/userguide/orgs_manage_policies_scps.html`],
     },

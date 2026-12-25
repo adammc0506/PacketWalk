@@ -25,7 +25,8 @@ import { vpcsOfZone } from "./hostedZones";
 import { vpcsOfRule } from "./resolver";
 import { firewallEndpoint } from "./networkFirewall";
 import { portBounds } from "./firewallInspection";
-import { ACCOUNT_ID, isRole, policyArn } from "./iam";
+import { currentAccountId } from "./accounts";
+import { arnOfPolicy, isRole } from "./iam";
 import { gatewayOf } from "./internetGateways";
 import { networkAclFor } from "./networkAcls";
 import { gatewayTableOf, isMain, routeTableFor } from "./routes";
@@ -550,7 +551,7 @@ export function toCloudFormation(topology: AwsTopology): string {
   }
 
   // -- IAM. The account number in an ARN becomes that of the account it's deployed in. "${!Literal}" is written for a "${Literal}" of the policy's own: https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/intrinsic-function-reference-sub.html
-  const own = (document: unknown) => mapTexts(document, (s) => (inThisAccount(s) ? { "Fn::Sub": s.replaceAll("${", "${!").replaceAll(ACCOUNT_ID, "${AWS::AccountId}") } : s)) as Yaml;
+  const own = (document: unknown) => mapTexts(document, (s) => (inThisAccount(t, s) ? { "Fn::Sub": s.replaceAll("${", "${!").replaceAll(currentAccountId(t), "${AWS::AccountId}") } : s)) as Yaml;
   const [iamPolicy, iamUser, iamRole] = ["Policy", "User", "Role"].map(names);
   if (policiesNameIds(t)) comment(POLICY_IDS_TEXT);
   for (const p of t.iamPolicies) {
@@ -558,7 +559,7 @@ export function toCloudFormation(topology: AwsTopology): string {
     if (p.tags.length) comment(POLICY_TAGS_TEXT(p));
     resource(iamPolicy(p), "AWS::IAM::ManagedPolicy", { ManagedPolicyName: p.name, Description: p.description, PolicyDocument: own(defaultDocument(p)) });
   }
-  const attached = (arns: string[]) => arns.map((arn) => { const p = t.iamPolicies.find((x) => policyArn(x.name) === arn); return p ? ref(iamPolicy(p)) : arn; });
+  const attached = (arns: string[]) => arns.map((arn) => { const p = t.iamPolicies.find((x) => arnOfPolicy(x) === arn); return p ? ref(iamPolicy(p)) : arn; });
   for (const u of t.iamUsers) resource(iamUser(u), "AWS::IAM::User", { UserName: u.name, ManagedPolicyArns: attached(u.policyArns), Tags: tagList(u.tags) });
   for (const r of t.iamRoles) {
     const { document, notes } = exportedTrust(t, r, (x) => getAtt(isRole(x) ? iamRole(x) : iamUser(x), "Arn"));

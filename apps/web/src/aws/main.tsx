@@ -25,6 +25,7 @@ import { TargetGroupPage, TargetGroupsPage } from "./pages/targetGroups";
 import { FirewallPage, FirewallPoliciesPage, FirewallPolicyPage, FirewallsPage, RuleGroupPage, RuleGroupsPage } from "./pages/networkFirewall";
 import { NatGatewayPage, NatGatewaysPage } from "./pages/natGateways";
 import { NetworkAclPage, NetworkAclsPage } from "./pages/networkAcls";
+import { AccountsPage, OrganizationTargetPage, ScpPage, ScpsPage } from "./pages/organization";
 import { PeeringPage, PeeringsPage } from "./pages/peerings";
 import { PrefixListPage, PrefixListsPage } from "./pages/prefixLists";
 import { ReachabilityPage } from "./pages/reachability";
@@ -43,9 +44,11 @@ export function AwsSearch() {
 }
 
 /** The console shows the current Region's name in its navigation bar: https://docs.aws.amazon.com/awsconsolehelpdocs/latest/gsg/select-region-procedure.html */
-export const RegionLabel = () => (
-  <span className="region" title="The Region PacketWalk simulates"><span className="sr-only">Region: </span><span className="region-name">{aws.REGION.name} </span>{aws.REGION.code}</span>
-);
+export function RegionLabel() {
+  const { topology: t } = useAwsStore();
+  const account = t.organization?.accounts.find((a) => a.id === aws.currentAccountId(t));
+  return <span className="region" title="The Region PacketWalk simulates">{account && <><span className="sr-only">Account: </span>{account.name} · </>}<span className="sr-only">Region: </span><span className="region-name">{aws.REGION.name} </span>{aws.REGION.code}</span>;
+}
 
 /** The right-hand end of the top bar. */
 export const AwsTools = () => <><UserSwitcher /><RegionLabel /></>;
@@ -91,6 +94,8 @@ function AwsPage({ route: [kind, id, tab] }: { route: string[] }) {
   if (kind === "iamusers") return id ? <IamUserPage key={id} id={id} tab={tab} /> : <IamUsersPage />;
   if (kind === "iamroles") return id ? <IamRolePage key={id} id={id} tab={tab} /> : <IamRolesPage />;
   if (kind === "iampolicies") return id ? <IamPolicyPage key={id} id={id} tab={tab} /> : <IamPoliciesPage />;
+  if (kind === "accounts") return id ? <OrganizationTargetPage key={id} id={id} tab={tab} /> : <AccountsPage />;
+  if (kind === "scps") return id ? <ScpPage key={id} id={id} tab={tab} /> : <ScpsPage />;
   if (kind === "reachability") return <ReachabilityPage />;
   if (kind === "export") return <AwsExportPage />;
   return <AwsNotFoundPage />;

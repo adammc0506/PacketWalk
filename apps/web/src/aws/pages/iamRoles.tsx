@@ -39,7 +39,7 @@ const trusted = (t: aws.AwsTopology, r: aws.IamRole) => [...new Set(aws.trustSta
 function CreateRole({ onClose }: { onClose: () => void }) {
   const { topology: t } = useAwsStore();
   const { error, run } = useAction();
-  const examples = trustExamples(aws.ACCOUNT_ID, t.iamUsers[0] && aws.userArn(t.iamUsers[0].name));
+  const examples = trustExamples(aws.currentAccountId(t), t.iamUsers[0] && aws.arnOfIdentity(t.iamUsers[0]));
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [example, setExample] = useState(examples[0].id);
@@ -75,7 +75,7 @@ export function IamRolePage({ id, tab = "permissions" }: { id: string; tab?: str
       <Refusal error={error} onDismiss={clear} />
       {tab === "permissions" && (
         <>
-          <Essentials rows={[["Role name", r.name], ["ARN", <span className="mono">{aws.roleArn(r.name)}</span>], ["Role ID", <span className="mono">{r.id}</span>], ["Description", r.description ?? "–"], ["In use", active ? `Yes, ${aws.signedInUser(t)!.name} has it now` : "No"]]} />
+          <Essentials rows={[["Role name", r.name], ["ARN", <span className="mono">{aws.arnOfIdentity(r)}</span>], ["Role ID", <span className="mono">{r.id}</span>], ["Description", r.description ?? "–"], ["In use", active ? `Yes, ${aws.signedInUser(t)!.name} has it now` : "No"]]} />
           <AttachedPolicies of={r} run={run} attach={aws.attachRolePolicy} detach={aws.detachRolePolicy} />
         </>
       )}
@@ -111,7 +111,7 @@ function WhoCanSwitch({ role }: { role: aws.IamRole }) {
       {everyone.length === 0 ? <Empty>There are no users yet.</Empty> : (
         <div className="grid-wrap"><table className="grid"><thead><tr><th>Who</th><th>Can switch</th><th>Why not</th></tr></thead>
           <tbody>{everyone.map(({ actor, problem }) => { const isRole = aws.isRole(actor.identity); return (
-            <tr key={actor.identity.id}><td><a href={awsHref(isRole ? "iamroles" : "iamusers", actor.identity.id)}>{actor.identity.name}</a>{isRole && " (role)"}</td><td><Status value={problem ? "Deny" : "Allow"} /></td><td className="aws-long">{problem?.message ?? "–"}</td></tr>
+            <tr key={actor.identity.id}><td>{aws.ownerOf(actor.identity) === aws.ownerOf(role) ? <a href={awsHref(isRole ? "iamroles" : "iamusers", actor.identity.id)}>{actor.identity.name}</a> : <>{actor.identity.name}, in {aws.accountLabel(t, aws.ownerOf(actor.identity))}</>}{isRole && " (role)"}</td><td><Status value={problem ? "Deny" : "Allow"} /></td><td className="aws-long">{problem?.message ?? "–"}</td></tr>
           ); })}</tbody></table></div>
       )}
     </>

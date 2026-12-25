@@ -16,7 +16,12 @@ export const AVAILABILITY_ZONES: string[] = ["a", "b", "c"].map((letter) => REGI
 export interface Tag { key: string; value: string }
 
 /** What every AWS resource here has. A resource's name is only its `Name` tag, so names can repeat or be missing: ids tell resources apart. */
-export interface Resource { id: string; tags: Tag[] }
+export interface Resource {
+  id: string;
+  tags: Tag[];
+  /** The number of the member account it's in. Absent: the first account, which is the management account once there's an organization. See accounts.ts. */
+  ownerId?: string;
+}
 
 export interface Vpc extends Resource {
   /** The first is the primary CIDR block, which can't be removed; the rest are secondary. */
@@ -637,7 +642,34 @@ export interface IamRole extends Resource {
   policyArns: string[];
 }
 
-/** Everything in the simulated AWS account. */
+/** An account of the organization. The management account is the first of them. */
+export interface OrganizationAccount {
+  /** The account number. */
+  id: string;
+  name: string;
+  email: string;
+  /** The root or the OU it's in. */
+  parentId: string;
+  /** For the 90 days after it's closed. */
+  closed?: boolean;
+}
+export interface OrganizationalUnit { id: string; name: string; parentId: string }
+/** A service control policy of the organization's own. FullAWSAccess is AWS's: see `FULL_AWS_ACCESS`. */
+export interface ServiceControlPolicy { id: string; name: string; description?: string; document: string }
+/** An organization of AWS Organizations, with all features. Rules: organizations.ts. */
+export interface Organization {
+  id: string;
+  rootId: string;
+  /** Whether service control policies are enabled in the root. */
+  scpsEnabled: boolean;
+  accounts: OrganizationAccount[];
+  units: OrganizationalUnit[];
+  policies: ServiceControlPolicy[];
+  /** Which policy is attached to which root, OU or account, in the order it was done. */
+  attachments: { policyId: string; targetId: string }[];
+}
+
+/** Everything in the simulated AWS account, or in all accounts of its organization. */
 export interface AwsTopology {
   region: string;
   vpcs: Vpc[];
@@ -683,6 +715,9 @@ export interface AwsTopology {
   signedInAs?: string;
   /** The role that user has switched to, by id. Its permissions count instead of the user's. */
   assumedRole?: string;
+  organization?: Organization;
+  /** Only in what `accountView` makes, never saved: the network it's a part of. */
+  whole?: AwsTopology;
 }
 
 export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayVpnAttachments: [], transitGatewayDxAttachments: [], transitGatewayRouteTables: [], customerGateways: [], vpnGateways: [], vpnConnections: [], dxConnections: [], virtualInterfaces: [], dxGateways: [], instances: [], elasticIps: [], vpcEndpoints: [], buckets: [], resolverEndpoints: [], resolverRules: [], loadBalancers: [], targetGroups: [], webAcls: [], ipSets: [], distributions: [], networkFirewalls: [], firewallPolicies: [], firewallRuleGroups: [], iamUsers: [], iamPolicies: [], iamRoles: [] });

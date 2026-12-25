@@ -499,6 +499,16 @@
       "heading": "Policies"
     },
     {
+      "label": "AWS accounts",
+      "address": "#/aws/accounts",
+      "heading": "AWS accounts"
+    },
+    {
+      "label": "Service control policies",
+      "address": "#/aws/scps",
+      "heading": "Service control policies"
+    },
+    {
       "label": "Reachability Analyzer",
       "address": "#/aws/reachability",
       "heading": "Reachability Analyzer"

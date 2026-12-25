@@ -5,7 +5,8 @@ import { isDefaultGroup, isStaleRule } from "./securityGroups";
 import { gatewayOf } from "./internetGateways";
 import { newDefaultNetworkAcl } from "./defaults";
 import { isNetwork, targetZone } from "./loadBalancers";
-import { ACCOUNT_ID, ROOT_ARN } from "./iam";
+import { currentAccountId, wholeOf } from "./accounts";
+import { arnOfIdentity } from "./iam";
 import { trustStatements } from "./iamRoles";
 import { listOf, type IamDocument, type IamStatement } from "./iamPolicies";
 import { routeState } from "./routes";
@@ -192,7 +193,7 @@ export const defaultDocument = (p: IamPolicy): IamDocument => JSON.parse(p.versi
 export const policiesNameIds = (t: AwsTopology): boolean => { const text = JSON.stringify([t.iamPolicies.map(defaultDocument), t.iamRoles.map((r) => trustStatements(r.trustPolicy))]); return /\b[a-z]+-[0-9a-f]{17}\b/.test(text); };
 /** Every text in a policy, changed: the account number has to become the one that's deployed to. */
 export const mapTexts = <T>(x: T, change: (s: string) => unknown): unknown => (typeof x === "string" ? change(x) : Array.isArray(x) ? x.map((v) => mapTexts(v, change)) : x && typeof x === "object" ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, mapTexts(v, change)])) : x);
-export const inThisAccount = (s: string): boolean => s.includes(ACCOUNT_ID);
+export const inThisAccount = (t: AwsTopology, s: string): boolean => s.includes(currentAccountId(t));
 
 /** Roles that trust each other, or themselves, can't be made in one go: each would have to be there first. The links that would close a circle, as "role role". */
 function circularTrust(t: AwsTopology): Set<string> {
@@ -216,13 +217,16 @@ export function exportedTrust(t: AwsTopology, r: IamRole, refer: (x: IamUser | I
     const kept = listOf(AWS).flatMap((p): unknown[] => {
       const x = all.find((y) => y.id === p);
       if (x && circular.has(`${r.id} ${p}`)) { notes.push(`Left out of the trust policy of ${commentText(r)}: the role ${x.name}. A role has to exist before it can be named, so add it after deploying.`); return []; }
+      // Someone in another account, by ARN: this template doesn't make them.
+      const elsewhere = x ? undefined : [...wholeOf(t).iamUsers, ...wholeOf(t).iamRoles].find((y) => y.id === p);
+      if (elsewhere) return [arnOfIdentity(elsewhere)];
       if (!x && /^A[A-Z0-9]{20}$/.test(p)) { notes.push(`Left out of the trust policy of ${commentText(r)}: ${p}, which was deleted.`); return []; }
       return [x ? refer(x) : p];
     });
     const { Principal: _was, ...statement } = s;
     return kept.length || Object.keys(others).length ? [{ ...statement, Principal: { ...(kept.length ? { AWS: kept } : {}), ...others } }] : [];
   });
-  const nobody: IamStatement = { Effect: "Deny", Principal: { AWS: ROOT_ARN }, Action: "sts:AssumeRole" };
+  const nobody: IamStatement = { Effect: "Deny", Principal: { AWS: `arn:aws:iam::${currentAccountId(t)}:root` }, Action: "sts:AssumeRole" };
   if (!statements.length) notes.push(`Nobody is left who can assume ${commentText(r)}, so its trust policy denies everyone.`);
   return { document: { ...rest, Statement: statements.length ? statements : [nobody] }, notes };
 }

@@ -3335,11 +3335,129 @@ async function awsIam(browser) {
   await s.ctx.close();
 }
 
+/** Step 7.2a: an organization with a member account. Each account has its own networks, and a service control policy stops even an administrator in it, but never the management account. */
+async function awsOrganization(browser) {
+  const s = await open(browser);
+  const main = s.page.locator("main");
+  const label = (t) => `aws organization: ${t}`;
+  const button = (name) => main.getByRole("button", { name, exact: true });
+  const submit = (name) => main.locator("form").getByRole("button", { name, exact: true }).click();
+  const field = (name) => main.getByLabel(name, { exact: true });
+  const who = s.page.locator("header .account select");
+  const shot = async (name) => { if (process.env.SHOTS) await s.page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true }); };
+  const alert = async (text, what) => check(await until(async () => (await main.locator('[role="alert"]').first().innerText().catch(() => "")).includes(text)), label(what));
+  const createVpc = async (cidr) => { await go(s, "#/aws/iamusers"); await go(s, "#/aws/vpcs"); await button("Create VPC").click(); await field("IPv4 CIDR block").fill(cidr); await submit("Create VPC"); };
+  const opened = async (what) => check(await until(async () => /^#\/aws\/vpcs\/vpc-/.test(await s.page.evaluate(() => window.location.hash))), label(what));
+  const vpcs = async () => { await go(s, "#/aws/vpcs"); return main.locator("table.grid tbody tr").count(); };
+
+  await createVpc("10.0.0.0/16");
+  await opened("a VPC in the first account");
+  await go(s, "#/aws/scps");
+  check((await main.innerText()).includes("There's no organization yet"), label("no policies without an organization"));
+  await go(s, "#/aws/accounts");
+  await button("Create an organization").click();
+  check(await until(async () => (await main.locator("tbody tr").count()) === 2), label("the root and the management account"));
+  await button("Create organizational unit").click();
+  await field("Organizational unit name").fill("Workloads");
+  await submit("Create organizational unit");
+  await button("Add an AWS account").click();
+  await field("AWS account name").fill("dev");
+  await field("Email address of the account's owner").fill("nobody");
+  await submit("Create AWS account");
+  await alert("InvalidInputException", "a wrong address is refused");
+  await shot("org-add-account");
+  await field("Email address of the account's owner").fill("dev@example.com");
+  await submit("Create AWS account");
+  check(await until(async () => (await main.locator("tbody tr", { hasText: "dev" }).count()) === 1), label("the account is in the tree"));
+  await main.locator("tbody tr", { hasText: "dev" }).locator("a").click();
+  await headingIs(s, "aws organization: the account opens", (h) => h === "dev | Details", false);
+  await main.locator("form select").selectOption({ label: "Root / Workloads" });
+  await submit("Move AWS account");
+  check(await until(async () => (await main.innerText()).includes("Root / Workloads / dev")), label("the account moves to the OU"));
+  await shot("org-account");
+  await everyTab(s, "aws organization account", true);
+
+  await go(s, "#/aws/iamusers");
+  await button("Create user").click();
+  await field("User name").fill("sam");
+  await main.getByLabel("AdministratorAccess", { exact: true }).check();
+  await submit("Create user");
+  await headingIs(s, "aws organization: sam opens", (h) => h === "sam | Permissions", false);
+  await who.selectOption({ label: "sam" });
+  await who.selectOption({ label: "OrganizationAccountAccessRole · dev" });
+  check(await until(async () => (await s.page.locator("header .region").innerText()).includes("dev ·")), label("sam switches to the role in dev, and the top bar says so"));
+  check((await vpcs()) === 0, label("dev doesn't show the management account's VPC"));
+  await createVpc("10.0.0.0/16");
+  await opened("dev makes one with the same addresses");
+  await shot("org-member-vpc");
+  await go(s, "#/aws/accounts");
+  check((await main.innerText()).includes("Only the management account can change the organization"), label("the page says who can change it"));
+  await go(s, "#/aws");
+  await shot("org-home");
+  await go(s, "#/aws/map");
+  await shot("org-map");
+
+  await who.selectOption({ label: "sam" });
+  check((await vpcs()) === 1, label("back in the management account there's its own VPC only"));
+  await go(s, "#/aws/scps");
+  await button("Create policy").click();
+  await field("Policy name").fill("central-vpcs");
+  await shot("org-create-scp");
+  await submit("Create policy");
+  await headingIs(s, "aws organization: the new policy opens", (h) => h === "central-vpcs | Content", false);
+  await everyTab(s, "aws service control policy", true);
+  await go(s, "#/aws/accounts");
+  await main.locator("tbody tr", { hasText: "Workloads" }).locator("a").click();
+  await main.getByRole("link", { name: "Policies", exact: true }).click();
+  await main.locator("form select").selectOption({ label: "central-vpcs" });
+  await submit("Attach policy");
+  await main.getByRole("button", { name: "Detach central-vpcs" }).waitFor();
+  await button("Detach FullAWSAccess").click();
+  await main.getByRole("button", { name: "Detach FullAWSAccess" }).waitFor({ state: "detached" });
+  await button("Detach central-vpcs").click();
+  await alert("MIN_POLICY_TYPE_ATTACHMENT_LIMIT_EXCEEDED", "the last policy can't be detached");
+  await main.locator("form select").selectOption({ label: "FullAWSAccess" });
+  await submit("Attach policy");
+  await main.getByRole("button", { name: "Detach FullAWSAccess" }).waitFor();
+  await go(s, "#/aws/accounts");
+  await shot("org-tree");
+  await main.locator("tbody tr", { hasText: "dev" }).locator("a").click();
+  await main.getByRole("link", { name: "Policies", exact: true }).click();
+  check(await until(async () => (await main.locator('[role="status"]').innerText()).includes("central-vpcs, attached to Workloads, denies it")), label("the account's page names the policy and the OU"));
+  await shot("org-account-policies");
+  await createVpc("10.1.0.0/16");
+  await opened("the management account isn't limited");
+  await who.selectOption({ label: "OrganizationAccountAccessRole · dev" });
+  await createVpc("10.1.0.0/16");
+  await alert("with an explicit deny in a service control policy: arn:aws:organizations::123456789012:policy/", "but dev's administrator is stopped");
+  await shot("org-refused");
+  await s.page.reload();
+  check(await until(async () => (await s.page.locator("header .region").innerText()).includes("dev ·")), label("still in dev after a reload"));
+  check((await vpcs()) === 1, label("with dev's VPC"));
+  await go(s, "#/aws/export");
+  check((await main.innerText()).includes("The organization itself"), label("the export page says what it leaves out"));
+
+  await who.selectOption({ label: "sam" });
+  await go(s, "#/aws/accounts");
+  await main.locator("tbody tr", { hasText: "dev" }).locator("a").click();
+  await button("Close account").click();
+  check(await until(async () => (await main.innerText()).includes("CLOSED")), label("a closed account is marked"));
+  check(await until(async () => (await who.locator("option").allInnerTexts()).every((x) => !x.includes("dev"))), label("and nobody can switch to it"));
+  await button("Let the 90 days pass").click();
+  check(await until(async () => (await main.locator("tbody tr").count()) === 3), label("after 90 days it's gone"));
+  // A phone.
+  await s.page.setViewportSize({ width: 375, height: 667 });
+  check(await s.page.evaluate(() => { const bar = document.querySelector(".topbar"); return bar.scrollWidth <= bar.clientWidth && document.documentElement.scrollWidth <= window.innerWidth; }), label("the page and top bar fit a phone"));
+  await shot("org-phone");
+  noErrors(s, "aws organization");
+  await s.ctx.close();
+}
+
 (async () => {
   const started = Date.now();
   const browser = await chromium.launch();
   // ONLY="aws vpn" runs one part, while working on it. Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "aws gateway route table": awsGatewayRouteTable, "aws domain lists": awsDomainLists, "aws central inspection": awsInspection, "aws vpn": awsVpn, "aws direct connect": awsDirectConnect, "aws transit direct connect": awsTransitDirectConnect, "aws transit vpn": awsTransitVpn, "aws iam": awsIam, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "aws gateway route table": awsGatewayRouteTable, "aws domain lists": awsDomainLists, "aws central inspection": awsInspection, "aws vpn": awsVpn, "aws direct connect": awsDirectConnect, "aws transit direct connect": awsTransitDirectConnect, "aws transit vpn": awsTransitVpn, "aws iam": awsIam, "aws organization": awsOrganization, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).filter(([name]) => !process.env.ONLY || process.env.ONLY === name).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

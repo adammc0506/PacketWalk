@@ -11,9 +11,11 @@ const ROOT = "Root user";
 
 /** Who makes the changes, and with which role. It's there once the account has a user to pick. */
 export function UserSwitcher() {
-  const { topology: t } = useAwsStore();
+  const { whole: t } = useAwsStore();
   const { error, run, clear } = useAction();
   if (!t.iamUsers.length) return null;
+  /** Users and roles of the member accounts, with the name of their account. */
+  const named = (x: aws.IamUser | aws.IamRole) => (x.ownerId ? `${x.name} · ${t.organization?.accounts.find((a) => a.id === x.ownerId)?.name ?? x.ownerId}` : x.name);
   const user = aws.signedInUser(t), role = aws.assumedRole(t);
   const pick = (value: string) => {
     const [kind, id] = value.split(":");
@@ -24,12 +26,12 @@ export function UserSwitcher() {
     <div className="account">
       <label>
         <span className="sr-only">Signed in as</span>
-        <select value={role ? `role:${role.id}` : `user:${user?.id ?? ""}`} onChange={(e) => pick(e.target.value)} title={role ? `${user!.name}, with the role ${role.name}` : "Signed in as"}>
+        <select value={role ? `role:${role.id}` : `user:${user?.id ?? ""}`} onChange={(e) => pick(e.target.value)} title={role ? `${user!.name}, with the role ${named(role)}` : "Signed in as"}>
           <optgroup label="Sign in as">
             <option value="user:">{ROOT}</option>
-            {t.iamUsers.map((u) => <option key={u.id} value={`user:${u.id}`}>{u.name}</option>)}
+            {t.iamUsers.map((u) => <option key={u.id} value={`user:${u.id}`}>{named(u)}</option>)}
           </optgroup>
-          {t.iamRoles.length > 0 && <optgroup label="Switch role">{t.iamRoles.map((r) => <option key={r.id} value={`role:${r.id}`}>{r.name}</option>)}</optgroup>}
+          {t.iamRoles.length > 0 && <optgroup label="Switch role">{t.iamRoles.map((r) => <option key={r.id} value={`role:${r.id}`}>{named(r)}</option>)}</optgroup>}
         </select>
       </label>
       {error && <div className="account-refusal"><Refusal error={error} onDismiss={clear} /></div>}
@@ -37,8 +39,8 @@ export function UserSwitcher() {
   );
 }
 
-export const policyPage = (t: aws.AwsTopology, p: aws.NamedPolicy) => awsHref("iampolicies", t.iamPolicies.find((x) => aws.policyArn(x.name) === p.arn)?.id ?? p.name);
-const typeOf = (t: aws.AwsTopology, arn: string) => (t.iamPolicies.some((p) => aws.policyArn(p.name) === arn) ? "Customer managed" : "AWS managed");
+export const policyPage = (t: aws.AwsTopology, p: aws.NamedPolicy) => awsHref("iampolicies", t.iamPolicies.find((x) => aws.arnOfPolicy(x) === p.arn)?.id ?? p.name);
+const typeOf = (t: aws.AwsTopology, arn: string) => (t.iamPolicies.some((p) => aws.arnOfPolicy(p) === arn) ? "Customer managed" : "AWS managed");
 
 export function IamUsersPage() {
   const { topology: t } = useAwsStore();
@@ -49,7 +51,7 @@ export function IamUsersPage() {
       commands={<Cmd onClick={() => setCreating(true)}>Create user</Cmd>}>
       <Equivalent cloud="aws" page="iamusers" />
       {creating && <CreateUser onClose={() => setCreating(false)} />}
-      <p>You're signed in as <strong>{me ? me.name : "the root user"}</strong>{role && <>, with the permissions of the role <strong>{role.name}</strong></>}. {t.iamUsers.length ? "Pick someone else at the top of the page to try what they may do." : "Create a user, then pick them at the top of the page to try what they may do."}</p>
+      <p>You're signed in as <strong>{me ? me.name : "the root user"}</strong>{t.organization && <> in the account {aws.accountLabel(t, aws.currentAccountId(t))}</>}{role && <>, with the permissions of the role <strong>{role.name}</strong></>}. {t.iamUsers.length ? "Pick someone else at the top of the page to try what they may do." : "Create a user, then pick them at the top of the page to try what they may do."}</p>
       {t.iamUsers.length === 0 ? <Empty>No users yet.</Empty> : (
         <div className="grid-wrap">
           <table className="grid">
@@ -58,7 +60,7 @@ export function IamUsersPage() {
           </table>
         </div>
       )}
-      <p className="hint">The root user came with the account and can do everything, whatever the policies say. AWS strongly recommends not using it for everyday tasks. PacketWalk checks what a user changes, not what they look at: on AWS you'd need permission for that too. Groups, passwords and access keys aren't simulated.</p>
+      <p className="hint">The root user came with the account and can do everything, whatever the policies say.{t.organization && " A member account that's made in an organization has no root user to sign in with."} AWS strongly recommends not using it for everyday tasks. PacketWalk checks what a user changes, not what they look at: on AWS you'd need permission for that too. Groups, passwords and access keys aren't simulated.</p>
     </BladeLayout>
   );
 }
@@ -101,7 +103,7 @@ export function IamUserPage({ id, tab = "permissions" }: { id: string; tab?: str
       <Refusal error={error} onDismiss={clear} />
       {tab === "permissions" && (
         <>
-          <Essentials rows={[["User name", u.name], ["ARN", <span className="mono">{aws.userArn(u.name)}</span>], ["User ID", <span className="mono">{u.id}</span>], ["Signed in", role ? <>Yes, with the role <a href={awsHref("iamroles", role.id)}>{role.name}</a> instead of these permissions</> : me ? "Yes, that's you now" : "No"]]} />
+          <Essentials rows={[["User name", u.name], ["ARN", <span className="mono">{aws.arnOfIdentity(u)}</span>], ["User ID", <span className="mono">{u.id}</span>], ["Signed in", role ? <>Yes, with the role <a href={awsHref("iamroles", role.id)}>{role.name}</a> instead of these permissions</> : me ? "Yes, that's you now" : "No"]]} />
           <AttachedPolicies of={u} run={run} attach={aws.attachUserPolicy} detach={aws.detachUserPolicy} />
         </>
       )}
@@ -148,8 +150,8 @@ export function Simulator({ of: u }: { of: aws.IamUser | aws.IamRole }) {
   const [action, setAction] = useState("ec2:DeleteVpc");
   const [arn, setArn] = useState("*");
   const a = action.trim(), resource = arn.trim() || "*";
-  const d = aws.decide(t, u, { action: a, region: aws.regionOf(a, resource) }, { arn: resource, tags: aws.tagsOfArn(t, resource) });
-  const where = d.policy && <><a href={policyPage(t, d.policy)}>{d.policy.name}</a>, statement {d.statement}{d.sid ? ` (${d.sid})` : ""}</>;
+  const d = aws.judge(t, u, { action: a, region: aws.regionOf(a, resource) }, { arn: resource, tags: aws.tagsOfArn(t, resource) });
+  const where = d.policy && <><a href={d.scp ? awsHref("scps", d.policy.arn.split("/").pop()!) : policyPage(t, d.policy)}>{d.policy.name}</a>, statement {d.statement}{d.sid ? ` (${d.sid})` : ""}</>;
   return (
     <div className="panel">
       <h2>May {u.name} do this?</h2>
@@ -159,9 +161,9 @@ export function Simulator({ of: u }: { of: aws.IamUser | aws.IamRole }) {
       </div>
       <datalist id="iam-actions">{ACTIONS.map((x) => <option key={x} value={x} />)}</datalist>
       <p role="status"><Status value={d.decision === "allow" ? "Allow" : "Deny"} />{" "}
-        {d.decision === "allow" ? <>Allowed by {where}, and nothing denies it.</> : d.decision === "explicit-deny" ? <>Denied by {where}. An explicit deny beats every allow.</> : <>No policy allows it. That's an implicit deny.</>}</p>
+        {d.decision === "allow" ? <>Allowed by {where}, and nothing denies it.</> : d.decision === "explicit-deny" ? <>Denied by {where}. An explicit deny beats every allow{d.scp && ", and this one is the organization's: a service control policy"}.</> : d.scp ? <>No service control policy allows it, at some level between the organization's root and this account. The account's own policies can't change that.</> : <>No policy allows it. That's an implicit deny.</>}</p>
       {a.toLowerCase() === "sts:assumerole" && <p className="hint">This is only half of it: a role's trust policy decides too. "Who can switch" on the role's page counts both.</p>}
-      <p className="hint">Write <code>*</code> for the resource when the action isn't about one that exists yet. A statement about particular ARNs then doesn't match. An ARN looks like <span className="mono">arn:aws:ec2:{aws.REGION.code}:{aws.ACCOUNT_ID}:vpc/vpc-…</span></p>
+      <p className="hint">Write <code>*</code> for the resource when the action isn't about one that exists yet. A statement about particular ARNs then doesn't match. An ARN looks like <span className="mono">arn:aws:ec2:{aws.REGION.code}:{aws.currentAccountId(t)}:vpc/vpc-…</span></p>
     </div>
   );
 }
@@ -179,7 +181,7 @@ export function IamPoliciesPage() {
       {t.iamPolicies.length === 0 ? <Empty>No policies of your own yet.</Empty> : (
         <div className="grid-wrap">
           <table className="grid"><thead><tr><th>Policy name</th><th>Attached to</th><th>Description</th></tr></thead>
-            <tbody>{t.iamPolicies.map((p) => <tr key={p.id}><td><a href={awsHref("iampolicies", p.id)}>{p.name}</a></td><td>{attachedTo(t, aws.policyArn(p.name))}</td><td>{p.description ?? "–"}</td></tr>)}</tbody></table>
+            <tbody>{t.iamPolicies.map((p) => <tr key={p.id}><td><a href={awsHref("iampolicies", p.id)}>{p.name}</a></td><td>{attachedTo(t, aws.arnOfPolicy(p))}</td><td>{p.description ?? "–"}</td></tr>)}</tbody></table>
         </div>
       )}
       <h2>AWS managed</h2>
@@ -245,11 +247,11 @@ export function IamPolicyPage({ id, tab = "permissions" }: { id: string; tab?: s
       <Refusal error={error} onDismiss={clear} />
       {tab === "permissions" && (
         <>
-          <Essentials rows={[["Policy name", p.name], ["ARN", <span className="mono">{aws.policyArn(p.name)}</span>], ["Description", p.description ?? "–"], ["Default version", `v${p.defaultVersion}`]]} />
+          <Essentials rows={[["Policy name", p.name], ["ARN", <span className="mono">{aws.arnOfPolicy(p)}</span>], ["Description", p.description ?? "–"], ["Default version", `v${p.defaultVersion}`]]} />
           <EditPolicy key={p.defaultVersion} policy={p} document={current.document} />
         </>
       )}
-      {tab === "entities" && <Entities arn={aws.policyArn(p.name)} />}
+      {tab === "entities" && <Entities arn={aws.arnOfPolicy(p)} />}
       {tab === "versions" && (
         <>
           <div className="grid-wrap"><table className="grid"><thead><tr><th>Version</th><th>Default</th><th><span className="sr-only">Actions</span></th></tr></thead>

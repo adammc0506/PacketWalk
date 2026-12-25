@@ -19,6 +19,10 @@ export const POLICY_EXAMPLES: { id: string; label: string; document: string }[] 
   { id: "switch", label: "Switch to roles whose name starts with Test", document: text(
     { Effect: "Allow", Action: "sts:AssumeRole", Resource: "arn:aws:iam::123456789012:role/Test*" },
   ) },
+  // The role's ARN "in other accounts", with * for the account: https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_accounts_access-cross-account-role.html
+  { id: "members", label: "Switch to the administrator role of every member account", document: text(
+    { Effect: "Allow", Action: "sts:AssumeRole", Resource: "arn:aws:iam::*:role/OrganizationAccountAccessRole" },
+  ) },
   // The Regions are those of the example under aws:RequestedRegion, NotAction keeps IAM out of it, as that page advises: https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html
   { id: "region", label: "Deny everything outside Europe, except IAM", document: text(
     { Sid: "EuropeOnly", Effect: "Deny", NotAction: "iam:*", Resource: "*", Condition: { StringNotEquals: { "aws:RequestedRegion": ["eu-west-1", "eu-west-2", "eu-west-3"] } } },
@@ -33,4 +37,22 @@ export const trustExamples = (accountId: string, user?: string): { id: string; l
   ...(user ? [{ id: "user", label: "One user, who needs nothing else", document: trust({ AWS: user }) }] : []),
   // "Service": ["ec2.amazonaws.com"] is an example on https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_update-role-trust-policy.html
   { id: "service", label: "AWS service: EC2", document: trust({ Service: "ec2.amazonaws.com" }) },
+];
+
+/** Service control policies to start from. The first three only deny, so FullAWSAccess stays beside them. The last one takes its place. */
+export const SCP_EXAMPLES: { id: string; label: string; document: string }[] = [
+  { id: "vpcs", label: "Deny: nobody makes or deletes a VPC", document: text(
+    { Sid: "VpcsAreCentral", Effect: "Deny", Action: ["ec2:CreateVpc", "ec2:DeleteVpc"], Resource: "*" },
+  ) },
+  { id: "internet", label: "Deny: no internet gateways, no VPC peering", document: text(
+    { Sid: "NoOwnWayOut", Effect: "Deny", Action: ["ec2:CreateInternetGateway", "ec2:AttachInternetGateway", "ec2:CreateVpcPeeringConnection", "ec2:AcceptVpcPeeringConnection"], Resource: "*" },
+  ) },
+  // A condition on aws:RequestedRegion with StringNotEquals, as on https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps_syntax.html. Services that answer from us-east-1 have to be left out (`regionOf` in iamActions.ts).
+  { id: "region", label: "Deny: everything outside London, except global services", document: text(
+    { Sid: "LondonOnly", Effect: "Deny", NotAction: ["iam:*", "organizations:*", "route53:*", "cloudfront:*", "sts:*"], Resource: "*", Condition: { StringNotEquals: { "aws:RequestedRegion": ["eu-west-2"] } } },
+  ) },
+  // The form of the example on https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps_evaluation.html
+  { id: "allow", label: "Allow list: only EC2, VPC, load balancing and IAM", document: text(
+    { Effect: "Allow", Action: ["ec2:*", "elasticloadbalancing:*", "iam:*"], Resource: "*" },
+  ) },
 ];

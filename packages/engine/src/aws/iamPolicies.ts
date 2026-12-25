@@ -53,8 +53,8 @@ function repeatedKey(text: string): string | undefined {
 const isObject = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
 const isText = (x: unknown): x is OneOrMore => typeof x === "string" || (Array.isArray(x) && x.length > 0 && x.every((v) => typeof v === "string"));
 
-/** A policy that's attached to users and roles, or the policy of a role that says who may assume it. */
-type PolicyKind = "permissions" | "trust";
+/** A policy that's attached to users and roles, the policy of a role that says who may assume it, or a service control policy of an organization. */
+type PolicyKind = "permissions" | "trust" | "scp";
 
 /** The principals of a trust policy. Whether the users and roles are there is for `trustPolicyProblem` in iamRoles.ts. */
 function principalProblem(p: unknown): string {
@@ -85,7 +85,7 @@ function statementProblem(s: unknown, variables: boolean, policy: PolicyKind): s
     if (!("Principal" in s)) return "A trust policy needs a Principal: who may assume the role.";
     const why = principalProblem(s.Principal);
     if (why) return why;
-  } else if ("Principal" in s || "NotPrincipal" in s) return "A policy for users and roles can't have a Principal: it's about whoever it's attached to.";
+  } else if ("Principal" in s || "NotPrincipal" in s) return policy === "scp" ? "A service control policy can't have a Principal: it's about every user and role in the accounts it applies to." : "A policy for users and roles can't have a Principal: it's about whoever it's attached to.";
   const strange = Object.keys(s).find((k) => !["Sid", "Effect", "Principal", "Action", "NotAction", "Resource", "NotResource", "Condition"].includes(k));
   if (strange) return `A statement has no element '${strange}'. Element names are written with a capital letter, such as Effect.`;
   // Letters and numbers only: https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_sid.html
@@ -107,6 +107,12 @@ function statementProblem(s: unknown, variables: boolean, policy: PolicyKind): s
     if (start !== "arn" || !partition || !service) return `'${r}' isn't a resource. Write * or an ARN, such as arn:aws:ec2:*:*:vpc/*.`;
     // https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_resource.html
     if (/[*?]/.test(service)) return `'${r}': you can't use a wildcard in the service segment of an ARN.`;
+  }
+  // "In statements where the Effect element has a value of Allow, you can specify only "*" in the Resource element of an SCP": https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps_syntax.html
+  // The table on that page lists NotResource for Allow as well, which doesn't fit with it, so that's left out here.
+  if (policy === "scp" && s.Effect === "Allow") {
+    if ("NotResource" in s) return "PacketWalk doesn't simulate NotResource in an Allow statement of a service control policy.";
+    if (listOf(s.Resource as OneOrMore).some((r) => r !== "*")) return "An Allow statement of a service control policy can only have * as its Resource. Name ARNs in a Deny statement.";
   }
   return s.Condition === undefined ? "" : conditionProblem(s.Condition, variables);
 }
@@ -136,11 +142,13 @@ export function policyDocumentProblem(text: string, policy: PolicyKind = "permis
   if (!isObject(d)) return malformed("A policy is one JSON object, in braces.");
   const twice = repeatedKey(text);
   if (twice !== undefined) return malformed(`'${twice}' is there twice in one element.`);
-  if ("Id" in d && policy === "permissions") return malformed("A policy for users and roles can't have an Id.");
+  if ("Id" in d && policy !== "trust") return malformed(`A ${policy === "scp" ? "service control policy" : "policy for users and roles"} can't have an Id.`);
   if ("Id" in d && typeof d.Id !== "string") return malformed("Id is text.");
   const other = Object.keys(d).find((k) => k !== "Version" && k !== "Statement" && k !== "Id");
   if (other) return malformed(`A policy has no element '${other}'.`);
   if (d.Version !== undefined && d.Version !== "2012-10-17" && d.Version !== "2008-10-17") return malformed("Version has to be 2012-10-17 (or 2008-10-17, the older one). It's the version of the policy language, not of your policy.");
+  // The same page about SCPs: "2012-10-17" is the only version there.
+  if (policy === "scp" && d.Version !== "2012-10-17") return malformed("A service control policy needs the Version 2012-10-17.");
   const statements = listOf(d.Statement);
   if (!statements.length) return malformed("A policy needs a Statement.");
   // "If you don't include the Version element and set it to an appropriate version date, variables [...] are treated as literal strings": https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_variables.html
@@ -153,6 +161,11 @@ export function policyDocumentProblem(text: string, policy: PolicyKind = "permis
     // "Role trust policy length: 2048 characters" (reference_iam-quotas.html). That page says for other policies that white space isn't counted, and not for this one.
     const most = QUOTAS.charactersPerTrustPolicy;
     return text.length > most ? { code: "LimitExceeded", message: `Cannot exceed quota for ACLSizePerRole: ${most}. This policy has ${text.length} characters.` } : null;
+  }
+  if (policy === "scp") {
+    // The console removes "extra white space (such as spaces and line breaks) between JSON elements and outside of quotation marks" and doesn't count it: https://docs.aws.amazon.com/organizations/latest/userguide/orgs_reference_limits.html
+    const most = QUOTAS.charactersPerScp, size = JSON.stringify(d).length;
+    return size > most ? { code: "ConstraintViolationException", message: `POLICY_CONTENT_LIMIT_EXCEEDED: a service control policy has at most ${most} characters. This one has ${size} without extra white space.` } : null;
   }
   // "The size of each managed policy can't exceed 6,144 characters", and "IAM doesn't count white space" (reference_iam-quotas.html).
   const size = text.replace(/\s/g, "").length;

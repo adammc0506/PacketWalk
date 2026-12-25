@@ -1,12 +1,12 @@
 // Which API actions an edit takes, and on which resources, so that a policy can allow or deny it. The two networks are compared, before and after: every page's edits are covered that way, also ones that take several calls.
 // The actions, the resource types each is checked on, and the ARN formats are in the Service Authorization Reference, one page per service:
 //   EC2 https://docs.aws.amazon.com/IAM/latest/UserGuide/list_amazonec2.html
-//   and under https://docs.aws.amazon.com/service-authorization/latest/reference/: list_elasticloadbalancingv2.html, list_wafv2.html, list_network-firewall.html, list_route53resolver.html, list_amazonroute53.html, list_directconnect.html, list_cloudfront.html, list_s3.html, list_iam.html
+//   and under https://docs.aws.amazon.com/service-authorization/latest/reference/: list_elasticloadbalancingv2.html, list_wafv2.html, list_network-firewall.html, list_route53resolver.html, list_amazonroute53.html, list_directconnect.html, list_cloudfront.html, list_s3.html, list_iam.html, list_awsorganizations.html
 // A resource type marked with * there is always checked; of the others, only what the request names.
-import { REGION, type AwsTopology, type DxGateway, type FirewallRuleGroup, type Listener, type LoadBalancer, type Resource, type Tag } from "./topology";
+import { ACCOUNT_ID, currentAccountId, inAccount, ownerOf } from "./accounts";
+import { REGION, type AwsTopology, type DxGateway, type FirewallRuleGroup, type Listener, type LoadBalancer, type Organization, type Resource, type Tag } from "./topology";
 
-/** The account number AWS's own examples use, as in the ARNs elsewhere here. */
-export const ACCOUNT_ID = "123456789012";
+export { ACCOUNT_ID };
 const US_EAST_1 = "us-east-1";
 
 export interface ActionTarget { arn: string; tags?: Tag[]; requestTags?: Tag[] }
@@ -15,9 +15,9 @@ export interface RequiredAction { action: string; resources: ActionTarget[]; reg
 
 const arn = (service: string, rest: string, region: string = REGION.code) => `arn:aws:${service}:${region}:${ACCOUNT_ID}:${rest}`;
 const ec2Arn = (type: string, id: string) => arn("ec2", `${type}/${id}`);
-export const userArn = (name: string): string => arn("iam", `user/${name}`, "");
-export const roleArn = (name: string): string => arn("iam", `role/${name}`, "");
-export const policyArn = (name: string): string => arn("iam", `policy/${name}`, "");
+export const userArn = (name: string, account = ACCOUNT_ID): string => inAccount(arn("iam", `user/${name}`, ""), account);
+export const roleArn = (name: string, account = ACCOUNT_ID): string => inAccount(arn("iam", `role/${name}`, ""), account);
+export const policyArn = (name: string, account = ACCOUNT_ID): string => inAccount(arn("iam", `policy/${name}`, ""), account);
 const wafArn = (kind: "webacl" | "ipset", r: { id: string; name: string; scope?: string }, id = r.id) => (r.scope === "cloudfront" ? arn("wafv2", `global/${kind}/${r.name}/${id}`, US_EAST_1) : arn("wafv2", `regional/${kind}/${r.name}/${id}`));
 const balancerPart = (l: LoadBalancer, id = l.id) => `${l.type === "network" ? "net" : "app"}/${l.name}/${id}`;
 const balancerArn = (l: LoadBalancer, id = l.id) => arn("elasticloadbalancing", `loadbalancer/${balancerPart(l, id)}`);
@@ -51,9 +51,9 @@ const KINDS: Record<keyof Lists, Kind> = {
 
 /**
  * The Region a request goes to. IAM's "single endpoint" is in us-east-1, so its "calls are always made to the us-east-1 Region" (aws:RequestedRegion in reference_policies_condition-keys.html).
- * The page says "some global services, such as IAM": counted the same here are CloudFront and Route 53, and AWS WAF for CloudFront.
+ * The page says "some global services, such as IAM": counted the same here are CloudFront, Route 53 and Organizations, and AWS WAF for CloudFront.
  */
-export const regionOf = (action: string, resource?: string): string => (/^(iam|cloudfront|route53):/.test(action) || resource?.startsWith(`arn:aws:wafv2:${US_EAST_1}:`) ? US_EAST_1 : REGION.code);
+export const regionOf = (action: string, resource?: string): string => (/^(iam|cloudfront|route53|organizations):/.test(action) || resource?.startsWith(`arn:aws:wafv2:${US_EAST_1}:`) ? US_EAST_1 : REGION.code);
 
 const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
 const without = <T>(a: readonly T[] | undefined, b: readonly T[] | undefined): T[] => (a ?? []).filter((x) => !b?.includes(x));
@@ -67,7 +67,7 @@ function compare<T extends { id: string }>(a: T[], b: T[]) {
  * What only PacketWalk has (what an instance listens on, a site on premises and its devices) isn't an action of AWS and needs nothing.
  */
 export function requiredActions(before: AwsTopology, after: AwsTopology, apiAction?: string): RequiredAction[] {
-  const out: RequiredAction[] = [];
+  const out: RequiredAction[] = [], account = currentAccountId(before);
   const everything = new Map<string, { r: Resource; kind: Kind }>();
   // Tags as they were: that's what a condition sees when the tags themselves are changed.
   for (const t of [after, before]) for (const key of Object.keys(KINDS) as (keyof Lists)[]) for (const r of t[key]) everything.set(r.id, { r, kind: KINDS[key] });
@@ -378,7 +378,8 @@ export function requiredActions(before: AwsTopology, after: AwsTopology, apiActi
   }
   // Roles go the same way: https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_manage_delete.html. Switching to one isn't an edit: `assumeRole` checks sts:AssumeRole itself.
   const roles = list("iamRoles");
-  for (const r of roles.added) { need("iam:CreateRole", it(r.id)); for (const _ of r.policyArns) need("iam:AttachRolePolicy", it(r.id)); }
+  // What AWS Organizations makes in a new account isn't the caller's to make.
+  for (const r of roles.added) if (!r.ownerId || r.ownerId === account) { need("iam:CreateRole", it(r.id)); for (const _ of r.policyArns) need("iam:AttachRolePolicy", it(r.id)); }
   for (const r of roles.removed) { for (const _ of r.policyArns) need("iam:DetachRolePolicy", it(r.id)); need("iam:DeleteRole", it(r.id)); }
   for (const { was, now } of roles.changed) {
     if (was.trustPolicy !== now.trustPolicy) need("iam:UpdateAssumeRolePolicy", it(now.id));
@@ -400,11 +401,47 @@ export function requiredActions(before: AwsTopology, after: AwsTopology, apiActi
     if (changed.length) need(KINDS[key].add, { ...it(now.id), requestTags: changed });
     if (removed.length && !(changed.length && KINDS[key].add === KINDS[key].remove)) need(KINDS[key].remove, it(now.id));
   }
-  return out;
+  organizationActions(before.organization, after.organization, need);
+  // Everything above writes the first account's number.
+  const here = (x: ActionTarget): ActionTarget => ({ ...x, arn: inAccount(x.arn, account) });
+  return account === ACCOUNT_ID ? out : out.map((a) => ({ ...a, resources: a.resources.map(here) }));
+}
+
+/** AWS Organizations. Its management account is the first account, so that's the number in every ARN. */
+function organizationActions(was: Organization | undefined, now: Organization | undefined, need: (action: string, ...resources: ActionTarget[]) => void) {
+  if (was === now) return;
+  // It comes with its root, and with FullAWSAccess attached.
+  if (!was) return need("organizations:CreateOrganization");
+  if (!now) return need("organizations:DeleteOrganization");
+  const target = (id: string): ActionTarget => ({ arn: organizationArn(now, id) });
+  const units = compare(was.units, now.units), accounts = compare(was.accounts, now.accounts), policies = compare(was.policies, now.policies);
+  for (const u of units.added) need("organizations:CreateOrganizationalUnit", target(u.parentId));
+  for (const u of units.removed) need("organizations:DeleteOrganizationalUnit", target(u.id));
+  for (const _ of accounts.added) need("organizations:CreateAccount");
+  for (const { was: a, now: b } of accounts.changed) {
+    if (a.parentId !== b.parentId) need("organizations:MoveAccount", target(b.id), target(a.parentId), target(b.parentId));
+    if (!a.closed && b.closed) need("organizations:CloseAccount", target(b.id));
+  }
+  if (was.scpsEnabled !== now.scpsEnabled) return need(`organizations:${now.scpsEnabled ? "Enable" : "Disable"}PolicyType`, target(now.rootId));
+  for (const _ of policies.added) need("organizations:CreatePolicy", target("p-*"));
+  for (const p of policies.removed) need("organizations:DeletePolicy", target(p.id));
+  for (const { now: p } of policies.changed) need("organizations:UpdatePolicy", target(p.id));
+  // What's new comes with FullAWSAccess, and what goes takes its attachments along.
+  const stays = (id: string) => ![...units.added, ...units.removed, ...accounts.added, ...accounts.removed].some((x) => x.id === id);
+  const keyed = (o: Organization) => o.attachments.map((a) => ({ ...a, id: `${a.policyId} ${a.targetId}` }));
+  const attachments = compare(keyed(was), keyed(now));
+  for (const a of attachments.added) if (stays(a.targetId)) need("organizations:AttachPolicy", target(a.policyId), target(a.targetId));
+  for (const a of attachments.removed) if (stays(a.targetId)) need("organizations:DetachPolicy", target(a.policyId), target(a.targetId));
+}
+
+/** The ARN of a root, OU, account or policy of the organization, by its id: list_awsorganizations.html. */
+export function organizationArn(o: Pick<Organization, "id">, id: string): string {
+  if (id === "p-FullAWSAccess") return `arn:aws:organizations::aws:policy/service_control_policy/${id}`;
+  return arn("organizations", id.startsWith("p-") ? `policy/${o.id}/service_control_policy/${id}` : `${id.startsWith("r-") ? "root" : id.startsWith("ou-") ? "ou" : "account"}/${o.id}/${id}`, "");
 }
 
 /** The tags of the resource with this ARN, if it's here. */
 export function tagsOfArn(t: AwsTopology, wanted: string): Tag[] | undefined {
-  for (const key of Object.keys(KINDS) as (keyof Lists)[]) for (const r of t[key] as Resource[]) if ((KINDS[key].arn as (r: Resource) => string)(r) === wanted) return r.tags;
+  for (const key of Object.keys(KINDS) as (keyof Lists)[]) for (const r of t[key] as Resource[]) if (inAccount((KINDS[key].arn as (r: Resource) => string)(r), ownerOf(r)) === wanted) return r.tags;
   return undefined;
 }

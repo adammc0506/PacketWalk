@@ -38,7 +38,9 @@ export const availableAddresses = (t: AwsTopology, s: Subnet): number => usableA
 export const PUBLIC_POOL: Cidr[] = ["203.0.113.0/24", "192.0.2.0/24"];
 
 /** A free simulated public address, never `not` (the one just released). */
-export function freePublicIp(t: AwsTopology, not?: string): string | undefined {
+export function freePublicIp(network: AwsTopology, not?: string): string | undefined {
+  // Public addresses are unique across accounts. What this edit has already taken is only in `network`.
+  const t = network.whole ? everywhere(network) : network;
   const taken = new Set([not, ...t.elasticIps.map((e) => e.publicIp), ...t.instances.map((i) => i.networkInterface.autoPublicIp), ...t.natGateways.flatMap((n) => (n.availabilityMode === "regional" ? Object.values(n.zoneIps) : [])), ...t.loadBalancers.flatMap((l) => l.interfaces.map((n) => n.publicIp)), ...t.vpnConnections.flatMap((c) => c.tunnels.map((n) => n.outsideIp))]);
   for (const block of PUBLIC_POOL) {
     const { network, size } = parseCidr(block);
@@ -46,6 +48,8 @@ export function freePublicIp(t: AwsTopology, not?: string): string | undefined {
   }
   return undefined;
 }
+
+const everywhere = ({ whole: w, ...t }: AwsTopology): AwsTopology => ({ ...t, elasticIps: [...t.elasticIps, ...w!.elasticIps], instances: [...t.instances, ...w!.instances], natGateways: [...t.natGateways, ...w!.natGateways], loadBalancers: [...t.loadBalancers, ...w!.loadBalancers], vpnConnections: [...t.vpnConnections, ...w!.vpnConnections] });
 
 /** Take the auto-assigned address away. "You cannot reuse it": https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-instance-addressing.html */
 export function releasePublicIp({ autoPublicIp, ...eni }: NetworkInterface): NetworkInterface {

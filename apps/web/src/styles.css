@@ -557,6 +557,8 @@ fieldset.device-state legend { font-weight: 600; width: 100%; margin-bottom: 4px
 /* Azure Policy (pages/policy.tsx) */
 .i-user { background: #6b3f8f; } .i-user::before { content: "☺"; font-size: 1.3em; }
 .i-role { background: #8a5a1f; } .i-role::before { content: "⇄"; }
+.i-org { background: #7a3b52; } .i-org::before { content: "⌂"; }
+.i-scp { background: #7a3b52; } .i-scp::before { content: "⊘"; }
 .i-policy { background: #2f6f4f; } .i-policy::before { content: "§"; }
 .inline-field { display: inline-flex; align-items: center; gap: 6px; margin: 0 0 10px; }
 .inline-field select { width: auto; }

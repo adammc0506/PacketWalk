@@ -1,6 +1,7 @@
 // CloudFront distributions: making and changing them, their origins and cache behaviors. What one does with a request is in edge.ts.
 // Pages without a full address are in https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/, and those that start with API_ in https://docs.aws.amazon.com/cloudfront/latest/APIReference/
 // Codes are the API's own (API_CreateDistribution.html, "Errors"), mostly with our own wording: where none fits it's InvalidArgument.
+import { ownerOf } from "./accounts";
 import { nameTag, noDistribution, QUOTAS, replace, tagProblem } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
 import { HEADER_NAME, isNetwork, loadBalancerDnsName } from "./loadBalancers";
@@ -18,7 +19,7 @@ export const originBalancer = (t: AwsTopology, o: DistributionOrigin): LoadBalan
 /** The bucket's name in an origin's domain. */
 export const originBucketName = (o: DistributionOrigin): string => serviceNamed(o.domainName.toLowerCase())?.bucket ?? "";
 export const originBucket = (t: AwsTopology, o: DistributionOrigin): Bucket | undefined => (o.type === "bucket" ? t.buckets.find((b) => b.id === originBucketName(o)) : undefined);
-export const distributionArn = (d: Pick<Distribution, "id">): string => `arn:aws:cloudfront::123456789012:distribution/${d.id}`;
+export const distributionArn = (d: Pick<Distribution, "id" | "ownerId">): string => `arn:aws:cloudfront::${ownerOf(d)}:distribution/${d.id}`;
 
 /** Origins that a new or changed one can be: Application Load Balancers and buckets. */
 export const loadBalancerOrigin = (l: LoadBalancer, more: { id?: string; path?: string; protocol?: "http-only" | "https-only" | "match-viewer"; httpPort?: number; httpsPort?: number; customHeaders?: CustomHeader[] } = {}): DistributionOrigin =>

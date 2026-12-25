@@ -6,8 +6,19 @@ import { awsLabById } from "./labs";
 import { testMarks, type AwsLastTest } from "./lastTest";
 import { AWS_KEYS, newSandbox, parseGuide, parseSandbox, parseTopology, type AwsGuide, type AwsMode, type AwsSandbox } from "./saves";
 
+/** The part of a network that whoever is signed in works on: the same object each time, as pages compare it. */
+const views = new WeakMap<aws.AwsTopology, aws.AwsTopology>();
+function viewOf(whole: aws.AwsTopology): aws.AwsTopology {
+  let view = views.get(whole);
+  if (!view) { view = aws.accountView(whole); views.set(whole, view); }
+  return view;
+}
+
 interface AwsStore {
+  /** The network as the signed-in user's account sees it. Without an organization that's all of it. */
   topology: aws.AwsTopology;
+  /** The networks of every account of the organization, for what crosses the internet. */
+  whole: aws.AwsTopology;
   /** Apply an edit to a copy of the topology. */
   update: (edit: (draft: aws.AwsTopology) => void) => void;
   /** Run one of the engine's actions as whoever is signed in. Its new topology is kept, or nothing changes and the refusal comes back: AWS's, or that the user's policies don't allow it. */
@@ -68,11 +79,12 @@ export function AwsStoreProvider({ children }: { children: ReactNode }) {
   const [guide, setGuide] = useSaved<AwsGuide>(AWS_KEYS.guide, parseGuide);
   const [sandbox, setSandbox] = useSaved<AwsSandbox>(AWS_KEYS.sandbox, parseSandbox);
   const mode: AwsMode = guide.mode === "lab" && lab ? "lab" : "sandbox";
-  const topology = mode === "lab" ? lab! : sandbox.topology;
+  const whole = mode === "lab" ? lab! : sandbox.topology;
+  const topology = viewOf(whole);
 
   // Latest topology, so several edits in one event build on each other.
-  const current = useRef(topology);
-  current.current = topology;
+  const current = useRef(whole);
+  current.current = whole;
   const save = (next: aws.AwsTopology) => {
     current.current = next;
     if (mode === "lab") setLab(next); else setSandbox((s) => ({ ...s, topology: next }));
@@ -83,12 +95,16 @@ export function AwsStoreProvider({ children }: { children: ReactNode }) {
     save(draft);
   };
   const attempt = (action: (t: aws.AwsTopology) => aws.Result) => {
-    const r = action(current.current);
+    const before = viewOf(current.current);
+    const r = action(before);
     // The actions an edit needs follow from its outcome, so something wrong with the edit itself comes first here.
     if (r.error) return { error: r.error };
-    const denied = aws.authorize(current.current, r.topology, r.apiAction);
+    const denied = aws.authorize(before, r.topology, r.apiAction);
     if (denied) return { error: denied };
-    save(r.topology);
+    const next = aws.mergeAccount(current.current, r.topology);
+    // The map and the analysis are about one account's network.
+    if (aws.currentAccountId(next) !== aws.currentAccountId(current.current)) { setLastTest(null); setAnalysis(null); }
+    save(next);
     return { id: r.id };
   };
   const add = <T extends { visited: string[] }>(marks: string[]) => (s: T): T => { const more = marks.filter((m) => !s.visited.includes(m)); return more.length ? { ...s, visited: [...s.visited, ...more] } : s; };
@@ -101,8 +117,8 @@ export function AwsStoreProvider({ children }: { children: ReactNode }) {
   const recordTest = (test: AwsLastTest) => { mark(test.marks ?? testMarks(test)); setLastTest(test); };
   const [analysis, setAnalysis] = useState<AwsStore["analysis"]>(null);
   const analyze = (request: aws.AnalysisRequest, label: string) => {
-    const result = aws.analyzeReachability(current.current, request);
-    setAnalysis({ label, result, of: current.current });
+    const of = viewOf(current.current), result = aws.analyzeReachability(of, request);
+    setAnalysis({ label, result, of });
     if (result.status !== "not-simulated") recordTest({ label, ...result.walked, marks: aws.analysisMarks(result) });
   };
   /** Tests, analyses and terminals belong to one network, so they go when it's replaced or put aside. */
@@ -119,7 +135,7 @@ export function AwsStoreProvider({ children }: { children: ReactNode }) {
   const markLabDone = (id: string) => setGuide((g) => (g.labsDone.includes(id) ? g : { ...g, labsDone: [...g.labsDone, id] }));
   const setGuided = (on: boolean) => setGuide((g) => ({ ...g, guided: on }));
 
-  return <Ctx.Provider value={{ topology, update, attempt, reset, mode, setMode, labId: guide.labId, labTopology: lab, labVisited: guide.visited, startLab, labsDone: guide.labsDone, markLabDone, guided: mode === "lab" && guide.guided, setGuided, sandboxStartId: sandbox.startId, startSandbox, visited: mode === "lab" ? guide.visited : sandbox.visited, markVisited, lastTest, recordTest, analysis, analyze, terminals, setTerminal }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ topology, whole, update, attempt, reset, mode, setMode, labId: guide.labId, labTopology: lab, labVisited: guide.visited, startLab, labsDone: guide.labsDone, markLabDone, guided: mode === "lab" && guide.guided, setGuided, sandboxStartId: sandbox.startId, startSandbox, visited: mode === "lab" ? guide.visited : sandbox.visited, markVisited, lastTest, recordTest, analysis, analyze, terminals, setTerminal }}>{children}</Ctx.Provider>;
 }
 
 export function useAwsStore(): AwsStore {

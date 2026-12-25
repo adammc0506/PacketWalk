@@ -92,6 +92,11 @@ export const AWS_MENU: MenuGroup[] = [
     link("iamroles", "Roles", "i-role"),
     link("iampolicies", "Policies", "i-policy"),
   ] },
+  // "Navigate to the AWS accounts page", and "Navigate to the Policies page, and then choose Service control policies": https://docs.aws.amazon.com/organizations/latest/userguide/orgs_tutorials_basic.html
+  { id: "organizations", label: "AWS Organizations", links: [
+    link("accounts", "AWS accounts", "i-org"),
+    link("scps", "Service control policies", "i-scp"),
+  ] },
   // "Open the Network Manager console", then "In the navigation pane, choose Reachability Analyzer": https://docs.aws.amazon.com/vpc/latest/reachability/getting-started.html
   { id: "networkmanager", label: "Network Manager", links: [
     link("reachability", "Reachability Analyzer", "i-watch"),

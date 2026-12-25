@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { aws } from "@packetwalk/engine";
 import { ModeSwitch } from "../../shared/labGuide";
 import { awsHref, sharedHref } from "../../shared/nav";
@@ -18,6 +19,7 @@ export function ConsoleHomePage() {
       {mode === "sandbox" ? <AwsSandboxCard /> : <AwsLabCard />}
       <h2 className="section-title">{mode === "sandbox" ? "Your network" : "The lab's network"} <a className="small-link" href={awsHref("map")}>Open the map</a></h2>
       <Essentials rows={[
+        ...(t.organization ? [["Account", <a href={awsHref("accounts", aws.currentAccountId(t))}>{aws.accountLabel(t, aws.currentAccountId(t))}</a>] as [string, ReactNode]] : []),
         ["Region", `${aws.REGION.name} ${aws.REGION.code}`],
         ["Availability Zones", aws.AVAILABILITY_ZONES.join(", ")],
         ["VPCs", <a href={awsHref("vpcs")}>{count(t.vpcs.length, "VPC")}</a>],

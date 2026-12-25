@@ -1,4 +1,5 @@
 // The terminal on a simulated instance: familiar commands, answered by the packet walk. Nothing is sent.
+import { accountLabel, ownerOf } from "./accounts";
 import { broadcastOf, flag, gatewayOf, maskOf, parseCurl, tokens } from "../shared/shell";
 import { CHECK_IP, dnsSettings, INTERNET_HOSTS, privateDnsName, publicDnsName, queryDns } from "./dns";
 import { CLOUDFRONT, serviceNamed, serviceOf } from "./services";
@@ -113,7 +114,7 @@ export function runAwsCommand(t: AwsTopology, instanceId: string, line: string, 
         `   Default Gateway . . . . . . . . . : ${gatewayOf(subnet.cidr)}`, ...(all ? dns.servers.map((s, n) => `${n ? " ".repeat(39) : "   DNS Servers . . . . . . . . . . . : "}${s}`) : []), ...publicNote(t, i)] };
     }
 
-    case "aws": return awsCli(t, args, target, tcp);
+    case "aws": return awsCli(t, i, args, target, tcp);
 
     case "nslookup": return nslookup(t, i, args, win);
 
@@ -231,7 +232,7 @@ const wayText = (t: AwsTopology, tr: AwsTrace): string => {
  * `aws s3 ls s3://bucket`, also with the endpoint-specific `--endpoint-url https://bucket.vpce-...` (https://docs.aws.amazon.com/AmazonS3/latest/userguide/privatelink-interface-endpoints.html): https://docs.aws.amazon.com/cli/latest/userguide/cli-services-s3-commands.html. The instance is taken to have the AWS CLI and a role that may list every bucket: IAM isn't simulated yet.
  * The bucket's name goes in the host name, except when it has a period, which the certificate wouldn't cover (VirtualHosting.html).
  */
-function awsCli(t: AwsTopology, given: string[], target: (host: string, failure: string) => { ip: string } | { lines: string[] }, tcp: (ip: string, port: number, web?: WebHello) => { request: AwsWalkRequest; trace: AwsTrace }): AwsCommandResult {
+function awsCli(t: AwsTopology, i: Instance, given: string[], target: (host: string, failure: string) => { ip: string } | { lines: string[] }, tcp: (ip: string, port: number, web?: WebHello) => { request: AwsWalkRequest; trace: AwsTrace }): AwsCommandResult {
   const args = [...given];
   /** Takes an option and its value out of the arguments. */
   const option = (name: string) => { const n = args.indexOf(name); return n < 0 ? undefined : args.splice(n, 2)[1] ?? ""; };
@@ -253,6 +254,9 @@ function awsCli(t: AwsTopology, given: string[], target: (host: string, failure:
   if (tr.service !== "s3") return { test: done, lines: [note(`${host} leads to ${to.ip}, which isn't Amazon S3.`)] };
   const refused = bucketAnswer(t, tr, bucket);
   if (refused) return { test: done, lines: [`An error occurred (${refused.code}) when calling the ListObjectsV2 operation: ${refused.text}`, "", note(refused.why)] };
+  const owner = ownerOf(t.buckets.find((b) => b.id === bucket)!);
+  // "The resource-based policy in AccountB must allow the requester in AccountA": https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic-cross-account.html. The bucket policies here only name distributions.
+  if (owner !== ownerOf(i)) return { test: done, lines: ["An error occurred (AccessDenied) when calling the ListObjectsV2 operation: Access Denied", "", note(`the network is fine, but ${bucket} belongs to another account, ${accountLabel(t, owner)}. Its bucket policy would have to allow this one too, which isn't simulated.`)] };
   // Without --recursive it groups by "/": the prefixes first, as "PRE images/" (https://docs.aws.amazon.com/cli/latest/reference/s3/ls.html, "Example 2").
   const keys = t.buckets.find((b) => b.id === bucket)!.objects ?? [];
   const prefixes = [...new Set(keys.filter((k) => k.includes("/")).map((k) => `${k.split("/")[0]}/`))].sort();

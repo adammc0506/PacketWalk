@@ -1,8 +1,9 @@
 // IAM roles: who may assume one (its trust policy), what it may do (the policies attached to it), and switching to one and back.
 // Sessions don't end by themselves here. External IDs, MFA, session policies and session tags, federation, and services that assume a role aren't simulated.
+import { accountIds, ownerOf, wholeOf } from "./accounts";
 import { QUOTAS, replace, tagProblem } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
-import { ACCOUNT_ID, actorOf, attachable, decide, denied, isRole, nameProblem, noEntity, roleArn, sessionArn, signedInUser, uniqueId, userArn, ROOT_ARN, type Actor } from "./iam";
+import { ACCOUNT_ID, actorOf, arnOfIdentity, attachable, denied, isRole, judge, nameProblem, noEntity, sessionArn, signedInUser, uniqueId, type Actor } from "./iam";
 import { regionOf } from "./iamActions";
 import { listOf, policyDocumentProblem, statementApplies, type IamDocument, type IamStatement } from "./iamPolicies";
 import type { AwsTopology, IamRole } from "./topology";
@@ -13,8 +14,8 @@ const ASSUME = "sts:AssumeRole";
 
 /** Goes through the JSON strings of a text, whatever way they're written, and leaves the rest as it was typed. */
 const mapStrings = (text: string, change: (s: string) => string | undefined): string => text.replace(/"(?:[^"\\]|\\.)*"/g, (x) => { const now = change(JSON.parse(x) as string); return now === undefined ? x : JSON.stringify(now); });
-/** The ARN of every user and role, with its unique ID. */
-const identities = (t: AwsTopology): [arn: string, id: string][] => [...t.iamUsers.map((u): [string, string] => [userArn(u.name), u.id]), ...t.iamRoles.map((r): [string, string] => [roleArn(r.name), r.id])];
+/** The ARN of every user and role, in every account, with its unique ID. */
+const identities = (t: AwsTopology): [arn: string, id: string][] => [...wholeOf(t).iamUsers, ...wholeOf(t).iamRoles].map((x) => [arnOfIdentity(x), x.id]);
 
 /**
  * "If your Principal element in a role trust policy contains an ARN that points to a specific IAM user, then IAM transforms the ARN to the user's unique principal ID when you save the policy", and a role's as well:
@@ -27,7 +28,7 @@ export const trustPolicyText = (t: AwsTopology, r: IamRole): string => { const a
 const ACCOUNT_PRINCIPAL = /^(?:arn:aws:iam::)?(\d{12})(?::root)?$/;
 /** The account a principal stands for: "the account ARN (arn:aws:iam::account-ID:root), or a shortened form", the number (same page). */
 export const accountPrincipal = (p: string): string | undefined => (/^\d{12}$/.test(p) || p.endsWith(":root") ? ACCOUNT_PRINCIPAL.exec(p)?.[1] : undefined);
-const SESSION_PRINCIPAL = new RegExp(`^arn:aws:sts::${ACCOUNT_ID}:assumed-role/[A-Za-z0-9+=,.@_-]+/[A-Za-z0-9+=,.@_-]{2,64}$`);
+const SESSION_PRINCIPAL = /^arn:aws:sts::(\d{12}):assumed-role\/[A-Za-z0-9+=,.@_-]+\/[A-Za-z0-9+=,.@_-]{2,64}$/;
 export const trustStatements = (text: string): IamStatement[] => listOf((JSON.parse(text) as IamDocument).Statement);
 
 /**
@@ -36,13 +37,13 @@ export const trustStatements = (text: string): IamStatement[] => listOf((JSON.pa
 function trustPolicyProblem(t: AwsTopology, text: string): AwsError | null {
   const problem = policyDocumentProblem(text, "trust");
   if (problem) return problem;
-  const known = new Set(identities(t).map(([arn]) => arn));
+  const known = new Set(identities(t).map(([arn]) => arn)), accounts = accountIds(t);
   for (const s of trustStatements(text)) {
     const invalid = (kind: string, p: string, why: string) => refuse("MalformedPolicyDocument", `Invalid principal in policy: "${kind}":"${p}". ${why}`).error;
     for (const p of listOf(s.Principal?.AWS)) {
-      if (known.has(p) || accountPrincipal(p) || SESSION_PRINCIPAL.test(p)) continue;
+      if (known.has(p) || accountPrincipal(p) || accounts.includes(SESSION_PRINCIPAL.exec(p)?.[1] ?? "")) continue;
       const identity = /^arn:aws:iam::(\d{12}):(user|role)\/(.+)$/.exec(p);
-      if (identity && identity[1] !== ACCOUNT_ID) return invalid("AWS", p, "PacketWalk has one account, so it can't tell whether that's there. You can name the whole other account.");
+      if (identity && !accounts.includes(identity[1])) return invalid("AWS", p, `PacketWalk ${t.organization ? "doesn't have that account" : "has one account"}, so it can't tell whether that's there. You can name the whole other account.`);
       return invalid("AWS", p, identity ? `There's no ${identity[2]} called ${identity[3]}. Upper and lower case matter here.` : "Name an account, or the ARN of a user or a role that exists. A group can't be a principal.");
     }
     // "service-name.amazonaws.com" (the principal page).
@@ -52,7 +53,7 @@ function trustPolicyProblem(t: AwsTopology, text: string): AwsError | null {
 }
 
 /** The trust policy for "This account" on the Create role page: the one of the CLI example without its condition on MFA, https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-user.html */
-export const accountTrustPolicy = (): string => JSON.stringify({ Version: "2012-10-17", Statement: [{ Effect: "Allow", Principal: { AWS: ROOT_ARN }, Action: ASSUME }] }, null, 2);
+export const accountTrustPolicy = (account = ACCOUNT_ID): string => JSON.stringify({ Version: "2012-10-17", Statement: [{ Effect: "Allow", Principal: { AWS: `arn:aws:iam::${account}:root` }, Action: ASSUME }] }, null, 2);
 
 // ---- Roles
 
@@ -105,7 +106,7 @@ function names(s: IamStatement, actor: Actor): "itself" | "account" | undefined 
   const principals = listOf(s.Principal?.AWS);
   // A role's session is meant by the role's ARN and by its own.
   if (principals.some((p) => p === actor.identity.id || (isRole(actor.identity) && p === actor.arn))) return "itself";
-  return principals.some((p) => accountPrincipal(p) === ACCOUNT_ID) ? "account" : undefined;
+  return principals.some((p) => accountPrincipal(p) === ownerOf(actor.identity)) ? "account" : undefined;
 }
 
 /**
@@ -113,18 +114,19 @@ function names(s: IamStatement, actor: Actor): "itself" | "account" | undefined 
  * "To allow a user to assume a role in the same account, you can do either of the following: Attach a policy to the user that allows the user to call AssumeRole (as long as the role's trust policy trusts the account). Add the user as a principal directly in the role's trust policy."
  * Trust policies are an exception to the rule that one of the two is enough, "because they must explicitly allow access for principals", and one explicit deny in either decides:
  * https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic_policy-eval-denyallow.html
+ * When the role is in another account, naming the user isn't enough: "the requester in the trusted AccountA must have an identity-based policy" that allows it, and the trust policy has to as well (https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic-cross-account.html).
  * The words are those of the examples for role trust policies on https://docs.aws.amazon.com/IAM/latest/UserGuide/troubleshoot_access-denied.html
  */
 export function assumeRoleProblem(t: AwsTopology, actor: Actor, role: IamRole): AwsError | null {
-  const target = { arn: roleArn(role.name), tags: role.tags }, region = regionOf(ASSUME);
-  const own = decide(t, actor.identity, { action: ASSUME, region }, target);
-  if (own.decision === "explicit-deny") return denied(actor, ASSUME, target.arn, own);
+  const target = { arn: arnOfIdentity(role), tags: role.tags }, region = regionOf(ASSUME);
+  const own = judge(t, actor.identity, { action: ASSUME, region }, target);
+  if (own.decision === "explicit-deny" || own.scp) return denied(actor, ASSUME, target.arn, own);
   const request = { action: ASSUME, resource: target.arn, region, userName: isRole(actor.identity) ? undefined : actor.identity.name, resourceTags: role.tags };
   const applying = trustStatements(role.trustPolicy).flatMap((s) => { const how = names(s, actor); return how && statementApplies(s, request) ? [{ effect: s.Effect, how }] : []; });
   const trust = (why: string) => refuse("AccessDenied", `User: ${actor.arn} is not authorized to perform: ${ASSUME} ${why}`).error;
   if (applying.some((x) => x.effect === "Deny")) return trust("with an explicit deny in the role trust policy");
   if (!applying.length) return trust(`because no role trust policy allows the ${ASSUME} action`);
-  return applying.some((x) => x.how === "itself") || own.decision === "allow" ? null : denied(actor, ASSUME, target.arn, own);
+  return (applying.some((x) => x.how === "itself") && ownerOf(role) === ownerOf(actor.identity)) || own.decision === "allow" ? null : denied(actor, ASSUME, target.arn, own);
 }
 
 /**
@@ -133,7 +135,7 @@ export function assumeRoleProblem(t: AwsTopology, actor: Actor, role: IamRole): 
  * From a role it's the role that asks: "You can perform role chaining through the AWS Management Console by switching roles" (https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles.html).
  */
 export function assumeRole(t: AwsTopology, id: string): Result {
-  const role = t.iamRoles.find((r) => r.id === id);
+  const role = wholeOf(t).iamRoles.find((r) => r.id === id);
   if (!role) return noEntity("role", id);
   const actor = actorOf(t);
   if (!actor) return refuse("AccessDenied", "You can't switch roles if you sign in as the AWS account root user. Sign in as a user first.");
@@ -149,8 +151,8 @@ export function switchBack(t: AwsTopology): Result {
 
 /** Everyone who could ask for the role: each user, and each other role as the signed-in or first user would have it. With why not, or null. */
 export function whoCanAssume(t: AwsTopology, role: IamRole): { actor: Actor; problem: AwsError | null }[] {
-  const user = signedInUser(t) ?? t.iamUsers[0];
-  const actors: Actor[] = [...t.iamUsers.map((u) => ({ identity: u, arn: userArn(u.name) })), ...(user ? t.iamRoles.filter((r) => r.id !== role.id).map((r) => ({ identity: r, arn: sessionArn(r, user) })) : [])];
+  const { iamUsers, iamRoles } = wholeOf(t), user = signedInUser(t) ?? iamUsers[0];
+  const actors: Actor[] = [...iamUsers.map((u) => ({ identity: u, arn: arnOfIdentity(u) })), ...(user ? iamRoles.filter((r) => r.id !== role.id).map((r) => ({ identity: r, arn: sessionArn(r, user) })) : [])];
   return actors.map((actor) => ({ actor, problem: assumeRoleProblem(t, actor, role) }));
 }
 

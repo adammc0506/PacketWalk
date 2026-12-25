@@ -1,4 +1,5 @@
 // Amazon S3 general purpose buckets, as far as the network needs them: a name to reach, and who may. Their objects are only names here.
+import { wholeOf } from "./accounts";
 import { nameTag, replace, tagProblem } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
 import type { AwsTopology, Bucket } from "./topology";
@@ -22,7 +23,7 @@ export function bucketNameProblem(name: string): string | null {
 
 /**
  * Error codes: https://docs.aws.amazon.com/AmazonS3/latest/developerguide/ErrorResponses.html. A name can also be taken by another account ("The bucket namespace is shared by
- * all users of the system", https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateBucket.html), which PacketWalk can't know.
+ * all users of the system", https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateBucket.html), which PacketWalk knows only of the organization's own accounts.
  */
 function bucketProblem(b: Bucket, others: Bucket[]): AwsError | null {
   const name = bucketNameProblem(b.id);
@@ -35,6 +36,8 @@ const noBucket = () => refuse("NoSuchBucket", "The specified bucket does not exi
 
 export function createBucket(t: AwsTopology, input: { name: string; tag?: string }): Result {
   const bucket: Bucket = { id: input.name.trim(), tags: nameTag(input.tag) };
+  // "The requested bucket name is not available" (ErrorResponses.html).
+  if (!t.buckets.some((b) => b.id === bucket.id) && wholeOf(t).buckets.some((b) => b.id === bucket.id)) return refuse("BucketAlreadyExists", "The requested bucket name is not available. The bucket namespace is shared by all users of the system. Specify a different name and try again.");
   const problem = bucketProblem(bucket, t.buckets) ?? tagProblem(bucket.tags);
   if (problem) return { error: problem };
   return { topology: { ...t, buckets: [...t.buckets, bucket] }, id: bucket.id };

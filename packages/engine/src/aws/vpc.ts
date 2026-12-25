@@ -1,6 +1,8 @@
 // VPC, subnet and route table actions. Each returns a new topology or the refusal AWS would give; none changes its input.
 import { iamProblems } from "./iam";
+import { accountView } from "./accounts";
 import { roleProblems } from "./iamRoles";
+import { organizationProblems } from "./organizations";
 import type { Cidr } from "../shared/ip";
 import { canonicalCidr, cidrCovers, subnetCidrProblem, vpcCidrProblem } from "./cidr";
 import { refuse, type AwsError, type Result } from "./errors";
@@ -207,8 +209,11 @@ export function setTags(t: AwsTopology, id: string, tags: Tag[]): Result {
 }
 
 /** Everything wrong with a whole network, for ones that weren't built with the actions above (templates now, imports later). */
-export function validate(t: AwsTopology): AwsError[] {
-  const problems: (AwsError | null)[] = [];
+export function validate(all: AwsTopology): AwsError[] {
+  // Names and quotas count per account.
+  if (!all.whole && accountView(all) !== all) return all.organization!.accounts.flatMap((a, i) => validate({ ...accountView(all, a.id), ...(i ? { organization: undefined } : {}) }));
+  const t = all;
+  const problems: (AwsError | null)[] = all.whole && !all.organization ? [] : organizationProblems(all);
   const add = (r: { error?: AwsError }) => problems.push(r.error ?? null);
   for (const v of t.vpcs) {
     v.cidrs.forEach((c, i) => problems.push(vpcCidrProblem(c, v.cidrs.slice(0, i))));

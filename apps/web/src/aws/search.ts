@@ -50,6 +50,9 @@ export function awsSearch(q: string, t: aws.AwsTopology = aws.emptyTopology()): 
     ...resources("iamusers", "IAM user", t.iamUsers, (u: aws.IamUser) => [u.name]),
     ...resources("iamroles", "IAM role", t.iamRoles, (r: aws.IamRole) => [r.name, r.description ?? ""]),
     ...resources("iampolicies", "IAM policy", t.iamPolicies, (p: aws.IamPolicy) => [p.name, p.description ?? ""]),
+    ...(t.organization?.accounts ?? []).filter((a) => [a.name, a.id, a.email].some((x) => x.toLowerCase().includes(find))).map((a) => ({ to: awsHref("accounts", a.id), name: aws.accountLabel(t, a.id), type: "AWS account" })),
+    ...(t.organization?.units ?? []).filter((u) => [u.name, u.id].some((x) => x.toLowerCase().includes(find))).map((u) => ({ to: awsHref("accounts", u.id), name: `${u.name} (${u.id})`, type: "Organizational unit" })),
+    ...(t.organization?.policies ?? []).filter((p) => [p.name, p.id, p.description ?? ""].some((x) => x.toLowerCase().includes(find))).map((p) => ({ to: awsHref("scps", p.id), name: `${p.name} (${p.id})`, type: "Service control policy" })),
     ...resources("hostedzones", "Hosted zone", t.hostedZones, (z: aws.HostedZone) => [z.name, z.comment ?? "", ...z.records.flatMap((r) => [r.name, ...r.values])]),
   ];
 }

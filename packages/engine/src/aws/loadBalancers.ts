@@ -1,6 +1,7 @@
 // Application and Network Load Balancers, their listeners and rules, and target groups: making and changing them. What they do with a request or connection is in loadBalancing.ts.
 // Pages without a full address are in https://docs.aws.amazon.com/elasticloadbalancing/latest/application/, and those that start with API_ in https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/
 // Pages that start with network/ are in https://docs.aws.amazon.com/elasticloadbalancing/latest/
+import { ownerOf } from "./accounts";
 import { cidrContains, nextFreeIp } from "../shared/ip";
 import { nameTag, noInstance, noLoadBalancer, noSubnet, noTargetGroup, noVpc, QUOTAS, replace, tagProblem } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
@@ -16,10 +17,10 @@ export const typeName = (l: LoadBalancer): string => TYPE_NAMES[l.type];
 /** The last part of an ARN, such as 50dc6c495c0c9188 in "loadbalancer/app/my-load-balancer/50dc6c495c0c9188" (API_CreateLoadBalancer.html, "Examples"). */
 const newArnId = (): string => Array.from({ length: 16 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
 /** The account number of AWS's own examples: PacketWalk has no accounts yet. */
-const arn = (rest: string) => `arn:aws:elasticloadbalancing:${REGION.code}:123456789012:${rest}`;
+const arn = (r: LoadBalancer | TargetGroup, rest: string) => `arn:aws:elasticloadbalancing:${REGION.code}:${ownerOf(r)}:${rest}`;
 /** "loadbalancer/net/my-network-load-balancer/5d1b75f4f1cee11e": https://docs.aws.amazon.com/cli/latest/reference/elbv2/create-load-balancer.html (its example 3) */
-export const loadBalancerArn = (l: LoadBalancer): string => arn(`loadbalancer/${isNetwork(l) ? "net" : "app"}/${l.name}/${l.id}`);
-export const targetGroupArn = (g: TargetGroup): string => arn(`targetgroup/${g.name}/${g.id}`);
+export const loadBalancerArn = (l: LoadBalancer): string => arn(l, `loadbalancer/${isNetwork(l) ? "net" : "app"}/${l.name}/${l.id}`);
+export const targetGroupArn = (g: TargetGroup): string => arn(g, `targetgroup/${g.name}/${g.id}`);
 
 /** "my-load-balancer-424835706.us-west-2.elb.amazonaws.com" (API_CreateLoadBalancer.html). The number is AWS's own: here it's made from the id, so it needs no place in a save.
  * A Network Load Balancer's has another syntax: "`name`-`id`.elb.`region`.amazonaws.com" (network/network-load-balancers.html, "DNS name"), which the page gives for both schemes.
