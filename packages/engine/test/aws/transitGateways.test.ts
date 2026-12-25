@@ -27,7 +27,7 @@ function vpcs(cidrs = ["10.1.0.0/16", "10.2.0.0/16", "10.3.0.0/16"]) {
     const group = b.t.securityGroups.find((g) => g.vpcId === vpc)!.id;
     b.go((t) => aws.addSecurityGroupRule(t, group, "inbound", { protocol: "-1", peer: { cidr: ALL } }));
     const ip = `${net}.1.10`;
-    const instance = b.go((t) => aws.runInstance(t, { name: `${name}1`, subnetId: subnet, privateIp: ip, listening: [{ protocol: "tcp", port: 80 }] }));
+    const instance = b.go((t) => aws.runInstance(t, { name: `${name}1`, subnetId: subnet, privateIp: ip, listening: [{ protocol: "tcp", port: 80 }, { protocol: "udp", port: 80 }] }));
     const v = b.t.vpcs.find((x) => x.id === vpc)!;
     return { vpc, subnet, door, group, ip, instance, cidr, net, table: v.mainRouteTableId, acl: v.defaultNetworkAclId };
   });
@@ -358,13 +358,24 @@ describe("the walk through a transit gateway", () => {
 });
 
 describe("Reachability Analyzer through a transit gateway", () => {
-  const analyze = (t: aws.AwsTopology, source: string, destination: string) => aws.analyzeReachability(t, { source, destination, protocol: "tcp", port: 80 });
+  const analyze = (t: aws.AwsTopology, source: string, destination: string, protocol: "tcp" | "udp" = "udp") => aws.analyzeReachability(t, { source, destination, protocol, port: 80 });
   it("lists the attachments and the transit gateway route table", () => {
     const { b, ends: [a, c], table: main, attachments: [x, y] } = hub();
     const r = analyze(b.t, a.instance, c.instance);
     expect(r.status).toBe("reachable");
     expect(r.forward.filter((p) => p.kind.startsWith("transit")).map((p) => p.id)).toEqual([x, main, y]);
     expect(r.back.filter((p) => p.kind.startsWith("transit")).map((p) => p.id)).toEqual([y, main, x]);
+  });
+  // "With the TCP protocol, when a network path traverses a transit gateway route table, only forward traffic is analyzed": https://docs.aws.amazon.com/vpc/latest/reachability/how-reachability-analyzer-works.html
+  it("looks at the reply with UDP, but not with TCP", () => {
+    const { b, ends: [a, c], table: main, attachments: [x, y] } = hub();
+    expect(analyze(b.t, a.instance, c.instance, "tcp")).toMatchObject({ status: "reachable", back: [], notes: [expect.stringContaining("Only the way there was analyzed")] });
+    b.go((t) => aws.deleteRoute(t, c.table, "10.0.0.0/8"));
+    expect(http(b.t, a, c.ip).ok).toBe(false);
+    const r = analyze(b.t, a.instance, c.instance, "tcp");
+    expect(r.status).toBe("reachable");
+    expect(r.forward.filter((p) => p.kind.startsWith("transit")).map((p) => p.id)).toEqual([x, main, y]);
+    expect(analyze(b.t, a.instance, c.instance)).toMatchObject({ status: "not-reachable", explanation: { code: "NO_ROUTE_TO_DESTINATION", path: "return" } });
   });
   it("agrees with the walk on random networks", () => {
     const random = (seed: number) => () => { seed = (seed + 0x6d2b79f5) | 0; let x = Math.imul(seed ^ (seed >>> 15), 1 | seed); x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x; return ((x ^ (x >>> 14)) >>> 0) / 4294967296; };
@@ -393,9 +404,13 @@ describe("Reachability Analyzer through a transit gateway", () => {
       expect(aws.validate(b.t), `seed ${seed}`).toEqual([]);
       for (const x of ends) for (const y of ends) {
         if (x === y) continue;
-        const a = analyze(b.t, x.instance, y.ip), w = http(b.t, x, y.ip);
+        const a = analyze(b.t, x.instance, y.ip), w = aws.walk(b.t, { source: x.instance, destinationIp: y.ip, protocol: "udp", port: 80 });
         const at = `seed ${seed}: ${a.summary} / ${w.summary}`;
         expect(a.status === "reachable", at).toBe(w.ok);
+        // With TCP only the way there counts for the analyzer.
+        const h = http(b.t, x, y.ip);
+        expect(h.ok, at).toBe(w.ok);
+        expect(analyze(b.t, x.instance, y.ip, "tcp").status === "reachable", at).toBe(h.ok || !!last(h).reply);
         const c = a.explanation?.code ?? a.status;
         seen.set(c, (seen.get(c) ?? 0) + 1);
         if (!w.ok && c !== "not-simulated") expect(a.explanation, at).toMatchObject({ code: last(w).code, path: last(w).reply ? "return" : "forward" });

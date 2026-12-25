@@ -152,7 +152,7 @@ export type FirewallHop = NonNullable<ReturnType<typeof firewallEndpoint>>;
 
 /** One way through a transit gateway: in through `entry`, a subnet of the sender's VPC, and out through `exit`, one of the VPC that `target` attaches. */
 export interface TransitPath { tgw: TransitGateway; target: TransitGatewayAttachment; entry: Subnet; exit: Subnet }
-const isTransit = (via: Leg["via"]): via is TransitPath => typeof via === "object" && "tgw" in via;
+export const isTransit = (via: Leg["via"]): via is TransitPath => typeof via === "object" && "tgw" in via;
 const isPeering = (via: Leg["via"]): via is VpcPeeringConnection => typeof via === "object" && !("tgw" in via);
 
 /** Thrown by a check that fails, and caught in `walk`. The step that explains it is already in the list. */

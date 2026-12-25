@@ -7,6 +7,7 @@
 //   and the result has a note.
 // - It looks for a path that works: "By default, the analysis considers all combinations of IP addresses and ports" (getting-started.html, same guide). One
 //   source port whose reply gets back is enough, where the walk wants every port the client may pick.
+// - "With the TCP protocol, when a network path traverses a transit gateway route table, only forward traffic is analyzed" (how-reachability-analyzer-works.html, "Considerations"). So a reply that gets lost there only shows with UDP.
 // - It stops at an internet gateway, which can be the source or the destination but not a component in between (IGW_NAT_REFLECTION).
 import { domainListsOf, firewallPortEdges, type FirewallOutcome } from "./firewallInspection";
 import { publicIpOf } from "./instances";
@@ -17,7 +18,7 @@ import { cidrContains } from "../shared/ip";
 import type { AwsTopology, Direction, Instance, InternetGateway, NatGateway, NetworkAcl } from "./topology";
 import { networkAclVerdict } from "./networkAcls";
 import {
-  groupIdsOf, hostServiceAt, inAny, INTERNET_CLIENT_IP, isAddress, nodeOf, NOT_HOSTS, portEdges, PRIVATE_BLOCKS, privateHolder, publicHolder, short, Stop, vpcIdOf, Walk,
+  groupIdsOf, hostServiceAt, inAny, INTERNET_CLIENT_IP, isAddress, nodeOf, NOT_HOSTS, isTransit, portEdges, PRIVATE_BLOCKS, privateHolder, publicHolder, short, Stop, vpcIdOf, Walk,
   type AwsStepKind, type AwsTrace, type AwsWalkRequest, type ExplanationCode, type FirewallHop, type Leg, type Node, type Ports, type ReplyVerdict,
 } from "./walk";
 
@@ -115,6 +116,10 @@ class AnalysisWalk extends Walk {
   forward: PathComponent[] = [];
   returned: PathComponent[] = [];
   returning = false;
+  /** TCP over a transit gateway: the reply isn't looked at. */
+  forwardOnly = false;
+  /** A firewall's default action lets the connection open, and then drops it. */
+  onlyOpens = false;
   /** The source ports whose reply gets through every network ACL so far, on the stretch being checked. */
   open: number[] = [];
 
@@ -162,6 +167,7 @@ class AnalysisWalk extends Walk {
     const tried = way === "request" ? this.firewallOutcomes(hop.firewall, srcIp, dstIp, ports).map((a) => a.port) : this.open;
     const through = tried.filter((p) => answer(p)[way].ok);
     if (way === "reply" && through.length) this.open = through;
+    if (way === "request" && through.length && answer(through[0]).request.onlyOpens) this.onlyOpens = true;
     const port = through[0] ?? tried.find((p) => answer(p).request.ok) ?? tried[0];
     super.firewallAnswer(hop, way, srcIp, dstIp, [port, port]);
   }
@@ -252,6 +258,11 @@ class AnalysisWalk extends Walk {
     const lastEnd = last && { instance: last, eni: !!to && "eni" in to && to.eni };
     if (lastEnd) this.reaches(lastEnd);
 
+    this.forwardOnly = this.req.protocol === "tcp" && this.legs.some((l) => isTransit(l.via));
+    if (this.forwardOnly) {
+      if (this.onlyOpens) this.unsimulated("The connection opens, and then the firewall's default action Drop established drops the rest. AWS's documentation doesn't say what Reachability Analyzer makes of that. Test it from the instance's terminal instead.");
+      return;
+    }
     this.returning = true;
     for (const leg of [...this.legs].reverse()) {
       if (leg.to?.type === "endpoint") {
@@ -306,7 +317,7 @@ export function analyzeReachability(t: AwsTopology, ask: AnalysisRequest): Analy
   const last = w.steps[w.steps.length - 1];
   const code = failure && (last.code ?? "NO_PATH");
   const status = !failure ? "reachable" : code === "not-simulated" ? "not-simulated" : "not-reachable";
-  const summary = failure?.summary ?? `${ask.protocol.toUpperCase()} ${ask.port} gets from ${labelAt(t, ask.source)} to ${labelAt(t, ask.destination)}, and its reply gets back.`;
+  const summary = failure?.summary ?? `${ask.protocol.toUpperCase()} ${ask.port} gets from ${labelAt(t, ask.source)} to ${labelAt(t, ask.destination)}${w.forwardOnly ? "" : ", and its reply gets back"}.`;
   const notes: string[] = [];
   const ends = [from, to].flatMap((e) => (e && "instance" in e ? [e.instance] : []));
   if (status !== "not-simulated") {
@@ -317,6 +328,8 @@ export function analyzeReachability(t: AwsTopology, ask: AnalysisRequest): Analy
     }
     for (const i of ends) if (i.state === "stopped") notes.push(`${short(i)} is stopped. AWS's documentation doesn't say whether Reachability Analyzer looks at that, so this result covers the network configuration only.`);
   }
+  // UNIDIRECTIONAL_PATH_ANALYSIS_ONLY: "There might be a blocking configuration in the reverse path, which could not be analyzed" (https://docs.aws.amazon.com/vpc/latest/reachability/additional-detail-codes.html).
+  if (w.forwardOnly && status === "reachable") notes.push("Only the way there was analyzed. With TCP, Reachability Analyzer doesn't look at the reply when the path goes through a transit gateway route table. Something may still block the reply: test the connection from an instance, or analyze the path with UDP.");
   const target = w.delivered && t.instances.find((i) => i.id === w.delivered!.instanceId);
   if (status === "reachable" && target && !target.listening.some((l) => l.protocol === ask.protocol && l.port === ask.port)) {
     notes.push(`Nothing listens on ${ask.protocol.toUpperCase()} ${ask.port} on ${short(target)}, so a real connection still gets no answer from it. Reachability Analyzer checks the network, not what runs on the instance.`);
