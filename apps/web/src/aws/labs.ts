@@ -2,7 +2,7 @@
 import { aws } from "@packetwalk/engine";
 import type { LabStepText, LabText } from "../shared/labSteps";
 import { awsHref } from "../shared/nav";
-import { ACL_LAB_IDS as ACL, aclLab, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, RESOLVER_LAB_IDS as RES, resolverLab, S3_LAB_IDS as S3, s3Lab, TGW_LAB_IDS as TGW, tgwLab } from "./templates";
+import { ACL_LAB_IDS as ACL, aclLab, ALB_LAB_IDS as ALB, albLab, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, RESOLVER_LAB_IDS as RES, resolverLab, S3_LAB_IDS as S3, s3Lab, TGW_LAB_IDS as TGW, tgwLab } from "./templates";
 
 export interface AwsLabContext {
   t: aws.AwsTopology;
@@ -401,6 +401,77 @@ export const RESOLVER_LAB: AwsLab = {
   ],
 };
 
+/** Both nodes can open a connection to both web servers. */
+const nodesReachWeb = (t: aws.AwsTopology): boolean => {
+  const nodes = t.loadBalancers.find((l) => l.id === ALB.alb)?.interfaces ?? [];
+  const servers = t.instances.filter((i) => i.id === ALB.web1 || i.id === ALB.web2);
+  return nodes.length > 0 && servers.length === 2 && nodes.every((n) => servers.every((i) => aws.walk(t, { source: n.id, destinationIp: i.networkInterface.privateIp, protocol: "tcp", port: 80 }).ok));
+};
+/** Both web servers pass, on a page that works: letting 404 count as a success isn't a fix. */
+function bothHealthy(t: aws.AwsTopology): boolean {
+  const g = t.targetGroups.find((x) => x.id === ALB.targets);
+  const healthy = g ? aws.targetHealth(t, g).filter((h) => h.state === "healthy") : [];
+  return [ALB.web1, ALB.web2].every((id) => { const i = t.instances.find((x) => x.id === id); return !!g && !!i && healthy.some((h) => h.target.id === id) && aws.webStatus(i, g.healthCheck.path) < 400; });
+}
+
+/*
+ * From https://docs.aws.amazon.com/elasticloadbalancing/latest/application/: load-balancer-troubleshooting.html (504: "The load balancer failed to establish a connection to the target before the connection timeout expired (10 seconds)"; "A registered target is not in
+ * service": the security group, and "The ping path does not exist"), target-group-health-checks.html (the reason codes; "If a target group contains only unhealthy registered targets, the load balancer routes requests to all those targets, regardless of their health
+ * status"; the default success code is 200) and target-group-register-targets.html (the recommended rules name the "load balancer security group").
+ */
+export const ALB_LAB: AwsLab = {
+  id: "aws-alb-unhealthy-targets",
+  title: "Every target is unhealthy behind the ALB",
+  goal: "The Application Load Balancer shop should publish web-1 and web-2 on HTTP port 80. Both web servers run and listen, and their security group lets the customers' network in, yet the load balancer answers 504 and calls both targets unhealthy. Get the shop working, and both targets healthy.",
+  hint: "An Application Load Balancer ends the client's connection and opens one of its own to a target. So who does the web server see as its client? And a target is only healthy when it answers the health check with an expected code.",
+  doneText: "Both targets are healthy. The web servers let in the load balancer's security group, so it doesn't matter which addresses its nodes have, and the health check asks for a page that exists. Now a server that fails is left out by itself, as long as another one is healthy.",
+  template: albLab,
+  steps: [
+    {
+      id: "see-504", title: "See the 504",
+      todo: "Open shop's Test tab and send a request from a browser on the internet.",
+      why: "The browser reaches the load balancer, or there would be no answer at all. 504 Gateway Timeout is the load balancer's own answer: it tried to connect to a target, and nothing came back in time.",
+      link: awsHref("loadbalancers", ALB.alb, "test"), linkLabel: "Open shop's Test tab",
+      done: (c) => c.visited.includes(`http:internet:${ALB.alb}:504`),
+    },
+    {
+      id: "read-health", title: "Read why the targets are unhealthy",
+      todo: "Open the Targets tab of the target group web and read the health status details.",
+      why: "Target.Timeout means a health check got no answer at all. The details name what drops it: the web servers' security group. A server that's up but refuses the connection would give another reason.",
+      link: awsHref("targetgroups", ALB.targets, "targets"), linkLabel: "Open web's targets",
+      done: (c) => c.visited.includes(`targetgroups/${ALB.targets}/targets`),
+    },
+    {
+      id: "allow-alb", title: "Let the load balancer in",
+      todo: "In the inbound rules of web, the servers' security group, add a rule: HTTP (TCP 80) with the security group alb as its source.",
+      why: "The rule that's there names the customers' addresses. The servers never see those: their client is a node of the load balancer, with a private address in public-a or public-b. Naming its security group covers every node, also when addresses change.",
+      link: awsHref("securitygroups", ALB.webGroup, "inbound"), linkLabel: "Open web's inbound rules",
+      done: (c) => nodesReachWeb(c.t),
+    },
+    {
+      id: "fail-open", title: "Send the request again",
+      todo: "Send another request from shop's Test tab, and read the explanation next to the answer.",
+      why: "200, although both targets are still unhealthy. With no healthy target left, the load balancer sends requests to all of them anyway. So the shop works, but nothing would keep requests away from a broken server.",
+      link: awsHref("loadbalancers", ALB.alb, "test"), linkLabel: "Open shop's Test tab",
+      done: (c) => c.visited.includes(`http:internet:${ALB.alb}:200`),
+    },
+    {
+      id: "read-check", title: "Look at what the health check asks for",
+      todo: "Open the Health checks tab of the target group web. Its Targets tab shows the new reason.",
+      why: "The reason is now Target.ResponseCodeMismatch, with code 404. The checks arrive, but ask for /health, a page these servers don't have. Only 200 counts as a success here.",
+      link: awsHref("targetgroups", ALB.targets, "healthchecks"), linkLabel: "Open web's health checks",
+      done: (c) => c.visited.includes(`targetgroups/${ALB.targets}/healthchecks`),
+    },
+    {
+      id: "fix-check", title: "Check a page that exists",
+      todo: "Change the health check path to / and save.",
+      why: "Adding 404 to the success codes would turn the targets healthy too, but then the check says nothing about the application. Creating a page at /health on both servers is the other good fix.",
+      link: awsHref("targetgroups", ALB.targets, "healthchecks"), linkLabel: "Open web's health checks",
+      done: (c) => bothHealthy(c.t),
+    },
+  ],
+};
+
 const DEV_IP = "10.40.1.10", PROD_IP = "10.50.1.10", REPO_IP = "10.60.1.10";
 /** The VPC a transit gateway route table sends an address to, if any. */
 function leadsTo(t: aws.AwsTopology, table: aws.TransitGatewayRouteTable | undefined, ip: string): string | undefined {
@@ -485,6 +556,6 @@ export const TGW_LAB: AwsLab = {
   ],
 };
 
-export const AWS_LABS: AwsLab[] = [NAT_LAB, PEERING_LAB, ACL_LAB, S3_LAB, RESOLVER_LAB, TGW_LAB];
+export const AWS_LABS: AwsLab[] = [NAT_LAB, PEERING_LAB, ACL_LAB, S3_LAB, RESOLVER_LAB, ALB_LAB, TGW_LAB];
 /** The first lab stands in for one that doesn't exist, such as one in a damaged save. */
 export const awsLabById = (id: string | undefined): AwsLab => AWS_LABS.find((l) => l.id === id) ?? AWS_LABS[0];

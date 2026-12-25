@@ -279,6 +279,7 @@
     "The network ACL forgot the return traffic",
     "S3 traffic still goes through the NAT",
     "The VPC can't resolve on-premises names",
+    "Every target is unhealthy behind the ALB",
     "Keep dev apart from prod"
   ],
   "awsLabsWithoutPair": [
@@ -291,6 +292,7 @@
     "Three VPCs, two peering connections",
     "Private subnet with a gateway endpoint for S3",
     "Names from another network's DNS server",
+    "Web servers behind an Application Load Balancer",
     "Dev and prod apart, with shared services",
     "Private subnet behind a network ACL"
   ],

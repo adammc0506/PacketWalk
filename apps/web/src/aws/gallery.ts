@@ -1,6 +1,6 @@
 // Starting points for the AWS sandbox. "Reset sandbox" goes back to the one it started from.
 import { aws } from "@packetwalk/engine";
-import { aclTemplate, peeringTemplate, publicPrivateTemplate, resolverTemplate, s3Template, tgwTemplate } from "./templates";
+import { aclTemplate, albTemplate, peeringTemplate, publicPrivateTemplate, resolverTemplate, s3Template, tgwTemplate } from "./templates";
 
 export interface AwsGalleryTemplate { id: string; title: string; description: string; build: () => aws.AwsTopology }
 
@@ -21,6 +21,10 @@ export const AWS_GALLERY: AwsGalleryTemplate[] = [
   {
     id: "resolver-outbound", title: "Names from another network's DNS server", build: resolverTemplate,
     description: "The VPC app forwards corp.example through an outbound Resolver endpoint to dns-1 in the VPC office. Run nslookup files.corp.example on app-1, then add an inbound endpoint for the other direction.",
+  },
+  {
+    id: "application-load-balancer", title: "Web servers behind an Application Load Balancer", build: albTemplate,
+    description: "The load balancer shop has a node in each of two public subnets, and web-1 and web-2 are in private ones. Send a request from its Test tab a few times, then stop web-1 and see every request go to web-2.",
   },
   {
     id: "transit-gateway", title: "Dev and prod apart, with shared services", build: tgwTemplate,

@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { aws } from "../../src";
 import { AWS_GALLERY } from "../../../../apps/web/src/aws/gallery";
-import { ACL_LAB, AWS_LABS, NAT_LAB, PEERING_LAB, RESOLVER_LAB, S3_LAB, TGW_LAB, type AwsLab } from "../../../../apps/web/src/aws/labs";
-import { lookupMark, testMarks } from "../../../../apps/web/src/aws/lastTest";
+import { ACL_LAB, ALB_LAB, AWS_LABS, NAT_LAB, PEERING_LAB, RESOLVER_LAB, S3_LAB, TGW_LAB, type AwsLab } from "../../../../apps/web/src/aws/labs";
+import { httpMark, lookupMark, testMarks } from "../../../../apps/web/src/aws/lastTest";
 import { newSandbox, parseSandbox, parseTopology } from "../../../../apps/web/src/aws/saves";
-import { ACL_LAB_IDS as ACL, aclLab, aclTemplate, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, peeringTemplate, publicPrivateTemplate, RESOLVER_LAB_IDS as RES, resolverLab, resolverTemplate, S3_LAB_IDS as S3, s3Lab, s3Template, TGW_LAB_IDS as TGW, tgwLab, tgwTemplate } from "../../../../apps/web/src/aws/templates";
+import { ACL_LAB_IDS as ACL, aclLab, aclTemplate, ALB_LAB_IDS as ALB, albLab, albTemplate, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, peeringTemplate, publicPrivateTemplate, RESOLVER_LAB_IDS as RES, resolverLab, resolverTemplate, S3_LAB_IDS as S3, s3Lab, s3Template, TGW_LAB_IDS as TGW, tgwLab, tgwTemplate } from "../../../../apps/web/src/aws/templates";
 import { AWS_LAB_ORDER } from "../../../../apps/web/src/shared/labCatalogue";
 import { progress } from "../../../../apps/web/src/shared/labSteps";
 
@@ -38,7 +38,7 @@ describe("AWS networks to start from", () => {
     expect(aws.validate(t)).toEqual([]);
     expect(parseTopology(JSON.stringify(t))).toEqual(t);
     const ids = [...t.vpcs, ...t.subnets, ...t.routeTables, ...t.securityGroups, ...t.networkAcls, ...t.internetGateways, ...t.natGateways, ...t.peeringConnections, ...t.instances, ...t.elasticIps, ...t.transitGateways, ...t.transitGatewayAttachments, ...t.transitGatewayRouteTables, ...t.vpcEndpoints].map((r) => r.id);
-    ids.push(...t.instances.map((i) => i.networkInterface.id), ...t.transitGatewayAttachments.flatMap((a) => a.interfaces.map((n) => n.id)), ...t.natGateways.flatMap((n) => ("networkInterfaceId" in n ? [n.networkInterfaceId] : [])), ...t.securityGroups.flatMap((g) => [...g.inbound, ...g.outbound].map((r) => r.id)));
+    ids.push(...t.instances.map((i) => i.networkInterface.id), ...t.loadBalancers.flatMap((l) => l.interfaces.map((n) => n.id)), ...t.transitGatewayAttachments.flatMap((a) => a.interfaces.map((n) => n.id)), ...t.natGateways.flatMap((n) => ("networkInterfaceId" in n ? [n.networkInterfaceId] : [])), ...t.securityGroups.flatMap((g) => [...g.inbound, ...g.outbound].map((r) => r.id)));
     expect(new Set(ids).size).toBe(ids.length);
     // The form of a real id: a prefix and 17 hexadecimal digits, as newId makes them.
     for (const id of ids) expect(id).toMatch(/^[a-z]+(-attach|-rtb)?-[0-9a-f]{17}$/);
@@ -355,6 +355,80 @@ describe("lab: the VPC can't resolve on-premises names", () => {
     expect(r.lines.join("\n")).toContain(`Address: ${RES.filesIp}`);
     expect(r.lines.join("\n")).not.toContain("gets no answer");
     expect(aws.runAwsCommand(t, RES.app, "nslookup example.com").test).toBeUndefined();
+  });
+});
+
+describe("lab: every target is unhealthy behind the ALB", () => {
+  /** The Test tab's request, from a browser on the internet. */
+  const send = (p: { t: aws.AwsTopology; visited: string[] }, turn = 0) => {
+    const l = p.t.loadBalancers[0];
+    const r = aws.requestToLoadBalancer(p.t, l, { source: aws.INTERNET, port: 80, host: aws.loadBalancerDnsName(l), uri: "/", turn });
+    if (r.answer) p.visited.push(httpMark(aws.INTERNET, { loadBalancerId: l.id, status: r.answer.status }));
+    return r.answer!;
+  };
+  const reasons = (t: aws.AwsTopology) => aws.targetHealth(t, t.targetGroups[0]).map((h) => h.reason ?? h.state);
+  const allow = (p: Player, peer: aws.SecurityGroupRule["peer"]) => p.act(aws.addSecurityGroupRule(p.t, ALB.webGroup, "inbound", { protocol: "tcp", from: 80, to: 80, peer }));
+  const check = (p: Player, more: Partial<aws.HealthCheck>) => p.act(aws.setHealthCheck(p.t, ALB.targets, { ...p.t.targetGroups[0].healthCheck, ...more }));
+
+  it("can be played to the end, one step at a time", () => {
+    const p = new Player(ALB_LAB);
+    const ids = ALB_LAB.steps.map((s) => s.id);
+    const done = (n: number) => expect(p.ticked).toEqual(ids.slice(0, n));
+    expect(send(p)).toMatchObject({ status: 504, from: "load balancer" }); done(1);
+    expect(reasons(p.t)).toEqual(["Target.Timeout", "Target.Timeout"]);
+    p.open(`targetgroups/${ALB.targets}/targets`); done(2);
+    allow(p, { groupId: ALB.albGroup }); done(3);
+    expect(reasons(p.t)).toEqual(["Target.ResponseCodeMismatch", "Target.ResponseCodeMismatch"]);
+    const open = send(p);
+    expect(open).toMatchObject({ status: 200, from: "target" });
+    expect(open.why).toContain("although it's unhealthy"); done(4);
+    p.open(`targetgroups/${ALB.targets}/healthchecks`); done(5);
+    check(p, { path: "/" }); done(6);
+    expect(reasons(p.t)).toEqual(["healthy", "healthy"]);
+    expect(progress(ALB_LAB, p).complete).toBe(true);
+  });
+
+  it("the servers' rule for the customers' network matches the browser, which they never see", () => {
+    const [rule] = albLab().securityGroups.find((g) => g.id === ALB.webGroup)!.inbound;
+    const verdict = (remoteIp: string) => aws.securityGroupVerdict(albLab(), albLab().securityGroups.filter((g) => g.id === ALB.webGroup), "inbound", { protocol: "tcp", port: 80, remoteIp }).allowed;
+    expect(rule.peer).toEqual({ cidr: "198.51.100.0/24" });
+    expect(verdict(aws.INTERNET_CLIENT_IP)).toBe(true);
+    expect(albLab().loadBalancers[0].interfaces.map((n) => verdict(n.privateIp))).toEqual([false, false]);
+  });
+
+  it("the nodes' subnets work as a source too; one of the two, or the servers' own group, isn't the fix", () => {
+    for (const wrong of [{ cidr: "10.90.11.0/24" }, { groupId: ALB.webGroup }]) { const p = new Player(ALB_LAB); allow(p, wrong); expect(p.ticked).toEqual([]); }
+    const p = new Player(ALB_LAB);
+    allow(p, { cidr: "10.90.11.0/24" }); allow(p, { cidr: "10.90.12.0/24" });
+    expect(p.ticked).toEqual(["allow-alb"]);
+  });
+
+  it("the health check can be fixed first, or by giving both servers the page, but not by accepting 404", () => {
+    const first = new Player(ALB_LAB);
+    check(first, { path: "/" });
+    expect(first.ticked).toEqual([]);
+    allow(first, { groupId: ALB.albGroup });
+    expect(first.ticked).toEqual(["allow-alb", "fix-check"]);
+
+    const page = new Player(ALB_LAB);
+    allow(page, { groupId: ALB.albGroup });
+    page.act(aws.setWebPaths(page.t, ALB.web1, []));
+    expect(page.ticked).toEqual(["allow-alb"]);
+    page.act(aws.setWebPaths(page.t, ALB.web2, []));
+    expect(page.ticked).toEqual(["allow-alb", "fix-check"]);
+
+    const codes = new Player(ALB_LAB);
+    allow(codes, { groupId: ALB.albGroup });
+    check(codes, { matcher: "200,404" });
+    expect(reasons(codes.t)).toEqual(["healthy", "healthy"]);
+    expect(codes.ticked).toEqual(["allow-alb"]);
+  });
+
+  it("the gallery has it finished: the servers take turns, and a stopped one is left out", () => {
+    const p = { t: albTemplate(), visited: [] };
+    expect([0, 1].map((turn) => send(p, turn).body)).toEqual(["Hello from web-1 (simulated web server)", "Hello from web-2 (simulated web server)"]);
+    const stopped = { ...p, t: { ...p.t, instances: p.t.instances.map((i) => (i.id === ALB.web1 ? { ...i, state: "stopped" as const } : i)) } };
+    expect([0, 1].map((turn) => send(stopped, turn).body)).toEqual(Array(2).fill("Hello from web-2 (simulated web server)"));
   });
 });
 

@@ -206,6 +206,48 @@ export const resolverTemplate = () => appAndOffice([dnsRule("2a21", "tcp"), dnsR
   targets: [{ ip: RESOLVER_LAB_IDS.dnsIp, port: 53 }], vpcIds: [RESOLVER_LAB_IDS.appVpc],
 }]);
 
+/** Ids in the lab "Every target is unhealthy behind the ALB". Those of the load balancer and the target group are the last part of an ARN, so they look different. */
+export const ALB_LAB_IDS = { alb: "00000000000003a1", targets: "00000000000003a2", albGroup: id("sg", "3a2"), webGroup: id("sg", "3a1"), web1: id("i", "3a1"), web2: id("i", "3a2") };
+
+/**
+ * An internet-facing Application Load Balancer in two public subnets, and a web server in a private subnet of each zone. The servers answer / with 200 and have no page at /health.
+ */
+function shopBehindAlb(webFrom: aws.SecurityGroupRule["peer"], healthCheckPath: string): aws.AwsTopology {
+  const L = ALB_LAB_IDS;
+  const http = (end: string, peer: aws.SecurityGroupRule["peer"]): aws.SecurityGroupRule[] => [{ id: id("sgr", end), protocol: "tcp", from: 80, to: 80, peer }];
+  const t = smallVpc("3a", "10.90", "shop", "web-1", 80, http("3a11", webFrom));
+  const [webA] = t.subnets, [web1] = t.instances, vpcId = t.vpcs[0].id;
+  const igw = { ...named("igw", "3a0", "shop-igw"), vpcId };
+  const publicTable: aws.RouteTable = { ...named("rtb", "3a1", "public-routes"), vpcId, routes: [{ destination: everywhere, target: { type: "internet-gateway", id: igw.id } }] };
+  const subnet = (end: string, name: string, zone: "a" | "b", cidr: string, routeTableId?: string): aws.Subnet => ({ ...webA, ...named("subnet", end, name), az: `eu-west-2${zone}`, cidr, ...(routeTableId ? { routeTableId } : {}) });
+  const publicA = subnet("3a3", "public-a", "a", "10.90.11.0/24", publicTable.id), publicB = subnet("3a4", "public-b", "b", "10.90.12.0/24", publicTable.id);
+  const webB = subnet("3a2", "web-b", "b", "10.90.2.0/24");
+  const webPaths = [{ path: "/health", status: 404 }];
+  return {
+    ...t, internetGateways: [igw], routeTables: [...t.routeTables, publicTable], subnets: [publicA, publicB, subnet("3a1", "web-a", "a", webA.cidr), webB],
+    securityGroups: [
+      ...t.securityGroups.map((g) => (g.id === L.webGroup ? { ...g, description: "For the web servers" } : g)),
+      { id: L.albGroup, tags: [], vpcId, name: "alb", description: "HTTP from anywhere, for the load balancer", inbound: http("3a21", { cidr: everywhere }), outbound: allOut("3a22") },
+    ],
+    instances: [{ ...web1, webPaths }, { ...web1, ...named("i", "3a2", "web-2"), subnetId: webB.id, webPaths, networkInterface: { ...web1.networkInterface, id: id("eni", "3a2"), privateIp: "10.90.2.10" } }],
+    targetGroups: [{
+      id: L.targets, tags: [], name: "web", vpcId, targetType: "instance", protocol: "HTTP", port: 80, healthCheck: { ...aws.DEFAULT_HEALTH_CHECK, path: healthCheckPath },
+      targets: [L.web1, L.web2].map((target) => ({ id: target, port: 80 })),
+    }],
+    loadBalancers: [{
+      id: L.alb, tags: [], name: "shop", type: "application", scheme: "internet-facing", vpcId, securityGroupIds: [L.albGroup],
+      interfaces: [{ subnetId: publicA.id, id: id("eni", "3a3"), privateIp: "10.90.11.20", publicIp: "203.0.113.31" }, { subnetId: publicB.id, id: id("eni", "3a4"), privateIp: "10.90.12.20", publicIp: "203.0.113.32" }],
+      listeners: [{ id: "00000000000003a3", protocol: "HTTP", port: 80, defaultAction: { type: "forward", targetGroupId: L.targets }, rules: [] }],
+    }],
+  };
+}
+
+/** Two faults: the web servers let in the customers' network and not the load balancer, and the health check asks for a page they don't have. */
+export const albLab = () => shopBehindAlb({ cidr: "198.51.100.0/24" }, "/health");
+
+/** The same network, finished. The source is the "load balancer security group", as in the recommended rules: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-register-targets.html */
+export const albTemplate = () => shopBehindAlb({ groupId: ALB_LAB_IDS.albGroup }, "/");
+
 /** Ids in the lab "Keep dev apart from prod". */
 export const TGW_LAB_IDS = {
   hub: id("tgw", "a0"), hubTable: id("tgw-rtb", "a0"), devVpc: id("vpc", "1a0"), prodVpc: id("vpc", "1b0"), sharedVpc: id("vpc", "1c0"),

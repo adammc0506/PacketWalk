@@ -1322,6 +1322,29 @@ async function awsLabs(browser) {
       },
       () => type("nc -zv files.corp.example 443"),
     ],
+    "Every target is unhealthy behind the ALB": [
+      async () => {
+        await submit("Send request");
+        check(await until(async () => (await main.locator(".banner.bad").innerText({ timeout: 1000 }).catch(() => "")).includes("504 Gateway Timeout")), label("the load balancer answers 504"));
+      },
+      async () => check(await until(async () => (await main.locator("tbody code").allInnerTexts()).join() === "Target.Timeout,Target.Timeout"), label("both targets time out")),
+      async () => {
+        await button("Add rule").click();
+        await main.getByRole("combobox", { name: "Type", exact: true }).selectOption("HTTP");
+        await main.getByRole("combobox", { name: "Source type", exact: true }).selectOption("groupId");
+        await pick("Source", /^alb/);
+        await submit("Save rule");
+      },
+      async () => {
+        await submit("Send request");
+        check(await until(async () => (await main.locator(".banner.ok").innerText({ timeout: 1000 }).catch(() => "")).includes("although it's unhealthy")), label("then it answers 200, through an unhealthy target"));
+      },
+      async () => {
+        await go(s, "#/aws/targetgroups/00000000000003a2/targets");
+        check(await until(async () => (await main.locator("tbody code").allInnerTexts()).join() === "Target.ResponseCodeMismatch,Target.ResponseCodeMismatch"), label("both targets give the wrong code"));
+      },
+      async () => { await main.getByRole("textbox", { name: "Health check path", exact: true }).fill("/"); await submit("Save changes"); },
+    ],
     "Keep dev apart from prod": [
       () => type("nc -zv 10.50.1.10 443"),
       () => {},
@@ -1334,7 +1357,7 @@ async function awsLabs(browser) {
     ],
   };
   /** Subnets in each lab's network and each gallery template: two, unless it's listed here. */
-  const SUBNETS = { "Peer two VPCs": 3, "The VPC can't resolve on-premises names": 3, "Names from another network's DNS server": 3, "Three VPCs, two peering connections": 3, "Keep dev apart from prod": 3, "Dev and prod apart, with shared services": 3 };
+  const SUBNETS = { "Every target is unhealthy behind the ALB": 4, "Web servers behind an Application Load Balancer": 4, "Peer two VPCs": 3, "The VPC can't resolve on-premises names": 3, "Names from another network's DNS server": 3, "Three VPCs, two peering connections": 3, "Keep dev apart from prod": 3, "Dev and prod apart, with shared services": 3 };
   check(JSON.stringify(Object.keys(PLAY)) === JSON.stringify(expected.awsLabs), label("every lab is played"));
   await go(s, "#/aws");
   for (const [n, title] of expected.awsLabs.entries()) {

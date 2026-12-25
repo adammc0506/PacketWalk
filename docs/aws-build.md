@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 5.1c by f84cf1b5 at 2026-12-25T11:42:57Z
+Claim: none
 
 ## Claiming a step
 
@@ -191,7 +191,7 @@ Vendor docs, for every step:
 - [x] **5.1b Network Load Balancers.** TCP and UDP listeners, static addresses, cross-zone load balancing (off by default there: verify; and the target group setting for both kinds), client IP preservation (verify per target
   type), TCP and HTTP health checks. Set `built` on the `nlb` row of `crosswalk.ts`, and give it the page it ends up on.
   Done when: tests cover a target's security group with preservation on and off, and a zone without a healthy target.
-- [ ] **5.1c Lab.** "Every target is unhealthy behind the ALB", with a gallery network. Pair it with an Azure lab if one is about unhealthy backends.
+- [x] **5.1c Lab.** "Every target is unhealthy behind the ALB", with a gallery network (pairs with "The application gateway returns 502").
 - [ ] **5.2 AWS WAF and CloudFront.** Web ACLs with priority, count and block, a small simulated managed rule group, on an ALB or
   CloudFront; CloudFront origins and behaviours. Reuse the Azure WAF matching through `shared`.
 - [ ] **5.3 Network Firewall.** Firewall endpoints per AZ, stateless then stateful rule groups, domain lists, central inspection VPC on the
@@ -625,3 +625,10 @@ client's address. `AwsWalkRequest.flow` counts connections, so that targets take
 - Not settled by the docs: what a client gets from a node without any target (silence here); whether nodes check targets in other zones while cross-zone is off (they don't here); whether network ACLs count when node and target share a subnet and the client's address is preserved (they don't here); the target's own route table when the
   client's address is preserved (not looked at inside the VPC; to a peered VPC it needs the route back to the node, which the health checks need as well); what AWS says when someone disassociates a node's Elastic IP address (OperationNotPermitted here); whether rules that name the client's own security group match behind it (they don't here).
 - Simplified: targets take turns instead of the flow hash; health settles at once. Not simulated: TLS and QUIC, an ALB or another load balancer as a target, weighted target groups, stickiness, proxy protocol, zonal DNS affinity, health thresholds other than one target, secondary addresses, the quota of 500 targets per zone, PrivateLink endpoint services, IPv6.
+
+**5.1c Lab: Every target is unhealthy behind the ALB (2026-12-25).** `ALB_LAB` in `aws/labs.ts`, `albLab` and `albTemplate` in `aws/templates.ts` (`shopBehindAlb`), a gallery network, paired with `app-gateway-502`, and a new lab group "Load balancing and web apps" (`aws-delivery`), where a WAF lab would fit too. Played in `labs.test.ts` and in the
+"aws labs" part of `regression.cjs`. No new engine rules.
+- Two faults: the servers' security group names the customers' network (it does match the simulated browser, 198.51.100.10) instead of the load balancer (Target.Timeout, 504), and the health check asks for /health, which gives 404 (Target.ResponseCodeMismatch). In between the shop works through unhealthy targets, which is a step of its own.
+- "Let the load balancer in" ticks when both nodes can open TCP 80 to both servers, so the public subnets' blocks work as sources too. "Check a page that exists" also takes giving both servers the page, but not 404 as a success code. Both are tested.
+- Ids of the load balancer and the target group in templates are 16 hexadecimal digits without a prefix, as the end of an ARN.
+- Pages compared (docs.aws.amazon.com, elasticloadbalancing/latest/application): target-group-health-checks, load-balancer-troubleshooting, target-group-register-targets. Read with WebFetch, from copies up to six days old.

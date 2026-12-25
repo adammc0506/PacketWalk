@@ -120,6 +120,13 @@ export const AWS_LAB_GROUPS: LabGroup[] = [
     ],
   },
   {
+    id: "aws-delivery", title: "Load balancing and web apps", icon: "i-lb",
+    blurb: "Get requests to healthy servers, and work out what the load balancer's errors are telling you.",
+    labs: [
+      { id: "aws-alb-unhealthy-targets", level: "Intermediate", skill: "Target health, the targets' security group and health check paths", pair: "app-gateway-502" },
+    ],
+  },
+  {
     id: "aws-many-vpcs", title: "Connecting many VPCs", icon: "i-tgw",
     blurb: "One transit gateway for all of them, and a say in who can talk to whom.",
     labs: [
