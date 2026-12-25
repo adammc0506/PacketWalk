@@ -2597,11 +2597,83 @@ async function awsNetworkLoadBalancers(browser) {
   await s.ctx.close();
 }
 
+/** Domain lists: from a save of step 5.3b, with a firewall between a public instance and the internet, and no rule group. Creates an Allow list, tests it with curl, changes it, and sets HOME_NET. SHOTS=<folder> saves pictures. */
+async function awsDomainLists(browser) {
+  const label = (t) => `aws domain lists: ${t}`;
+  const topology = balancerSave();
+  const tags = (x) => [{ key: "Name", value: x }];
+  topology.subnets.push({ id: "subnet-fw", tags: tags("firewall-a"), vpcId: "vpc-1", az: "eu-west-2a", cidr: "10.1.100.0/28", routeTableId: "rtb-2" });
+  topology.subnets.find((x) => x.id === "subnet-wa").routeTableId = "rtb-wa";
+  topology.routeTables.push({ id: "rtb-wa", tags: tags("table-wa"), vpcId: "vpc-1", routes: [{ destination: "0.0.0.0/0", target: { type: "firewall-endpoint", id: "vpce-fw" } }] }, { id: "rtb-in", tags: tags("ingress"), vpcId: "vpc-1", routes: [{ destination: "10.1.11.0/24", target: { type: "firewall-endpoint", id: "vpce-fw" } }] });
+  topology.internetGateways[0].routeTableId = "rtb-in";
+  Object.assign(topology, {
+    elasticIps: [{ id: "eipalloc-1", tags: [], publicIp: "203.0.113.50", instanceId: "i-1" }], firewallRuleGroups: [],
+    firewallPolicies: [{ id: "policy-1", tags: [], name: "open", ruleOrder: "DEFAULT_ACTION_ORDER", statelessDefaultAction: "forward", statelessGroups: [], statefulGroups: [] }],
+    networkFirewalls: [{ id: "firewall-1", tags: [], name: "guard", vpcId: "vpc-1", policyId: "policy-1", interfaces: [{ subnetId: "subnet-fw", id: "eni-fw", privateIp: "10.1.100.4", endpointId: "vpce-fw" }], deleteProtection: true, subnetChangeProtection: true, policyChangeProtection: true }],
+  });
+  const s = await open(browser, { "packetwalk.aws.sandbox.v1": JSON.stringify({ topology, startId: "empty", visited: [] }) });
+  const main = s.page.locator("main");
+  const submit = (name) => main.locator("form").getByRole("button", { name, exact: true }).click();
+  const shows = async (text, what) => check(await until(async () => (await main.innerText()).includes(text)), label(what));
+  const pick = (name, value) => main.getByRole("combobox", { name, exact: true }).selectOption(value);
+  const box = (name) => main.getByRole("textbox", { name, exact: true });
+  const shot = async (name) => { if (process.env.SHOTS) await s.page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true }); };
+  const curl = async (url, text, what) => {
+    await go(s, "#/aws/instances/i-1/terminal");
+    await main.locator(".term-input").fill(`curl ${url}`);
+    await main.locator(".term-input").press("Enter");
+    const read = async () => (await main.locator('.term [role="log"]').innerText().catch(() => "")).split(`curl ${url}`).pop();
+    check(await until(async () => (await read()).includes(text)), `${label(what)}: "${(await read()).slice(0, 300)}"`);
+  };
+
+  await curl("http://example.com", "Hello from example.com", "without a rule group every name gets through");
+  await go(s, "#/aws/rulegroups");
+  await main.getByRole("button", { name: "Create rule group", exact: true }).first().click();
+  await box("Rule group name").fill("allowed-names");
+  await pick("Rule group type", "DOMAINS");
+  await pick("Rule evaluation order", "DEFAULT_ACTION_ORDER");
+  await submit("Create rule group");
+  await shows("at least one domain name", "a list needs a domain");
+  await box("Domain names, one per line").fill("*.amazonaws.com");
+  await submit("Create rule group");
+  await shows("isn't a domain name", "a wildcard is a dot, not a star");
+  await box("Domain names, one per line").fill(".amazonaws.com");
+  await shot("domain-create");
+  await submit("Create rule group");
+  await headingIs(s, label("the domain list has a page"), (h) => h === "allowed-names | Rules", false);
+  const group = (await s.page.evaluate(() => window.location.hash)).split("/")[3];
+  await go(s, "#/aws/firewallpolicies/policy-1/rulegroups");
+  await submit("Add stateful rule group");
+  await shows("1 domain", "the policy lists it");
+  await curl("https://checkip.amazonaws.com", "203.0.113.50", "a name on the list gets through");
+  await curl("http://example.com", "curl hangs here", "one that isn't doesn't");
+  await shot("domain-terminal");
+  await go(s, `#/aws/rulegroups/${group}/rules`);
+  await pick("Action", "REJECTLIST");
+  await box("Domain names, one per line").fill("example.com");
+  await submit("Save domain list");
+  await shot("domain-rules");
+  await curl("http://example.com", "Connection reset by peer", "Reject resets the connection");
+  await curl("https://checkip.amazonaws.com", "203.0.113.50", "and leaves other names alone");
+  await go(s, "#/aws/firewallpolicies/policy-1");
+  await box("HOME_NET (optional)").fill("10.9.0.0/16");
+  await submit("Save HOME_NET");
+  await shot("domain-policy");
+  await curl("http://example.com", "Hello from example.com", "with a HOME_NET that leaves the instance out, the list doesn't count");
+  await go(s, "#/aws/export");
+  for (const text of ["RulesSourceList", "HOME_NET"]) await shows(text, `the export has ${text}`);
+  await s.page.reload();
+  await go(s, `#/aws/rulegroups/${group}`);
+  await everyTab(s, "aws domain list", true);
+  noErrors(s, "aws domain lists");
+  await s.ctx.close();
+}
+
 (async () => {
   const started = Date.now();
   const browser = await chromium.launch();
   // Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "aws gateway route table": awsGatewayRouteTable, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "aws gateway route table": awsGatewayRouteTable, "aws domain lists": awsDomainLists, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

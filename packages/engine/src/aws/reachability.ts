@@ -8,7 +8,7 @@
 // - It looks for a path that works: "By default, the analysis considers all combinations of IP addresses and ports" (getting-started.html, same guide). One
 //   source port whose reply gets back is enough, where the walk wants every port the client may pick.
 // - It stops at an internet gateway, which can be the source or the destination but not a component in between (IGW_NAT_REFLECTION).
-import { firewallPortEdges, type FirewallOutcome } from "./firewallInspection";
+import { domainListsOf, firewallPortEdges, type FirewallOutcome } from "./firewallInspection";
 import { publicIpOf } from "./instances";
 import { activePeering } from "./peering";
 import { shareTransitGateway } from "./transitGateways";
@@ -156,11 +156,10 @@ class AnalysisWalk extends Walk {
     super.back(leg);
   }
 
-  /** One port that gets through is enough, here too. "Reachability Analyzer supports all stateful and stateless 5-tuple rules in Network Firewall" (how-reachability-analyzer-works.html), the only kind there is here. */
+  /** One port that gets through is enough, here too. "Reachability Analyzer supports all stateful and stateless 5-tuple rules in Network Firewall" (how-reachability-analyzer-works.html), so it goes by those alone: "It doesn't support domain lists". */
   override firewallAnswer(hop: FirewallHop, way: "request" | "reply", srcIp: string, dstIp: string, ports: Ports): void {
-    const { policyId } = hop.firewall;
-    const answer = (port: number) => this.firewallOutcomes(policyId, srcIp, dstIp, [port, port])[0];
-    const tried = way === "request" ? this.firewallOutcomes(policyId, srcIp, dstIp, ports).map((a) => a.port) : this.open;
+    const answer = (port: number) => this.firewallOutcomes(hop.firewall, srcIp, dstIp, [port, port])[0];
+    const tried = way === "request" ? this.firewallOutcomes(hop.firewall, srcIp, dstIp, ports).map((a) => a.port) : this.open;
     const through = tried.filter((p) => answer(p)[way].ok);
     if (way === "reply" && through.length) this.open = through;
     const port = through[0] ?? tried.find((p) => answer(p).request.ok) ?? tried[0];
@@ -311,6 +310,11 @@ export function analyzeReachability(t: AwsTopology, ask: AnalysisRequest): Analy
   const notes: string[] = [];
   const ends = [from, to].flatMap((e) => (e && "instance" in e ? [e.instance] : []));
   if (status !== "not-simulated") {
+    // "When Reachability Analyzer encounters an unsupported rule in Network Firewall, it provides an informational message in the path details" (how-reachability-analyzer-works.html). The words are ours.
+    for (const f of t.networkFirewalls.filter((x) => w.steps.some((s) => s.id === x.id))) {
+      const lists = domainListsOf(t, t.firewallPolicies.find((p) => p.id === f.policyId)!);
+      if (lists.length) notes.push(`${short(f)} has domain lists: ${lists.map((g) => g.name).join(", ")}. Reachability Analyzer doesn't support those and leaves them out. Test a web request with curl from an instance.`);
+    }
     for (const i of ends) if (i.state === "stopped") notes.push(`${short(i)} is stopped. AWS's documentation doesn't say whether Reachability Analyzer looks at that, so this result covers the network configuration only.`);
   }
   const target = w.delivered && t.instances.find((i) => i.id === w.delivered!.instanceId);

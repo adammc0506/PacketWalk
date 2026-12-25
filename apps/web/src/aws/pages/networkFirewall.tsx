@@ -12,9 +12,13 @@ import { picked, ZonePicker, zonesOf } from "./pickers";
 const STATELESS: Record<aws.StatelessAction, string> = { pass: "Pass", drop: "Drop", forward: "Forward to stateful rule groups" };
 const STATEFUL: Record<aws.StatefulAction, string> = { PASS: "Pass", DROP: "Drop", REJECT: "Reject", ALERT: "Alert" };
 const ORDER: Record<aws.FirewallRuleOrder, string> = { STRICT_ORDER: "Strict order", DEFAULT_ACTION_ORDER: "Action order" };
+const LIST: Record<aws.DomainList["action"], string> = { ALLOWLIST: "Allow", DENYLIST: "Deny", REJECTLIST: "Reject", ALERTLIST: "Alert" };
+const TARGET: Record<aws.DomainTargetType, string> = { HTTP_HOST: "HTTP", TLS_SNI: "HTTPS" };
 const DEFAULTS = { "": "None: pass", drop_strict: "Drop all", drop_established: "Drop established" } as const;
 const TYPE = { STATELESS: "Stateless", STATEFUL: "Stateful" } as const;
 const numberOf = (s: string) => (s.trim() === "" ? NaN : Number(s));
+const kindOf = (g: aws.FirewallRuleGroup) => (g.type === "STATEFUL" ? `${g.domainList ? "Stateful domain list" : TYPE[g.type]}, ${ORDER[g.ruleOrder].toLowerCase()}` : TYPE[g.type]);
+const sizeOf = (g: aws.FirewallRuleGroup) => (g.type === "STATEFUL" && g.domainList ? `${g.domainList.domains.length} domain${g.domainList.domains.length === 1 ? "" : "s"}` : g.rules.length);
 const joined = (list: ReactNode[]) => list.map((x, i) => <span key={i}>{i > 0 && ", "}{x}</span>);
 const words = (s: string) => s.split(/[\s,]+/).filter(Boolean);
 
@@ -218,6 +222,7 @@ export function FirewallPolicyPage({ id, tab = "details" }: { id: string; tab?: 
             </div>
             <p className="hint">The stateless default action is for packets that no stateless rule matches. With Pass, the stateful rules never see them. {strict ? ESTABLISHED : "In action order, what no stateful rule matches passes."}</p>
           </form>
+          <PolicyHomeNet key={p.homeNet?.join() ?? ""} policy={p} run={run} />
         </>
       )}
       {tab === "rulegroups" && (
@@ -230,6 +235,18 @@ export function FirewallPolicyPage({ id, tab = "details" }: { id: string; tab?: 
   );
 }
 
+function PolicyHomeNet({ policy: p, run }: { policy: aws.FirewallPolicy; run: ReturnType<typeof useAction>["run"] }) {
+  const [typed, setTyped] = useState(p.homeNet?.join(", ") ?? "");
+  return (
+    <form className="panel aws-after" onSubmit={(e) => { e.preventDefault(); const list = words(typed); run((d) => aws.updateFirewallPolicy(d, p.id, { homeNet: list.length ? list : null })); }}>
+      <h2>Policy variables</h2>
+      <div className="form-grid"><label>HOME_NET (optional)<input className="mono" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="The firewall's own VPC" /></label></div>
+      <p className="hint">Domain lists only look at traffic from HOME_NET to EXTERNAL_NET, which is every address that isn't in HOME_NET. Without a value it's the CIDR block of the firewall's own VPC. Put a comma between two blocks.</p>
+      <div className="actions"><button className="cmd primary" type="submit">Save HOME_NET</button></div>
+    </form>
+  );
+}
+
 function PolicyGroups({ policy: p, type, run }: { policy: aws.FirewallPolicy; type: "STATELESS" | "STATEFUL"; run: ReturnType<typeof useAction>["run"] }) {
   const { topology: t } = useAwsStore();
   const [typed, setTyped] = useState("");
@@ -239,14 +256,18 @@ function PolicyGroups({ policy: p, type, run }: { policy: aws.FirewallPolicy; ty
   const chosen = others.find((g) => g.id === choice) ?? others[0];
   const ordered = type === "STATELESS" || p.ruleOrder === "STRICT_ORDER";
   const word = TYPE[type].toLowerCase();
+  const lists = type === "STATEFUL" ? aws.domainListsOf(t, p) : [];
+  const has = (...actions: aws.DomainList["action"][]) => lists.some((g) => actions.includes(g.domainList.action));
   return (
     <section aria-label={`${TYPE[type]} rule groups`}>
       <h2 className="section-title">{TYPE[type]} rule groups</h2>
+      {p.ruleOrder === "DEFAULT_ACTION_ORDER" && has("ALLOWLIST") && has("REJECTLIST", "ALERTLIST") && <div className="banner warn">In action order, AWS advises against an Allow domain list together with a Reject or Alert one. The Allow list drops everything it doesn't have, and that comes first.</div>}
+      {p.ruleOrder === "STRICT_ORDER" && has("ALLOWLIST") && p.statefulDefaultAction !== "drop_established" && <div className="banner warn">{p.statefulDefaultAction ? "Drop all drops the first packet of a connection, before the domain list sees a name." : "In strict order an Allow domain list doesn't drop the names it doesn't have, and neither does this policy."} Choose <a href={awsHref("firewallpolicies", p.id)}>Drop established</a> as the stateful default action.</div>}
       {list.length === 0 ? <Empty>None. {type === "STATELESS" ? `Every packet gets the stateless default action: ${STATELESS[p.statelessDefaultAction]}.` : "No stateful rule matches anything."}</Empty> : (
         <div className="grid-wrap"><table className="grid">
           <thead><tr>{ordered && <th>Priority</th>}<th>Name</th><th>Rules</th><th>Capacity</th><th><span className="sr-only">Actions</span></th></tr></thead>
           <tbody>{list.map(({ id, priority }) => { const g = t.firewallRuleGroups.find((x) => x.id === id)!; return (
-            <tr key={id}>{ordered && <td>{priority}</td>}<td><a href={awsHref("rulegroups", id)}>{g.name}</a></td><td>{g.rules.length}</td><td>{g.capacity}</td>
+            <tr key={id}>{ordered && <td>{priority}</td>}<td><a href={awsHref("rulegroups", id)}>{g.name}</a></td><td>{sizeOf(g)}</td><td>{g.capacity}</td>
               <td><button type="button" className="link" aria-label={`Remove ${g.name}`} onClick={() => run((d) => aws.removeRuleGroupFromPolicy(d, p.id, id))}>Remove</button></td></tr>
           ); })}</tbody>
         </table></div>
@@ -277,10 +298,10 @@ export function RuleGroupsPage() {
       {t.firewallRuleGroups.length === 0 ? <Empty>No rule groups yet. Create one, give it rules, then add it to a <a href={awsHref("firewallpolicies")}>firewall policy</a>.</Empty> : (
         <div className="grid-wrap"><table className="grid">
           <thead><tr><th>Name</th><th>Type</th><th>Rules</th><th>Capacity used</th><th>Used by</th></tr></thead>
-          <tbody>{t.firewallRuleGroups.map((g) => <tr key={g.id}><td><a href={awsHref("rulegroups", g.id, "rules")}>{g.name}</a></td><td>{TYPE[g.type]}{g.type === "STATEFUL" && `, ${ORDER[g.ruleOrder].toLowerCase()}`}</td><td>{g.rules.length}</td><td>{aws.capacityNeeded(g)} of {g.capacity}</td><td>{aws.policiesUsing(t, g.id).map((p) => p.name).join(", ") || "No firewall policy"}</td></tr>)}</tbody>
+          <tbody>{t.firewallRuleGroups.map((g) => <tr key={g.id}><td><a href={awsHref("rulegroups", g.id, "rules")}>{g.name}</a></td><td>{kindOf(g)}</td><td>{sizeOf(g)}</td><td>{aws.capacityNeeded(g)} of {g.capacity}</td><td>{aws.policiesUsing(t, g.id).map((p) => p.name).join(", ") || "No firewall policy"}</td></tr>)}</tbody>
         </table></div>
       )}
-      <p className="hint">Stateless rules look at each packet alone, like a network ACL. Stateful rules follow connections, like a security group. Not simulated yet: domain lists. Not simulated: Suricata rules, managed rule groups and alerts in logs.</p>
+      <p className="hint">Stateless rules look at each packet alone, like a network ACL. Stateful rules follow connections, like a security group. A domain list looks at the name in a web request. Not simulated: Suricata rules, managed rule groups, resolved IP validation and alerts in logs.</p>
     </BladeLayout>
   );
 }
@@ -288,21 +309,23 @@ export function RuleGroupsPage() {
 function CreateRuleGroup({ onClose }: { onClose: () => void }) {
   const { error, run } = useAction();
   const [name, setName] = useState("");
-  const [type, setType] = useState<"STATELESS" | "STATEFUL">("STATEFUL");
+  const [type, setType] = useState<"STATELESS" | "STATEFUL" | "DOMAINS">("STATEFUL");
+  const [list, setList] = useState<DomainFields>(NEW_LIST);
   const [ruleOrder, setOrder] = useState<aws.FirewallRuleOrder>("STRICT_ORDER");
   const [capacity, setCapacity] = useState("100");
-  const submit = () => { const base = { name, capacity: numberOf(capacity) }; const id = run((d) => aws.createFirewallRuleGroup(d, type === "STATEFUL" ? { ...base, type, ruleOrder } : { ...base, type })); if (id) window.location.hash = awsHref("rulegroups", String(id), "rules"); };
+  const submit = () => { const base = { name, capacity: numberOf(capacity) }; const id = run((d) => aws.createFirewallRuleGroup(d, type === "STATELESS" ? { ...base, type } : { ...base, type: "STATEFUL", ruleOrder, ...(type === "DOMAINS" ? { domainList: listFrom(list) } : {}) })); if (id) window.location.hash = awsHref("rulegroups", String(id), "rules"); };
   return (
     <form className="panel" onSubmit={(e) => { e.preventDefault(); submit(); }}>
       <h2>Create rule group</h2>
       <Refusal error={error} />
       <div className="form-grid">
         <label>Rule group name<input value={name} onChange={(e) => setName(e.target.value)} placeholder="allow-https" /></label>
-        <label>Rule group type<select value={type} onChange={(e) => setType(e.target.value as typeof type)}><option value="STATEFUL">Stateful</option><option value="STATELESS">Stateless</option></select></label>
-        {type === "STATEFUL" && <label>Rule evaluation order<select value={ruleOrder} onChange={(e) => setOrder(e.target.value as aws.FirewallRuleOrder)}>{Object.entries(ORDER).map(([k, text]) => <option key={k} value={k}>{text}</option>)}</select></label>}
+        <label>Rule group type<select value={type} onChange={(e) => setType(e.target.value as typeof type)}><option value="STATEFUL">Stateful</option><option value="DOMAINS">Stateful, domain list</option><option value="STATELESS">Stateless</option></select></label>
+        {type !== "STATELESS" && <label>Rule evaluation order<select value={ruleOrder} onChange={(e) => setOrder(e.target.value as aws.FirewallRuleOrder)}>{Object.entries(ORDER).map(([k, text]) => <option key={k} value={k}>{text}</option>)}</select></label>}
         <label>Capacity<input className="mono" value={capacity} onChange={(e) => setCapacity(e.target.value)} /></label>
       </div>
-      <p className="hint">None of these can be changed later, so leave room for more rules. {type === "STATEFUL" ? "A stateful rule takes 1. The order has to be the same as the firewall policy's." : "A stateless rule takes the number of its protocols, sources, destinations, source ports and destination ports, multiplied."}</p>
+      {type === "DOMAINS" && <DomainListFields value={list} onChange={setList} order={ruleOrder} />}
+      <p className="hint">{type === "DOMAINS" ? "The name, order and capacity can't be changed later, so leave room for more domains. AWS's documentation doesn't say what a domain takes. PacketWalk counts the rules AWS makes from the list: one for each domain and protocol, and one more for each protocol of an Allow list in action order." : "None of these can be changed later, so leave room for more rules."} {type === "DOMAINS" ? "The order has to be the same as the firewall policy's." : type === "STATEFUL" ? "A stateful rule takes 1. The order has to be the same as the firewall policy's." : "A stateless rule takes the number of its protocols, sources, destinations, source ports and destination ports, multiplied."}</p>
       <div className="actions"><button className="cmd primary" type="submit">Create rule group</button><button className="cmd" type="button" onClick={onClose}>Cancel</button></div>
     </form>
   );
@@ -320,12 +343,56 @@ export function RuleGroupPage({ id, tab = "details" }: { id: string; tab?: strin
       <Refusal error={error} onDismiss={clear} />
       {tab !== "tags" && !used.length && <div className="banner warn">No firewall policy uses this rule group, so its rules do nothing. <a href={awsHref("firewallpolicies")}>Go to Firewall policies</a></div>}
       {tab === "details" && <Essentials rows={[
-        ["Name", g.name], ["Type", TYPE[g.type]], ...(g.type === "STATEFUL" ? [["Rule evaluation order", ORDER[g.ruleOrder]] as [string, ReactNode]] : []),
-        ["Rules", <a href={awsHref("rulegroups", id, "rules")}>{g.rules.length}</a>], ["Capacity", `${aws.capacityNeeded(g)} of ${g.capacity} used`],
+        ["Name", g.name], ["Type", kindOf(g).split(",")[0]], ...(g.type === "STATEFUL" ? [["Rule evaluation order", ORDER[g.ruleOrder]] as [string, ReactNode]] : []),
+        ["Rules", <a href={awsHref("rulegroups", id, "rules")}>{sizeOf(g)}</a>], ["Capacity", `${aws.capacityNeeded(g)} of ${g.capacity} used`],
         ["Used by", used.length ? joined(used.map((p) => <a href={awsHref("firewallpolicies", p.id, "rulegroups")}>{p.name}</a>)) : "No firewall policy"],
       ]} />}
-      {tab === "rules" && (g.type === "STATELESS" ? <StatelessRules group={g} run={run} /> : <StatefulRules group={g} run={run} />)}
+      {tab === "rules" && (g.type === "STATELESS" ? <StatelessRules group={g} run={run} /> : g.domainList ? <DomainListRules group={g} list={g.domainList} /> : <StatefulRules group={g} run={run} />)}
     </AwsBlade>
+  );
+}
+
+interface DomainFields { action: aws.DomainList["action"]; protocols: aws.DomainTargetType[]; domains: string; homeNet: string }
+const NEW_LIST: DomainFields = { action: "ALLOWLIST", protocols: ["HTTP_HOST", "TLS_SNI"], domains: "", homeNet: "" };
+const listFrom = ({ action, protocols, domains, homeNet }: DomainFields): aws.DomainList => ({ action, protocols, domains: words(domains), ...(words(homeNet).length ? { homeNet: words(homeNet) } : {}) });
+const doesWhat = (action: aws.DomainList["action"], order: aws.FirewallRuleOrder) => ({
+  ALLOWLIST: order === "STRICT_ORDER" ? "Allow lets these names through. In strict order it does nothing about the others: the policy's default action Drop established has to drop those." : "Allow lets these names through, and in action order drops every other request of the protocols you tick.",
+  DENYLIST: "Deny drops requests for these names, so the client hangs. The others aren't affected.",
+  REJECTLIST: "Reject blocks requests for these names and resets the connection. The others aren't affected.",
+  ALERTLIST: "Alert only writes to the logs, which aren't simulated, and evaluation goes on.",
+})[action];
+
+function DomainListFields({ value: v, onChange, order }: { value: DomainFields; onChange: (v: DomainFields) => void; order: aws.FirewallRuleOrder }) {
+  return (
+    <>
+      <div className="form-grid">
+        <label>Domain names, one per line<textarea className="mono" rows={4} value={v.domains} onChange={(e) => onChange({ ...v, domains: e.target.value })} placeholder={"www.example.com\n.example.org"} /></label>
+        <label>Action<select value={v.action} onChange={(e) => onChange({ ...v, action: e.target.value as DomainFields["action"] })}>{Object.entries(LIST).map(([k, text]) => <option key={k} value={k}>{text}</option>)}</select></label>
+        <label>CIDR ranges, HOME_NET (optional)<input className="mono" value={v.homeNet} onChange={(e) => onChange({ ...v, homeNet: e.target.value })} placeholder="The policy's" /></label>
+      </div>
+      <fieldset className="aws-groups"><legend>Protocols</legend>
+        {(["HTTP_HOST", "TLS_SNI"] as const).map((x) => <label key={x}><input type="checkbox" className="aws-check" checked={v.protocols.includes(x)} onChange={(e) => onChange({ ...v, protocols: (["HTTP_HOST", "TLS_SNI"] as const).filter((y) => (y === x ? e.target.checked : v.protocols.includes(y))) })} /> {TARGET[x]}</label>)}
+      </fieldset>
+      <p className="hint">{doesWhat(v.action, order)} example.com is only that name; .example.com is that name and every name under it.</p>
+    </>
+  );
+}
+
+function DomainListRules({ group: g, list }: { group: aws.StatefulGroup; list: aws.DomainList }) {
+  const { error, run } = useAction();
+  const [fields, setFields] = useState<DomainFields>(() => ({ action: list.action, protocols: list.protocols, domains: list.domains.join("\n"), homeNet: list.homeNet?.join(", ") ?? "" }));
+  return (
+    <>
+      <Essentials rows={[["Action", LIST[list.action]], ["Protocols", list.protocols.map((x) => TARGET[x]).join(", ")], ["Domain names", <span className="mono">{list.domains.join(", ")}</span>], ["HOME_NET", list.homeNet ? <span className="mono">{list.homeNet.join(", ")}</span> : "The firewall policy's"]]} />
+      <form className="panel aws-after" onSubmit={(e) => { e.preventDefault(); run((d) => aws.setDomainList(d, g.id, listFrom(fields))); }}>
+        <h2>Edit domain list</h2>
+        <Refusal error={error} />
+        <DomainListFields value={fields} onChange={setFields} order={g.ruleOrder} />
+        <div className="actions"><button className="cmd primary" type="submit">Save domain list</button></div>
+      </form>
+      <p className="hint">The firewall reads the name from the Host header of HTTP, or from the server name (SNI) at the start of HTTPS. It doesn't look up names or compare addresses, so a client can lie about them. It only looks at traffic from HOME_NET to addresses outside the policy's HOME_NET, on any port. The connection opens first, so a stateful rule that passes or drops TCP comes before any domain list, also in strict order.</p>
+      <p className="hint">To test it, run curl in an instance's Terminal tab, such as curl http://example.com. ping and nc show no name.</p>
+    </>
   );
 }
 

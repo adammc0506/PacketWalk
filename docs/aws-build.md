@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 5.3b2 by c6020108 at 2026-12-25T15:12:42Z
+Claim: none
 
 ## Claiming a step
 
@@ -200,7 +200,7 @@ Vendor docs, for every step:
 - [x] **5.3a Network Firewall in one VPC.** (5.3 was split.) Firewalls with an endpoint per zone, firewall policies, stateless and standard stateful rule groups, firewall endpoints as route targets, and symmetric routing: to the internet through a NAT gateway, and between subnets.
 - [x] **5.3b Gateway route tables.** (Split again.) A route table associated with an internet gateway (edge association: gateway-route-tables.html in the VPC user guide has its rules), so that a firewall can inspect subnets with public addresses.
   Done when: tests cover a public subnet behind a firewall with and without the edge association.
-- [ ] **5.3b2 Domain lists.** Domain list rule groups (allow and deny, HTTP host and TLS SNI) for curl, with `HOME_NET`, which is the CIDR of the firewall's own VPC unless the policy overrides it.
+- [x] **5.3b2 Domain lists.** Domain list rule groups (allow and deny, HTTP host and TLS SNI) for curl, with `HOME_NET`, which is the CIDR of the firewall's own VPC unless the policy overrides it.
   Done when: tests cover a domain that's on the list and one that isn't. Then update the hint on the rule groups page, which says "Not simulated yet: domain lists".
 - [ ] **5.3c Central inspection.** Traffic from a transit gateway through a firewall in an inspection VPC and back (`outOfTransit`), to another VPC and to the internet, with appliance mode and symmetric routing.
   Done when: tests cover appliance mode on and off for VPCs in different zones.
@@ -710,3 +710,12 @@ internet gateway. `regression.cjs`: "aws gateway route table", from a save witho
 - Not settled by the docs: what happens to an edge association when the gateway is detached (it goes here); whether the main table can be associated with a gateway (refused, because a gateway route table can't be made the main one); whether a subnet can use a gateway route table (allowed); a second association for one gateway (it replaces the first); the error codes; a firewall subnet that sends incoming traffic on
   to something else than local ("not simulated"); on which of the two ways the analyzer reports INGRESS_RTB_TRAFFIC_REDIRECTION (the return path here); a route in the table for a CIDR block that's removed from the VPC afterwards (it stays, and `validate` reports it).
 - Not simulated: replacing the target of the local route, network interfaces as targets, and the middlebox routing wizard.
+
+**5.3b2 Domain lists (2026-12-25).** A domain list is a stateful rule group with `domainList` (and no `rules`); absent in older saves, like `FirewallPolicy.homeNet`. `AwsWalkRequest.web` says what a web client shows of the name it wants (`WebHello`); curl, `aws s3 ls` and the load balancer's requests set it, nc and the analyzer don't.
+In `firewallInspection.ts`: `domainRules` (the rules AWS lists for a domain list, with the last drop only in action order), `homeToExternal`, `domainMatch`. The connection opens first, so a domain list's verdict is in `reply` of `inspectConnection`; `AwsTrace.opened` tells curl to say it hangs or was reset instead of "Failed to connect". `setDomainList` in `networkFirewall.ts`. Tests: `test/aws/domainLists.test.ts`.
+Web: the type "Stateful, domain list", its Rules tab, and "Policy variables" on a policy. `regression.cjs`: "aws domain lists" (SHOTS=<folder> saves pictures).
+- For 5.3c: traffic from other VPCs isn't in the default HOME_NET, so a domain list in an inspection VPC lets it all through until the policy's HOME_NET (or the rule group's own) has their blocks. That works already and would fit in lab 5.3d. A rule group's own HOME_NET doesn't change EXTERNAL_NET, which stays the opposite of the policy's.
+- Pages used (docs.aws.amazon.com): network-firewall/latest/developerguide stateful-rule-groups-domain-names, suricata-examples, suricata-rule-evaluation-order, suricata-limitations-caveats, troubleshooting-rules, firewall-policy-settings, rule-action, rule-group-stateful-creating, nwfw-rule-group-capacity, quotas; its APIReference RulesSourceList, PolicyVariables, CreateRuleGroup; vpc/latest/reachability how-reachability-analyzer-works;
+  CloudFormation NetworkFirewall RuleGroup RulesSourceList, RuleVariables, RuleGroup, FirewallPolicy PolicyVariables. Also re:Post network-firewall-configure-domain-rules, Suricata 8.0.5 http-keywords, RFC 6066, and Learn firewall/domain-filtering-overview. Terraform's arguments in `@pulumi/aws` 7.58. cfn-lint accepts the export (only W3010). Read with WebFetch, from copies up to two months old.
+- Not settled by the docs: what a domain costs in capacity (here each rule AWS makes from the list, and the page says so); whether the default HOME_NET has a VPC's secondary blocks ("not simulated", with the advice to set it); which characters a name may have. Creating a stateful rule group's page gives 50,000 as the highest capacity, the quotas and capacity pages 30,000: kept at 30,000.
+- Not simulated: resolved IP validation (AWS_ROUTE_53_RESOLVED_DOMAIN), Application drop established, HTTP/2, other rule group variables, logs. Simplified: load balancer health checks and CloudFront's connection to an origin show no name, which only matters with a HOME_NET that leaves part of the VPC out.

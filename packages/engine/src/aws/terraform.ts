@@ -249,14 +249,16 @@ export function toTerraform(topology: AwsTopology): string {
 
   // -- Network Firewall
   const portBlock = (block: string, p: string): Item => { const [from, to] = portBounds(p); return { block, items: [["from_port", from], ["to_port", to]] }; };
-  for (const g of t.firewallRuleGroups) if (!g.rules.length) comment(EMPTY_GROUP_TEXT(g));
+  for (const g of t.firewallRuleGroups) if (!g.rules.length && !(g.type === "STATEFUL" && g.domainList)) comment(EMPTY_GROUP_TEXT(g));
   for (const g of t.firewallRuleGroups) resource(ruleGroup(g), [["name", str(g.name)], ["type", str(g.type)], ["capacity", g.capacity], tagsOf(g.tags), { block: "rule_group", items: [
+    ...(g.type === "STATEFUL" && g.domainList?.homeNet ? [{ block: "rule_variables", items: [{ block: "ip_sets", items: [["key", str("HOME_NET")], { block: "ip_set", items: [["definition", refs(g.domainList.homeNet.map(str))]] }] }] } as Item] : []),
     { block: "rules_source", items: g.type === "STATELESS" ? [{ block: "stateless_rules_and_custom_actions", items: g.rules.map((r): Item => ({ block: "stateless_rule", items: [["priority", r.priority], { block: "rule_definition", items: [
       ["actions", refs([str(STATELESS_ACTIONS[r.action])])], { block: "match_attributes", items: [
         ["protocols", r.protocols.length ? refs(r.protocols.map((x) => String(PROTOCOL_NUMBERS[x]))) : undefined],
         ...r.sources.map((c): Item => ({ block: "source", items: [["address_definition", str(c)]] })), ...r.destinations.map((c): Item => ({ block: "destination", items: [["address_definition", str(c)]] })),
         ...r.sourcePorts.map((p) => portBlock("source_port", p)), ...r.destinationPorts.map((p) => portBlock("destination_port", p)),
       ] }] }] })) }]
+      : g.domainList ? [{ block: "rules_source_list", items: [["generated_rules_type", str(g.domainList.action)], ["target_types", refs(g.domainList.protocols.map(str))], ["targets", refs(g.domainList.domains.map(str))]] }]
       : g.rules.map((r): Item => ({ block: "stateful_rule", items: [["action", str(r.action)], { block: "header", items: [
         ["protocol", str(r.protocol)], ["source", str(r.source)], ["source_port", str(r.sourcePort)], ["direction", str(r.direction)], ["destination", str(r.destination)], ["destination_port", str(r.destinationPort)],
       ] }, { block: "rule_option", items: [["keyword", str("sid")], ["settings", refs([str(String(r.sid))])]] }] })) },
@@ -264,6 +266,7 @@ export function toTerraform(topology: AwsTopology): string {
   ] }]);
   const groupArn = (id: string) => `${ruleGroup(t.firewallRuleGroups.find((g) => g.id === id)!)}.arn`;
   for (const p of t.firewallPolicies) resource(firewallPolicy(p), [["name", str(p.name)], tagsOf(p.tags), { block: "firewall_policy", items: [
+    ...(p.homeNet ? [{ block: "policy_variables", items: [{ block: "rule_variables", items: [["key", str("HOME_NET")], { block: "ip_set", items: [["definition", refs(p.homeNet.map(str))]] }] }] } as Item] : []),
     ["stateless_default_actions", refs([str(STATELESS_ACTIONS[p.statelessDefaultAction])])], ["stateless_fragment_default_actions", refs([str(STATELESS_ACTIONS[p.statelessDefaultAction])])],
     ["stateful_default_actions", p.statefulDefaultAction && refs([str(`aws:${p.statefulDefaultAction}`)])], { block: "stateful_engine_options", items: [["rule_order", str(p.ruleOrder)]] },
     ...p.statelessGroups.map((x): Item => ({ block: "stateless_rule_group_reference", items: [["priority", x.priority], ["resource_arn", groupArn(x.id)]] })),

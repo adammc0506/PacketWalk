@@ -11,6 +11,7 @@ import { publicIpOf, subnetOf, webStatus } from "./instances";
 import { balancerOf, loadBalancerDnsName, loadBalancersInVpc } from "./loadBalancers";
 import { statusLine, throughLoadBalancer, webBody } from "./loadBalancing";
 import { firewallEndpoint } from "./networkFirewall";
+import type { WebHello } from "./firewallInspection";
 import { networkAclFor, networkAclVerdict } from "./networkAcls";
 import { otherVpcId, peeringsOf } from "./peering";
 import { vpcOf } from "./routes";
@@ -83,7 +84,7 @@ export function runAwsCommand(t: AwsTopology, instanceId: string, line: string, 
     return "address" in answer ? { ip: answer.address } : "failed" in answer ? { lines: [failure, "", note(answer.failed)] } : { lines: "missing" in answer ? [failure, "", note(answer.missing)] : [note(answer.unknown)] };
   };
   const test = (request: AwsWalkRequest) => ({ request, trace: walk(t, request) });
-  const tcp = (destinationIp: string, port: number) => test({ source: i.id, destinationIp, protocol: "tcp", port, ...(turn ? { flow: turn } : {}) });
+  const tcp = (destinationIp: string, port: number, web?: WebHello) => test({ source: i.id, destinationIp, protocol: "tcp", port, ...(web ? { web } : {}), ...(turn ? { flow: turn } : {}) });
   const icmp = (destinationIp: string) => test({ source: i.id, destinationIp, protocol: "icmp" });
 
   switch (cmdRaw.toLowerCase()) {
@@ -167,7 +168,8 @@ export function runAwsCommand(t: AwsTopology, instanceId: string, line: string, 
       const [pinName, pinPort, pinIp] = c.resolveArg?.split(":") ?? [];
       const to = pinName?.toLowerCase() === c.host.toLowerCase() && Number(pinPort) === c.port && isIp(pinIp ?? "") ? { ip: pinIp } : target(c.host, `curl: (6) Could not resolve host: ${c.host}`);
       if ("lines" in to) return to;
-      const connection = tcp(to.ip, c.port);
+      // -H changes the Host header, not the server name in TLS: that comes from the URL, and an address isn't one (RFC 6066, section 3).
+      const connection = tcp(to.ip, c.port, c.scheme === "https" ? { type: "TLS_SNI", ...(isIp(c.host) ? {} : { host: c.host }) } : { type: "HTTP_HOST", host: c.request.headers.host ?? c.host });
       const trying = c.verbose ? [`*   Trying ${to.ip}:${c.port}...`] : [];
       // The name in the URL is the Host header, unless -H gives another.
       const { trace: tr, answer } = throughLoadBalancer(t, connection.request, connection.trace, { host: c.request.headers.host ?? c.host, uri: c.request.uri, turn, details: c.request });
@@ -177,6 +179,9 @@ export function runAwsCommand(t: AwsTopology, instanceId: string, line: string, 
         const talk = c.verbose ? [...trying, `* Connected to ${c.host} (${to.ip}) port ${c.port}`, `> ${c.request.method} ${c.request.uri} HTTP/1.1`, `> Host: ${c.request.headers.host ?? c.host}`, ">", `< HTTP/1.1 ${statusLine(answer.status)}`, "<"] : [];
         return { test: done, http: { loadBalancerId: answer.loadBalancer.id, status: answer.status }, lines: [...talk, ...(answer.body ? answer.body.split("\n") : []), "", note(answer.why)] };
       }
+      // The connection was there. A blocked HTTP request stops after the GET, HTTPS during the handshake (https://repost.aws/knowledge-center/network-firewall-configure-domain-rules).
+      if (!tr.ok && tr.opened) return { test: done, lines: [...trying, ...(c.verbose ? [`* Connected to ${c.host} (${to.ip}) port ${c.port}`, ...(c.scheme === "http" ? [`> ${c.request.method} ${c.request.uri} HTTP/1.1`, `> Host: ${c.request.headers.host ?? c.host}`, ">"] : [])] : []),
+        tr.symptom === "refused" ? `curl: (${c.scheme === "https" ? 35 : 56}) Recv failure: Connection reset by peer` : note("curl hangs here: it's connected, but no answer comes."), ...why(tr)] };
       if (!tr.ok) return { test: done, lines: [...trying, tr.symptom === "refused" ? `curl: (7) Failed to connect to ${c.host} port ${c.port}: Connection refused` : `curl: (28) Failed to connect to ${c.host} port ${c.port}: Connection timed out`, ...why(tr)] };
       const at = t.instances.find((x) => x.id === tr.delivered?.instanceId);
       if (tr.service) return { test: done, lines: [...trying, ...serviceReply(t, tr, c.scheme, c.host, c.request.uri, c.verbose, to.ip)] };
@@ -224,7 +229,7 @@ const wayText = (t: AwsTopology, tr: AwsTrace): string => {
  * `aws s3 ls s3://bucket`, also with the endpoint-specific `--endpoint-url https://bucket.vpce-...` (https://docs.aws.amazon.com/AmazonS3/latest/userguide/privatelink-interface-endpoints.html): https://docs.aws.amazon.com/cli/latest/userguide/cli-services-s3-commands.html. The instance is taken to have the AWS CLI and a role that may list every bucket: IAM isn't simulated yet.
  * The bucket's name goes in the host name, except when it has a period, which the certificate wouldn't cover (VirtualHosting.html).
  */
-function awsCli(t: AwsTopology, given: string[], target: (host: string, failure: string) => { ip: string } | { lines: string[] }, tcp: (ip: string, port: number) => { request: AwsWalkRequest; trace: AwsTrace }): AwsCommandResult {
+function awsCli(t: AwsTopology, given: string[], target: (host: string, failure: string) => { ip: string } | { lines: string[] }, tcp: (ip: string, port: number, web?: WebHello) => { request: AwsWalkRequest; trace: AwsTrace }): AwsCommandResult {
   const args = [...given];
   /** Takes an option and its value out of the arguments. */
   const option = (name: string) => { const n = args.indexOf(name); return n < 0 ? undefined : args.splice(n, 2)[1] ?? ""; };
@@ -240,7 +245,7 @@ function awsCli(t: AwsTopology, given: string[], target: (host: string, failure:
   const url = `https://${host}/${host === s3 ? bucket : ""}`;
   const to = target(host, `Could not connect to the endpoint URL: "${url}"`);
   if ("lines" in to) return to;
-  const done = tcp(to.ip, 443);
+  const done = tcp(to.ip, 443, { type: "TLS_SNI", host });
   const tr = done.trace;
   if (!tr.ok) return { test: done, lines: [tr.symptom === "refused" ? `Could not connect to the endpoint URL: "${url}"` : `Connect timeout on endpoint URL: "${url}"`, ...why(tr)] };
   if (tr.service !== "s3") return { test: done, lines: [note(`${host} leads to ${to.ip}, which isn't Amazon S3.`)] };

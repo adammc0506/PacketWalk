@@ -2,13 +2,13 @@
 // Pages without a full address are in https://docs.aws.amazon.com/network-firewall/latest/developerguide/, and those that start with API_ in https://docs.aws.amazon.com/network-firewall/latest/APIReference/
 // Policies are of the kind AWS now calls Classic, with stateless and stateful rule groups. Next Generation policies aren't simulated.
 // The API has few error codes (API_CreateRuleGroup.html, API_DeleteFirewall.html), so most mistakes share InvalidRequestException, with our own wording.
-import { cidrContains, nextFreeIp } from "../shared/ip";
+import { cidrContains, nextFreeIp, type Cidr } from "../shared/ip";
 import { canonicalCidr } from "./cidr";
 import { nameTag, newUuid, noFirewallItem, noSubnet, noVpc, QUOTAS, replace } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
-import { portBounds } from "./firewallInspection";
+import { domainRules, portBounds } from "./firewallInspection";
 import { usedIps } from "./instances";
-import { labelOf, newId, type AwsTopology, type FirewallPolicy, type FirewallRuleGroup, type FirewallRuleOrder, type NetworkFirewall, type RouteTable, type StatefulRule, type StatelessRule, type Subnet } from "./topology";
+import { labelOf, newId, type AwsTopology, type DomainList, type FirewallPolicy, type FirewallRuleGroup, type FirewallRuleOrder, type NetworkFirewall, type RouteTable, type StatefulRule, type StatelessRule, type Subnet } from "./topology";
 
 const invalid = (message: string): AwsError => refuse("InvalidRequestException", message).error;
 const tooMany = (message: string) => refuse("LimitExceededException", message);
@@ -58,14 +58,27 @@ function statefulRuleProblem(r: StatefulRule): AwsError | null {
 }
 
 /**
+ * "Explicit names" and names with "an initial '.'" (stateful-rule-groups-domain-names.html). Domains and protocols are both required (API_RulesSourceList.html). What else a name may hold isn't documented: here letters, digits, hyphens and underscores, as in DNS.
+ * Resolved IP validation (AWS_ROUTE_53_RESOLVED_DOMAIN) isn't simulated.
+ */
+function domainListProblem(d: DomainList): AwsError | null {
+  if (!d.protocols.length) return invalid("Pick at least one protocol, HTTP or HTTPS.");
+  if (!d.domains.length) return invalid("A domain list needs at least one domain name.");
+  const name = (s: string) => (s.length <= 254 && /^\.?[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)*$/.test(s) && !/^[\d.]+$/.test(s) ? null : invalid(`'${s}' isn't a domain name, such as example.com, or .example.com for that and every name under it. A * isn't used here.`));
+  return firstProblem(d.domains, name) ?? homeNetProblem(d.homeNet);
+}
+const homeNetProblem = (blocks: Cidr[] | undefined): AwsError | null => (!blocks ? null : blocks.length ? firstProblem(blocks, cidrProblem) : invalid("HOME_NET needs at least one CIDR block."));
+
+/**
  * What the rules need. Stateless: "multiply the capacity requirement values of each of the rule's match settings", where a setting without criteria counts as 1 and any other as its number of elements, and add up the rules.
  * Stateful: "the number of individual rules" (API_CreateRuleGroup.html, whose example is a test).
+ * For a domain list no page says what counts. Here it's each rule that AWS makes from it (`domainRules`).
  */
-export const capacityNeeded = (g: Pick<FirewallRuleGroup, "type" | "rules">): number => (g.type === "STATEFUL" ? g.rules.length
+export const capacityNeeded = (g: Pick<FirewallRuleGroup, "type" | "rules"> & { ruleOrder?: FirewallRuleOrder; domainList?: DomainList }): number => (g.domainList ? domainRules({ ruleOrder: g.ruleOrder!, domainList: g.domainList }).length : g.type === "STATEFUL" ? g.rules.length
   : (g.rules as StatelessRule[]).reduce((sum, r) => sum + [r.protocols, r.sources, r.destinations, r.sourcePorts, r.destinationPorts].reduce((n, list) => n * Math.max(1, list.length), 1), 0));
 
 function rulesProblem(g: FirewallRuleGroup): AwsError | null {
-  const problem = g.type === "STATELESS" ? prioritiesProblem(g.rules.map((r) => r.priority), "rules") ?? firstProblem(g.rules, statelessRuleProblem) : firstProblem(g.rules, statefulRuleProblem);
+  const problem = g.type === "STATELESS" ? prioritiesProblem(g.rules.map((r) => r.priority), "rules") ?? firstProblem(g.rules, statelessRuleProblem) : g.domainList ? domainListProblem(g.domainList) ?? (g.rules.length ? invalid("A domain list rule group has no other rules.") : null) : firstProblem(g.rules, statefulRuleProblem);
   if (problem) return problem;
   const twice = g.type === "STATEFUL" && g.rules.find((r, i) => g.rules.findIndex((x) => x.sid === r.sid) !== i);
   if (twice) return invalid(`Two rules have the signature id ${twice.sid}.`);
@@ -74,9 +87,9 @@ function rulesProblem(g: FirewallRuleGroup): AwsError | null {
   return needs > g.capacity ? tooMany(`These rules need a capacity of ${needs}, and ${g.name} has ${g.capacity}. A rule group's capacity can't be changed: make a new group with more room.`).error : null;
 }
 
-export type FirewallRuleGroupInput = { name: string; tag?: string; capacity: number } & ({ type: "STATELESS" } | { type: "STATEFUL"; ruleOrder: FirewallRuleOrder });
+export type FirewallRuleGroupInput = { name: string; tag?: string; capacity: number } & ({ type: "STATELESS" } | { type: "STATEFUL"; ruleOrder: FirewallRuleOrder; domainList?: DomainList });
 
-/** It starts empty here. "Rule group capacity is fixed at creation", and so are the name and the type (API_CreateRuleGroup.html, aws-resource-networkfirewall-rulegroup.html in the CloudFormation reference). */
+/** It starts empty here, unless it's a domain list. "Rule group capacity is fixed at creation", and so are the name and the type (API_CreateRuleGroup.html, aws-resource-networkfirewall-rulegroup.html in the CloudFormation reference). */
 export function createFirewallRuleGroup(t: AwsTopology, input: FirewallRuleGroupInput): Result {
   const name = input.name.trim();
   const problem = nameProblem(name, t.firewallRuleGroups.filter((g) => g.type === input.type), `${input.type.toLowerCase()} rule group`);
@@ -84,8 +97,17 @@ export function createFirewallRuleGroup(t: AwsTopology, input: FirewallRuleGroup
   if (!Number.isInteger(input.capacity) || input.capacity < 1 || input.capacity > QUOTAS.firewallRuleGroupCapacity) return { error: invalid(`The capacity is a whole number from 1 to ${QUOTAS.firewallRuleGroupCapacity.toLocaleString("en-GB")}.`) };
   if (t.firewallRuleGroups.filter((g) => g.type === input.type).length >= QUOTAS.firewallRuleGroupsPerRegion) return tooMany(`The Region has reached the default quota of ${QUOTAS.firewallRuleGroupsPerRegion} ${input.type.toLowerCase()} rule groups.`);
   const base = { id: newUuid(), tags: nameTag(input.tag), name, capacity: input.capacity, rules: [] };
-  const g: FirewallRuleGroup = input.type === "STATELESS" ? { ...base, type: "STATELESS" } : { ...base, type: "STATEFUL", ruleOrder: input.ruleOrder };
+  const g: FirewallRuleGroup = input.type === "STATELESS" ? { ...base, type: "STATELESS" } : { ...base, type: "STATEFUL", ruleOrder: input.ruleOrder, ...(input.domainList ? { domainList: tidyList(input.domainList) } : {}) };
+  const bad = rulesProblem(g);
+  if (bad) return { error: bad };
   return { topology: { ...t, firewallRuleGroups: [...t.firewallRuleGroups, g] }, id: g.id };
+}
+
+const tidyList = ({ homeNet, ...d }: DomainList): DomainList => ({ ...d, domains: [...new Set(d.domains.map((x) => x.trim().toLowerCase()).filter(Boolean))], ...(homeNet ? { homeNet: blocks(homeNet) } : {}) });
+/** All of its settings can change except the rule order, without interruption (aws-properties-networkfirewall-rulegroup-rulessourcelist.html in the CloudFormation reference). */
+export function setDomainList(t: AwsTopology, id: string, list: DomainList): Result {
+  const g = t.firewallRuleGroups.find((x) => x.id === id);
+  return g?.type === "STATEFUL" && g.domainList ? setRules(t, { ...g, domainList: tidyList(list) }) : noRuleGroup(id);
 }
 
 const setRules = (t: AwsTopology, g: FirewallRuleGroup): Result => {
@@ -107,7 +129,7 @@ export function deleteStatelessRule(t: AwsTopology, id: string, priority: number
   return setRules(t, { ...g, rules: g.rules.filter((r) => r.priority !== priority) });
 }
 
-const statefulGroup = (t: AwsTopology, id: string) => t.firewallRuleGroups.find((x): x is Extract<FirewallRuleGroup, { type: "STATEFUL" }> => x.id === id && x.type === "STATEFUL");
+const statefulGroup = (t: AwsTopology, id: string) => t.firewallRuleGroups.find((x): x is Extract<FirewallRuleGroup, { type: "STATEFUL" }> => x.id === id && x.type === "STATEFUL" && !x.domainList);
 /** Add a rule at the end, or change the one with this `sid`. A new rule gets the next free one: "You must include a sid" (create-rule-group in the CLI reference). */
 export function saveStatefulRule(t: AwsTopology, id: string, rule: Omit<StatefulRule, "sid">, sid?: number): Result {
   const g = statefulGroup(t, id);
@@ -145,6 +167,8 @@ export function deleteFirewallRuleGroup(t: AwsTopology, id: string): Result {
 function policyProblem(t: AwsTopology, p: FirewallPolicy): AwsError | null {
   // "The stateful default action is optional, and is only valid when using the strict rule order" (aws-properties-networkfirewall-firewallpolicy-firewallpolicy.html in the CloudFormation reference).
   if (p.statefulDefaultAction && p.ruleOrder !== "STRICT_ORDER") return invalid("A default action for stateful rules is only for policies with strict order.");
+  const home = homeNetProblem(p.homeNet);
+  if (home) return home;
   let rules = 0;
   for (const [type, list] of [["STATELESS", p.statelessGroups], ["STATEFUL", p.statefulGroups]] as const) {
     if (list.length > QUOTAS.ruleGroupsPerFirewallPolicy) return tooMany(`A firewall policy has at most ${QUOTAS.ruleGroupsPerFirewallPolicy} ${type.toLowerCase()} rule groups.`).error;
@@ -181,13 +205,14 @@ export function createFirewallPolicy(t: AwsTopology, input: FirewallPolicyInput)
   return { topology: { ...t, firewallPolicies: [...t.firewallPolicies, p] }, id: p.id };
 }
 
-/** Not the rule order: "You can configure RuleOrder settings only when you first create the policy" (firewall-policy-settings.html). `statefulDefaultAction: null` takes it away. */
-export function updateFirewallPolicy(t: AwsTopology, id: string, change: { statelessDefaultAction?: FirewallPolicy["statelessDefaultAction"]; statefulDefaultAction?: NonNullable<FirewallPolicy["statefulDefaultAction"]> | null }): Result {
+/** Not the rule order: "You can configure RuleOrder settings only when you first create the policy" (firewall-policy-settings.html). `statefulDefaultAction: null` takes it away, and so does `homeNet: null`, which goes back to the block of the firewall's own VPC. */
+export function updateFirewallPolicy(t: AwsTopology, id: string, change: { statelessDefaultAction?: FirewallPolicy["statelessDefaultAction"]; statefulDefaultAction?: NonNullable<FirewallPolicy["statefulDefaultAction"]> | null; homeNet?: Cidr[] | null }): Result {
   const p = t.firewallPolicies.find((x) => x.id === id);
   if (!p) return noPolicy(id);
-  const { statefulDefaultAction: before, ...rest } = p;
+  const { statefulDefaultAction: before, homeNet: old, ...rest } = p;
+  const homeNet = change.homeNet === undefined ? old : change.homeNet ? blocks(change.homeNet) : undefined;
   const after = change.statefulDefaultAction === undefined ? before : change.statefulDefaultAction ?? undefined;
-  return savePolicy(t, { ...rest, statelessDefaultAction: change.statelessDefaultAction ?? p.statelessDefaultAction, ...(after ? { statefulDefaultAction: after } : {}) });
+  return savePolicy(t, { ...rest, statelessDefaultAction: change.statelessDefaultAction ?? p.statelessDefaultAction, ...(after ? { statefulDefaultAction: after } : {}), ...(homeNet ? { homeNet } : {}) });
 }
 const savePolicy = (t: AwsTopology, p: FirewallPolicy): Result => {
   const problem = policyProblem(t, p);

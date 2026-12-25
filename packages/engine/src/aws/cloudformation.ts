@@ -324,7 +324,7 @@ export function toCloudFormation(topology: AwsTopology): string {
   }
 
   // -- Network Firewall
-  for (const g of t.firewallRuleGroups) if (!g.rules.length) comment(EMPTY_GROUP_TEXT(g));
+  for (const g of t.firewallRuleGroups) if (!g.rules.length && !(g.type === "STATEFUL" && g.domainList)) comment(EMPTY_GROUP_TEXT(g));
   for (const g of t.firewallRuleGroups) resource(ruleGroup(g), "AWS::NetworkFirewall::RuleGroup", {
     RuleGroupName: g.name, Type: g.type, Capacity: g.capacity,
     RuleGroup: g.type === "STATELESS" ? { RulesSource: { StatelessRulesAndCustomActions: { StatelessRules: g.rules.length ? g.rules.map((r) => ({
@@ -333,6 +333,8 @@ export function toCloudFormation(topology: AwsTopology): string {
         SourcePorts: r.sourcePorts.map(portPair), DestinationPorts: r.destinationPorts.map(portPair),
       } },
     })) : NO_ITEMS } } }
+      // -rulegroup-rulessourcelist.html and -rulegroup-rulevariables.html
+      : g.domainList ? { RuleVariables: g.domainList.homeNet && { IPSets: { HOME_NET: { Definition: g.domainList.homeNet } } }, RulesSource: { RulesSourceList: { GeneratedRulesType: g.domainList.action, TargetTypes: g.domainList.protocols, Targets: g.domainList.domains } }, StatefulRuleOptions: { RuleOrder: g.ruleOrder } }
       : { RulesSource: { StatefulRules: g.rules.length ? g.rules.map((r) => ({
         Action: r.action, Header: { Protocol: r.protocol, Source: r.source, SourcePort: r.sourcePort, Direction: r.direction, Destination: r.destination, DestinationPort: r.destinationPort }, RuleOptions: [{ Keyword: "sid", Settings: [String(r.sid)] }],
       })) : NO_ITEMS }, StatefulRuleOptions: { RuleOrder: g.ruleOrder } },
@@ -340,6 +342,7 @@ export function toCloudFormation(topology: AwsTopology): string {
   });
   const groupArn = (id: string) => getAtt(ruleGroup(t.firewallRuleGroups.find((g) => g.id === id)!), "RuleGroupArn");
   for (const p of t.firewallPolicies) resource(firewallPolicy(p), "AWS::NetworkFirewall::FirewallPolicy", { FirewallPolicyName: p.name, FirewallPolicy: {
+    PolicyVariables: p.homeNet && { RuleVariables: { HOME_NET: { Definition: p.homeNet } } },
     StatelessDefaultActions: [STATELESS_ACTIONS[p.statelessDefaultAction]], StatelessFragmentDefaultActions: [STATELESS_ACTIONS[p.statelessDefaultAction]],
     StatelessRuleGroupReferences: p.statelessGroups.map((x) => ({ ResourceArn: groupArn(x.id), Priority: x.priority })),
     StatefulEngineOptions: { RuleOrder: p.ruleOrder }, StatefulDefaultActions: p.statefulDefaultAction ? [`aws:${p.statefulDefaultAction}`] : undefined,

@@ -7,7 +7,7 @@ import { cidrContains, ipToInt, type Cidr } from "../shared/ip";
 import type { Trace, TraceStep } from "../shared/trace";
 import { dnsServerIp, reservedAddresses } from "./cidr";
 import { instancesInVpc, publicIpOf, PUBLIC_POOL, subnetOf } from "./instances";
-import { firewallPortEdges, inspectConnection, type FirewallOutcome } from "./firewallInspection";
+import { firewallPortEdges, inspectConnection, type FirewallOutcome, type WebHello } from "./firewallInspection";
 import { gatewayOf } from "./internetGateways";
 import { firewallEndpoint } from "./networkFirewall";
 import { crossesZones, isNetwork, preservesClientIp } from "./loadBalancers";
@@ -19,7 +19,7 @@ import { gatewayTableOf, matchRoute, RESERVED_DESTINATION, routeState, routesOf,
 import { CLOUDFRONT, SERVICE_PORTS, serviceAt, serviceOf, type AwsService } from "./services";
 import { portLabel, protocolLabel, type TrafficSample } from "./rules";
 import { securityGroupVerdict } from "./securityGroups";
-import { interfaceEndpoints, labelOf, shownName, type AwsTopology, type Direction, type EndpointService, type InterfaceEndpoint, type Instance, type LoadBalancer, type ResolverEndpoint, type InternetGateway, type NatGateway, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Route, type RouteTarget, type Subnet, type Vpc, type TransitGateway, type TransitGatewayAttachment, type VpcPeeringConnection, type ZonalNatGateway } from "./topology";
+import { interfaceEndpoints, labelOf, shownName, type AwsTopology, type Direction, type EndpointService, type InterfaceEndpoint, type Instance, type LoadBalancer, type NetworkFirewall, type ResolverEndpoint, type InternetGateway, type NatGateway, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Route, type RouteTarget, type Subnet, type Vpc, type TransitGateway, type TransitGatewayAttachment, type VpcPeeringConnection, type ZonalNatGateway } from "./topology";
 import { attachmentBetween, attachmentSubnets, matchTgwRoute, tgwRoutesOf } from "./transitGateways";
 
 /** Use as `source` to connect from a simulated client on the internet. */
@@ -36,6 +36,8 @@ export type AwsWalkRequest = {
   destinationIp: string;
   /** Which of several connections alike this is, from 0. A Network Load Balancer picks a target for each by a flow hash; here they take turns. */
   flow?: number;
+  /** For TCP: the web request the client sends once connected, for the domain lists of a firewall. Absent: it only opens a connection. */
+  web?: WebHello;
 } & ({ protocol: "tcp" | "udp"; port: number } | { protocol: "icmp" });
 
 export type AwsStepKind = "security-group" | "network-acl" | "route-table" | "internet-gateway" | "nat-gateway" | "vpc-peering-connection" | "transit-gateway-attachment" | "transit-gateway-route-table" | "vpc-endpoint" | "resolver-endpoint" | "load-balancer" | "network-firewall" | "internet" | "instance" | "service";
@@ -80,6 +82,8 @@ export interface AwsTrace extends Trace<AwsTraceStep> {
    * host outside. Only the source when nothing left it, or when there's nothing at the address.
    */
   path: string[];
+  /** On a failure: a firewall let the connection open, and stopped it after that. */
+  opened?: true;
 }
 
 /** First and last port. */
@@ -152,7 +156,7 @@ const isTransit = (via: Leg["via"]): via is TransitPath => typeof via === "objec
 const isPeering = (via: Leg["via"]): via is VpcPeeringConnection => typeof via === "object" && !("tgw" in via);
 
 /** Thrown by a check that fails, and caught in `walk`. The step that explains it is already in the list. */
-export class Stop { constructor(readonly summary: string, readonly symptom: AwsTrace["symptom"] = "timeout") {} }
+export class Stop { constructor(readonly summary: string, readonly symptom: AwsTrace["symptom"] = "timeout", readonly opened = false) {} }
 
 export const nodeOf = (t: AwsTopology, i: Instance): Node | undefined => {
   const subnet = subnetOf(t, i);
@@ -432,27 +436,29 @@ export class Walk {
   /** What the firewall's policy does with the request or the reply, for every port the client may pick. `srcIp` and `dstIp` are the request's. */
   firewallAnswer({ firewall }: FirewallHop, way: "request" | "reply", srcIp: string, dstIp: string, ports: Ports): void {
     const reply = way === "reply";
-    const answers = this.firewallOutcomes(firewall.policyId, srcIp, dstIp, ports).map((a) => ({ port: a.port, ...a[way] }));
+    const answers = this.firewallOutcomes(firewall, srcIp, dstIp, ports).map((a) => ({ port: a.port, ...a[way] }));
     const blocked = answers.find((a) => !a.ok);
     const mixed = answers.some((a) => a.ok) && !!blocked;
     const extra = { id: firewall.id, reply };
     if (!blocked) return this.step("network-firewall", short(firewall), answers[0].detail, "pass", extra);
     const which = mixed ? ` That's so from port ${blocked.port} of the client. From other ports it gets through, so on AWS some connections work and others hang. PacketWalk counts that as broken.` : "";
-    const summary = blocked.why === "unsettled" ? "PacketWalk doesn't simulate traffic of which the firewall's stateful rules see only one direction, unless it's TCP."
+    const summary = blocked.why === "unsettled" ? this.req.protocol === "tcp" ? "PacketWalk doesn't know whether HOME_NET, which the firewall's domain lists go by, includes a VPC's secondary CIDR blocks." : "PacketWalk doesn't simulate traffic of which the firewall's stateful rules see only one direction, unless it's TCP."
       : blocked.why === "half-seen" ? `The stateless rules of ${short(firewall)} forward only one direction of the connection to the stateful rules, so the firewall drops it.`
         : blocked.onlyOpens ? `The connection opens, but the firewall ${short(firewall)} drops everything after that: no rule passes it.`
+          : blocked.asked ? `The connection opens, but a domain list of the firewall ${short(firewall)} blocks the request for ${blocked.asked}.`
           : reply ? `The request arrives, but the firewall ${short(firewall)} drops the reply.` : `The firewall ${short(firewall)} blocks ${this.traffic} to ${dstIp}.`;
-    this.step("network-firewall", short(firewall), `${blocked.detail}${which}`, "fail", { ...extra, code: this.firewallCode(blocked) });
-    throw new Stop(summary, blocked.reset && !mixed ? "refused" : "timeout");
+    this.step("network-firewall", short(firewall), `${blocked.detail}${which}`, "fail", { ...extra, reply: reply && !blocked.asked, code: this.firewallCode(blocked) });
+    throw new Stop(summary, blocked.reset && !mixed ? "refused" : "timeout", !!(blocked.asked || blocked.onlyOpens));
   }
   /** FIREWALL_RULES_RESTRICTION: "The traffic is blocked by a matching Network Firewall firewall rule" (explanation-codes.html). Its page has no code for a default action: it gets the same one here. */
   firewallCode(o: FirewallOutcome): ExplanationCode { return o.why === "rule" ? "FIREWALL_RULES_RESTRICTION" : "not-simulated"; }
   /** The answers from each port of the client's where they can change. */
-  firewallOutcomes(policyId: string, srcIp: string, dstIp: string, ports: Ports) {
+  firewallOutcomes({ policyId, vpcId }: NetworkFirewall, srcIp: string, dstIp: string, ports: Ports) {
     const policy = this.t.firewallPolicies.find((p) => p.id === policyId)!;
-    const { protocol } = this.req;
+    const { protocol, web } = this.req;
+    const context = { vpcCidrs: this.t.vpcs.find((v) => v.id === vpcId)?.cidrs ?? [], ...(web ? { web } : {}) };
     if (protocol === "icmp") return [{ port: 0, ...inspectConnection(this.t, policy, { protocol, srcIp, dstIp }) }];
-    return firewallPortEdges(this.t, policy, ports).map((port) => ({ port, ...inspectConnection(this.t, policy, { protocol, srcIp, dstIp, srcPort: port, dstPort: this.port }) }));
+    return firewallPortEdges(this.t, policy, ports).map((port) => ({ port, ...inspectConnection(this.t, policy, { protocol, srcIp, dstIp, srcPort: port, dstPort: this.port }, context) }));
   }
 
   /**
@@ -1113,7 +1119,7 @@ export class Walk {
 export function walk(t: AwsTopology, req: AwsWalkRequest): AwsTrace {
   const w = new Walk(t, req);
   try { return w.run(); } catch (e) {
-    if (e instanceof Stop) return w.end(false, e.symptom, e.summary);
+    if (e instanceof Stop) return { ...w.end(false, e.symptom, e.summary), ...(e.opened ? { opened: true as const } : {}) };
     throw e;
   }
 }

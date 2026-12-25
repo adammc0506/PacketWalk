@@ -110,8 +110,8 @@ export const CROSSWALK: CrossTopic[] = [
     },
     {
       id: "firewall-rule-groups", azure: { name: "Rule collections in a firewall policy", page: "fwpolicies" }, aws: { name: "Network Firewall rule groups", page: "rulegroups", built: true },
-      difference: "Azure's rule collections belong to one policy. An AWS rule group is a resource of its own that many policies can use, with a capacity you fix when you create it.",
-      sources: [`${LEARN}firewall/policy-rule-sets`, `${AWS}network-firewall/latest/developerguide/rule-groups.html`],
+      difference: "Azure's rule collections belong to one policy. An AWS rule group is a resource of its own that many policies can use, with a capacity you fix when you create it. Azure's application rules act as a proxy for web traffic. An AWS domain list only reads the name in the request, and looks at traffic from the firewall's own VPC unless you set HOME_NET.",
+      sources: [`${LEARN}firewall/policy-rule-sets`, `${LEARN}firewall/domain-filtering-overview`, `${AWS}network-firewall/latest/developerguide/stateful-rule-groups-domain-names.html`, `${AWS}network-firewall/latest/developerguide/rule-groups.html`],
     },
     {
       id: "waf", azure: { name: "WAF policies", page: "wafpolicies" }, aws: { name: "AWS WAF web ACLs", page: "webacls", built: true },

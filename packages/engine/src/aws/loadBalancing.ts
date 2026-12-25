@@ -176,7 +176,7 @@ export function answerRequest(t: AwsTopology, eni: string, port: number, { host,
   // "If a target group contains only unhealthy registered targets, the load balancer routes requests to all those targets, regardless of their health status" (target-group-health-checks.html).
   const { target } = pool[turn % pool.length];
   const node = loadBalancer.interfaces.find((n) => n.id === eni)!;
-  const request: AwsWalkRequest = { source: eni, destinationIp: addressOf(t, g, target)!, protocol: "tcp", port: target.port };
+  const request: AwsWalkRequest = { source: eni, destinationIp: addressOf(t, g, target)!, protocol: "tcp", port: target.port, web: { type: "HTTP_HOST", host } };
   const trace = walk(t, request);
   const more = { target, backend: { request, trace } };
   const chosen = `forwards to ${g.name}, and picks ${targetText(t, g, target)}${healthy.length ? "" : ", although it's unhealthy: with no healthy target, every one gets requests"}.`;
@@ -216,6 +216,6 @@ export function connectToLoadBalancer(t: AwsTopology, l: LoadBalancer, { source,
 /** An HTTP request to an Application Load Balancer, from an instance or from `INTERNET`: what a browser would do with its DNS name. */
 export function requestToLoadBalancer(t: AwsTopology, l: LoadBalancer, { source, sourceIp, port, zone, ...http }: { source: string; /** For the internet: see `AwsWalkRequest`. */ sourceIp?: string; port: number; zone?: string } & BalancerRequest): { request: AwsWalkRequest; trace: AwsTrace; answer?: LoadBalancerAnswer } {
   const node = nodeFor(t, l, zone);
-  const request: AwsWalkRequest = { source, ...(sourceIp ? { sourceIp } : {}), destinationIp: node.publicIp ?? node.privateIp, protocol: "tcp", port };
+  const request: AwsWalkRequest = { source, ...(sourceIp ? { sourceIp } : {}), destinationIp: node.publicIp ?? node.privateIp, protocol: "tcp", port, web: { type: "HTTP_HOST", host: http.host } };
   return { request, ...throughLoadBalancer(t, request, walk(t, request), http) };
 }

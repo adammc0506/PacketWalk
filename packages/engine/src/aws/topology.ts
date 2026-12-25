@@ -467,13 +467,23 @@ export interface StatelessRule { priority: number; protocols: ("tcp" | "udp" | "
 export interface StatefulRule { sid: number; action: StatefulAction; protocol: "IP" | "TCP" | "UDP" | "ICMP"; source: Cidr | "ANY"; sourcePort: PortRange | "ANY"; direction: "FORWARD" | "ANY"; destination: Cidr | "ANY"; destinationPort: PortRange | "ANY" }
 /** How stateful rules are evaluated: by their action (pass, drop, reject, alert), or in the order they're written. */
 export type FirewallRuleOrder = "DEFAULT_ACTION_ORDER" | "STRICT_ORDER";
+/** What a domain list looks at: the Host header of HTTP, or the server name (SNI) at the start of TLS. */
+export type DomainTargetType = "HTTP_HOST" | "TLS_SNI";
+/** The rules of a domain list rule group. ".example.com" also stands for every name under it. */
+export interface DomainList {
+  action: "ALLOWLIST" | "DENYLIST" | "REJECTLIST" | "ALERTLIST";
+  protocols: DomainTargetType[];
+  domains: string[];
+  /** The rule group's own HOME_NET. Absent: the firewall policy's. */
+  homeNet?: Cidr[];
+}
 interface FirewallRuleGroupBase extends Resource {
   /** Can't be changed, and neither can the capacity. */
   name: string;
   capacity: number;
 }
 /** Rules for firewall policies of AWS Network Firewall. Rules: networkFirewall.ts. */
-export type FirewallRuleGroup = FirewallRuleGroupBase & ({ type: "STATELESS"; rules: StatelessRule[] } | { type: "STATEFUL"; ruleOrder: FirewallRuleOrder; rules: StatefulRule[] });
+export type FirewallRuleGroup = FirewallRuleGroupBase & ({ type: "STATELESS"; rules: StatelessRule[] } | { type: "STATEFUL"; ruleOrder: FirewallRuleOrder; rules: StatefulRule[]; /** Makes it a domain list rule group, which has no `rules`. */ domainList?: DomainList });
 /** A firewall policy, of the kind the console calls Classic. */
 export interface FirewallPolicy extends Resource {
   /** Can't be changed, and neither can the rule order. */
@@ -484,6 +494,8 @@ export interface FirewallPolicy extends Resource {
   ruleOrder: FirewallRuleOrder;
   /** Strict order only: what happens to a packet that no stateful rule matches. Absent: it passes. */
   statefulDefaultAction?: "drop_strict" | "drop_established";
+  /** The policy's HOME_NET. Absent: the CIDR block of the firewall's own VPC. EXTERNAL_NET is always everything else. */
+  homeNet?: Cidr[];
   /** The priority counts in strict order only. */
   statefulGroups: { id: string; priority: number }[];
 }
