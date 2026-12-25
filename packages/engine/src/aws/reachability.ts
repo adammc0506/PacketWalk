@@ -159,6 +159,8 @@ class AnalysisWalk extends Walk {
     this.securityGroups(to.at, "inbound", srcIp, groups);
     // "Network interfaces" can be a destination, but the guide says nothing about a Resolver endpoint's.
     if (to.type === "resolver") this.unsimulated(`The traffic gets as far as the Resolver endpoint ${short(to.at)}. AWS's documentation doesn't say how Reachability Analyzer treats those. Test it from the instance's terminal instead, with nslookup.`);
+    // "Load balancers" can be in a path (how-reachability-analyzer-works.html), but not how the listener's port turns into the target's in an analysis. See also ELBV2_LISTENERS_MISMATCH and the codes like it.
+    if (to.type === "load-balancer") this.unsimulated(`The traffic gets as far as the load balancer ${short(to.at)}. PacketWalk doesn't analyze paths through one. Test it on the load balancer's Test tab, or with curl from an instance.`);
     if (to.type === "endpoint") {
       // Its own destinations include "VPC endpoints" and "IP addresses", and paths can have a VPC endpoint in them (how-reachability-analyzer-works.html). It doesn't say whether the port matters there.
       if (this.req.protocol !== "tcp" || this.req.port !== 443) this.unsimulated(`The traffic gets as far as the interface endpoint ${short(to.at)}. AWS's documentation doesn't say what the result is for anything but HTTPS, TCP 443, there.`);

@@ -15,7 +15,7 @@ import { matchRoute, RESERVED_DESTINATION, routeState, routesOf, routeTableFor, 
 import { SERVICE_PORTS, serviceAt, serviceOf, type AwsService } from "./services";
 import { portLabel, protocolLabel, type TrafficSample } from "./rules";
 import { securityGroupVerdict } from "./securityGroups";
-import { interfaceEndpoints, labelOf, shownName, type AwsTopology, type Direction, type EndpointService, type InterfaceEndpoint, type Instance, type ResolverEndpoint, type InternetGateway, type NatGateway, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Route, type RouteTarget, type Subnet, type Vpc, type TransitGateway, type TransitGatewayAttachment, type VpcPeeringConnection, type ZonalNatGateway } from "./topology";
+import { interfaceEndpoints, labelOf, shownName, type AwsTopology, type Direction, type EndpointService, type InterfaceEndpoint, type Instance, type LoadBalancer, type ResolverEndpoint, type InternetGateway, type NatGateway, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Route, type RouteTarget, type Subnet, type Vpc, type TransitGateway, type TransitGatewayAttachment, type VpcPeeringConnection, type ZonalNatGateway } from "./topology";
 import { attachmentBetween, attachmentSubnets, matchTgwRoute, tgwRoutesOf } from "./transitGateways";
 
 /** Use as `source` to connect from a simulated client on the internet. */
@@ -25,14 +25,14 @@ export const INTERNET_CLIENT_IP = "198.51.100.10";
 
 /** What to test. ICMP is a ping: an echo request, answered by an echo reply. */
 export type AwsWalkRequest = {
-  /** An instance's id, that of a network interface of an outbound Resolver endpoint, or `INTERNET`. */
+  /** An instance's id, that of a network interface of an outbound Resolver endpoint or of a load balancer, or `INTERNET`. */
   source: string;
   /** For the internet: the client's address. */
   sourceIp?: string;
   destinationIp: string;
 } & ({ protocol: "tcp" | "udp"; port: number } | { protocol: "icmp" });
 
-export type AwsStepKind = "security-group" | "network-acl" | "route-table" | "internet-gateway" | "nat-gateway" | "vpc-peering-connection" | "transit-gateway-attachment" | "transit-gateway-route-table" | "vpc-endpoint" | "resolver-endpoint" | "internet" | "instance" | "service";
+export type AwsStepKind = "security-group" | "network-acl" | "route-table" | "internet-gateway" | "nat-gateway" | "vpc-peering-connection" | "transit-gateway-attachment" | "transit-gateway-route-table" | "vpc-endpoint" | "resolver-endpoint" | "load-balancer" | "internet" | "instance" | "service";
 export interface AwsTraceStep extends TraceStep<AwsStepKind> {
   /** The resource that decided, when it's one in the account. */
   id?: string;
@@ -65,8 +65,10 @@ export interface AwsTrace extends Trace<AwsTraceStep> {
   service?: EndpointService;
   /** The inbound Resolver endpoint that got it. What it answers is in dns.ts. */
   resolver?: string;
+  /** The load balancer that got it, at which of its network interfaces and with whose address. What it does with a request is in loadBalancing.ts: that's a second connection. */
+  loadBalancer?: { id: string; eni: string; sourceIp: string };
   /**
-   * Where the request got to, for the map: the source, then the ids of what it passed (of a Resolver endpoint: that of its network interface) or was turned away by, in order. `INTERNET` stands for any
+   * Where the request got to, for the map: the source, then the ids of what it passed (of a Resolver endpoint or load balancer: that of its network interface) or was turned away by, in order. `INTERNET` stands for any
    * host outside. Only the source when nothing left it, or when there's nothing at the address.
    */
   path: string[];
@@ -119,7 +121,9 @@ export type Node =
   /** One of an interface endpoint's network interfaces. It only takes traffic: "A VPC endpoint can't initiate connections to resources in the same VPC" (VPCE_INTRA_VPC_TRAFFIC, explanation-codes.html). */
   | { type: "endpoint"; at: InterfaceEndpoint; subnet: Subnet; ip: string }
   /** One of a Resolver endpoint's network interfaces, `eni`: an outbound one only sends queries, an inbound one only takes them. */
-  | { type: "resolver"; at: ResolverEndpoint; eni: string; subnet: Subnet; ip: string };
+  | { type: "resolver"; at: ResolverEndpoint; eni: string; subnet: Subnet; ip: string }
+  /** One of a load balancer's nodes, by its network interface: it takes connections from clients, and starts its own to the targets. */
+  | { type: "load-balancer"; at: LoadBalancer; eni: string; subnet: Subnet; ip: string };
 
 /**
  * One stretch of the way there, between two places that keep the packet's addresses the same. The reply crosses it in the other direction.
@@ -151,8 +155,17 @@ export function resolverNode(t: AwsTopology, eni: string): Extract<Node, { type:
   return undefined;
 }
 
-/** The subnet a test starts in: an instance's, or that of a Resolver endpoint's network interface. */
-export const sourceSubnet = (t: AwsTopology, source: string): Subnet | undefined => { const i = t.instances.find((x) => x.id === source); return i ? subnetOf(t, i) : resolverNode(t, source)?.subnet; };
+export function loadBalancerNode(t: AwsTopology, eni: string): Extract<Node, { type: "load-balancer" }> | undefined {
+  for (const at of t.loadBalancers) {
+    const n = at.interfaces.find((x) => x.id === eni);
+    const subnet = n && t.subnets.find((s) => s.id === n.subnetId);
+    if (subnet) return { type: "load-balancer", at, eni, subnet, ip: n.privateIp };
+  }
+  return undefined;
+}
+
+/** The subnet a test starts in: an instance's, or that of a network interface of a Resolver endpoint or load balancer. */
+export const sourceSubnet = (t: AwsTopology, source: string): Subnet | undefined => { const i = t.instances.find((x) => x.id === source); return i ? subnetOf(t, i) : (resolverNode(t, source) ?? loadBalancerNode(t, source))?.subnet; };
 
 /** What has a private address in a VPC. */
 export function privateHolder(t: AwsTopology, vpcId: string, ip: string): Node | undefined {
@@ -167,16 +180,19 @@ export function privateHolder(t: AwsTopology, vpcId: string, ip: string): Node |
   }
   const eni = t.resolverEndpoints.flatMap((e) => (e.vpcId === vpcId ? e.interfaces : [])).find((n) => n.privateIp === ip);
   if (eni) return resolverNode(t, eni.id);
-  return undefined;
+  const node = t.loadBalancers.flatMap((l) => (l.vpcId === vpcId ? l.interfaces : [])).find((n) => n.privateIp === ip);
+  return node && loadBalancerNode(t, node.id);
 }
 
 /** The security groups of what's at an address. A NAT gateway has none. */
-export const groupIdsOf = (n: Node | undefined): string[] => (n?.type === "instance" ? n.at.networkInterface.securityGroupIds : n?.type === "endpoint" || n?.type === "resolver" ? n.at.securityGroupIds : []);
+export const groupIdsOf = (n: Node | undefined): string[] => (n?.type === "instance" ? n.at.networkInterface.securityGroupIds : n?.type === "endpoint" || n?.type === "resolver" || n?.type === "load-balancer" ? n.at.securityGroupIds : []);
 
 /** What has a public address of the account. */
 export function publicHolder(t: AwsTopology, ip: string): Node | undefined {
   const instance = t.instances.find((i) => publicIpOf(t, i) === ip);
   if (instance) return nodeOf(t, instance);
+  const node = t.loadBalancers.flatMap((l) => l.interfaces).find((n) => n.publicIp === ip);
+  if (node) return loadBalancerNode(t, node.id);
   const nat = t.natGateways.find((n) => (n.availabilityMode === "zonal" ? natElasticIp(t, n)?.publicIp === ip : Object.values(n.zoneIps).includes(ip)));
   return nat && natNode(t, nat);
 }
@@ -218,6 +234,7 @@ export class Walk {
   delivered?: AwsTrace["delivered"];
   service?: AwsTrace["service"];
   resolver?: AwsTrace["resolver"];
+  loadBalancer?: AwsTrace["loadBalancer"];
 
   constructor(readonly t: AwsTopology, readonly req: AwsWalkRequest) {}
 
@@ -239,7 +256,7 @@ export class Walk {
   }
 
   /** `remoteGroups`: the other end's groups, when the packet carries its private address. */
-  securityGroups(i: Instance | InterfaceEndpoint | ResolverEndpoint, direction: Direction, remoteIp: string, remoteGroups: string[] = []) {
+  securityGroups(i: Instance | InterfaceEndpoint | ResolverEndpoint | LoadBalancer, direction: Direction, remoteIp: string, remoteGroups: string[] = []) {
     const ids = "networkInterface" in i ? i.networkInterface.securityGroupIds : i.securityGroupIds;
     const groups = this.t.securityGroups.filter((g) => ids.includes(g.id));
     const { allowed, matches } = securityGroupVerdict(this.t, groups, direction, { ...this.sample(remoteIp), remoteGroups });
@@ -509,7 +526,7 @@ export class Walk {
     const subnet = t.subnets.find((s) => s.vpcId === vpcId && cidrContains(s.cidr, dstIp));
     if (!subnet) this.stop("instance", dstIp, `No subnet of the ${which} contains ${dstIp}.`, `Nothing in the ${which} has the address ${dstIp}.`, { code: "NO_PATH" });
     const to = privateHolder(t, vpcId, dstIp);
-    if (to) this.goTo(to.type === "resolver" ? to.eni : to.at.id);
+    if (to) this.goTo(to.type === "resolver" || to.type === "load-balancer" ? to.eni : to.at.id);
     if (subnet.id !== (isTransit(via) ? via.exit : from.subnet)?.id) this.networkAcl(subnet, "inbound", srcIp);
     const tgwOwned = t.transitGatewayAttachments.find((a) => a.interfaces.some((n) => n.subnetId === subnet.id && n.privateIp === dstIp));
     if (tgwOwned) this.stop("transit-gateway-attachment", short(tgwOwned), `Not simulated: ${dstIp} belongs to the transit gateway's network interface in ${short(subnet)}. AWS's documentation doesn't say whether it answers.`, `${dstIp} belongs to a transit gateway's network interface, which PacketWalk doesn't simulate as a destination.`, { id: tgwOwned.id, code: "not-simulated" });
@@ -562,6 +579,7 @@ export class Walk {
   publicAddress(n: Node): string | undefined {
     if (n.type === "instance") return publicIpOf(this.t, n.at);
     if (n.type === "endpoint" || n.type === "resolver") return undefined;
+    if (n.type === "load-balancer") return n.at.interfaces.find((x) => x.id === n.eni)?.publicIp;
     if (n.at.availabilityMode === "zonal") return natElasticIp(this.t, n.at)?.publicIp;
     const az = this.legs[this.legs.length - 1]?.from?.subnet?.az;
     return coveredZones(this.t, n.at).find((z) => z.az === az)?.publicIp;
@@ -573,8 +591,8 @@ export class Walk {
     if (!igw) this.stop("internet-gateway", vpcIdOf(to), `${dstIp} belongs to ${short(to.at)}, but its VPC has no internet gateway attached.`, `${short(to.at)} can't be reached from the internet: its VPC has no internet gateway.`);
     if (!this.hops.includes(igw.id)) this.hops.push(igw.id);
     this.goTo(igw.id);
-    this.goTo(to.at.id);
-    if (to.type !== "instance") this.refuseAtNat(to.at as NatGateway, dstIp);
+    this.goTo(to.type === "load-balancer" ? to.eni : to.at.id);
+    if (to.type !== "instance" && to.type !== "load-balancer") this.refuseAtNat(to.at as NatGateway, dstIp);
     this.step("internet-gateway", short(igw), `Changes the destination from ${dstIp} to ${short(to.at)}'s private address, ${to.ip}.`, "pass", { id: igw.id });
     this.networkAcl(to.subnet, "inbound", srcIp);
     this.legs.push({ from, to, via: "internet", srcIp, dstIp, ports });
@@ -592,6 +610,7 @@ export class Walk {
     this.securityGroups(to.at, "inbound", srcIp, groups);
     if (to.type === "endpoint") return this.throughInterface(to.at);
     if (to.type === "resolver") return this.intoResolver(to.at);
+    if (to.type === "load-balancer") return this.intoLoadBalancer(to, srcIp);
     if (to.at.state !== "running") this.stop("instance", short(to.at), "The instance is stopped, so nothing answers.", `${short(to.at)} is stopped.`, { id: to.at.id });
     this.delivered = { instanceId: to.at.id, sourceIp: srcIp };
   }
@@ -622,6 +641,21 @@ export class Walk {
     if (req.protocol === "icmp" || req.port !== 53) this.stop("resolver-endpoint", short(e), "PacketWalk simulates an inbound endpoint on port 53 only, over UDP and TCP.", `The inbound Resolver endpoint ${short(e)} is only simulated on port 53, for DNS.`, { ...extra, code: "not-simulated" });
     this.resolver = e.id;
     this.step("resolver-endpoint", short(e), `Its network interface takes the query to the Resolver of ${short(this.t.vpcs.find((v) => v.id === e.vpcId)!)}.`, "pass", extra);
+  }
+
+  /**
+   * Past the security groups of a load balancer. "You can open Internet Control Message Protocol (ICMP) connections for the load balancer to respond to ping requests (however, ping requests are not forwarded to any instances)":
+   * https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-update-security-groups.html
+   * On another port "this load balancer does not have a listener that accepts the traffic" (ELBV2_LISTENERS_MISMATCH, explanation-codes.html). Whether it refuses the connection or stays silent isn't documented: silence here.
+   */
+  intoLoadBalancer({ at, eni }: Extract<Node, { type: "load-balancer" }>, srcIp: string): void {
+    const { req } = this;
+    const extra = { id: at.id };
+    if (req.protocol !== "icmp" && !(req.protocol === "tcp" && at.listeners.some((l) => l.port === req.port))) {
+      this.stop("load-balancer", short(at), `It has no listener on ${this.traffic}${at.listeners.length ? `, only on ${at.listeners.map((l) => `TCP ${l.port}`).join(", ")}` : ""}.`, `The load balancer ${short(at)} has no listener on ${this.traffic}.`, extra);
+    }
+    this.loadBalancer = { id: at.id, eni, sourceIp: srcIp };
+    this.step("load-balancer", short(at), req.protocol === "icmp" ? "Answers the ping itself. Its targets never see one." : `Its listener on port ${req.port} takes the connection. To a target it makes another one.`, "pass", extra);
   }
 
   /** The way back over one leg, from its `to` to its `from`. */
@@ -698,6 +732,7 @@ export class Walk {
       this.step("internet", `Internet client ${client}`, `Connects to ${dst}.`, "pass");
       this.enter(to, dst, client, EPHEMERAL_PORTS.linux);
     } else if (resolverNode(t, req.source)) this.fromResolver(resolverNode(t, req.source)!);
+    else if (loadBalancerNode(t, req.source)) this.fromLoadBalancer(loadBalancerNode(t, req.source)!);
     else {
       const source = t.instances.find((i) => i.id === req.source);
       const from = source && nodeOf(t, source);
@@ -744,6 +779,21 @@ export class Walk {
     this.send(from, dst, EPHEMERAL_PORTS.natGateway, at.securityGroupIds);
   }
 
+  /**
+   * A load balancer's own connection to a target or for a health check. Both kinds "route requests to your targets using private IP addresses" (how-elastic-load-balancing-works.html, Elastic Load Balancing user guide), and its security group "must allow traffic
+   * to the instances". Replies go to "the ephemeral ports (1024-65535)": https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-troubleshooting.html
+   */
+  fromLoadBalancer(from: Extract<Node, { type: "load-balancer" }>): void {
+    const { t } = this;
+    const { destinationIp: dst } = this.req;
+    const { at, subnet } = from;
+    this.checkAddress(dst);
+    this.checkReserved(at.vpcId, dst);
+    this.step("load-balancer", short(at), `Connects to ${dst} from its node ${from.ip} in ${short(subnet)}, ${subnet.az}.`, "pass", { id: at.id });
+    this.securityGroups(at, "outbound", dst, groupIdsOf(privateHolder(t, at.vpcId, dst) ?? this.peerHolder(from, dst)));
+    this.send(from, dst, EPHEMERAL_PORTS.natGateway, at.securityGroupIds);
+  }
+
   checkReserved(vpcId: string, dst: string): void {
     const subnet = this.t.subnets.find((s) => s.vpcId === vpcId && cidrContains(s.cidr, dst));
     const reserved = subnet && reservedAddresses(subnet.cidr).find((r) => r.ip === dst);
@@ -764,7 +814,7 @@ export class Walk {
       if (this.legs.length) this.step("security-group", short(at), "Security groups are stateful: a reply to traffic they let through isn't checked, here or at the sender.", "info", { reply: true });
     }
     const endpoint = this.legs[this.legs.length - 1]?.to;
-    if (endpoint?.type === "endpoint" || endpoint?.type === "resolver") this.step("security-group", short(endpoint.at), "Security groups are stateful: a reply to traffic they let through isn't checked, here or at the sender.", "info", { reply: true });
+    if (endpoint?.type === "endpoint" || endpoint?.type === "resolver" || endpoint?.type === "load-balancer") this.step("security-group", short(endpoint.at), "Security groups are stateful: a reply to traffic they let through isn't checked, here or at the sender.", "info", { reply: true });
     for (const leg of [...this.legs].reverse()) this.back(leg);
     const shown = at ? `${short(at)} (${req.destinationIp})` : req.destinationIp;
     if (!listening) return this.end(false, "refused", `Connection refused: ${short(at!)} has nothing on ${this.traffic}.`);
@@ -785,8 +835,8 @@ export class Walk {
   }
 
   end(ok: boolean, symptom: AwsTrace["symptom"], summary: string): AwsTrace {
-    const { steps, hops, path, egressIp, delivered, service, resolver } = this;
-    return { ok, symptom, summary, steps, hops, path, ...(egressIp ? { egressIp } : {}), ...(delivered ? { delivered } : {}), ...(service ? { service } : {}), ...(resolver ? { resolver } : {}) };
+    const { steps, hops, path, egressIp, delivered, service, resolver, loadBalancer } = this;
+    return { ok, symptom, summary, steps, hops, path, ...(egressIp ? { egressIp } : {}), ...(delivered ? { delivered } : {}), ...(service ? { service } : {}), ...(resolver ? { resolver } : {}), ...(loadBalancer ? { loadBalancer } : {}) };
   }
 }
 

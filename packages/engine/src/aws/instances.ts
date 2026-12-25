@@ -20,13 +20,14 @@ export const publicIpOf = (t: AwsTopology, i: Instance): string | undefined => t
  * So does a transit gateway in each subnet of an attachment: https://docs.aws.amazon.com/vpc/latest/tgw/how-transit-gateways-work.html
  * And an interface endpoint in each of its subnets: https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-access-aws-services.html ("Subnets and Availability Zones")
  * And a Resolver endpoint for each of its IP addresses: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-forwarding-inbound-queries-values.html
+ * And a load balancer in each of its subnets, "to establish connections with the targets": https://docs.aws.amazon.com/elasticloadbalancing/latest/application/application-load-balancers.html
  */
 export const usedIps = (t: AwsTopology, subnetId: string): string[] => [
   ...t.instances.filter((i) => i.subnetId === subnetId).map((i) => i.networkInterface.privateIp),
   ...t.natGateways.flatMap((n) => (n.availabilityMode === "zonal" && n.subnetId === subnetId ? [n.privateIp] : [])),
   ...t.transitGatewayAttachments.flatMap((a) => a.interfaces.flatMap((n) => (n.subnetId === subnetId ? [n.privateIp] : []))),
   ...interfaceEndpoints(t).flatMap((e) => e.interfaces.flatMap((n) => (n.subnetId === subnetId ? [n.privateIp] : []))),
-  ...t.resolverEndpoints.flatMap((e) => e.interfaces.flatMap((n) => (n.subnetId === subnetId ? [n.privateIp] : []))),
+  ...[...t.resolverEndpoints, ...t.loadBalancers].flatMap((e) => e.interfaces.flatMap((n) => (n.subnetId === subnetId ? [n.privateIp] : []))),
 ];
 
 /** The console's "Available IPv4 addresses". */
@@ -37,7 +38,7 @@ export const PUBLIC_POOL: Cidr[] = ["203.0.113.0/24", "192.0.2.0/24"];
 
 /** A free simulated public address, never `not` (the one just released). */
 export function freePublicIp(t: AwsTopology, not?: string): string | undefined {
-  const taken = new Set([not, ...t.elasticIps.map((e) => e.publicIp), ...t.instances.map((i) => i.networkInterface.autoPublicIp), ...t.natGateways.flatMap((n) => (n.availabilityMode === "regional" ? Object.values(n.zoneIps) : []))]);
+  const taken = new Set([not, ...t.elasticIps.map((e) => e.publicIp), ...t.instances.map((i) => i.networkInterface.autoPublicIp), ...t.natGateways.flatMap((n) => (n.availabilityMode === "regional" ? Object.values(n.zoneIps) : [])), ...t.loadBalancers.flatMap((l) => l.interfaces.map((n) => n.publicIp))]);
   for (const block of PUBLIC_POOL) {
     const { network, size } = parseCidr(block);
     for (let n = 1; n < size - 1; n++) { const ip = intToIp(network + n); if (!taken.has(ip)) return ip; }
@@ -209,12 +210,36 @@ function dnsServerProblem({ domain, records }: NonNullable<Instance["dnsServer"]
   return null;
 }
 
+/**
+ * What the web server on the instance answers with, for paths where that isn't 200. Not an AWS setting: it stands for the application. `*` at the end of a path stands for anything.
+ */
+export function setWebPaths(t: AwsTopology, id: string, webPaths: { path: string; status: number }[]): Result {
+  if (!t.instances.some((i) => i.id === id)) return noInstance(id);
+  const problem = webPathsProblem(webPaths);
+  return problem ? { error: problem } : { topology: { ...t, instances: t.instances.map((i) => { if (i.id !== id) return i; const { webPaths: _was, ...rest } = i; return webPaths.length ? { ...rest, webPaths } : rest; }) } };
+}
+function webPathsProblem(list: { path: string; status: number }[]): AwsError | null {
+  const bad = (message: string): AwsError => ({ code: "InvalidParameterValue", message });
+  for (const [n, { path, status }] of list.entries()) {
+    if (!/^\/[^\s?#*]*\*?$/.test(path)) return bad(`'${path}' isn't a path. Start it with a /, without spaces or a query. A * can only be its last character.`);
+    if (!Number.isInteger(status) || status < 200 || status > 599) return bad(`'${path}' needs an HTTP status from 200 to 599.`);
+    if (list.findIndex((x) => x.path === path) !== n) return bad(`${path} is there twice.`);
+  }
+  return null;
+}
+/** The exact path first, then the longest one that ends in `*`. The query doesn't count. */
+export function webStatus(i: Instance, uri: string): number {
+  const path = uri.split(/[?#]/)[0];
+  const list = i.webPaths ?? [];
+  return (list.find((x) => x.path === path) ?? list.filter((x) => x.path.endsWith("*") && path.startsWith(x.path.slice(0, -1))).sort((a, b) => b.path.length - a.path.length)[0])?.status ?? 200;
+}
+
 /** For `validate`: what launching would have refused. */
 export function instanceProblems(t: AwsTopology): (AwsError | null)[] {
   return t.instances.flatMap((i, n) => {
     const subnet = subnetOf(t, i);
     if (!subnet) return [noSubnet(i.subnetId).error];
     const { privateIp, securityGroupIds } = i.networkInterface;
-    return [i.dnsServer ? dnsServerProblem(i.dnsServer) : null, groupsProblem(t, subnet.vpcId, securityGroupIds), privateIpProblem(privateIp, subnet, usedIps({ ...t, instances: t.instances.slice(0, n), natGateways: [], transitGatewayAttachments: [], vpcEndpoints: [], resolverEndpoints: [] }, subnet.id))];
+    return [i.webPaths ? webPathsProblem(i.webPaths) : null, i.dnsServer ? dnsServerProblem(i.dnsServer) : null, groupsProblem(t, subnet.vpcId, securityGroupIds), privateIpProblem(privateIp, subnet, usedIps({ ...t, instances: t.instances.slice(0, n), natGateways: [], transitGatewayAttachments: [], vpcEndpoints: [], resolverEndpoints: [], loadBalancers: [] }, subnet.id))];
   });
 }

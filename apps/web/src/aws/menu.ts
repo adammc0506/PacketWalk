@@ -39,6 +39,9 @@ export const AWS_MENU: MenuGroup[] = [
   // https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/changing-security-group.html ("In the navigation pane, choose Instances").
   { id: "ec2", label: "EC2", links: [
     link("instances", "Instances", "i-instance"),
+    // "On the navigation pane, choose Load Balancers" (load-balancer-subnets.html, Application Load Balancers guide) and, under Load Balancing, "Target Groups" (create-target-group.html).
+    link("loadbalancers", "Load balancers", "i-lb"),
+    link("targetgroups", "Target groups", "i-tg"),
   ] },
   // "In the left navigation pane, choose General purpose buckets": https://docs.aws.amazon.com/AmazonS3/latest/userguide/create-bucket-overview.html
   { id: "s3", label: "S3", links: [

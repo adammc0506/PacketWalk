@@ -2,9 +2,9 @@
 // https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/ (vpc, vpc_ipv4_cidr_block_association, subnet, internet_gateway, eip, nat_gateway,
 // route_table, default_route_table, route, route_table_association, security_group, default_security_group, vpc_security_group_ingress_rule and _egress_rule, network_acl,
 // default_network_acl, ec2_managed_prefix_list, vpc_dhcp_options, vpc_dhcp_options_association, vpc_peering_connection, ec2_transit_gateway, ec2_transit_gateway_vpc_attachment,
-// ec2_transit_gateway_route_table, _route_table_association, _route_table_propagation and _route, route53_zone, route53_record, vpc_endpoint, route53_resolver_endpoint, route53_resolver_rule, route53_resolver_rule_association, s3_bucket, instance and ec2_instance_state), and the data source ec2_managed_prefix_list.
+// ec2_transit_gateway_route_table, _route_table_association, _route_table_propagation and _route, route53_zone, route53_record, vpc_endpoint, route53_resolver_endpoint, route53_resolver_rule, route53_resolver_rule_association, lb, lb_target_group, lb_target_group_attachment, lb_listener, lb_listener_rule, s3_bucket, instance and ec2_instance_state), and the data source ec2_managed_prefix_list.
 import { cidrCovers } from "./cidr";
-import { BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
+import { BALANCER_ADDRESS_TEXT, exportedTargetGroups, exportedTargets, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
 import { peeringDns } from "./dns";
 import { vpcsOfZone } from "./hostedZones";
 import { vpcsOfRule } from "./resolver";
@@ -14,7 +14,7 @@ import { isDefaultGroup } from "./securityGroups";
 import { isAwsManagedList, serviceOf } from "./services";
 import { policyDocument } from "./vpcEndpoints";
 import { attachmentBetween } from "./transitGateways";
-import { gatewayEndpoints, interfaceEndpoints, REGION, type AwsTopology, type Direction, type NetworkAcl, type NetworkAclEntry, type Resource, type Route, type SecurityGroup, type SecurityGroupRule, type Tag } from "./topology";
+import { gatewayEndpoints, interfaceEndpoints, REGION, type AwsTopology, type Direction, type ListenerAction, type NetworkAcl, type NetworkAclEntry, type Resource, type Route, type SecurityGroup, type SecurityGroupRule, type Tag } from "./topology";
 
 /** `${` and `%{` start a template in a quoted string; doubling the first character writes them as they are: https://developer.hashicorp.com/terraform/language/expressions/strings */
 const str = (s: string): string => JSON.stringify(s).replace(/([$%])\{/g, "$1$1{");
@@ -54,6 +54,7 @@ export function toTerraform(topology: AwsTopology): string {
     tgw = names("aws_ec2_transit_gateway", "tgw"), tgwAttachment = names("aws_ec2_transit_gateway_vpc_attachment", "attachment"), tgwTable = names("aws_ec2_transit_gateway_route_table", "tgw_rtb"),
     table = names("aws_route_table", "rtb"), mainTable = names("aws_default_route_table", "main"), group = names("aws_security_group", "group"), defaultGroup = names("aws_default_security_group", "default"),
     endpoint = names("aws_vpc_endpoint", "endpoint"), bucket = names("aws_s3_bucket", "bucket"), resolver = names("aws_route53_resolver_endpoint", "resolver"), rule = names("aws_route53_resolver_rule", "rule"),
+    balancer = names("aws_lb", "lb"), targetGroup = names("aws_lb_target_group", "targets"), listener = names("aws_lb_listener", "listener"),
     acl = names("aws_network_acl", "acl"), defaultAcl = names("aws_default_network_acl", "default");
   const vpcOf = (vpcId: string) => vpc(t.vpcs.find((v) => v.id === vpcId)!);
 
@@ -279,6 +280,37 @@ export function toTerraform(topology: AwsTopology): string {
       ...r.targets.map((x): Item => ({ block: "target_ip", items: [["ip", str(x.ip)], ["port", x.port]] })),
     ]);
     for (const v of vpcsOfRule(t, r)) resource(`aws_route53_resolver_rule_association.${rule(r).split(".")[1]}_${vpc(v).split(".")[1]}`, [["resolver_rule_id", `${rule(r)}.id`], ["vpc_id", `${vpc(v)}.id`]]);
+  }
+  // -- Load balancing
+  for (const g of t.targetGroups) if (!exportedTargetGroups(t).includes(g)) comment(LONE_GROUP_TEXT(g));
+  const attachmentName = uniqueNames(identifier), ruleName = uniqueNames(identifier);
+  for (const g of exportedTargetGroups(t)) {
+    const targets = exportedTargets(t, g), h = g.healthCheck;
+    if (targets.length < g.targets.length) comment(GONE_TARGETS_TEXT(g, g.targets.length - targets.length));
+    resource(targetGroup(g), [
+      ["name", str(g.name)], ["vpc_id", `${vpcOf(g.vpcId)}.id`], ["target_type", str(g.targetType)], ["protocol", str(g.protocol)], ["port", g.port], tagsOf(g.tags),
+      { block: "health_check", items: [["protocol", str("HTTP")], ["path", str(h.path)], ["port", str(h.port === undefined ? "traffic-port" : String(h.port))], ["matcher", str(h.matcher)], ["interval", h.interval], ["timeout", h.timeout], ["healthy_threshold", h.healthyThreshold], ["unhealthy_threshold", h.unhealthyThreshold]] },
+    ]);
+    for (const x of targets) {
+      const i = t.instances.find((y) => y.id === x.id);
+      resource(`aws_lb_target_group_attachment.${attachmentName(`${g.name} ${i ? instance(i).split(".")[1] : x.id} ${x.port}`)}`, [["target_group_arn", `${targetGroup(g)}.arn`], ["target_id", i ? `${instance(i)}.id` : str(x.id)], ["port", x.port], ["availability_zone", targetZoneValue(t, g, x) && str("all")]]);
+    }
+  }
+  const action = (a: ListenerAction): Item[] => (a.type === "forward" ? [["type", str("forward")], ["target_group_arn", `${targetGroup(t.targetGroups.find((g) => g.id === a.targetGroupId)!)}.arn`]]
+    : [["type", str("fixed-response")], { block: "fixed_response", items: [["content_type", str(a.contentType)], ["message_body", a.messageBody && str(a.messageBody)], ["status_code", str(a.statusCode)]] }]);
+  if (t.loadBalancers.length) comment(BALANCER_ADDRESS_TEXT);
+  for (const l of t.loadBalancers) {
+    const igw = l.scheme === "internet-facing" ? gatewayOf(t, l.vpcId) : undefined;
+    resource(balancer(l), [["name", str(l.name)], ["load_balancer_type", str(l.type)], ["internal", l.scheme === "internal"], ["subnets", refs(l.interfaces.map((n) => `${subnet(t.subnets.find((s) => s.id === n.subnetId)!)}.id`))], ["security_groups", refs(l.securityGroupIds.map(groupId))], tagsOf(l.tags), dependsOn(igw && gateway(igw))]);
+    for (const x of l.listeners) {
+      const at = listener({ id: x.id, tags: [{ key: "Name", value: `${l.name} ${x.port}` }] });
+      resource(at, [["load_balancer_arn", `${balancer(l)}.arn`], ["port", x.port], ["protocol", str(x.protocol)], { block: "default_action", items: action(x.defaultAction) }]);
+      for (const r of x.rules) resource(`aws_lb_listener_rule.${ruleName(`${l.name} ${x.port} rule ${r.priority}`)}`, [
+        ["listener_arn", `${at}.arn`], ["priority", r.priority], { block: "action", items: action(r.action) },
+        ...(r.hosts.length ? [{ block: "condition", items: [{ block: "host_header", items: [["values", refs(r.hosts.map(str))]] }] } as Item] : []),
+        ...(r.paths.length ? [{ block: "condition", items: [{ block: "path_pattern", items: [["values", refs(r.paths.map(str))]] }] } as Item] : []),
+      ]);
+    }
   }
   if (t.buckets.length) comment(BUCKET_TEXT);
   for (const b of t.buckets) resource(bucket(b), [["bucket", str(b.id)], tagsOf(b.tags)]);

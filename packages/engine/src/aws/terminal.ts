@@ -6,7 +6,9 @@ import { endpointNamed } from "./interfaceEndpoints";
 import { policyAllows } from "./vpcEndpoints";
 import { zonesOfVpc } from "./hostedZones";
 import { rulesFor, rulesOfVpc } from "./resolver";
-import { publicIpOf, subnetOf } from "./instances";
+import { publicIpOf, subnetOf, webStatus } from "./instances";
+import { balancerOf, loadBalancerDnsName, loadBalancersInVpc } from "./loadBalancers";
+import { statusLine, throughLoadBalancer, webBody } from "./loadBalancing";
 import { networkAclFor, networkAclVerdict } from "./networkAcls";
 import { otherVpcId, peeringsOf } from "./peering";
 import { vpcOf } from "./routes";
@@ -21,6 +23,8 @@ export interface AwsCommandResult {
   test?: { request: AwsWalkRequest; trace: AwsTrace };
   /** For nslookup: the name asked, and the addresses returned (none when there's no such name). */
   lookup?: { name: string; addresses: string[] };
+  /** For curl: the answer a load balancer gave or passed on. */
+  http?: { loadBalancerId: string; status: number };
 }
 
 export const AWS_COMMANDS: { usage: string; os?: "Windows" | "Linux" }[] = [
@@ -54,7 +58,8 @@ export function shellPrompt(i: Instance): string {
   return i.os === "Windows" ? "PS C:\\Users\\Administrator>" : i.os === "Ubuntu" ? `ubuntu@${host}:~$` : `[ec2-user@${host} ~]$`;
 }
 
-export function runAwsCommand(t: AwsTopology, instanceId: string, line: string): AwsCommandResult {
+/** `turn`: how many commands this terminal ran before, so that a load balancer's round robin moves on. */
+export function runAwsCommand(t: AwsTopology, instanceId: string, line: string, turn = 0): AwsCommandResult {
   const i = t.instances.find((x) => x.id === instanceId);
   const subnet = i && subnetOf(t, i);
   const vpc = subnet && vpcOf(t, subnet);
@@ -160,15 +165,23 @@ export function runAwsCommand(t: AwsTopology, instanceId: string, line: string):
       const [pinName, pinPort, pinIp] = c.resolveArg?.split(":") ?? [];
       const to = pinName?.toLowerCase() === c.host.toLowerCase() && Number(pinPort) === c.port && isIp(pinIp ?? "") ? { ip: pinIp } : target(c.host, `curl: (6) Could not resolve host: ${c.host}`);
       if ("lines" in to) return to;
-      const done = tcp(to.ip, c.port);
-      const tr = done.trace;
+      const connection = tcp(to.ip, c.port);
       const trying = c.verbose ? [`*   Trying ${to.ip}:${c.port}...`] : [];
+      // The name in the URL is the Host header, unless -H gives another.
+      const { trace: tr, answer } = throughLoadBalancer(t, connection.request, connection.trace, { host: c.request.headers.host ?? c.host, uri: c.request.uri, turn });
+      const done = { request: connection.request, trace: tr };
+      if (answer) {
+        if (c.scheme === "https") return { test: connection, lines: [...trying, note(`the listener on port ${c.port} takes HTTP, not HTTPS. HTTPS listeners, which need a certificate, aren't simulated. Use http://.`)] };
+        const talk = c.verbose ? [...trying, `* Connected to ${c.host} (${to.ip}) port ${c.port}`, `> ${c.request.method} ${c.request.uri} HTTP/1.1`, `> Host: ${c.request.headers.host ?? c.host}`, ">", `< HTTP/1.1 ${statusLine(answer.status)}`, "<"] : [];
+        return { test: done, http: { loadBalancerId: answer.loadBalancer.id, status: answer.status }, lines: [...talk, ...(answer.body ? answer.body.split("\n") : []), "", note(answer.why)] };
+      }
       if (!tr.ok) return { test: done, lines: [...trying, tr.symptom === "refused" ? `curl: (7) Failed to connect to ${c.host} port ${c.port}: Connection refused` : `curl: (28) Failed to connect to ${c.host} port ${c.port}: Connection timed out`, ...why(tr)] };
       const at = t.instances.find((x) => x.id === tr.delivered?.instanceId);
       if (tr.service) return { test: done, lines: [...trying, ...serviceReply(t, tr, c.scheme, c.host, c.request.uri, c.verbose, to.ip)] };
       if (!at && !tr.path.includes("internet")) return { test: done, lines: [...trying, note(`${tr.summary} The connection is simulated, what it says isn't.`)] };
-      const body = at ? `Hello from ${nameOf(at) || at.id} (simulated web server)` : to.ip === INTERNET_HOSTS[CHECK_IP] ? tr.egressIp! : `Hello from ${c.host} (simulated internet host)`;
-      const talk = c.verbose ? [...trying, `* Connected to ${c.host} (${to.ip}) port ${c.port}`, `> ${c.request.method} ${c.request.uri} HTTP/1.1`, `> Host: ${c.host}`, ">", "< HTTP/1.1 200 OK", "<"] : [];
+      const status = at ? webStatus(at, c.request.uri) : 200;
+      const body = at ? webBody(nameOf(at) || at.id, status) : to.ip === INTERNET_HOSTS[CHECK_IP] ? tr.egressIp! : `Hello from ${c.host} (simulated internet host)`;
+      const talk = c.verbose ? [...trying, `* Connected to ${c.host} (${to.ip}) port ${c.port}`, `> ${c.request.method} ${c.request.uri} HTTP/1.1`, `> Host: ${c.host}`, ">", `< HTTP/1.1 ${statusLine(status)}`, "<"] : [];
       return { test: done, lines: [...talk, body] };
     }
 
@@ -336,6 +349,9 @@ export function exampleCommands(t: AwsTopology, i: Instance): string[] {
   const bucket = t.buckets[0]?.id;
   /** An interface endpoint of this VPC, for a service other than S3: by the public name when that leads to it. */
   const endpoint = interfaceEndpoints(t).find((e) => e.vpcId === vpcId && e.service !== "s3");
+  /** A load balancer in this VPC that listens. */
+  const balancer = vpcId ? loadBalancersInVpc(t, vpcId).find((l) => l.listeners.length) : undefined;
+  const front = balancer && Math.min(...balancer.listeners.map((l) => l.port));
   const url = port === 443 ? `https://${ip}/` : port === 80 ? `http://${ip}/` : `http://${ip}:${port}/`;
   return [
     win ? "ipconfig /all" : "ip addr",
@@ -345,6 +361,7 @@ export function exampleCommands(t: AwsTopology, i: Instance): string[] {
     ...(forwarded ? [`nslookup ${forwarded}`] : []),
     ...(bucket ? [`aws s3 ls s3://${bucket}`] : []),
     ...(endpoint ? [`nslookup ${serviceOf(endpoint.service).host}`, `${curl} https://${serviceOf(endpoint.service).host}/`] : []),
+    ...(balancer ? [`nslookup ${loadBalancerDnsName(balancer)}`, `${curl} -v http://${loadBalancerDnsName(balancer)}${front === 80 ? "" : `:${front}`}/`] : []),
     `nslookup ${CHECK_IP}`,
     `${curl} https://${CHECK_IP}`,
     win ? `tracert ${CHECK_IP}` : `sudo traceroute -T -p 443 ${CHECK_IP}`,

@@ -4,9 +4,10 @@ import { activePeering } from "./peering";
 import { isDefaultGroup, isStaleRule } from "./securityGroups";
 import { gatewayOf } from "./internetGateways";
 import { newDefaultNetworkAcl } from "./defaults";
+import { targetZone } from "./loadBalancing";
 import { routeState } from "./routes";
 import { AWS_SERVICES, type GatewayAwsService } from "./services";
-import { labelOf, shownName, type AwsTopology, type HostedZone, type Instance, type InterfaceEndpoint, type NetworkAcl, type OperatingSystem, type ResolverRule, type Resource, type Route, type RouteTable, type SecurityGroup, type SecurityGroupRule, type TrafficMatch, type TransitGateway, type TransitGatewayRouteTable, type Vpc, type VpcPeeringConnection } from "./topology";
+import { labelOf, shownName, type AwsTopology, type HostedZone, type Instance, type InterfaceEndpoint, type NetworkAcl, type OperatingSystem, type ResolverRule, type Resource, type Route, type RouteTable, type TargetGroup, type SecurityGroup, type SecurityGroupRule, type TrafficMatch, type TransitGateway, type TransitGatewayRouteTable, type Vpc, type VpcPeeringConnection } from "./topology";
 
 /**
  * Systems Manager public parameters that always hold the newest image's id. PacketWalk's instances have no image, and an exported one needs one.
@@ -101,6 +102,14 @@ export const ENDPOINT_ADDRESS_TEXT = "AWS picks the interface endpoints' private
 /** Rules that can be deployed: a forward rule needs its outbound endpoint. */
 export const exportedRules = (t: AwsTopology): ResolverRule[] => t.resolverRules.filter((r) => r.type === "SYSTEM" || t.resolverEndpoints.some((e) => e.id === r.resolverEndpointId));
 export const LONE_RULE_TEXT = (r: ResolverRule): string => `Left out: the Resolver rule ${commentText(r)}. Its outbound endpoint was deleted.`;
+export const BALANCER_ADDRESS_TEXT = "AWS picks the load balancers' addresses and the number in their DNS names, so they can differ from PacketWalk's.";
+/** A target group needs a VPC, and an instance to register has to exist. */
+export const exportedTargetGroups = (t: AwsTopology): TargetGroup[] => t.targetGroups.filter((g) => t.vpcs.some((v) => v.id === g.vpcId));
+export const exportedTargets = (t: AwsTopology, g: TargetGroup) => g.targets.filter((x) => g.targetType === "ip" || t.instances.some((i) => i.id === x.id));
+export const LONE_GROUP_TEXT = (g: TargetGroup): string => `Left out: the target group ${commentText(g)}. Its VPC was deleted.`;
+export const GONE_TARGETS_TEXT = (g: TargetGroup, n: number): string => `Left out: ${n} target${n > 1 ? "s" : ""} of the target group ${commentText(g)}, whose instance was terminated.`;
+/** "If the IP address is outside the VPC, this parameter is required": https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-elasticloadbalancingv2-targetgroup-targetdescription.html (AvailabilityZone) */
+export const targetZoneValue = (t: AwsTopology, g: TargetGroup, target: { id: string; port: number }): "all" | undefined => (g.targetType === "ip" && !targetZone(t, g, target) ? "all" : undefined);
 export const BUCKET_TEXT = "No two AWS accounts can have a bucket with the same name, so change any name below that turns out to be taken.";
 
 const traffic = ({ protocol, from, to }: TrafficMatch) => [protocol, from, to];

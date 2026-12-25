@@ -1886,11 +1886,144 @@ async function awsResolver(browser) {
   await s.ctx.close();
 }
 
+/** An Application Load Balancer from nothing: target group, load balancer, a failing health check, a rule, the errors, and the map. Starts from a save of step 4.3, which has no load balancers. */
+async function awsLoadBalancers(browser) {
+  const label = (t) => `aws load balancer: ${t}`;
+  const all = [{ number: 100, protocol: "-1", cidr: "0.0.0.0/0", action: "allow" }];
+  const any = (id) => [{ id, protocol: "-1", peer: { cidr: "0.0.0.0/0" } }];
+  const tags = (x) => [{ key: "Name", value: x }];
+  const zones = ["a", "b"];
+  const topology = {
+    region: "eu-west-2", prefixLists: [], dhcpOptions: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayRouteTables: [], natGateways: [], elasticIps: [], vpcEndpoints: [], buckets: [], hostedZones: [], peeringConnections: [], resolverEndpoints: [], resolverRules: [],
+    internetGateways: [{ id: "igw-1", tags: tags("igw"), vpcId: "vpc-1" }],
+    vpcs: [{ id: "vpc-1", tags: tags("shop"), cidrs: ["10.1.0.0/16"], mainRouteTableId: "rtb-1", defaultNetworkAclId: "acl-1" }],
+    subnets: zones.flatMap((z, k) => [{ id: `subnet-p${z}`, tags: tags(`public-${z}`), vpcId: "vpc-1", az: `eu-west-2${z}`, cidr: `10.1.${k + 1}.0/24`, routeTableId: "rtb-2" }, { id: `subnet-w${z}`, tags: tags(`web-${z}`), vpcId: "vpc-1", az: `eu-west-2${z}`, cidr: `10.1.${k + 11}.0/24` }]),
+    routeTables: [{ id: "rtb-1", tags: [], vpcId: "vpc-1", routes: [] }, { id: "rtb-2", tags: tags("public"), vpcId: "vpc-1", routes: [{ destination: "0.0.0.0/0", target: { type: "internet-gateway", id: "igw-1" } }] }],
+    securityGroups: [
+      { id: "sg-1", tags: [], vpcId: "vpc-1", name: "default", description: "default VPC security group", inbound: [], outbound: any("sgr-1") },
+      { id: "sg-2", tags: [], vpcId: "vpc-1", name: "front", description: "front", inbound: [{ id: "sgr-2", protocol: "tcp", from: 80, to: 80, peer: { cidr: "0.0.0.0/0" } }], outbound: any("sgr-3") },
+      { id: "sg-3", tags: [], vpcId: "vpc-1", name: "web", description: "web", inbound: [{ id: "sgr-4", protocol: "tcp", from: 80, to: 80, peer: { groupId: "sg-2" } }], outbound: any("sgr-5") },
+    ],
+    networkAcls: [{ id: "acl-1", tags: [], vpcId: "vpc-1", inbound: all, outbound: all }],
+    instances: zones.map((z, k) => ({ id: `i-${k + 1}`, tags: tags(`web-${k + 1}`), subnetId: `subnet-w${z}`, state: "running", os: "Amazon Linux", listening: [{ protocol: "tcp", port: 80 }], networkInterface: { id: `eni-${k + 1}`, privateIp: `10.1.${k + 11}.10`, securityGroupIds: ["sg-3"], autoAssignPublicIp: false } })),
+  };
+  const s = await open(browser, { "packetwalk.aws.sandbox.v1": JSON.stringify({ topology, startId: "empty", visited: [] }) });
+  const main = s.page.locator("main");
+  const submit = (name) => main.locator("form").getByRole("button", { name, exact: true }).click();
+  const shows = async (text, what) => check(await until(async () => (await main.innerText()).includes(text)), label(what));
+  const pick = (name, value) => main.getByRole("combobox", { name, exact: true }).selectOption(value);
+  const box = (name) => main.getByRole("textbox", { name, exact: true });
+  const idHere = async () => (await s.page.evaluate(() => window.location.hash)).split("/")[3];
+  const health = (states, what) => shows2(async () => (await main.locator("table.grid tbody tr td:nth-child(4)").allInnerTexts()).join(), states, what);
+  const shows2 = async (read, want, what) => check(await until(async () => (await read()) === want), `${label(what)}: "${await read()}"`);
+
+  await go(s, "#/aws/targetgroups");
+  await main.getByRole("button", { name: "Create target group", exact: true }).first().click();
+  await box("Target group name").fill("web_1");
+  await submit("Create target group");
+  await shows("letters, digits and hyphens", "a target group's name is checked");
+  await box("Target group name").fill("web");
+  await submit("Create target group");
+  await headingIs(s, label("the target group has a page"), (h) => h === "web | Targets", false);
+  const group = await idHere();
+  check(((await main.getByRole("checkbox", { name: /web-1/ }).boundingBox()) ?? { width: 0 }).width > 10, label("the instances have visible check boxes"));
+  await main.getByRole("checkbox", { name: /web-1/ }).check();
+  await main.getByRole("checkbox", { name: /web-2/ }).check();
+  await submit("Register targets");
+  await health("Unused,Unused", "targets are unused without a load balancer");
+  await shows("Target.NotInUse", "with the documented reason");
+
+  await go(s, "#/aws/loadbalancers");
+  await main.getByRole("button", { name: "Create load balancer", exact: true }).first().click();
+  await box("Load balancer name").fill("shop");
+  await main.getByRole("checkbox", { name: /default/ }).uncheck();
+  await main.getByRole("checkbox", { name: /front/ }).check();
+  await pick("eu-west-2b", "");
+  await submit("Create load balancer");
+  await shows("two different Availability Zones", "one zone isn't enough");
+  await pick("eu-west-2b", "subnet-pb");
+  await submit("Create load balancer");
+  await headingIs(s, label("the load balancer has a page"), (h) => h === "shop | Details", false);
+  const id = await idHere();
+  await shows(".eu-west-2.elb.amazonaws.com", "it has a DNS name");
+  await go(s, `#/aws/targetgroups/${group}/targets`);
+  await health("Healthy,Healthy", "both targets are healthy behind it");
+
+  await go(s, `#/aws/loadbalancers/${id}/test`);
+  await submit("Send request");
+  await shows("Hello from web-1", "a browser reaches the first target");
+  await submit("Send request");
+  await shows("Hello from web-2", "and then the second");
+  await go(s, "#/aws/map");
+  check(await until(async () => (await main.locator(".aws-map .balancer-box").count()) === 2 && (await main.locator(".aws-map .balancer-box.on-path.ok").count()) === 1 && (await main.locator(".aws-map .instance-box.on-path.ok").count()) === 1), label("the map draws both connections, through one node"));
+  await shows("Internet: GET / from shop", "the map names the request");
+
+  await go(s, "#/aws/instances/i-1");
+  await main.locator("summary", { hasText: "Web server (simulated)" }).click();
+  await box("Paths and HTTP status codes").fill("/ 700");
+  await submit("Save web server");
+  await shows("HTTP status from 200 to 599", "a status has to be one");
+  await box("Paths and HTTP status codes").fill("/ 404");
+  await submit("Save web server");
+  await shows("1 path(s) with a status of their own", "a path can give another status");
+  await go(s, `#/aws/targetgroups/${group}/targets`);
+  await health("Unhealthy,Healthy", "its health check fails");
+  await shows("Target.ResponseCodeMismatch", "because of the status code");
+  await go(s, `#/aws/targetgroups/${group}/healthchecks`);
+  await box("Health check path").fill("/health");
+  await submit("Save changes");
+  await go(s, `#/aws/targetgroups/${group}/targets`);
+  await health("Healthy,Healthy", "another path makes it healthy again");
+
+  await go(s, `#/aws/loadbalancers/${id}/listeners`);
+  await main.getByRole("button", { name: "Add rule", exact: true }).click();
+  await box("Path is").fill("/old/*");
+  const rule = main.locator("form", { has: s.page.getByRole("button", { name: "Save rule", exact: true }) });
+  await rule.getByRole("combobox", { name: "Action", exact: true }).selectOption("fixed-response");
+  await rule.getByRole("textbox", { name: "Response code", exact: true }).fill("410");
+  await rule.getByRole("textbox", { name: "Response body (optional)", exact: true }).fill("Gone for good");
+  await submit("Save rule");
+  await shows("Path is /old/*", "a rule can be added");
+  await submit("Add listener");
+  await main.getByRole("region", { name: "Listener HTTP:8080" }).waitFor();
+  await main.getByRole("region", { name: "Listener HTTP:8080" }).getByRole("button", { name: "Delete listener", exact: true }).click();
+  check(await until(async () => (await main.getByRole("region", { name: /^Listener/ }).count()) === 1), label("a listener can be added and deleted"));
+  await go(s, `#/aws/loadbalancers/${id}/test`);
+  await box("Path").fill("/old/page");
+  await submit("Send request");
+  await shows("Gone for good", "the rule answers for its path");
+
+  await go(s, "#/aws/instances/i-1");
+  await main.getByRole("button", { name: "Stop instance", exact: true }).click();
+  await go(s, "#/aws/instances/i-2");
+  await main.getByRole("button", { name: "Stop instance", exact: true }).click();
+  await go(s, `#/aws/loadbalancers/${id}/test`);
+  await submit("Send request");
+  await shows("HTTP 503 Service Unavailable", "without a target in use it answers 503");
+  await go(s, `#/aws/targetgroups/${group}`);
+  await main.getByRole("button", { name: "Delete target group", exact: true }).click();
+  await shows("ResourceInUse", "a target group in use can't be deleted");
+  await everyTab(s, "aws target group", true);
+  await go(s, `#/aws/loadbalancers/${id}`);
+  await headingIs(s, label("the load balancer still opens"), (h) => h === "shop | Details", false);
+  await everyTab(s, "aws load balancer", true);
+  await go(s, "#/aws/subnets/subnet-pa");
+  await shows("Load balancers here", "a subnet lists its load balancers");
+  await go(s, "#/aws/export");
+  for (const text of ["AWS::ElasticLoadBalancingV2::LoadBalancer", "AWS::ElasticLoadBalancingV2::ListenerRule"]) await shows(text, `the export has ${text}`);
+  await s.page.reload();
+  await go(s, `#/aws/loadbalancers/${id}`);
+  await main.getByRole("button", { name: "Delete load balancer", exact: true }).click();
+  await headingIs(s, label("back to the list after deleting, also after a reload"), (h) => h === "Load balancers", false);
+  noErrors(s, "aws load balancer");
+  await s.ctx.close();
+}
+
 (async () => {
   const started = Date.now();
   const browser = await chromium.launch();
   // Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

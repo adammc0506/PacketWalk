@@ -16,6 +16,8 @@ import { HostedZonePage, HostedZonesPage } from "./pages/hostedZones";
 import { InstancePage, InstancesPage } from "./pages/instances";
 import { InternetGatewayPage, InternetGatewaysPage } from "./pages/internetGateways";
 import { AwsMapPage } from "./pages/map";
+import { LoadBalancerPage, LoadBalancersPage } from "./pages/loadBalancers";
+import { TargetGroupPage, TargetGroupsPage } from "./pages/targetGroups";
 import { NatGatewayPage, NatGatewaysPage } from "./pages/natGateways";
 import { NetworkAclPage, NetworkAclsPage } from "./pages/networkAcls";
 import { PeeringPage, PeeringsPage } from "./pages/peerings";
@@ -55,6 +57,8 @@ function AwsPage({ route: [kind, id, tab] }: { route: string[] }) {
   if (kind === "endpoints") return id ? <EndpointPage key={id} id={id} tab={tab} /> : <EndpointsPage />;
   if (kind === "buckets") return id ? <BucketPage key={id} id={id} tab={tab} /> : <BucketsPage />;
   if (kind === "instances") return id ? <InstancePage key={id} id={id} tab={tab} /> : <InstancesPage />;
+  if (kind === "loadbalancers") return id ? <LoadBalancerPage key={id} id={id} tab={tab} /> : <LoadBalancersPage />;
+  if (kind === "targetgroups") return id ? <TargetGroupPage key={id} id={id} tab={tab} /> : <TargetGroupsPage />;
   if (kind === "securitygroups") return id ? <SecurityGroupPage key={id} id={id} tab={tab} /> : <SecurityGroupsPage />;
   if (kind === "networkacls") return id ? <NetworkAclPage key={id} id={id} tab={tab} /> : <NetworkAclsPage />;
   if (kind === "prefixlists") return id ? <PrefixListPage key={id} id={id} tab={tab} /> : <PrefixListsPage />;

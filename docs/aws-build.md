@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 5.1 by a96747 at 2026-12-25T10:42Z
+Claim: none
 
 ## Claiming a step
 
@@ -186,9 +186,12 @@ Vendor docs, for every step:
 
 ### Milestone 5: load balancing and firewalls
 
-- [ ] **5.1 Target groups, ALB, NLB.** Listeners, rules, health checks with reasons, internet-facing and internal, AZ subnets, cross-zone,
-  client IP preservation (verify per target type). 502, 503 and 504 as AWS documents them. Lab "Every target is unhealthy behind
-  the ALB".
+- [x] **5.1a Target groups and Application Load Balancers.** (5.1 was split.) HTTP listeners with host and path rules, forward and fixed response, health checks with reasons,
+  internet-facing and internal, a subnet per zone, 502, 503 and 504 as AWS documents them.
+- [ ] **5.1b Network Load Balancers.** TCP and UDP listeners, static addresses, cross-zone load balancing (off by default there: verify; and the target group setting for both kinds), client IP preservation (verify per target
+  type), TCP and HTTP health checks. Set `built` on the `nlb` row of `crosswalk.ts`, and give it the page it ends up on.
+  Done when: tests cover a target's security group with preservation on and off, and a zone without a healthy target.
+- [ ] **5.1c Lab.** "Every target is unhealthy behind the ALB", with a gallery network. Pair it with an Azure lab if one is about unhealthy backends.
 - [ ] **5.2 AWS WAF and CloudFront.** Web ACLs with priority, count and block, a small simulated managed rule group, on an ALB or
   CloudFront; CloudFront origins and behaviours. Reuse the Azure WAF matching through `shared`.
 - [ ] **5.3 Network Firewall.** Firewall endpoints per AZ, stateless then stateful rule groups, domain lists, central inspection VPC on the
@@ -587,3 +590,23 @@ outbound endpoint, `serverAnswer` is what the far end says, and `DnsAnswer` can 
   CreateResolverRule, UpdateResolverRule, AssociateResolverRule, resolver-forwarding-outbound-queries-managing; the S3 bucket and IAM pages of 4.2a; the SQS page and the CloudFormation pages.
 - The docs disagree: vpc-endpoints-s3 says "You can't delete a gateway endpoint if private DNS is enabled", the S3 guide only names the option for inbound endpoints. We follow the S3 guide, which is more precise. And vpc-tgw.pdf says in one place that only an "identical" route stops a VPC's propagation, in another "identical to, or overlaps with": we keep the second.
 - WebFetch: 14 calls were lost at the start on pages that only this repository names. Search first; one search for a topic brings up most of its guide's pages, and links inside a fetched page can be fetched too.
+
+**5.1a Target groups and Application Load Balancers (2026-12-25).** Engine: `aws/loadBalancers.ts` (making and changing load balancers, listeners, rules, target groups, targets) and `aws/loadBalancing.ts` (`targetHealth`, `matchListenerRule`, `answerRequest`, `throughLoadBalancer`, `requestToLoadBalancer`). In `walk.ts`: a fifth
+kind of `Node`; a test can end at a node (`trace.loadBalancer`) or start at one, by its network interface (`fromLoadBalancer`). A request is two walks, joined into one trace for the map. `Instance.webPaths` (`setWebPaths`, `webStatus`) is what a simulated web server answers per path. Tests: `test/aws/loadBalancers.test.ts`.
+Web: `pages/loadBalancers.tsx` with a Test tab (a browser on the internet, or an instance), `pages/targetGroups.tsx`, "Web server (simulated)" on an instance, a row per node on the map, which now also draws tests that start on the internet. `regression.cjs` has a new part, "aws load balancer", which starts from a 4.3 save.
+- For 5.1b: `LoadBalancer.type` is only "application", `Listener.protocol` and `TargetGroup.protocol` only "HTTP". An NLB forwards the connection instead of ending it, so with client IP preservation it's one walk with the client's address, and the reply has to come back through it. `answerRequest` and `targetHealth` assume HTTP. One zone is
+  enough for an NLB, and security groups are optional there (verify both).
+- For 5.1c: marks are `http:<source>:<load balancer id>:<status>` (`httpMark`), from curl and from the Test tab, where the source can be `internet`. Good faults: the targets' security group names the wrong group (Target.Timeout), a health check path that gives 404 (Target.ResponseCodeMismatch), nothing listening on the port
+  (Target.FailedHealthChecks). A target group whose targets are all unhealthy still gets requests, so a wrong health check path alone doesn't break the site: that's documented, and worth a step.
+- For 5.2: `LoadBalancerAnswer` is the place for a 403. For 8.1: listeners and rules have no names; ids of load balancers and target groups are the last part of their ARN.
+- Pages used (docs.aws.amazon.com): elasticloadbalancing/latest/application introduction, application-load-balancers, create-application-load-balancer, load-balancer-subnets, load-balancer-update-security-groups, load-balancer-listeners, create-listener, listener-rules, rule-condition-types, rule-action-types, load-balancer-target-groups,
+  create-target-group, target-group-register-targets, target-group-health-checks, load-balancer-troubleshooting, load-balancer-limits; elasticloadbalancing/latest/userguide how-elastic-load-balancing-works; its APIReference CreateLoadBalancer, CreateTargetGroup, RegisterTargets, DeleteTargetGroup, CreateListener, CreateRule, TargetHealth,
+  FixedResponseActionConfig, CommonErrors; CLI elbv2 delete-load-balancer; vpc/reachability explanation-codes, how-reachability-analyzer-works; CloudFormation ElasticLoadBalancingV2 LoadBalancer, TargetGroup (and TargetDescription), Listener (and Action), ListenerRule (and RuleCondition), aws-attribute-dependson. Compare row
+  `backend-pool`: Learn, application-gateway-components. Terraform's lb arguments in `@pulumi/aws` 7.58. cfn-lint accepts the export (only W3010).
+- The docs disagree: wildcards per rule are five on rule-condition-types and six on load-balancer-limits (six are let through); the health check timeout's default is 5 seconds in the guide and 6 in the API (5 here, and it's always exported).
+- Not settled by the docs: what a port without a listener does (silence here); a target that only some nodes can reach (unhealthy here, naming the zone); which reason comes first when several make a target unused; whether the timeout has to be shorter than the interval (not checked); what happens to a target group whose VPC is deleted (it stays);
+  a target group in another VPC than the load balancer (refused); some codes and most messages, which are our wording.
+- Simplified, and mostly said on screen: health settles at once, so no `initial` or `draining`; one node per zone, whose addresses never change; the DNS name's addresses always come in the same order, so clients use the first zone's node; round robin only, counted per terminal and per visit to the Test tab. Not simulated: HTTPS
+  listeners and targets, redirects, weighted forwarding, other rule conditions, transforms, stickiness, Lambda targets, turning cross-zone off, deletion protection, alias records, target group health thresholds, and Reachability Analyzer through a load balancer (AWS supports it).
+- A target by address that isn't an instance (such as an interface endpoint) counts as unhealthy, and a request to it gives 502, both with "Not simulated".
+- `shell.test.ts` expects the two new empty lists, as in earlier steps.

@@ -148,14 +148,19 @@ export const CROSSWALK: CrossTopic[] = [
   ] },
   { id: "delivery", title: "Load balancing and web apps", rows: [
     {
-      id: "nlb", azure: { name: "Load balancers", page: "loadbalancers" }, aws: { name: "Network Load Balancers", page: "loadbalancers" },
+      id: "nlb", azure: { name: "Load balancers", page: "loadbalancers" }, aws: { name: "Network Load Balancers", page: "networkloadbalancers" },
       difference: "Azure Load Balancer never terminates the connection. With AWS it depends on the target group: with IP address targets over TCP, the server doesn't see the client's address unless you turn client IP preservation on.",
       sources: [`${LEARN}networking/design-guide/internet-ingress`, `${AWS}elasticloadbalancing/latest/network/edit-target-group-attributes.html`],
     },
     {
-      id: "alb", azure: { name: "Application gateways", page: "appgateways" }, aws: { name: "Application Load Balancers", page: "loadbalancers" },
+      id: "alb", azure: { name: "Application gateways", page: "appgateways" }, aws: { name: "Application Load Balancers", page: "loadbalancers", built: true },
       difference: "An application gateway needs a subnet of its own. An Application Load Balancer needs at least two Availability Zones.",
       sources: [`${LEARN}application-gateway/configuration-infrastructure`, `${AWS}elasticloadbalancing/latest/userguide/how-elastic-load-balancing-works.html`],
+    },
+    {
+      id: "backend-pool", azure: { name: "Backend pools and health probes" }, aws: { name: "Target groups", page: "targetgroups", built: true },
+      difference: "In Azure the pool and its probe are parts of one application gateway. An AWS target group is a resource of its own with its health check in it, and works with one load balancer at a time.",
+      sources: [`${LEARN}application-gateway/application-gateway-components`, `${AWS}elasticloadbalancing/latest/application/load-balancer-target-groups.html`, `${AWS}elasticloadbalancing/latest/application/load-balancer-limits.html`],
     },
     {
       id: "cdn", azure: { name: "Front Door profiles", page: "frontdoors" }, aws: { name: "CloudFront distributions", page: "distributions" },

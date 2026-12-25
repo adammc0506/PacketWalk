@@ -62,7 +62,7 @@ describe("AWS saves", () => {
   it("survive a round trip, keeping what this version doesn't know", () => {
     const sandbox = { ...newSandbox(), visited: ["vpcs"], topology: { ...aws.emptyTopology(), later: [1] } };
     expect(parseSandbox(JSON.stringify(sandbox))).toEqual(sandbox);
-    expect(parseTopology('{"later":[1]}')).toEqual({ region: "eu-west-2", later: [1], vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayRouteTables: [], instances: [], elasticIps: [], vpcEndpoints: [], buckets: [], resolverEndpoints: [], resolverRules: [] });
+    expect(parseTopology('{"later":[1]}')).toEqual({ region: "eu-west-2", later: [1], vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayRouteTables: [], instances: [], elasticIps: [], vpcEndpoints: [], buckets: [], resolverEndpoints: [], resolverRules: [], loadBalancers: [], targetGroups: [] });
     // A save from before there were VPCs (step 0.4) loads as an empty network.
     expect(parseSandbox('{"topology":{"region":"eu-west-2"},"startId":"empty","visited":["vpcs"]}')).toEqual({ ...newSandbox(), visited: ["vpcs"] });
   });

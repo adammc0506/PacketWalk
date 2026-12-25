@@ -132,6 +132,7 @@ export function InstancePage({ id, tab = "details" }: { id: string; tab?: string
             ["Operating system", i.os],
           ]} />
           <Listening key={aws.listeningText(i.listening)} instance={i} />
+          <WebServer key={JSON.stringify(i.webPaths)} instance={i} />
           <DnsServer key={JSON.stringify(i.dnsServer)} instance={i} />
           {vpc && !aws.dnsNamesOn(vpc) && <p className="hint">The private DNS name doesn't resolve{publicIp && ", and there's no public one,"} because the VPC doesn't have both DNS resolution and DNS hostnames enabled. <a href={awsHref("vpcs", vpc.id, "dns")}>Edit VPC settings</a></p>}
           <p className="hint">An auto-assigned public address is lost when the instance stops, and starting brings a different one. The private address and an Elastic IP address stay. PacketWalk skips the states in between, such as stopping, and a terminated instance disappears at once.</p>
@@ -169,6 +170,24 @@ function Listening({ instance: i }: { instance: aws.Instance }) {
       <p className="hint">{PORTS_HINT} This stands for software you'd run on the instance: AWS has no such setting.</p>
       <div className="actions"><button className="cmd primary" type="submit">Save ports</button></div>
     </form>
+  );
+}
+
+/** What the web server answers, for paths that don't give 200: a health check may ask for one of them. */
+function WebServer({ instance: i }: { instance: aws.Instance }) {
+  const { error, run, clear } = useAction();
+  const [text, setText] = useState(i.webPaths?.map((p) => `${p.path} ${p.status}`).join("\n") ?? "");
+  const save = () => run((d) => aws.setWebPaths(d, i.id, text.split("\n").filter((l) => l.trim()).map((l) => { const [path, status = "", ...more] = l.trim().split(/\s+/); return { path, status: more.length ? NaN : Number(status) }; })));
+  return (
+    <details className="panel" open={!!i.webPaths || !!error}>
+      <summary>Web server (simulated){i.webPaths ? `: ${i.webPaths.length} path(s) with a status of their own` : ""}</summary>
+      <form onSubmit={(e) => { e.preventDefault(); save(); }}>
+        <Refusal error={error} onDismiss={clear} />
+        <label className="aws-pick">Paths and HTTP status codes<textarea className="mono" rows={3} value={text} onChange={(e) => setText(e.target.value)} placeholder="/ 404" /></label>
+        <p className="hint">This stands for the application on the instance. Every path gives 200 OK unless it's here: one path and its status on each line, such as <code>/health 503</code>. A * at the end of a path stands for anything. curl shows the status, and so do a load balancer's health checks.</p>
+        <div className="actions"><button className="cmd primary" type="submit">Save web server</button></div>
+      </form>
+    </details>
   );
 }
 

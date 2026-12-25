@@ -27,6 +27,8 @@ export const QUOTAS = {
   /** https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-limits-endpoints.html */
   gatewayEndpointsPerRegion: 20, interfaceEndpointsPerVpc: 50,
   securityGroupsPerInterface: 5,
+  /** https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-limits.html. "Load balancers per target group" is 1: see `actionProblem` in loadBalancers.ts. */
+  loadBalancersPerRegion: 50, listenersPerLoadBalancer: 50, rulesPerLoadBalancer: 100, targetGroupsPerLoadBalancer: 100, targetGroupsPerRegion: 3000, targetsPerTargetGroup: 1000, targetsPerLoadBalancer: 1000,
   prefixListsPerRegion: 100, entriesPerPrefixList: 1000,
 } as const;
 
@@ -46,6 +48,9 @@ export const noGateway = (id: string) => refuse("InvalidInternetGatewayID.NotFou
 export const noNatGateway = (id: string) => refuse("InvalidNatGatewayID.NotFound", `The NAT gateway ID '${id}' does not exist`);
 export const noPeering = (id: string) => refuse("InvalidVpcPeeringConnectionID.NotFound", `The vpcPeeringConnection ID '${id}' does not exist`);
 export const noEndpoint = (id: string) => refuse("InvalidVpcEndpointId.NotFound", `The Vpc Endpoint Id '${id}' does not exist`);
+/** Elastic Load Balancing has an API of its own, with its own codes: https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_CreateListener.html */
+export const noLoadBalancer = (id: string) => refuse("LoadBalancerNotFound", `The load balancer '${id}' does not exist`);
+export const noTargetGroup = (id: string) => refuse("TargetGroupNotFound", `The target group '${id}' does not exist`);
 export const noInstance = (id: string) => refuse("InvalidInstanceID.NotFound", `The instance ID '${id}' does not exist`);
 export const noAllocation = (id: string) => refuse("InvalidAllocationID.NotFound", `The allocation ID '${id}' does not exist`);
 

@@ -14,7 +14,7 @@ const CORNER_W = 190, CLOUD = 46;
 const WIDTH = 2 * EDGE + 2 * PAD + aws.AVAILABILITY_ZONES.length * COL + (aws.AVAILABILITY_ZONES.length - 1) * GAP;
 
 /** A subnet's height: room for its own lines, then a row per NAT gateway and instance. */
-const subnetHeight = (t: aws.AwsTopology, s: aws.Subnet) => { const n = inSubnet(t, s).length + natsIn(t, s).length + endpointsIn(t, s).length + resolversIn(t, s).length; return SUB + (n ? n * ROW + 4 : 0); };
+const subnetHeight = (t: aws.AwsTopology, s: aws.Subnet) => { const n = inSubnet(t, s).length + natsIn(t, s).length + endpointsIn(t, s).length + resolversIn(t, s).length + balancersIn(t, s).length; return SUB + (n ? n * ROW + 4 : 0); };
 const inSubnet = (t: aws.AwsTopology, s: aws.Subnet) => t.instances.filter((i) => i.subnetId === s.id);
 
 const columnX = (n: number) => EDGE + PAD + n * (COL + GAP);
@@ -23,6 +23,8 @@ const natsIn = (t: aws.AwsTopology, s: aws.Subnet) => t.natGateways.flatMap((n) 
 const endpointsIn = (t: aws.AwsTopology, s: aws.Subnet) => aws.interfaceEndpoints(t).flatMap((endpoint) => endpoint.interfaces.filter((n) => n.subnetId === s.id).map(({ id, privateIp }) => ({ id, privateIp, endpoint })));
 /** The network interfaces of Resolver endpoints. */
 const resolversIn = (t: aws.AwsTopology, s: aws.Subnet) => t.resolverEndpoints.flatMap((endpoint) => endpoint.interfaces.filter((n) => n.subnetId === s.id).map(({ id, privateIp }) => ({ id, privateIp, endpoint })));
+/** The nodes of load balancers. */
+const balancersIn = (t: aws.AwsTopology, s: aws.Subnet) => t.loadBalancers.flatMap((balancer) => balancer.interfaces.filter((n) => n.subnetId === s.id).map((n) => ({ ...n, balancer })));
 /** Regional NAT gateways, gateway endpoints, peering connections and transit gateways are in no subnet: they get rows of their own above the zones, three to a row. A connection has a badge in both its VPCs, and a transit gateway or private hosted zone one in each of its VPCs. */
 const regionalIn = (t: aws.AwsTopology, v: aws.Vpc) => aws.natGatewaysInVpc(t, v.id).flatMap((n) => (n.availabilityMode === "regional" ? [n] : []));
 const peeringsIn = (t: aws.AwsTopology, v: aws.Vpc) => aws.peeringsOf(t, v.id).filter((p) => p.status !== "failed");
@@ -48,9 +50,10 @@ const aclText = (t: aws.AwsTopology, s: aws.Subnet) => {
 export function AwsMap({ vpcs }: { vpcs: aws.Vpc[] }) {
   const { topology: t, lastTest } = useAwsStore();
   const reduced = useReducedMotion();
-  /** Show the internet only when the test went there, from something on this map. */
+  /** Show the internet only when the test went there from something on this map, or came from there to something on it. */
   const from = lastTest && aws.sourceSubnet(t, lastTest.request.source);
-  const outside = !!lastTest?.trace.path.includes(aws.INTERNET) && vpcs.some((v) => v.id === from?.vpcId);
+  const entered = lastTest?.request.source === aws.INTERNET ? lastTest.trace.path.flatMap((id) => aws.sourceSubnet(t, id)?.vpcId ?? t.internetGateways.find((g) => g.id === id)?.vpcId ?? [])[0] : undefined;
+  const outside = !!lastTest?.trace.path.includes(aws.INTERNET) && vpcs.some((v) => v.id === (from?.vpcId ?? entered));
   const cornerX = WIDTH - EDGE - PAD - CORNER_W;
   let y = EDGE + (outside ? CLOUD : 0);
   const cards = vpcs.map((v) => {
@@ -112,7 +115,8 @@ export function AwsMap({ vpcs }: { vpcs: aws.Vpc[] }) {
                       {natsIn(t, s).map((n, k) => <NatRow key={n.id} nat={n} x={x + 12} y={sy + SUB + k * ROW} />)}
                       {endpointsIn(t, s).map((n, k) => <EndpointRow key={n.id} eni={n} x={x + 12} y={sy + SUB + (natsIn(t, s).length + k) * ROW} />)}
                       {resolversIn(t, s).map((n, k) => <ResolverRow key={n.id} eni={n} x={x + 12} y={sy + SUB + (natsIn(t, s).length + endpointsIn(t, s).length + k) * ROW} />)}
-                      {inSubnet(t, s).map((n, k) => <InstanceRow key={n.id} instance={n} x={x + 12} y={sy + SUB + (natsIn(t, s).length + endpointsIn(t, s).length + resolversIn(t, s).length + k) * ROW} />)}
+                      {balancersIn(t, s).map((n, k) => <BalancerRow key={n.id} node={n} x={x + 12} y={sy + SUB + (natsIn(t, s).length + endpointsIn(t, s).length + resolversIn(t, s).length + k) * ROW} />)}
+                      {inSubnet(t, s).map((n, k) => <InstanceRow key={n.id} instance={n} x={x + 12} y={sy + SUB + (natsIn(t, s).length + endpointsIn(t, s).length + resolversIn(t, s).length + balancersIn(t, s).length + k) * ROW} />)}
                       </g>
                     );
                   })}
@@ -155,7 +159,7 @@ function testPath(t: aws.AwsTopology, cards: Card[], ids: string[], destinationI
       let top = y + head + ZONE;
       for (const s of subnets) {
         // An interface endpoint is on the path by its own id, at the network interface that had the address.
-        [...natsIn(t, s), ...endpointsIn(t, s).map((n) => (n.privateIp === destinationIp ? n.endpoint : n)), ...resolversIn(t, s), ...inSubnet(t, s)].forEach((r, k) => spots.set(r.id, { in: "column", vpcId: v.id, column, strip, left: columnX(column) + 12, right: columnX(column) + COL - 12, y: top + SUB + k * ROW + (ROW - 5) / 2 }));
+        [...natsIn(t, s), ...endpointsIn(t, s).map((n) => (n.privateIp === destinationIp ? n.endpoint : n)), ...resolversIn(t, s), ...balancersIn(t, s), ...inSubnet(t, s)].forEach((r, k) => spots.set(r.id, { in: "column", vpcId: v.id, column, strip, left: columnX(column) + 12, right: columnX(column) + COL - 12, y: top + SUB + k * ROW + (ROW - 5) / 2 }));
         top += subnetHeight(t, s) + GAP;
       }
     });
@@ -299,6 +303,19 @@ function ResolverRow({ eni, x, y }: { eni: { id: string; privateIp: string; endp
   );
 }
 
+/** A load balancer's node is on the path by its network interface. */
+function BalancerRow({ node: n, x, y }: { node: aws.LoadBalancer["interfaces"][number] & { balancer: aws.LoadBalancer }; x: number; y: number }) {
+  return (
+    <a href={awsHref("loadbalancers", n.balancer.id)} className="aws-instance">
+      <title>{`Load balancer ${aws.labelOf(n.balancer)}: ${n.privateIp}${n.publicIp ? `, public ${n.publicIp}` : ""}`}</title>
+      <rect x={x} y={y} width={COL - 24} height={ROW - 5} rx="6" className={`balancer-box${useOnPath(n.id)}`} />
+      <text x={x + 8} y={y + 14} className="az-name">⋔ {fit(n.balancer.name, 20)}</text>
+      <text x={x + 8} y={y + 28} className="aws-ips">{n.privateIp}</text>
+      <text x={x + 8} y={y + 42} className="aws-ips">{n.publicIp ? `public ${n.publicIp}` : "internal"}</text>
+    </a>
+  );
+}
+
 function NatRow({ nat, x, y }: { nat: aws.ZonalNatGateway; x: number; y: number }) {
   const { topology: t } = useAwsStore();
   const publicIp = aws.natElasticIp(t, nat)?.publicIp;
@@ -336,7 +353,7 @@ export function AwsMapPage() {
     <BladeLayout home={awsHref()} crumbs={[{ label: "Network map" }]} title="Network map" type="Live map of this network: click anything to open it" icon="i-map">
       {t.vpcs.length === 0 ? <Empty>Nothing to draw yet. <a href={awsHref("vpcs")}>Create a VPC</a></Empty> : (
         <>
-          <p className="hint">Each subnet sits in one Availability Zone's column. ⇄ is the route table it uses, ⛨ its network ACL, ⇌ a peering connection to another VPC, ✳ a transit gateway with the zones it's attached in, ◎ a private hosted zone or an address of a Resolver endpoint, and ⇥ an endpoint to an AWS service: a gateway endpoint above the zones, an interface endpoint inside its subnets. A public subnet is one whose route table has a route to an internet gateway. Test a connection in an instance's Terminal tab, or analyze a path in <a href={awsHref("reachability")}>Reachability Analyzer</a>, and its path appears here: green if it works, red with a cross where it stops.</p>
+          <p className="hint">Each subnet sits in one Availability Zone's column. ⇄ is the route table it uses, ⛨ its network ACL, ⇌ a peering connection to another VPC, ✳ a transit gateway with the zones it's attached in, ◎ a private hosted zone or an address of a Resolver endpoint, ⋔ a node of a load balancer, and ⇥ an endpoint to an AWS service: a gateway endpoint above the zones, an interface endpoint inside its subnets. A public subnet is one whose route table has a route to an internet gateway. Test a connection in an instance's Terminal tab, or analyze a path in <a href={awsHref("reachability")}>Reachability Analyzer</a>, and its path appears here: green if it works, red with a cross where it stops.</p>
           <AwsMap vpcs={t.vpcs} />
         </>
       )}

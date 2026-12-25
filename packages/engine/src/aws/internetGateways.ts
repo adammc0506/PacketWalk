@@ -34,7 +34,7 @@ export function attachInternetGateway(t: AwsTopology, id: string, vpcId: string)
 /**
  * "The VPC must not contain any running instances with Elastic IP addresses or public IPv4 addresses":
  * https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DetachInternetGateway.html
- * Nor other "resources with associated public IP addresses or Elastic IP addresses", which every public NAT gateway is:
+ * Nor other "resources with associated public IP addresses or Elastic IP addresses", which every public NAT gateway is, and every internet-facing load balancer:
  * https://docs.aws.amazon.com/vpc/latest/userguide/delete-igw.html
  * Routes to it stay, as blackhole routes (see `routeState`).
  */
@@ -46,6 +46,8 @@ export function detachInternetGateway(t: AwsTopology, id: string): Result {
   if (mapped.length) return refuse("DependencyViolation", `${igw.vpcId} has running instances with a public address: ${mapped.map(labelOf).join(", ")}. Stop or terminate them, or take the address away, before detaching the gateway.`);
   const nats = t.natGateways.filter((n) => n.vpcId === igw.vpcId && !isPrivateNat(n));
   if (nats.length) return refuse("DependencyViolation", `${igw.vpcId} has NAT gateways, which use public addresses: ${nats.map(labelOf).join(", ")}. Delete them before detaching the gateway.`);
+  const facing = t.loadBalancers.filter((l) => l.vpcId === igw.vpcId && l.scheme === "internet-facing");
+  if (facing.length) return refuse("DependencyViolation", `${igw.vpcId} has internet-facing load balancers, which use public addresses: ${facing.map(labelOf).join(", ")}. Delete them before detaching the gateway.`);
   return { topology: { ...t, internetGateways: t.internetGateways.map((g) => { if (g.id !== id) return g; const { vpcId: _was, ...rest } = g; return rest; }) } };
 }
 

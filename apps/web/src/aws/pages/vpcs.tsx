@@ -86,6 +86,7 @@ export function VpcPage({ id, tab = "details" }: { id: string; tab?: string }) {
           ["Endpoints", aws.endpointsInVpc(t, id).length ? aws.endpointsInVpc(t, id).map((e, i) => <span key={e.id}>{i > 0 && ", "}<ResourceLink page="endpoints" of={e} /></span>) : "None"],
           ["Peering connections", aws.peeringsOf(t, id).length ? aws.peeringsOf(t, id).map((p, i) => <span key={p.id}>{i > 0 && ", "}<ResourceLink page="peerings" of={p} /></span>) : "None"],
           ["Transit gateway attachments", aws.attachmentsInVpc(t, id).length ? aws.attachmentsInVpc(t, id).map((a, i) => <span key={a.id}>{i > 0 && ", "}<ResourceLink page="tgwattachments" of={a} /></span>) : "None"],
+          ["Load balancers", aws.loadBalancersInVpc(t, id).length ? aws.loadBalancersInVpc(t, id).map((l, i) => <span key={l.id}>{i > 0 && ", "}<ResourceLink page="loadbalancers" of={l} /></span>) : "None"],
           ["Subnets", <a href={awsHref("vpcs", id, "subnets")}>{subnets.length}</a>],
           ["Route tables", tables.length],
           ["DNS resolution", <a href={awsHref("vpcs", id, "dns")}>{vpc.enableDnsSupport === false ? "Disabled" : "Enabled"}</a>],

@@ -3,6 +3,9 @@ import type { aws } from "@packetwalk/engine";
 /** What nslookup leaves behind for lab steps: `dns:src:name:<addresses>`, or `nx` instead of addresses when there's no answer. */
 export const lookupMark = (instanceId: string, lookup: NonNullable<aws.AwsCommandResult["lookup"]>): string => `dns:${instanceId}:${lookup.name}:${lookup.addresses.join(",") || "nx"}`;
 
+/** The answer a load balancer gave or passed on: `http:src:<load balancer id>:<status>`. */
+export const httpMark = (source: string, { loadBalancerId, status }: NonNullable<aws.AwsCommandResult["http"]>): string => `http:${source}:${loadBalancerId}:${status}`;
+
 /** The last connection test, for the map. Without React, so that labs and the engine's tests can use this file. */
 export interface AwsLastTest {
   label: string;

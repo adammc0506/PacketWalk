@@ -396,6 +396,16 @@
       "heading": "Instances"
     },
     {
+      "label": "Load balancers",
+      "address": "#/aws/loadbalancers",
+      "heading": "Load balancers"
+    },
+    {
+      "label": "Target groups",
+      "address": "#/aws/targetgroups",
+      "heading": "Target groups"
+    },
+    {
       "label": "Security groups",
       "address": "#/aws/securitygroups",
       "heading": "Security groups"

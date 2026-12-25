@@ -8,6 +8,7 @@ import { publicIpOf, subnetOf } from "./instances";
 import { activePeering } from "./peering";
 import { interfaceEndpoints, labelOf, nameOf, newId, REGION, type AwsTopology, type DhcpOptions, type Instance, type ResolverRule, type Vpc, type VpcPeeringConnection } from "./topology";
 import { endpointDnsNames, endpointNamed } from "./interfaceEndpoints";
+import { loadBalancerDnsName } from "./loadBalancers";
 import { serviceNamed, serviceOf } from "./services";
 import { shareTransitGateway } from "./transitGateways";
 import { rulesFor, rulesOfVpc, specificity } from "./resolver";
@@ -357,6 +358,10 @@ function regularAnswer(t: AwsTopology, name: string, asker: Vpc | undefined): Dn
   // An interface endpoint's own names "are public", and "DNS requests from outside the VPC still return the private IP addresses": privatelink-access-aws-services.html, same guide.
   const endpoint = endpointNamed(t, name);
   if (endpoint) return addressAnswer(endpoint.addresses);
+  // Also for an internal load balancer: its name "is publicly resolvable to the private IP addresses of the nodes" (https://docs.aws.amazon.com/elasticloadbalancing/latest/userguide/how-elastic-load-balancing-works.html).
+  // With an internet-facing one, a VPC's own instances get the public addresses too.
+  const balancer = t.loadBalancers.find((l) => loadBalancerDnsName(l).toLowerCase() === name);
+  if (balancer) return addressAnswer(balancer.interfaces.map((n) => n.publicIp ?? n.privateIp));
   const named = serviceNamed(name);
   if (named) return { address: named.service.address };
   const publicIp = PUBLIC_NAME.exec(name)?.[1];

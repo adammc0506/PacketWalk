@@ -258,6 +258,8 @@ export interface Instance extends Resource {
   listening: ListeningPort[];
   /** DNS software on it, such as an on-premises DNS server: the domain it answers for, and the addresses it knows there. Simulated: AWS knows nothing about it. */
   dnsServer?: { domain: string; records: { name: string; address: string }[] };
+  /** What its web server answers with, by path. A path that isn't here gets 200. Simulated too. */
+  webPaths?: { path: string; status: number }[];
 }
 
 /** A public address allocated to the account. Its id is its allocation ID. */
@@ -294,6 +296,49 @@ export interface ResolverRule extends Resource {
   vpcIds: string[];
 }
 
+/** How a load balancer checks its targets. PacketWalk settles the result at once: the times and thresholds are only kept and exported. */
+export interface HealthCheck {
+  /** With its query, if any. */
+  path: string;
+  /** Another port than the one that gets the traffic. */
+  port?: number;
+  /** "Success codes", such as "200,202" or "200-299". */
+  matcher: string;
+  interval: number;
+  timeout: number;
+  healthyThreshold: number;
+  unhealthyThreshold: number;
+}
+
+/** Where a load balancer sends requests. Rules: loadBalancers.ts. Its id is the last part of its ARN. */
+export interface TargetGroup extends Resource {
+  name: string;
+  vpcId: string;
+  targetType: "instance" | "ip";
+  protocol: "HTTP";
+  port: number;
+  healthCheck: HealthCheck;
+  /** `id`: an instance's id, which stays when the instance is terminated, or an address. The same one can be there on several ports. */
+  targets: { id: string; port: number }[];
+}
+
+export type ListenerAction = { type: "forward"; targetGroupId: string } | { type: "fixed-response"; statusCode: string; contentType: string; messageBody: string };
+/** A rule needs a host or a path pattern, or both. A pattern of each kind has to match. */
+export interface ListenerRule { id: string; priority: number; hosts: string[]; paths: string[]; action: ListenerAction }
+export interface Listener { id: string; protocol: "HTTP"; port: number; defaultAction: ListenerAction; rules: ListenerRule[] }
+
+/** An Application Load Balancer. Its id is the last part of its ARN. */
+export interface LoadBalancer extends Resource {
+  name: string;
+  type: "application";
+  scheme: "internet-facing" | "internal";
+  vpcId: string;
+  /** Its nodes: one in each enabled Availability Zone, with a public address too when it's internet-facing. */
+  interfaces: { subnetId: string; id: string; privateIp: string; publicIp?: string }[];
+  securityGroupIds: string[];
+  listeners: Listener[];
+}
+
 export type Direction = "inbound" | "outbound";
 
 /** Everything in the simulated AWS account. */
@@ -319,9 +364,11 @@ export interface AwsTopology {
   buckets: Bucket[];
   resolverEndpoints: ResolverEndpoint[];
   resolverRules: ResolverRule[];
+  loadBalancers: LoadBalancer[];
+  targetGroups: TargetGroup[];
 }
 
-export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayRouteTables: [], instances: [], elasticIps: [], vpcEndpoints: [], buckets: [], resolverEndpoints: [], resolverRules: [] });
+export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayRouteTables: [], instances: [], elasticIps: [], vpcEndpoints: [], buckets: [], resolverEndpoints: [], resolverRules: [], loadBalancers: [], targetGroups: [] });
 
 /**
  * Fill in what a save from an older version lacks. Everything already in it is kept.

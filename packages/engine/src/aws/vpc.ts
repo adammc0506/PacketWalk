@@ -7,6 +7,7 @@ import { newDefaultNetworkAcl, newDefaultSecurityGroup } from "./defaults";
 import { hostedZoneProblems, zoneTagProblem } from "./hostedZones";
 import { resolverProblems, resolverTagProblem } from "./resolver";
 import { dnsProblems } from "./dns";
+import { loadBalancerProblems } from "./loadBalancers";
 import { elasticIpProblems } from "./elasticIps";
 import { instanceProblems, instancesInVpc } from "./instances";
 import { internetGatewayProblems } from "./internetGateways";
@@ -44,16 +45,17 @@ export function createVpc(t: AwsTopology, input: { name?: string; cidr: string }
 }
 
 /**
- * Refused until its instances are terminated and its NAT gateways, transit gateway attachments, interface endpoints and Resolver endpoints deleted. Deletes the VPC's subnets, route tables, security groups, network ACLs, gateway endpoints and internet gateway with it, as the
+ * Refused until its instances are terminated and its NAT gateways, transit gateway attachments, interface endpoints, Resolver endpoints and load balancers deleted. Deletes the VPC's subnets, route tables, security groups, network ACLs, gateway endpoints and internet gateway with it, as the
  * console does (the API and CLI ask for them to be deleted first):
  * https://docs.aws.amazon.com/vpc/latest/userguide/delete-vpc.html
  * Its peering connections go too: https://docs.aws.amazon.com/vpc/latest/peering/delete-vpc-peering-connection.html, which says so of active ones, and of requests to
  * another account. A custom DHCP option set stays: "If you delete a VPC, the DHCP option set that is associated with the VPC is disassociated" (DHCPOptionSetConcepts.html, VPC user guide). We do the same with a request inside the account. Routes to them, and rules that name the VPC's groups, stay in the other VPC.
+ * Target groups aren't mentioned there either, and none of their pages says what happens to them: here they stay, without their VPC.
  * delete-vpc.html doesn't mention Route 53 private hosted zones, and a zone can't lose its last VPC (API_DisassociateVPCFromHostedZone.html): a zone here keeps the association with a VPC that's gone, and so does a Resolver rule.
  */
 export function deleteVpc(t: AwsTopology, id: string): Result {
   if (!t.vpcs.some((v) => v.id === id)) return noVpc(id);
-  const first = whatToRemove(instancesInVpc(t, id), [...natGatewaysInVpc(t, id), ...attachmentsInVpc(t, id), ...[...interfaceEndpoints(t), ...t.resolverEndpoints].filter((e) => e.vpcId === id)]);
+  const first = whatToRemove(instancesInVpc(t, id), [...natGatewaysInVpc(t, id), ...attachmentsInVpc(t, id), ...[...interfaceEndpoints(t), ...t.resolverEndpoints, ...t.loadBalancers].filter((e) => e.vpcId === id)]);
   if (first) return refuse("DependencyViolation", `The vpc '${id}' has dependencies and cannot be deleted. ${first}`);
   const peerings = peeringsOf(t, id);
   return { topology: {
@@ -118,11 +120,11 @@ export function createSubnet(t: AwsTopology, input: { vpcId: string; name?: stri
   return { topology: { ...t, subnets: [...t.subnets, subnet] }, id: subnet.id };
 }
 
-/** Refused while the subnet has network interfaces, so also while an instance there is stopped, or a NAT gateway, a transit gateway attachment, an interface endpoint or a Resolver endpoint is in it: https://docs.aws.amazon.com/vpc/latest/userguide/subnet-deleting.html */
+/** Refused while the subnet has network interfaces, so also while an instance there is stopped, or a NAT gateway, a transit gateway attachment, an interface endpoint, a Resolver endpoint or a load balancer is in it: https://docs.aws.amazon.com/vpc/latest/userguide/subnet-deleting.html */
 export function deleteSubnet(t: AwsTopology, id: string): Result {
   if (!t.subnets.some((s) => s.id === id)) return noSubnet(id);
   const first = whatToRemove(t.instances.filter((i) => i.subnetId === id), t.natGateways.filter((n) => n.availabilityMode === "zonal" && n.subnetId === id));
-  const attached: Resource[] = [...t.transitGatewayAttachments, ...interfaceEndpoints(t), ...t.resolverEndpoints].filter((a) => a.interfaces.some((n) => n.subnetId === id));
+  const attached: Resource[] = [...t.transitGatewayAttachments, ...interfaceEndpoints(t), ...t.resolverEndpoints, ...t.loadBalancers].filter((a) => a.interfaces.some((n) => n.subnetId === id));
   if (first) return refuse("DependencyViolation", `The subnet '${id}' has dependencies and cannot be deleted. ${first}`);
   if (attached.length) return refuse("DependencyViolation", `The subnet '${id}' has dependencies and cannot be deleted. ${attached.map(labelOf).join(", ")} has a network interface in it: take the subnet out of it, or delete it, first.`);
   return { topology: { ...t, subnets: t.subnets.filter((s) => s.id !== id) } };
@@ -186,7 +188,7 @@ export function setTags(t: AwsTopology, id: string, tags: Tag[]): Result {
   return { topology: {
     ...t, vpcs: set(t.vpcs), subnets: set(t.subnets), routeTables: set(t.routeTables),
     securityGroups: set(t.securityGroups), networkAcls: set(t.networkAcls), prefixLists: set(t.prefixLists), dhcpOptions: set(t.dhcpOptions), hostedZones: set(t.hostedZones),
-    internetGateways: set(t.internetGateways), natGateways: set(t.natGateways), peeringConnections: set(t.peeringConnections), transitGateways: set(t.transitGateways), transitGatewayAttachments: set(t.transitGatewayAttachments), transitGatewayRouteTables: set(t.transitGatewayRouteTables), instances: set(t.instances), elasticIps: set(t.elasticIps), vpcEndpoints: set(t.vpcEndpoints), buckets: set(t.buckets), resolverEndpoints: set(t.resolverEndpoints), resolverRules: set(t.resolverRules),
+    internetGateways: set(t.internetGateways), natGateways: set(t.natGateways), peeringConnections: set(t.peeringConnections), transitGateways: set(t.transitGateways), transitGatewayAttachments: set(t.transitGatewayAttachments), transitGatewayRouteTables: set(t.transitGatewayRouteTables), instances: set(t.instances), elasticIps: set(t.elasticIps), vpcEndpoints: set(t.vpcEndpoints), buckets: set(t.buckets), resolverEndpoints: set(t.resolverEndpoints), resolverRules: set(t.resolverRules), loadBalancers: set(t.loadBalancers), targetGroups: set(t.targetGroups),
   } };
 }
 
@@ -206,7 +208,7 @@ export function validate(t: AwsTopology): AwsError[] {
     problems.push(subnetCidrProblem(s.cidr, vpc, t.subnets.slice(0, i).filter((x) => x.vpcId === vpc.id)));
     if (s.routeTableId) { const r = associateRouteTable(t, s.id, s.routeTableId); if (r.error) add(r); }
   });
-  problems.push(...securityGroupProblems(t), ...networkAclProblems(t), ...prefixListProblems(t), ...dnsProblems(t), ...hostedZoneProblems(t), ...internetGatewayProblems(t), ...routeProblems(t), ...instanceProblems(t), ...natGatewayProblems(t), ...elasticIpProblems(t), ...peeringProblems(t), ...transitGatewayProblems(t), ...vpcEndpointProblems(t), ...interfaceEndpointProblems(t), ...bucketProblems(t), ...resolverProblems(t));
-  for (const r of [...t.vpcs, ...t.subnets, ...t.routeTables, ...t.securityGroups, ...t.networkAcls, ...t.prefixLists, ...t.dhcpOptions, ...t.internetGateways, ...t.natGateways, ...t.peeringConnections, ...t.transitGateways, ...t.transitGatewayAttachments, ...t.transitGatewayRouteTables, ...t.instances, ...t.elasticIps]) problems.push(tagProblem(r.tags));
+  problems.push(...securityGroupProblems(t), ...networkAclProblems(t), ...prefixListProblems(t), ...dnsProblems(t), ...hostedZoneProblems(t), ...internetGatewayProblems(t), ...routeProblems(t), ...instanceProblems(t), ...natGatewayProblems(t), ...elasticIpProblems(t), ...peeringProblems(t), ...transitGatewayProblems(t), ...vpcEndpointProblems(t), ...interfaceEndpointProblems(t), ...bucketProblems(t), ...resolverProblems(t), ...loadBalancerProblems(t));
+  for (const r of [...t.vpcs, ...t.subnets, ...t.routeTables, ...t.securityGroups, ...t.networkAcls, ...t.prefixLists, ...t.dhcpOptions, ...t.internetGateways, ...t.natGateways, ...t.peeringConnections, ...t.transitGateways, ...t.transitGatewayAttachments, ...t.transitGatewayRouteTables, ...t.instances, ...t.elasticIps, ...t.loadBalancers, ...t.targetGroups]) problems.push(tagProblem(r.tags));
   return problems.filter((p): p is AwsError => !!p);
 }

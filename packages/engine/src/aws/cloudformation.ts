@@ -6,9 +6,11 @@
 // Outside EC2: aws-resource-route53-hostedzone.html (with aws-properties-route53-hostedzone-vpc.html and -hostedzonetag.html) and aws-resource-route53-recordset.html.
 // Also aws-resource-ec2-vpcendpoint.html (with aws-properties-ec2-vpcendpoint-dnsoptionsspecification.html) and aws-resource-s3-bucket.html.
 // And aws-resource-route53resolver-resolverendpoint.html, -resolverrule.html (with aws-properties-route53resolver-resolverrule-targetaddress.html) and -resolverruleassociation.html.
+// And aws-resource-elasticloadbalancingv2-loadbalancer.html, -targetgroup.html (with aws-properties-elasticloadbalancingv2-targetgroup-targetdescription.html), -listener.html (with aws-properties-elasticloadbalancingv2-listener-action.html) and
+// -listenerrule.html (with aws-properties-elasticloadbalancingv2-listenerrule-rulecondition.html).
 // Functions are written in full (`Ref:`, `Fn::GetAtt:`), not as `!Ref`, because our YAML reader has no tags.
 import { cidrCovers } from "./cidr";
-import { BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
+import { BALANCER_ADDRESS_TEXT, exportedTargetGroups, exportedTargets, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
 import { peeringDns } from "./dns";
 import { vpcsOfZone } from "./hostedZones";
 import { vpcsOfRule } from "./resolver";
@@ -19,7 +21,7 @@ import { isDefaultGroup } from "./securityGroups";
 import { isAwsManagedList, serviceOf } from "./services";
 import { policyDocument } from "./vpcEndpoints";
 import { attachmentBetween } from "./transitGateways";
-import { gatewayEndpoints, interfaceEndpoints, REGION, type AwsTopology, type Direction, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Resource, type RulePeer, type SecurityGroup, type SecurityGroupRule, type Tag, type TrafficMatch } from "./topology";
+import { gatewayEndpoints, interfaceEndpoints, REGION, type AwsTopology, type Direction, type ListenerAction, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Resource, type RulePeer, type SecurityGroup, type SecurityGroupRule, type Tag, type TrafficMatch } from "./topology";
 
 type Yaml = string | number | boolean | Yaml[] | { [key: string]: Yaml | undefined };
 
@@ -60,7 +62,7 @@ export function toCloudFormation(topology: AwsTopology): string {
   unique("InstanceType");
   const listParameters = new Map(managedListsUsed(t).map((s) => [s.list.id, { name: unique(`${s.key} PrefixListId`), service: s }]));
   const names = (kind: string) => namesById(unique, (r: Resource) => `${kind} ${nameWords(r)}`);
-  const [vpc, subnet, table, gateway, eip, nat, group, acl, list, instance, peering, tgw, tgwAttachment, tgwTable, dhcp, zone, endpoint, bucket, resolver, resolverRule] = ["Vpc", "Subnet", "RouteTable", "InternetGateway", "ElasticIp", "NatGateway", "SecurityGroup", "NetworkAcl", "PrefixList", "Instance", "Peering", "TransitGateway", "TgwAttachment", "TgwRouteTable", "DhcpOptions", "HostedZone", "Endpoint", "Bucket", "ResolverEndpoint", "ResolverRule"].map(names);
+  const [vpc, subnet, table, gateway, eip, nat, group, acl, list, instance, peering, tgw, tgwAttachment, tgwTable, dhcp, zone, endpoint, bucket, resolver, resolverRule, balancer, targetGroup, listener] = ["Vpc", "Subnet", "RouteTable", "InternetGateway", "ElasticIp", "NatGateway", "SecurityGroup", "NetworkAcl", "PrefixList", "Instance", "Peering", "TransitGateway", "TgwAttachment", "TgwRouteTable", "DhcpOptions", "HostedZone", "Endpoint", "Bucket", "ResolverEndpoint", "ResolverRule", "LoadBalancer", "TargetGroup", "Listener"].map(names);
 
   const lines: string[] = [];
   const comment = (text: string) => lines.push(`  # ${text}`);
@@ -289,6 +291,31 @@ export function toCloudFormation(topology: AwsTopology): string {
     resource(resolverRule(r), "AWS::Route53Resolver::ResolverRule", { RuleType: r.type, DomainName: r.domain, Name: r.name, ResolverEndpointId: from && getAtt(resolver(from), "ResolverEndpointId"), TargetIps: r.targets.map((x) => ({ Ip: x.ip, Port: String(x.port) })), Tags: tagList(r.tags) });
     // The attribute ResolverRuleId "isn't applicable" to a system rule (-resolverrule.html), which leaves `Ref`.
     for (const v of vpcsOfRule(t, r)) resource(unique(`${resolverRule(r)} ${vpc(v)}`), "AWS::Route53Resolver::ResolverRuleAssociation", { ResolverRuleId: r.type === "SYSTEM" ? ref(resolverRule(r)) : getAtt(resolverRule(r), "ResolverRuleId"), VPCId: ref(vpc(v)) });
+  }
+  // -- Load balancing
+  for (const g of t.targetGroups) if (!exportedTargetGroups(t).includes(g)) comment(LONE_GROUP_TEXT(g));
+  for (const g of exportedTargetGroups(t)) {
+    const targets = exportedTargets(t, g), h = g.healthCheck;
+    if (targets.length < g.targets.length) comment(GONE_TARGETS_TEXT(g, g.targets.length - targets.length));
+    resource(targetGroup(g), "AWS::ElasticLoadBalancingV2::TargetGroup", {
+      Name: g.name, VpcId: vpcRef(g.vpcId), TargetType: g.targetType, Protocol: g.protocol, Port: g.port,
+      HealthCheckProtocol: "HTTP", HealthCheckPath: h.path, HealthCheckPort: h.port === undefined ? "traffic-port" : String(h.port), HealthCheckIntervalSeconds: h.interval, HealthCheckTimeoutSeconds: h.timeout, HealthyThresholdCount: h.healthyThreshold, UnhealthyThresholdCount: h.unhealthyThreshold, Matcher: { HttpCode: h.matcher },
+      Targets: targets.map((x) => ({ Id: g.targetType === "ip" ? x.id : ref(instance(t.instances.find((i) => i.id === x.id)!)), Port: x.port, AvailabilityZone: targetZoneValue(t, g, x) })), Tags: tagList(g.tags),
+    });
+  }
+  const action = (a: ListenerAction): Yaml => (a.type === "forward" ? { Type: "forward", TargetGroupArn: ref(targetGroup(t.targetGroups.find((g) => g.id === a.targetGroupId)!)) } : { Type: "fixed-response", FixedResponseConfig: { StatusCode: a.statusCode, ContentType: a.contentType, MessageBody: a.messageBody || undefined } });
+  if (t.loadBalancers.length) comment(BALANCER_ADDRESS_TEXT);
+  for (const l of t.loadBalancers) {
+    // "Elastic Load Balancing load balancers" wait for the gateway attachment too (aws-attribute-dependson.html, as above).
+    resource(balancer(l), "AWS::ElasticLoadBalancingV2::LoadBalancer", { Name: l.name, Type: l.type, Scheme: l.scheme, Subnets: l.interfaces.map((n) => ref(subnet(t.subnets.find((s) => s.id === n.subnetId)!))), SecurityGroups: l.securityGroupIds.map(groupRef), Tags: tagList(l.tags) }, l.scheme === "internet-facing" ? attachmentOf(l.vpcId) : undefined);
+    for (const x of l.listeners) {
+      const at = listener({ id: x.id, tags: [{ key: "Name", value: `${l.name} ${x.port}` }] });
+      resource(at, "AWS::ElasticLoadBalancingV2::Listener", { LoadBalancerArn: ref(balancer(l)), Port: x.port, Protocol: x.protocol, DefaultActions: [action(x.defaultAction)] });
+      for (const r of x.rules) resource(unique(`${at} Rule ${r.priority}`), "AWS::ElasticLoadBalancingV2::ListenerRule", {
+        ListenerArn: ref(at), Priority: r.priority, Actions: [action(r.action)],
+        Conditions: [...(r.hosts.length ? [{ Field: "host-header", HostHeaderConfig: { Values: r.hosts } }] : []), ...(r.paths.length ? [{ Field: "path-pattern", PathPatternConfig: { Values: r.paths } }] : [])],
+      });
+    }
   }
   if (t.buckets.length) comment(BUCKET_TEXT);
   for (const b of t.buckets) resource(bucket(b), "AWS::S3::Bucket", { BucketName: b.id, Tags: tagList(b.tags) });
