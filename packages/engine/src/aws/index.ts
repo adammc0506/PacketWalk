@@ -29,6 +29,8 @@ export * from "./loadBalancing";
 export * from "./waf";
 export * from "./wafInspection";
 export * from "./cloudfront";
+export * from "./networkFirewall";
+export * from "./firewallInspection";
 export * from "./edge";
 export { EPHEMERAL_PORTS, INTERNET, INTERNET_CLIENT_IP, portEdges, sourceSubnet, walk, type AwsStepKind, type AwsTrace, type AwsTraceStep, type AwsWalkRequest, type ExplanationCode } from "./walk";
 export * from "./reachability";

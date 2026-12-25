@@ -2,7 +2,7 @@
 // Pages without a full address are in https://docs.aws.amazon.com/waf/latest/developerguide/, and those that start with API_ in https://docs.aws.amazon.com/waf/latest/APIReference/
 // Codes are the API's own (API_CreateWebACL.html, API_CreateIPSet.html, API_DeleteWebACL.html, API_AssociateWebACL.html). It has few, so most mistakes share WAFInvalidParameterException, with our own wording.
 import { setDistributionWebAcl } from "./cloudfront";
-import { nameTag, noLoadBalancer, noWafItem, QUOTAS, replace } from "./common";
+import { nameTag, newUuid, noLoadBalancer, noWafItem, QUOTAS, replace } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
 import { isNetwork } from "./loadBalancers";
 import type { AwsTopology, Distribution, IpSet, LoadBalancer, ManagedRuleGroupName, WafAction, WafComponent, WafManagedRule, WafRule, WafScope, WafStatement, WafStringMatch, WafTransformation, WebAcl } from "./topology";
@@ -20,9 +20,6 @@ const duplicate = (message: string): AwsError => refuse("WAFDuplicateItemExcepti
 
 /** "Length Constraints: Minimum length of 1. Maximum length of 128. Pattern: ^[\w\-]+$" (Name in API_CreateWebACL.html, and the same in API_CreateIPSet.html and API_Rule.html). */
 const nameProblem = (what: string, name: string): AwsError | null => (/^[A-Za-z0-9_-]{1,128}$/.test(name) ? null : invalid(`${what} needs a name of 1 to 128 letters, digits, hyphens and underscores.`));
-
-/** A UUID, as in "my-webacl-name|1234a1a-a1b1-12a1-abcd-a123b123456|REGIONAL": https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-wafv2-webacl.html */
-const newUuid = (): string => [8, 4, 4, 4, 12].map((n) => Array.from({ length: n }, () => Math.floor(Math.random() * 16).toString(16)).join("")).join("-");
 
 // -- Scopes
 

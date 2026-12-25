@@ -19,6 +19,7 @@ import { InternetGatewayPage, InternetGatewaysPage } from "./pages/internetGatew
 import { AwsMapPage } from "./pages/map";
 import { LoadBalancerPage, LoadBalancersPage } from "./pages/loadBalancers";
 import { TargetGroupPage, TargetGroupsPage } from "./pages/targetGroups";
+import { FirewallPage, FirewallPoliciesPage, FirewallPolicyPage, FirewallsPage, RuleGroupPage, RuleGroupsPage } from "./pages/networkFirewall";
 import { NatGatewayPage, NatGatewaysPage } from "./pages/natGateways";
 import { NetworkAclPage, NetworkAclsPage } from "./pages/networkAcls";
 import { PeeringPage, PeeringsPage } from "./pages/peerings";
@@ -62,6 +63,9 @@ function AwsPage({ route: [kind, id, tab] }: { route: string[] }) {
   if (kind === "loadbalancers") return id ? <LoadBalancerPage key={id} id={id} tab={tab} /> : <LoadBalancersPage />;
   if (kind === "targetgroups") return id ? <TargetGroupPage key={id} id={id} tab={tab} /> : <TargetGroupsPage />;
   if (kind === "distributions") return id ? <DistributionPage key={id} id={id} tab={tab} /> : <DistributionsPage />;
+  if (kind === "firewalls") return id ? <FirewallPage key={id} id={id} tab={tab} /> : <FirewallsPage />;
+  if (kind === "firewallpolicies") return id ? <FirewallPolicyPage key={id} id={id} tab={tab} /> : <FirewallPoliciesPage />;
+  if (kind === "rulegroups") return id ? <RuleGroupPage key={id} id={id} tab={tab} /> : <RuleGroupsPage />;
   if (kind === "webacls") return id ? <WebAclPage key={id} id={id} tab={tab} /> : <WebAclsPage />;
   if (kind === "ipsets") return id ? <IpSetPage key={id} id={id} tab={tab} /> : <IpSetsPage />;
   if (kind === "securitygroups") return id ? <SecurityGroupPage key={id} id={id} tab={tab} /> : <SecurityGroupsPage />;

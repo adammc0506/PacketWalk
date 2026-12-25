@@ -35,8 +35,13 @@ export const QUOTAS = {
   webAclsPerRegion: 100, ipSetsPerRegion: 100, wcusPerWebAcl: 5000, referenceStatementsPerWebAcl: 50, addressesPerIpSet: 10_000, transformationsPerStatement: 10, charactersPerStringMatch: 200,
   /** https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cloudfront-limits.html */
   distributionsPerAccount: 500, originsPerDistribution: 100, behaviorsPerDistribution: 75, customHeadersPerOrigin: 30, distributionsPerWebAcl: 100,
+  /** https://docs.aws.amazon.com/network-firewall/latest/developerguide/quotas.html. The groups in a policy, the capacity and the rules in a policy are fixed quotas. The group quotas are for each type. */
+  firewallsPerRegion: 5, firewallPoliciesPerRegion: 20, firewallRuleGroupsPerRegion: 50, ruleGroupsPerFirewallPolicy: 20, firewallRuleGroupCapacity: 30_000, rulesPerFirewallPolicy: 30_000,
   prefixListsPerRegion: 100, entriesPerPrefixList: 1000,
 } as const;
+
+/** A UUID, as in "my-webacl-name|1234a1a-a1b1-12a1-abcd-a123b123456|REGIONAL": https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-wafv2-webacl.html. Network Firewall's ids look the same (FirewallId in API_Firewall.html, https://docs.aws.amazon.com/network-firewall/latest/APIReference/). */
+export const newUuid = (): string => [8, 4, 4, 4, 12].map((n) => Array.from({ length: n }, () => Math.floor(Math.random() * 16).toString(16)).join("")).join("-");
 
 export const nameTag = (name?: string): Tag[] => (name?.trim() ? [{ key: "Name", value: name.trim() }] : []);
 export const noVpc = (id: string) => refuse("InvalidVpcID.NotFound", `The vpc ID '${id}' does not exist`);
@@ -59,6 +64,8 @@ export const noLoadBalancer = (id: string) => refuse("LoadBalancerNotFound", `Th
 export const noTargetGroup = (id: string) => refuse("TargetGroupNotFound", `The target group '${id}' does not exist`);
 /** AWS WAF's own codes: https://docs.aws.amazon.com/waf/latest/APIReference/API_CreateWebACL.html */
 export const noWafItem = (what: string, id: string) => refuse("WAFNonexistentItemException", `AWS WAF couldn't perform the operation because your resource doesn't exist: ${what} '${id}'.`);
+/** Network Firewall's own code: https://docs.aws.amazon.com/network-firewall/latest/APIReference/API_DeleteFirewall.html */
+export const noFirewallItem = (what: string, id: string) => refuse("ResourceNotFoundException", `Unable to locate a resource using the parameters that you provided: ${what} '${id}'.`);
 /** CloudFront's own code: https://docs.aws.amazon.com/cloudfront/latest/APIReference/API_DeleteDistribution.html */
 export const noDistribution = (id: string) => refuse("NoSuchDistribution", `The specified distribution does not exist: '${id}'.`);
 export const noInstance = (id: string) => refuse("InvalidInstanceID.NotFound", `The instance ID '${id}' does not exist`);

@@ -10,6 +10,7 @@ import { rulesFor, rulesOfVpc } from "./resolver";
 import { publicIpOf, subnetOf, webStatus } from "./instances";
 import { balancerOf, loadBalancerDnsName, loadBalancersInVpc } from "./loadBalancers";
 import { statusLine, throughLoadBalancer, webBody } from "./loadBalancing";
+import { firewallEndpoint } from "./networkFirewall";
 import { networkAclFor, networkAclVerdict } from "./networkAcls";
 import { otherVpcId, peeringsOf } from "./peering";
 import { vpcOf } from "./routes";
@@ -326,6 +327,7 @@ function traceroute(t: AwsTopology, i: Instance, subnet: Subnet, args: string[],
   const notes: string[] = [];
   const rows: (string | undefined)[] = [];
   for (const id of tr.hops) {
+    if (firewallEndpoint(t, id) && !notes.length) notes.push(note("a firewall endpoint is on the way. AWS's documentation doesn't say whether it shows itself, or what the firewall does with the messages that make up a trace, so it isn't listed."));
     const nat = t.natGateways.find((n) => n.id === id);
     if (!nat) continue;
     if (nat.availabilityMode === "regional") { rows.push(undefined); notes.push(note("a regional NAT gateway has no private address, and AWS doesn't document what it shows here.")); continue; }

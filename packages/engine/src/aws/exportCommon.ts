@@ -164,3 +164,9 @@ export const gatewayForInstance = (t: AwsTopology, i: Instance) => {
   return wants && vpcId ? gatewayOf(t, vpcId) : undefined;
 };
 
+export const EMPTY_GROUP_TEXT = (g: { name: string }): string => `${g.name} has no rules. AWS's documentation doesn't say whether an empty rule group can be deployed: give it a rule first.`;
+export const FIREWALL_TEXT = "AWS picks the ids and addresses of the firewall endpoints. The routes to them below look up the endpoint of the right Availability Zone.";
+/** A stateless action as the API writes it: https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-networkfirewall-firewallpolicy-firewallpolicy.html */
+export const STATELESS_ACTIONS = { pass: "aws:pass", drop: "aws:drop", forward: "aws:forward_to_sfe" } as const;
+/** "The assigned internet protocol number (IANA)" (API_MatchAttributes.html). */
+export const PROTOCOL_NUMBERS = { icmp: 1, tcp: 6, udp: 17 } as const;

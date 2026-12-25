@@ -73,6 +73,8 @@ export function routeState(t: AwsTopology, rt: RouteTable, { target }: Route): "
   if (target.type === "vpc-peering-connection") return t.peeringConnections.some((p) => p.id === target.id && p.status === "active" && (p.requesterVpcId === rt.vpcId || p.accepterVpcId === rt.vpcId)) ? "active" : "blackhole";
   // Without an attachment in this VPC the transit gateway isn't available to it: https://docs.aws.amazon.com/vpc/latest/userguide/route-table-options.html ("Routing for a transit gateway").
   if (target.type === "transit-gateway") return t.transitGatewayAttachments.some((a) => a.transitGatewayId === target.id && a.vpcId === rt.vpcId) ? "active" : "blackhole";
+  // A firewall can only be deleted once no route leads to it (see `deleteFirewall`), so this blackhole comes from networks made elsewhere.
+  if (target.type === "firewall-endpoint") return t.networkFirewalls.some((f) => f.vpcId === rt.vpcId && f.interfaces.some((n) => n.endpointId === target.id)) ? "active" : "blackhole";
   // "If you delete a NAT gateway, the NAT gateway routes remain in a blackhole status": https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-working-with.html
   const targets = target.type === "internet-gateway" ? t.internetGateways : t.natGateways;
   return targets.some((g) => g.id === target.id && g.vpcId === rt.vpcId) ? "active" : "blackhole";

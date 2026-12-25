@@ -8,6 +8,7 @@
 // - It looks for a path that works: "By default, the analysis considers all combinations of IP addresses and ports" (getting-started.html, same guide). One
 //   source port whose reply gets back is enough, where the walk wants every port the client may pick.
 // - It stops at an internet gateway, which can be the source or the destination but not a component in between (IGW_NAT_REFLECTION).
+import { firewallPortEdges, type FirewallOutcome } from "./firewallInspection";
 import { publicIpOf } from "./instances";
 import { activePeering } from "./peering";
 import { shareTransitGateway } from "./transitGateways";
@@ -17,7 +18,7 @@ import type { AwsTopology, Direction, Instance, InternetGateway, NatGateway, Net
 import { networkAclVerdict } from "./networkAcls";
 import {
   groupIdsOf, hostServiceAt, inAny, INTERNET_CLIENT_IP, isAddress, nodeOf, NOT_HOSTS, portEdges, PRIVATE_BLOCKS, privateHolder, publicHolder, short, Stop, vpcIdOf, Walk,
-  type AwsStepKind, type AwsTrace, type AwsWalkRequest, type ExplanationCode, type Leg, type Node, type Ports, type ReplyVerdict,
+  type AwsStepKind, type AwsTrace, type AwsWalkRequest, type ExplanationCode, type FirewallHop, type Leg, type Node, type Ports, type ReplyVerdict,
 } from "./walk";
 
 export interface AnalysisRequest {
@@ -33,7 +34,7 @@ export interface AnalysisRequest {
   port: number;
 }
 
-export type PathComponentKind = "instance" | "network-interface" | "security-group" | "network-acl" | "route-table" | "nat-gateway" | "vpc-peering-connection" | "transit-gateway-attachment" | "transit-gateway-route-table" | "internet-gateway" | "vpc-endpoint";
+export type PathComponentKind = "instance" | "network-interface" | "security-group" | "network-acl" | "route-table" | "nat-gateway" | "vpc-peering-connection" | "transit-gateway-attachment" | "transit-gateway-route-table" | "internet-gateway" | "vpc-endpoint" | "network-firewall";
 export interface PathComponent { kind: PathComponentKind; id: string; detail?: string }
 
 export interface Explanation {
@@ -66,6 +67,7 @@ export interface Analysis {
 export const EXPLANATIONS: Record<Explanation["code"], string> = {
   BAD_STATE_ROUTE: "The route exists, but it doesn't work: its target is gone.",
   DISCONNECTED_VPCS: "The source and the destination are in different VPCs, and nothing connects them.",
+  FIREWALL_RULES_RESTRICTION: "A rule of the AWS Network Firewall firewall, or its policy's default action, blocks this traffic.",
   ENI_SG_RULES_MISMATCH: "None of the security group's rules applies to this traffic.",
   IGW_DESTINATION_ADDRESS_NOT_IN_RFC1918_EGRESS: "An internet gateway rejects outbound traffic to private addresses (RFC 1918).",
   IGW_DESTINATION_ADDRESS_NOT_IN_RFC6598_EGRESS: "An internet gateway rejects outbound traffic to shared addresses (RFC 6598).",
@@ -106,7 +108,7 @@ function labelAt(t: AwsTopology, id: string): string {
   const end = endAt(t, id);
   return !end ? id : "igw" in end ? short(end.igw) : end.eni ? `${short(end.instance)}'s network interface` : short(end.instance);
 }
-const KINDS: Partial<Record<AwsStepKind, PathComponentKind>> = { "security-group": "security-group", "network-acl": "network-acl", "route-table": "route-table", "nat-gateway": "nat-gateway", "vpc-peering-connection": "vpc-peering-connection", "transit-gateway-attachment": "transit-gateway-attachment", "transit-gateway-route-table": "transit-gateway-route-table", "internet-gateway": "internet-gateway", "vpc-endpoint": "vpc-endpoint", instance: "instance" };
+const KINDS: Partial<Record<AwsStepKind, PathComponentKind>> = { "security-group": "security-group", "network-acl": "network-acl", "route-table": "route-table", "nat-gateway": "nat-gateway", "vpc-peering-connection": "vpc-peering-connection", "transit-gateway-attachment": "transit-gateway-attachment", "transit-gateway-route-table": "transit-gateway-route-table", "internet-gateway": "internet-gateway", "vpc-endpoint": "vpc-endpoint", "network-firewall": "network-firewall", instance: "instance" };
 
 class AnalysisWalk extends Walk {
   forward: PathComponent[] = [];
@@ -149,9 +151,22 @@ class AnalysisWalk extends Walk {
 
   override back(leg: Leg): void {
     // The client uses one port for the whole stretch, so a port has to get past both network ACLs.
-    this.open = [...new Set(this.t.networkAcls.flatMap((a) => [...portEdges(a.inbound, leg.ports), ...portEdges(a.outbound, leg.ports)]))];
+    this.open = [...new Set(this.t.networkAcls.flatMap((a) => [...portEdges(a.inbound, leg.ports), ...portEdges(a.outbound, leg.ports)]).concat(this.t.firewallPolicies.filter((p) => p.id === leg.firewall?.firewall.policyId).flatMap((p) => firewallPortEdges(this.t, p, leg.ports))))];
     super.back(leg);
   }
+
+  /** One port that gets through is enough, here too. "Reachability Analyzer supports all stateful and stateless 5-tuple rules in Network Firewall" (how-reachability-analyzer-works.html), the only kind there is here. */
+  override firewallAnswer(hop: FirewallHop, way: "request" | "reply", srcIp: string, dstIp: string, ports: Ports): void {
+    const { policyId } = hop.firewall;
+    const answer = (port: number) => this.firewallOutcomes(policyId, srcIp, dstIp, [port, port])[0];
+    const tried = way === "request" ? this.firewallOutcomes(policyId, srcIp, dstIp, ports).map((a) => a.port) : this.open;
+    const through = tried.filter((p) => answer(p)[way].ok);
+    if (way === "reply" && through.length) this.open = through;
+    const port = through[0] ?? tried.find((p) => answer(p).request.ok) ?? tried[0];
+    super.firewallAnswer(hop, way, srcIp, dstIp, [port, port]);
+  }
+  /** Its guide doesn't say what it makes of a default action that lets a connection open and then drops it. */
+  override firewallCode(o: FirewallOutcome): ExplanationCode { return o.onlyOpens ? "not-simulated" : super.firewallCode(o); }
 
   /** The state of the instance and what listens on it aren't looked at. */
   override deliver(to: Node, srcIp: string, groups?: string[]): void {
@@ -184,7 +199,7 @@ class AnalysisWalk extends Walk {
 
   override throughInternetGateway(from: Node, dstIp: string, ports: Ports): void {
     const { igw, publicIp } = this.egress(from, dstIp);
-    if (igw.id === this.ask.destination) { this.legs.push({ from, via: "internet", srcIp: publicIp, dstIp, ports }); return; }
+    if (igw.id === this.ask.destination) { this.addLeg({ from, via: "internet", srcIp: publicIp, dstIp, ports }); return; }
     // The destination is another VPC's gateway, and the traffic left through its own.
     if (this.t.internetGateways.some((g) => g.id === this.ask.destination)) this.stop("internet-gateway", short(igw), `The traffic leaves through ${short(igw)}, the internet gateway of its own VPC, and not through ${labelAt(this.t, this.ask.destination)}.`, `The path to ${dstIp} goes through ${short(igw)}, not through ${labelAt(this.t, this.ask.destination)}.`, { id: igw.id, code: "NO_PATH" });
     if (publicHolder(this.t, dstIp)) {

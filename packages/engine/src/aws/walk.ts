@@ -7,7 +7,9 @@ import { cidrContains, ipToInt, type Cidr } from "../shared/ip";
 import type { Trace, TraceStep } from "../shared/trace";
 import { dnsServerIp, reservedAddresses } from "./cidr";
 import { instancesInVpc, publicIpOf, PUBLIC_POOL, subnetOf } from "./instances";
+import { firewallPortEdges, inspectConnection, type FirewallOutcome } from "./firewallInspection";
 import { gatewayOf } from "./internetGateways";
+import { firewallEndpoint } from "./networkFirewall";
 import { crossesZones, isNetwork, preservesClientIp } from "./loadBalancers";
 import { addressOf, targetsFor, targetText } from "./loadBalancing";
 import { coveredZones, isPrivateNat, natElasticIp, natSubnetOf } from "./natGateways";
@@ -36,7 +38,7 @@ export type AwsWalkRequest = {
   flow?: number;
 } & ({ protocol: "tcp" | "udp"; port: number } | { protocol: "icmp" });
 
-export type AwsStepKind = "security-group" | "network-acl" | "route-table" | "internet-gateway" | "nat-gateway" | "vpc-peering-connection" | "transit-gateway-attachment" | "transit-gateway-route-table" | "vpc-endpoint" | "resolver-endpoint" | "load-balancer" | "internet" | "instance" | "service";
+export type AwsStepKind = "security-group" | "network-acl" | "route-table" | "internet-gateway" | "nat-gateway" | "vpc-peering-connection" | "transit-gateway-attachment" | "transit-gateway-route-table" | "vpc-endpoint" | "resolver-endpoint" | "load-balancer" | "network-firewall" | "internet" | "instance" | "service";
 export interface AwsTraceStep extends TraceStep<AwsStepKind> {
   /** The resource that decided, when it's one in the account. */
   id?: string;
@@ -51,7 +53,7 @@ export interface AwsTraceStep extends TraceStep<AwsStepKind> {
  * "not-simulated" is PacketWalk's own, for what AWS's documentation doesn't settle.
  */
 export type ExplanationCode =
-  | "BAD_STATE_ROUTE" | "DISCONNECTED_VPCS" | "ENI_SG_RULES_MISMATCH" | "IGW_DESTINATION_ADDRESS_NOT_IN_RFC1918_EGRESS" | "IGW_DESTINATION_ADDRESS_NOT_IN_RFC6598_EGRESS"
+  | "BAD_STATE_ROUTE" | "DISCONNECTED_VPCS" | "ENI_SG_RULES_MISMATCH" | "FIREWALL_RULES_RESTRICTION" | "IGW_DESTINATION_ADDRESS_NOT_IN_RFC1918_EGRESS" | "IGW_DESTINATION_ADDRESS_NOT_IN_RFC6598_EGRESS"
   | "IGW_EXPECTS_PUBLIC_ADDRESS" | "IGW_NAT_REFLECTION" | "IGW_PRIVATE_IP_ASSOCIATION_FOR_INGRESS" | "IGW_PUBLIC_IP_ASSOCIATION_FOR_EGRESS" | "MORE_SPECIFIC_ROUTE"
   | "NGW_REQUIRES_SOURCE_IN_VPC" | "NO_PATH" | "NO_ROUTE_TO_DESTINATION" | "PCX_REQUIRES_ADDRESS_IN_VPC_CIDR" | "REGIONAL_NGW_ROUTE_AZ_RESTRICTION" | "SUBNET_ACL_RESTRICTION"
   | "TGW_ATTACH_MISSING_TGW_RTB_ASSOCIATION" | "TGW_ROUTE_AZ_RESTRICTION" | "TGW_RTB_BAD_STATE_ROUTE" | "TGW_RTB_NO_ROUTE_TO_TGW_ATTACHMENT" | "UNASSOCIATED_COMPONENT"
@@ -61,7 +63,7 @@ export type ExplanationCode =
 /** What a step can say besides its text. */
 interface StepExtra { id?: string; reply?: boolean; code?: ExplanationCode }
 
-/** `hops` are the ids of the NAT gateways, VPC endpoints, VPC peering connections, transit gateways and internet gateways it went through. */
+/** `hops` are the ids of the NAT gateways, VPC endpoints, firewall endpoints, VPC peering connections, transit gateways and internet gateways it went through. */
 export interface AwsTrace extends Trace<AwsTraceStep> {
   /** The connection as the instance that got it sees it. Absent when none did. */
   delivered?: { instanceId: string; sourceIp: string };
@@ -137,7 +139,10 @@ export type Node =
  */
 export interface Leg { from?: Node; to?: Node; via: "vpc" | "internet" | VpcPeeringConnection | TransitPath; srcIp: string; dstIp: string; ports: Ports;
   /** Set when a Network Load Balancer kept the client's address, `srcIp`: its own node's address, where the reply goes back through all the same. */
-  replyTo?: string }
+  replyTo?: string;
+  /** The firewall endpoint the request went through on this stretch. The reply has to go through the same one. */
+  firewall?: FirewallHop }
+export type FirewallHop = NonNullable<ReturnType<typeof firewallEndpoint>>;
 
 /** One way through a transit gateway: in through `entry`, a subnet of the sender's VPC, and out through `exit`, one of the VPC that `target` attaches. */
 export interface TransitPath { tgw: TransitGateway; target: TransitGatewayAttachment; entry: Subnet; exit: Subnet }
@@ -145,7 +150,7 @@ const isTransit = (via: Leg["via"]): via is TransitPath => typeof via === "objec
 const isPeering = (via: Leg["via"]): via is VpcPeeringConnection => typeof via === "object" && !("tgw" in via);
 
 /** Thrown by a check that fails, and caught in `walk`. The step that explains it is already in the list. */
-export class Stop { constructor(readonly summary: string) {} }
+export class Stop { constructor(readonly summary: string, readonly symptom: AwsTrace["symptom"] = "timeout") {} }
 
 export const nodeOf = (t: AwsTopology, i: Instance): Node | undefined => {
   const subnet = subnetOf(t, i);
@@ -244,6 +249,8 @@ export class Walk {
   resolver?: AwsTrace["resolver"];
   loadBalancer?: AwsTrace["loadBalancer"];
   forwarded?: AwsTrace["forwarded"];
+  /** The firewall endpoint the packet has just come out of: the stretch it's on now is the one that gets `firewall`. */
+  inspectedBy?: FirewallHop;
   /** The destination port at this point. A Network Load Balancer changes it to its target's. */
   port: number;
 
@@ -255,6 +262,11 @@ export class Walk {
   stop(kind: AwsStepKind, resource: string, detail: string, summary: string, extra: StepExtra = {}): never {
     this.step(kind, resource, detail, "fail", extra);
     throw new Stop(summary);
+  }
+
+  addLeg(leg: Leg) {
+    this.legs.push(this.inspectedBy ? { ...leg, firewall: this.inspectedBy } : leg);
+    this.inspectedBy = undefined;
   }
 
   goTo(id: string) { if (this.path[this.path.length - 1] !== id) this.path.push(id); }
@@ -351,16 +363,122 @@ export class Walk {
     else this.networkAcl(subnet, "outbound", dstIp);
     const route = this.route(found, subnet, dstIp);
     this.routed(found, dstIp);
+    if (route.target.type === "firewall-endpoint") return this.throughFirewall(from, dstIp, srcIp, ports, route.target.id);
     if (route.target.type === "local") return this.arrive(from, dstIp, srcIp, ports, groups);
     if (route.target.type === "internet-gateway") return this.throughInternetGateway(from, dstIp, ports);
     if (route.target.type === "vpc-peering-connection") return this.throughPeering(from, dstIp, srcIp, ports, route.target.id, groups);
     if (route.target.type === "transit-gateway") return this.outOfTransit(from, this.throughTransit(subnet, route.target.id, srcIp, dstIp), dstIp, srcIp, ports);
     if (route.target.type === "vpc-endpoint") return this.throughEndpoint(from, dstIp, srcIp, ports, route.target.id);
 
-    if (from.type === "nat") {
-      this.stop("nat-gateway", short(from.at), `The route table of its own subnet sends ${dstIp} to ${route.target.id === from.at.id ? "the NAT gateway itself" : "another NAT gateway"}. ${isPrivateNat(from.at) ? "A private NAT gateway belongs in a subnet with a route to a transit gateway." : "A public NAT gateway belongs in a public subnet, with a route to an internet gateway."}`, `${short(from.at)} has no way out: its subnet has no route to ${isPrivateNat(from.at) ? "a transit gateway" : "an internet gateway"} for ${dstIp}.`, { id: from.at.id, code: "NO_PATH" });
-    }
+    if (from.type === "nat") this.natToNat(from, dstIp, route.target.id);
     this.throughNat(from, nat!, dstIp, srcIp, ports, "vpc", staysInside);
+  }
+
+  natToNat(from: Extract<Node, { type: "nat" }>, dstIp: string, targetId: string): never {
+    this.stop("nat-gateway", short(from.at), `The route table of its own subnet sends ${dstIp} to ${targetId === from.at.id ? "the NAT gateway itself" : "another NAT gateway"}. ${isPrivateNat(from.at) ? "A private NAT gateway belongs in a subnet with a route to a transit gateway." : "A public NAT gateway belongs in a public subnet, with a route to an internet gateway."}`, `${short(from.at)} has no way out: its subnet has no route to ${isPrivateNat(from.at) ? "a transit gateway" : "an internet gateway"} for ${dstIp}.`, { id: from.at.id, code: "NO_PATH" });
+  }
+
+  /**
+   * To the endpoint of a firewall, by a route, and on from there by the route table of its own subnet: "Create a route table for the firewall endpoint"
+   * (https://docs.aws.amazon.com/network-firewall/latest/developerguide/vpc-config-route-tables.html). The addresses stay the same.
+   * Network ACLs: they're "evaluated as traffic enters or leaves the subnet" (vpc-network-acls.html), so both that of the sender's subnet and that of the endpoint's count. "Verify that the network ACL allows traffic between the endpoint
+   * network interfaces and the resources in the VPC" (https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-load-balancer-endpoints.html, the kind of endpoint a firewall has). Endpoints of this kind have no security groups in the API.
+   */
+  throughFirewall(from: Node, dstIp: string, srcIp: string, ports: Ports, id: string): void {
+    const { t } = this;
+    const hop = firewallEndpoint(t, id)!;
+    const { firewall, subnet } = hop;
+    const extra = { id: firewall.id };
+    this.goTo(id);
+    const halt = (detail: string, summary: string, code: ExplanationCode = "not-simulated"): never => this.stop("network-firewall", short(firewall), detail, summary, { ...extra, code });
+    // Two firewalls in a row, or the same one again.
+    if (this.inspectedBy) return halt(this.inspectedBy.endpointId === id ? `The route table of its own subnet, ${short(subnet)}, sends ${dstIp} to the firewall endpoint again, so it never gets anywhere. That table should lead on to where the traffic is going.` : `Not simulated: traffic that goes from one firewall endpoint to another.`, this.inspectedBy.endpointId === id ? `The firewall subnet ${short(subnet)} sends ${dstIp} back to its own firewall endpoint.` : "PacketWalk doesn't simulate traffic through two firewall endpoints in a row.", this.inspectedBy.endpointId === id ? "NO_PATH" : "not-simulated");
+    // "A firewall endpoint can't filter traffic coming into or going out of the firewall endpoint subnet in which it resides": https://docs.aws.amazon.com/network-firewall/latest/developerguide/vpc-config-subnets.html
+    if (from.subnet?.id === subnet.id || cidrContains(subnet.cidr, dstIp)) return halt(`${from.subnet?.id === subnet.id ? short(from.at) : dstIp} is in ${short(subnet)}, the subnet of the firewall endpoint. An endpoint can't filter traffic into or out of its own subnet, so nothing else belongs in there.`, `The firewall ${short(firewall)} can't filter traffic of its own subnet, ${short(subnet)}.`, "NO_PATH");
+    // "Network Load Balancer client IP preservation is not supported when traffic is routed through a Gateway Load Balancer endpoint, even if the target is in the same VPC" (gateway-load-balancer-endpoints.html).
+    if (from.type === "load-balancer" && srcIp !== from.ip) return halt(`${short(from.at)} keeps the client's address (client IP preservation), which isn't supported when a route sends the traffic through a firewall endpoint. Turn it off for the target group.`, `Client IP preservation of ${short(from.at)} doesn't work through the firewall ${short(firewall)}.`, "NO_PATH");
+    this.networkAcl(subnet, "inbound", srcIp);
+    this.firewallAnswer(hop, "request", srcIp, dstIp, ports);
+    this.hops.push(id);
+    this.inspectedBy = hop;
+
+    const found = this.lookup(subnet, dstIp);
+    const { target } = found.route ?? {};
+    this.networkAcl(subnet, "outbound", dstIp);
+    this.route(found, subnet, dstIp);
+    this.routed(found, dstIp);
+    switch (target!.type) {
+      // Inbound rules that name the sender's security group don't count: "If you reference the security group of the other instance as the source, this does not allow traffic to flow between the instances"
+      // (https://docs.aws.amazon.com/vpc/latest/userguide/route-table-options.html, about traffic through an appliance).
+      case "local": return this.arrive(from, dstIp, srcIp, ports);
+      case "firewall-endpoint": return this.throughFirewall(from, dstIp, srcIp, ports, target!.id);
+      case "internet-gateway": return this.throughInternetGateway(from, dstIp, ports);
+      case "nat-gateway": {
+        if (from.type === "nat") this.natToNat(from, dstIp, target!.id);
+        const nat = t.natGateways.find((n) => n.id === target!.id)!;
+        if (nat.availabilityMode === "regional") return halt("Not simulated: replies would need a route to the firewall endpoint in the regional NAT gateway's own route table, which PacketWalk doesn't have. Use a zonal NAT gateway.", "PacketWalk doesn't simulate a regional NAT gateway behind a firewall.");
+        if (nat.subnetId === subnet.id) return halt(`The NAT gateway ${short(nat)} is in ${short(subnet)}, the subnet of the firewall endpoint. An endpoint can't filter traffic into or out of its own subnet, so nothing else belongs in there.`, `The NAT gateway ${short(nat)} shares a subnet with the firewall endpoint, which can't filter traffic of its own subnet.`, "NO_PATH");
+        return this.throughNat(from, nat, dstIp, srcIp, ports, "vpc", false);
+      }
+      // "Unsupported architectures": VPC peering (https://docs.aws.amazon.com/network-firewall/latest/developerguide/vpc-config.html).
+      case "vpc-peering-connection": return halt(`Its subnet's route table sends ${dstIp} on to a VPC peering connection. AWS Network Firewall doesn't support inspecting peering traffic. Use a transit gateway.`, "Network Firewall doesn't support traffic over a VPC peering connection.");
+      case "transit-gateway": return halt("Not simulated yet: traffic that a firewall sends on to a transit gateway.", "PacketWalk doesn't simulate a firewall in front of a transit gateway yet.");
+      default: return halt("Not simulated: AWS's documentation doesn't say what happens to traffic that a firewall sends on to a gateway endpoint.", "PacketWalk doesn't simulate a gateway endpoint behind a firewall.");
+    }
+  }
+
+  /** What the firewall's policy does with the request or the reply, for every port the client may pick. `srcIp` and `dstIp` are the request's. */
+  firewallAnswer({ firewall }: FirewallHop, way: "request" | "reply", srcIp: string, dstIp: string, ports: Ports): void {
+    const reply = way === "reply";
+    const answers = this.firewallOutcomes(firewall.policyId, srcIp, dstIp, ports).map((a) => ({ port: a.port, ...a[way] }));
+    const blocked = answers.find((a) => !a.ok);
+    const mixed = answers.some((a) => a.ok) && !!blocked;
+    const extra = { id: firewall.id, reply };
+    if (!blocked) return this.step("network-firewall", short(firewall), answers[0].detail, "pass", extra);
+    const which = mixed ? ` That's so from port ${blocked.port} of the client. From other ports it gets through, so on AWS some connections work and others hang. PacketWalk counts that as broken.` : "";
+    const summary = blocked.why === "unsettled" ? "PacketWalk doesn't simulate traffic of which the firewall's stateful rules see only one direction, unless it's TCP."
+      : blocked.why === "half-seen" ? `The stateless rules of ${short(firewall)} forward only one direction of the connection to the stateful rules, so the firewall drops it.`
+        : blocked.onlyOpens ? `The connection opens, but the firewall ${short(firewall)} drops everything after that: no rule passes it.`
+          : reply ? `The request arrives, but the firewall ${short(firewall)} drops the reply.` : `The firewall ${short(firewall)} blocks ${this.traffic} to ${dstIp}.`;
+    this.step("network-firewall", short(firewall), `${blocked.detail}${which}`, "fail", { ...extra, code: this.firewallCode(blocked) });
+    throw new Stop(summary, blocked.reset && !mixed ? "refused" : "timeout");
+  }
+  /** FIREWALL_RULES_RESTRICTION: "The traffic is blocked by a matching Network Firewall firewall rule" (explanation-codes.html). Its page has no code for a default action: it gets the same one here. */
+  firewallCode(o: FirewallOutcome): ExplanationCode { return o.why === "rule" ? "FIREWALL_RULES_RESTRICTION" : "not-simulated"; }
+  /** The answers from each port of the client's where they can change. */
+  firewallOutcomes(policyId: string, srcIp: string, dstIp: string, ports: Ports) {
+    const policy = this.t.firewallPolicies.find((p) => p.id === policyId)!;
+    const { protocol } = this.req;
+    if (protocol === "icmp") return [{ port: 0, ...inspectConnection(this.t, policy, { protocol, srcIp, dstIp }) }];
+    return firewallPortEdges(this.t, policy, ports).map((port) => ({ port, ...inspectConnection(this.t, policy, { protocol, srcIp, dstIp, srcPort: port, dstPort: this.port }) }));
+  }
+
+  /**
+   * The way back over a stretch whose request went through a firewall. "Network Firewall doesn't support asymmetric routing": "the traffic must be routed to the Network Firewall endpoint in both directions"
+   * (https://docs.aws.amazon.com/network-firewall/latest/developerguide/asymmetric-routing.html). With a NAT gateway that means a route in the NAT gateway's subnet to the endpoint (same page).
+   */
+  backThroughFirewall({ from, to, via, srcIp, dstIp, ports }: Leg, hop: FirewallHop): void {
+    const { firewall, subnet, endpointId } = hop;
+    const past = (how: string, fix: string): never => this.stop("network-firewall", short(firewall), `${how}, past the firewall endpoint that the request went through. Network Firewall has to see both directions of a connection, and AWS doesn't support routing them differently. ${fix}`, `The request goes through the firewall ${short(firewall)}, but the reply goes around it. AWS doesn't support that.`, { id: firewall.id, reply: true, code: "not-simulated" });
+    const sender = from!;
+    if (via === "internet") return past(`The internet gateway hands the reply straight to ${short(sender.at)}`, "On AWS a route table associated with the internet gateway fixes this. PacketWalk doesn't have those yet: put a NAT gateway behind the firewall.");
+    const far = to!.subnet!;
+    if (far.id === sender.subnet?.id) return past(`${short(to!.at)} and ${short(sender.at)} are in the same subnet, so the reply goes straight there`, "Put them in different subnets.");
+    this.networkAcl(far, "outbound", srcIp, ports);
+    const found = this.lookup(far, srcIp);
+    const route = this.route(found, far, srcIp, true);
+    if (route.target.type !== "firewall-endpoint") {
+      // Anything but local stops here.
+      this.routeBack(far, srcIp, "vpc");
+      return past(`The route table of ${short(far)} sends the reply straight to ${srcIp}`, `Add a route there for ${sender.subnet?.cidr}, the subnet of ${short(sender.at)}, to ${endpointId}.`);
+    }
+    this.routed(found, srcIp, true);
+    if (route.target.id !== endpointId) return past(`The route table of ${short(far)} sends the reply to another endpoint, ${route.target.id}`, `Send it to ${endpointId}.`);
+    this.networkAcl(subnet, "inbound", dstIp, ports);
+    this.firewallAnswer(hop, "reply", srcIp, dstIp, ports);
+    this.networkAcl(subnet, "outbound", srcIp, ports);
+    this.routeBack(subnet, srcIp, "vpc");
+    this.networkAcl(sender.subnet!, "inbound", dstIp, ports);
   }
 
   /**
@@ -378,7 +496,7 @@ export class Walk {
     if (this.req.protocol === "udp") this.stop("vpc-endpoint", short(e), "Gateway endpoints accept only TCP and ping (ICMP echo), so UDP is dropped.", `The gateway endpoint ${short(e)} accepts only TCP and ping.`, { id, code: "VPCE_GATEWAY_PROTOCOL_RESTRICTION" });
     this.step("vpc-endpoint", short(e), `Takes it to ${service.label} without an internet gateway or NAT device. The addresses stay the same.`, "pass", { id });
     this.hops.push(id);
-    this.legs.push({ from, via: "vpc", srcIp, dstIp, ports });
+    this.addLeg({ from, via: "vpc", srcIp, dstIp, ports });
     this.reachService(service, srcIp);
   }
 
@@ -396,7 +514,7 @@ export class Walk {
     this.goTo(nat.id);
     if (gateway.subnet && !staysInside) this.networkAcl(gateway.subnet, "inbound", srcIp);
     this.hops.push(nat.id);
-    this.legs.push({ from, to: gateway, via, srcIp, dstIp, ports });
+    this.addLeg({ from, to: gateway, via, srcIp, dstIp, ports });
     // Its interface has no security group: https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-basics.html
     // It "maps the source private IPv4 address of the instances to the private IPv4 address of the NAT gateway" (vpc-nat-gateway.html), and picks a new port
     // for it: REMAP_EPHEMERAL_PORT on https://docs.aws.amazon.com/vpc/latest/reachability/explanation-codes.html.
@@ -515,6 +633,7 @@ export class Walk {
       this.stop("vpc-endpoint", short(e), `${srcIp} is in another VPC. A gateway endpoint only serves its own VPC: nothing on the other side of a transit gateway can use it.`, `The gateway endpoint ${short(e)} can't be used through a transit gateway.`, { id: e.id, code: "NO_PATH" });
     }
     const id = targetLabel(route);
+    if (type === "firewall-endpoint") this.stop("network-firewall", id, "Not simulated yet: traffic from a transit gateway that the VPC sends on to a firewall endpoint.", "PacketWalk doesn't simulate a firewall behind a transit gateway yet.", { id: firewallEndpoint(t, id)?.firewall.id, code: "not-simulated" });
     if (id === via.tgw.id) this.stop("route-table", short(found.table!), `The attachment's own subnet sends ${dstIp} back to ${short(via.tgw)}, so it never gets anywhere.`, `${short(exit)} sends ${dstIp} back to the transit gateway it came from.`, { id: found.table!.id, code: "NO_PATH" });
     this.stop("route-table", short(found.table!), `Not simulated: AWS's documentation doesn't say what happens to traffic from a transit gateway that the VPC sends on to ${id}.`, "PacketWalk doesn't simulate traffic from a transit gateway going on to a peering connection or another transit gateway.", { id: found.table!.id, code: "not-simulated" });
   }
@@ -542,8 +661,10 @@ export class Walk {
     if (subnet.id !== (isTransit(via) ? via.exit : from.subnet)?.id) this.networkAcl(subnet, "inbound", srcIp);
     const tgwOwned = t.transitGatewayAttachments.find((a) => a.interfaces.some((n) => n.subnetId === subnet.id && n.privateIp === dstIp));
     if (tgwOwned) this.stop("transit-gateway-attachment", short(tgwOwned), `Not simulated: ${dstIp} belongs to the transit gateway's network interface in ${short(subnet)}. AWS's documentation doesn't say whether it answers.`, `${dstIp} belongs to a transit gateway's network interface, which PacketWalk doesn't simulate as a destination.`, { id: tgwOwned.id, code: "not-simulated" });
+    const firewall = t.networkFirewalls.find((f) => f.interfaces.some((n) => n.subnetId === subnet.id && n.privateIp === dstIp));
+    if (firewall) this.stop("network-firewall", short(firewall), `Not simulated: ${dstIp} belongs to the firewall's endpoint in ${short(subnet)}. Traffic gets to it by a route, not by its address.`, `${dstIp} belongs to a firewall endpoint, which PacketWalk doesn't simulate as a destination.`, { id: firewall.id, code: "not-simulated" });
     if (!to) this.stop("instance", dstIp, `Nothing in ${short(subnet)} has the address ${dstIp}.`, `Nothing answers at ${dstIp}.`, { code: "NO_PATH" });
-    this.legs.push({ from, to, via, srcIp, dstIp, ports });
+    this.addLeg({ from, to, via, srcIp, dstIp, ports });
     this.deliver(to, srcIp, groups);
   }
 
@@ -581,7 +702,7 @@ export class Walk {
     }
     if (inAny(NOT_HOSTS, dstIp) || inAny(PUBLIC_POOL, dstIp)) this.stop("internet", dstIp, inAny(PUBLIC_POOL, dstIp) ? "Nothing has this address now. PacketWalk takes the account's public addresses from this block." : "No host on the internet can have this address.", `Nothing answers at ${dstIp}.`);
     this.goTo(INTERNET);
-    this.legs.push({ from, via: "internet", srcIp: publicIp, dstIp, ports });
+    this.addLeg({ from, via: "internet", srcIp: publicIp, dstIp, ports });
     const service = serviceAt(dstIp);
     if (service) return this.reachService(service, publicIp);
     this.step("internet", dstIp, `A host on the internet answers ${this.traffic} (simulated: every one does). It sees ${publicIp} as the client.`, "pass");
@@ -607,7 +728,7 @@ export class Walk {
     if (to.type !== "instance" && to.type !== "load-balancer") this.refuseAtNat(to.at as NatGateway, dstIp);
     this.step("internet-gateway", short(igw), `Changes the destination from ${dstIp} to ${short(to.at)}'s private address, ${to.ip}.`, "pass", { id: igw.id });
     this.networkAcl(to.subnet, "inbound", srcIp);
-    this.legs.push({ from, to, via: "internet", srcIp, dstIp, ports });
+    this.addLeg({ from, to, via: "internet", srcIp, dstIp, ports });
     this.deliver(to, srcIp);
   }
 
@@ -719,7 +840,9 @@ export class Walk {
   }
 
   /** The way back over one leg, from its `to` to its `from`. */
-  back({ from, to, via, srcIp, dstIp, ports, replyTo }: Leg): void {
+  back(leg: Leg): void {
+    const { from, to, via, srcIp, dstIp, ports, replyTo } = leg;
+    if (leg.firewall) return this.backThroughFirewall(leg, leg.firewall);
     const peering = isPeering(via) ? via : undefined;
     /** Where a transit gateway let the reply out. */
     let exit: Subnet | undefined;
@@ -774,7 +897,7 @@ export class Walk {
     if (!wanted(route.target)) {
       // A subnet with its default route to a NAT gateway: "because there is no route to the internet gateway, instances in the private subnet can't communicate
       // with the internet, even if they have public IP addresses" (VPC_Internet_Gateway.html).
-      this.stop("route-table", short(found.table!), `${srcIp} matches ${route.destination}, target ${route.target.type === "local" ? "local" : route.target.id}, so the reply doesn't go back the way the request came.${route.target.type === "nat-gateway" ? " The NAT gateway knows nothing of this connection." : ""}`,
+      this.stop("route-table", short(found.table!), `${srcIp} matches ${route.destination}, target ${route.target.type === "local" ? "local" : route.target.id}, so the reply doesn't go back the way the request came.${route.target.type === "nat-gateway" ? " The NAT gateway knows nothing of this connection." : route.target.type === "firewall-endpoint" ? " The firewall never saw the request. Network Firewall has to see both directions of a connection, and AWS doesn't support routing them differently." : ""}`,
         `The request arrives, but the route table of ${short(subnet)} sends the reply elsewhere.`,
         // Whether the right route is there too, and loses to this more specific one.
         { id: found.table!.id, reply: true, code: routesOf(this.t, found.table!).some((r) => wanted(r.target) && cidrContains(r.destination, srcIp)) ? "MORE_SPECIFIC_ROUTE" : "NO_ROUTE_TO_DESTINATION" });
@@ -908,7 +1031,7 @@ export class Walk {
 export function walk(t: AwsTopology, req: AwsWalkRequest): AwsTrace {
   const w = new Walk(t, req);
   try { return w.run(); } catch (e) {
-    if (e instanceof Stop) return w.end(false, "timeout", e.summary);
+    if (e instanceof Stop) return w.end(false, e.symptom, e.summary);
     throw e;
   }
 }

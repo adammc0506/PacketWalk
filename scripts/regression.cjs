@@ -2330,6 +2330,113 @@ async function awsEdgeProtection(browser) {
   await s.ctx.close();
 }
 
+/** AWS Network Firewall from a save of step 5.2, which knows no firewalls: a rule group, a policy, a firewall, routes both ways between two subnets, asymmetric routing, a block, the map, the analyzer, the export and what can't be deleted. */
+async function awsFirewall(browser) {
+  const label = (t) => `aws network firewall: ${t}`;
+  const topology = balancerSave();
+  const tags = (x) => [{ key: "Name", value: x }];
+  topology.subnets.push({ id: "subnet-fw", tags: tags("firewall-a"), vpcId: "vpc-1", az: "eu-west-2a", cidr: "10.1.100.0/28", routeTableId: "rtb-fw" });
+  topology.routeTables.push(...["fw", "wa", "wb"].map((k) => ({ id: `rtb-${k}`, tags: tags(`table-${k}`), vpcId: "vpc-1", routes: [] })));
+  for (const z of ["a", "b"]) topology.subnets.find((x) => x.id === `subnet-w${z}`).routeTableId = `rtb-w${z}`;
+  topology.securityGroups.find((g) => g.id === "sg-3").inbound.push({ id: "sgr-9", protocol: "tcp", from: 80, to: 80, peer: { cidr: "10.1.0.0/16" } });
+  const s = await open(browser, { "packetwalk.aws.sandbox.v1": JSON.stringify({ topology, startId: "empty", visited: [] }) });
+  const main = s.page.locator("main");
+  const submit = (name) => main.locator("form").getByRole("button", { name, exact: true }).click();
+  const press = (name) => main.getByRole("button", { name, exact: true }).first().click();
+  const shows = async (text, what) => check(await until(async () => (await main.innerText()).includes(text)), label(what));
+  const pick = (name, value) => main.getByRole("combobox", { name, exact: true }).selectOption(value);
+  const box = (name) => main.getByRole("textbox", { name, exact: true });
+  const idHere = async () => (await s.page.evaluate(() => window.location.hash)).split("/")[3];
+  const connect = async (text, what) => {
+    await go(s, "#/aws/instances/i-1/terminal");
+    await main.locator(".term-input").fill("nc -zv 10.1.12.10 80");
+    await main.locator(".term-input").press("Enter");
+    const read = async () => (await main.locator('.term [role="log"]').innerText().catch(() => "")).split("nc -zv").pop();
+    check(await until(async () => (await read()).includes(text)), `${label(what)}: "${(await read()).slice(0, 300)}"`);
+  };
+
+  await connect("succeeded", "without a firewall the two instances are connected");
+  await go(s, "#/aws/firewalls");
+  await press("Create firewall");
+  await shows("A firewall needs a firewall policy", "a firewall needs a policy first");
+  await go(s, "#/aws/rulegroups");
+  await press("Create rule group");
+  await box("Rule group name").fill("two words");
+  await submit("Create rule group");
+  await shows("InvalidRequestException", "a name is checked");
+  await box("Rule group name").fill("allow-web");
+  await submit("Create rule group");
+  await headingIs(s, label("the rule group has a page"), (h) => h === "allow-web | Rules", false);
+  const group = await idHere();
+  await press("Add rule");
+  await box("Source").fill("10.1.11.0/24");
+  await box("Destination port").fill("80");
+  await submit("Save rule");
+  await shows("10.1.11.0/24", "a stateful rule can be added");
+  await go(s, "#/aws/firewallpolicies");
+  await press("Create firewall policy");
+  await box("Firewall policy name").fill("strict");
+  await pick("Stateful default action", "drop_strict");
+  await submit("Create firewall policy");
+  await headingIs(s, label("the policy has a page"), (h) => h === "strict | Details", false);
+  const policy = await idHere();
+  await go(s, "#/aws/firewalls");
+  await press("Create firewall");
+  await box("Firewall name").fill("guard");
+  await pick("eu-west-2a", "subnet-fw");
+  await submit("Create firewall");
+  await headingIs(s, label("the firewall has a page"), (h) => h === "guard | Details", false);
+  const firewall = await idHere();
+  await shows("No route table leads to this firewall", "it says that nothing goes through it yet");
+  const route = async (table, cidr) => {
+    await go(s, `#/aws/routetables/${table}/routes`);
+    await pick("Target", await main.locator("option", { hasText: "Firewall endpoint: guard" }).getAttribute("value"));
+    await box("Destination").fill(cidr);
+    await submit("Add route");
+    check(await until(async () => (await main.locator("tbody tr", { hasText: cidr }).innerText({ timeout: 1000 }).catch(() => "")).includes("guard")), label(`${table}: the route leads to the firewall`));
+  };
+  await route("rtb-wa", "10.1.12.0/24");
+  await connect("blocks TCP 80", "with Drop all and no rule group, the firewall blocks everything");
+  await go(s, `#/aws/firewallpolicies/${policy}/rulegroups`);
+  await submit("Add stateful rule group");
+  await shows("100", "the rule group is in the policy");
+  await connect("the reply goes around it", "a reply past the firewall breaks the connection");
+  await route("rtb-wb", "10.1.11.0/24");
+  await connect("succeeded", "with a route back it works");
+  await go(s, "#/aws/map");
+  await shows("firewall endpoint", "the map shows the endpoint");
+  check((await main.locator(".firewall-box.on-path.ok").count()) === 1, label("and the test's path through it"));
+  await go(s, `#/aws/rulegroups/${group}/rules`);
+  await press("Edit rule 1");
+  await box("Destination port").fill("8080");
+  await submit("Save rule");
+  await connect("blocks TCP 80", "the firewall follows a changed rule");
+  await go(s, `#/aws/rulegroups/${group}`);
+  await press("Delete rule group");
+  await shows("InvalidOperationException", "a rule group in use can't be deleted");
+  await everyTab(s, "aws rule group", true);
+  await go(s, `#/aws/firewallpolicies/${policy}`);
+  await everyTab(s, "aws firewall policy", true);
+  await go(s, "#/aws/export");
+  for (const text of ["AWS::NetworkFirewall::Firewall", "AWS::NetworkFirewall::FirewallPolicy", "AWS::NetworkFirewall::RuleGroup", "VpcEndpointId"]) await shows(text, `the export has ${text}`);
+  await s.page.reload();
+  await go(s, `#/aws/firewalls/${firewall}`);
+  await everyTab(s, "aws firewall", true);
+  await go(s, `#/aws/firewalls/${firewall}`);
+  await press("Delete firewall");
+  await shows("Delete protection is on", "delete protection holds, also after a reload");
+  await main.getByRole("checkbox", { name: "Delete protection", exact: true }).uncheck();
+  await press("Delete firewall");
+  await shows("Route tables still lead to it", "and so do the routes to it");
+  for (const [table, cidr] of [["rtb-wa", "10.1.12.0/24"], ["rtb-wb", "10.1.11.0/24"]]) { await go(s, `#/aws/routetables/${table}/routes`); await press(`Remove the route to ${cidr}`); await until(async () => (await main.locator("tbody tr").count()) === 1); }
+  await go(s, `#/aws/firewalls/${firewall}`);
+  await press("Delete firewall");
+  await headingIs(s, label("back to the list after deleting"), (h) => h === "Firewalls", false);
+  await connect("succeeded", "without it the instances are connected as before");
+  noErrors(s, "aws network firewall");
+  await s.ctx.close();
+}
+
 /** A Network Load Balancer from nothing: a TCP target group, an Elastic IP address, a zone each and both, client IP preservation, what a UDP listener is offered, and the map. */
 async function awsNetworkLoadBalancers(browser) {
   const label = (t) => `aws network load balancer: ${t}`;
@@ -2425,7 +2532,7 @@ async function awsNetworkLoadBalancers(browser) {
   const started = Date.now();
   const browser = await chromium.launch();
   // Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

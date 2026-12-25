@@ -1,19 +1,16 @@
-// Adding, changing and deleting routes to internet gateways, NAT gateways, VPC peering connections and transit gateways.
+// Adding, changing and deleting routes to internet gateways, NAT gateways, VPC peering connections, transit gateways and firewall endpoints.
 import type { Cidr } from "../shared/ip";
 import { canonicalCidr, cidrCovers } from "./cidr";
-import { noGateway, noNatGateway, noPeering, noTable, QUOTAS, replace } from "./common";
+import { noEndpoint, noGateway, noNatGateway, noPeering, noTable, QUOTAS, replace } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
 import { RESERVED_DESTINATION, routesOf, targetLabel } from "./routes";
 import type { AwsTopology, Route, RouteTable, RouteTarget } from "./topology";
 
 /** The API has a parameter per kind of target, and a route has one target: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateRoute.html */
-export type TargetInput =
-  | { gatewayId: string; natGatewayId?: undefined; vpcPeeringConnectionId?: undefined; transitGatewayId?: undefined }
-  | { natGatewayId: string; gatewayId?: undefined; vpcPeeringConnectionId?: undefined; transitGatewayId?: undefined }
-  | { vpcPeeringConnectionId: string; gatewayId?: undefined; natGatewayId?: undefined; transitGatewayId?: undefined }
-  | { transitGatewayId: string; gatewayId?: undefined; natGatewayId?: undefined; vpcPeeringConnectionId?: undefined };
-const targetOf = (x: TargetInput): Exclude<RouteTarget, { type: "local" }> => (x.natGatewayId !== undefined ? { type: "nat-gateway", id: x.natGatewayId }
-  : x.vpcPeeringConnectionId !== undefined ? { type: "vpc-peering-connection", id: x.vpcPeeringConnectionId } : x.transitGatewayId !== undefined ? { type: "transit-gateway", id: x.transitGatewayId } : { type: "internet-gateway", id: x.gatewayId });
+type TargetKey = "gatewayId" | "natGatewayId" | "vpcPeeringConnectionId" | "transitGatewayId" | "vpcEndpointId";
+export type TargetInput = { [K in TargetKey]: { [P in K]: string } & { [P in Exclude<TargetKey, K>]?: undefined } }[TargetKey];
+const targetOf = (x: TargetInput): Exclude<RouteTarget, { type: "local" }> => (x.natGatewayId !== undefined ? { type: "nat-gateway", id: x.natGatewayId } : x.vpcEndpointId !== undefined ? { type: "firewall-endpoint", id: x.vpcEndpointId }
+  : x.vpcPeeringConnectionId !== undefined ? { type: "vpc-peering-connection", id: x.vpcPeeringConnectionId } : x.transitGatewayId !== undefined ? { type: "transit-gateway", id: x.transitGatewayId } : { type: "internet-gateway", id: x.gatewayId! });
 
 /** The gateway must be "attached to your VPC": https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateRoute.html */
 function targetProblem(t: AwsTopology, rt: RouteTable, { type, id }: Exclude<RouteTarget, { type: "local" }>): AwsError | null {
@@ -37,6 +34,14 @@ function targetProblem(t: AwsTopology, rt: RouteTable, { type, id }: Exclude<Rou
     if (!t.transitGateways.some((g) => g.id === id)) return refuse("InvalidParameterValue", `The transit gateway '${id}' does not exist.`).error;
     return t.transitGatewayAttachments.some((a) => a.transitGatewayId === id && a.vpcId === rt.vpcId) ? null : refuse("InvalidParameterValue", `${id} has no attachment to ${rt.vpcId}. Attach the VPC first.`).error;
   }
+  if (type === "firewall-endpoint") {
+    // VpcEndpointId is "Supported for Gateway Load Balancer endpoints only" (API_CreateRoute.html). A firewall's endpoints are of that kind: it "uses a Gateway Load Balancer"
+    // (https://docs.aws.amazon.com/network-firewall/latest/developerguide/troubleshooting-general-issues.html).
+    if (t.vpcEndpoints.some((e) => e.id === id)) return refuse("InvalidParameterValue", `${id} is a gateway or an interface endpoint, which can't be the target of a route you add. Only the endpoint of a firewall can.`).error;
+    const f = t.networkFirewalls.find((x) => x.interfaces.some((n) => n.endpointId === id));
+    if (!f) return noEndpoint(id).error;
+    return f.vpcId === rt.vpcId ? null : refuse("InvalidParameterValue", `Route table ${rt.id} and endpoint ${id} belong to different VPCs.`).error;
+  }
   const igw = t.internetGateways.find((g) => g.id === id);
   if (!igw) return noGateway(id).error;
   if (!igw.vpcId) return refuse("Gateway.NotAttached", `${id} is not attached to a VPC. Attach it to ${rt.vpcId} first.`).error;
@@ -54,13 +59,13 @@ function destinationProblem(cidr: Cidr, routes: Route[]): AwsError | null {
 
 /**
  * A route more specific than the local one: "The destination must match the entire IPv4 or IPv6 CIDR block of a subnet in your VPC. The target must be a NAT gateway,
- * network interface, or Gateway Load Balancer endpoint." Same page as `destinationProblem`.
+ * network interface, or Gateway Load Balancer endpoint." Same page as `destinationProblem`. route-table-options.html (same guide) lists a "Network Firewall endpoint" too.
  */
 function insideVpcProblem(t: AwsTopology, rt: RouteTable, cidr: Cidr, target: RouteTarget): AwsError | null {
   const local = routesOf(t, rt).find((r) => r.target.type === "local" && r.destination !== cidr && cidrCovers(r.destination, cidr));
   if (!local) return null;
   const bad = (message: string): AwsError => ({ code: "InvalidParameterValue", message: `${cidr} is more specific than the local route ${local.destination}. ${message}` });
-  if (target.type !== "nat-gateway") return bad(`Such a route can't go to ${target.type === "internet-gateway" ? "an internet gateway" : target.type === "transit-gateway" ? "a transit gateway" : "a VPC peering connection"}: only to a NAT gateway, a network interface or a Gateway Load Balancer endpoint.`);
+  if (target.type !== "nat-gateway" && target.type !== "firewall-endpoint") return bad(`Such a route can't go to ${target.type === "internet-gateway" ? "an internet gateway" : target.type === "transit-gateway" ? "a transit gateway" : "a VPC peering connection"}: only to a NAT gateway, a network interface or a Gateway Load Balancer endpoint, such as a firewall's.`);
   return t.subnets.some((s) => s.vpcId === rt.vpcId && s.cidr === cidr) ? null : bad("Its destination must be the whole CIDR block of one of the VPC's subnets.");
 }
 
@@ -115,6 +120,6 @@ export function routeProblems(t: AwsTopology): (AwsError | null)[] {
     if (r.target.type === "local") return null;
     const destination = canonicalCidr(r.destination);
     if (!destination) return { code: "InvalidParameterValue", message: `'${r.destination}' in ${rt.id} isn't an IPv4 CIDR block.` };
-    return destinationProblem(destination, routesOf(t, { ...rt, routes: rt.routes.slice(0, i) })) ?? (r.target.type !== "nat-gateway" ? insideVpcProblem(t, rt, destination, r.target) : null);
+    return destinationProblem(destination, routesOf(t, { ...rt, routes: rt.routes.slice(0, i) })) ?? (r.target.type !== "nat-gateway" && r.target.type !== "firewall-endpoint" ? insideVpcProblem(t, rt, destination, r.target) : null);
   }));
 }

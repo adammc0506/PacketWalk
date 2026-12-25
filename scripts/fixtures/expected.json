@@ -418,6 +418,21 @@
       "heading": "Network ACLs"
     },
     {
+      "label": "Firewalls",
+      "address": "#/aws/firewalls",
+      "heading": "Firewalls"
+    },
+    {
+      "label": "Firewall policies",
+      "address": "#/aws/firewallpolicies",
+      "heading": "Firewall policies"
+    },
+    {
+      "label": "Rule groups",
+      "address": "#/aws/rulegroups",
+      "heading": "Rule groups"
+    },
+    {
       "label": "Distributions",
       "address": "#/aws/distributions",
       "heading": "Distributions"

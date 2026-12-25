@@ -89,6 +89,7 @@ export function SubnetPage({ id, tab = "details" }: { id: string; tab?: string }
   const endpoints = aws.interfaceEndpoints(t).filter((e) => e.interfaces.some((n) => n.subnetId === id));
   const resolvers = aws.resolversInSubnet(t, id);
   const balancers = t.loadBalancers.filter((l) => l.interfaces.some((n) => n.subnetId === id));
+  const firewalls = t.networkFirewalls.filter((f) => f.interfaces.some((n) => n.subnetId === id));
   const nats = t.natGateways.filter((n) => n.availabilityMode === "zonal" && n.subnetId === id);
   return (
     <AwsBlade page="subnets" list="Subnets" resource={s} type="Subnet" icon="i-subnet" tabs={TABS} tab={tab}
@@ -108,6 +109,7 @@ export function SubnetPage({ id, tab = "details" }: { id: string; tab?: string }
             ["NAT gateways here", nats.length ? nats.map((n, i) => <span key={n.id}>{i > 0 && ", "}<ResourceLink page="natgateways" of={n} /></span>) : "None"],
             ["Interface endpoints here", endpoints.length ? endpoints.map((e, i) => <span key={e.id}>{i > 0 && ", "}<ResourceLink page="endpoints" of={e} /></span>) : "None"],
             ["Load balancers here", balancers.length ? balancers.map((l, i) => <span key={l.id}>{i > 0 && ", "}<ResourceLink page="loadbalancers" of={l} /></span>) : "None"],
+            ["Firewall endpoints here", firewalls.length ? firewalls.map((f, i) => <span key={f.id}>{i > 0 && ", "}<ResourceLink page="firewalls" of={f} /></span>) : "None"],
             ["Resolver endpoints here", resolvers.length ? resolvers.map((e, i) => <span key={e.id}>{i > 0 && ", "}<ResourceLink page="resolverendpoints" of={e} /></span>) : "None"],
           ]} />
           <div className="aws-after"><Toggle label="Auto-assign public IPv4 address" checked={!!s.mapPublicIpOnLaunch} onChange={(on) => run((d) => aws.setAutoAssignPublicIp(d, id, on))} /></div>

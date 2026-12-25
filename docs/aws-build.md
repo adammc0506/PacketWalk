@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 5.3 by 44ba43 at 2026-12-25T13:43:00Z
+Claim: none
 
 ## Claiming a step
 
@@ -197,8 +197,13 @@ Vendor docs, for every step:
 - [x] **5.2b CloudFront.** (Split again.) Distributions with origins (an ALB, an S3 bucket) and cache behaviours by path, the default domain name, 502 and 504 for an origin that can't be reached, and CloudFront's managed prefix list, so that an ALB can take requests from CloudFront only.
 - [x] **5.2c CloudFront: web ACL and secret header.** A web ACL for CloudFront (its own scope, in us-east-1; IP sets have a scope too), and the other half of keeping people from going round it: a custom origin header (`CustomHeaders`) that a listener rule with an HTTP header condition or a web ACL checks.
   Done when: tests cover a request blocked at the edge, and an ALB that answers only requests with the header. Then update the text of `KeepOut` in `pages/distributions.tsx` and the hint on the Web ACLs page, which say this isn't simulated yet.
-- [ ] **5.3 Network Firewall.** Firewall endpoints per AZ, stateless then stateful rule groups, domain lists, central inspection VPC on the
-  TGW with appliance mode, and symmetric routing. Lab "Inspect traffic between VPCs".
+- [x] **5.3a Network Firewall in one VPC.** (5.3 was split.) Firewalls with an endpoint per zone, firewall policies, stateless and standard stateful rule groups, firewall endpoints as route targets, and symmetric routing: to the internet through a NAT gateway, and between subnets.
+- [ ] **5.3b Gateway route tables and domain lists.** A route table associated with an internet gateway (edge association: gateway-route-tables.html in the VPC user guide has its rules), so that a firewall can inspect subnets with public addresses. Domain list rule groups
+  (allow and deny, HTTP host and TLS SNI) for curl, with `HOME_NET`, which is the CIDR of the firewall's own VPC unless the policy overrides it.
+  Done when: tests cover a public subnet behind a firewall with and without the edge association, and a domain that's on the list and one that isn't.
+- [ ] **5.3c Central inspection.** Traffic from a transit gateway through a firewall in an inspection VPC and back (`outOfTransit`), to another VPC and to the internet, with appliance mode and symmetric routing.
+  Done when: tests cover appliance mode on and off for VPCs in different zones.
+- [ ] **5.3d Lab.** "Inspect traffic between VPCs", in the lab group `aws-many-vpcs`, with a gallery network.
 
 ### Milestone 6: hybrid
 
@@ -676,3 +681,20 @@ on its origins, "HTTP header" conditions on listener rules, a resource type for 
 - Not settled by the docs: whether AWS WAF comes before the redirect to HTTPS (here it does, and the General tab says so); whether the quotas on custom headers are per origin (they are here); a custom header without a value or there twice (refused); which code a wrong scope gets (WAFInvalidParameterException, and InvalidWebACLId on a distribution);
   whether CloudFront appends the viewer's address to a custom X-Forwarded-For (here the custom value is what's sent).
 - Simplified: custom headers only for load balancer origins, not buckets; no regex values in header conditions; a header that's there twice in one request isn't possible here. Raising the 16 KB body limit isn't simulated.
+
+**5.3a Network Firewall in one VPC (2026-12-25).** Engine: `aws/networkFirewall.ts` (firewalls, policies, rule groups, capacity, protections) and `aws/firewallInspection.ts` (`inspectConnection`: what a policy does with a request and with its reply). Routes to an endpoint have the target type "firewall-endpoint"
+(`vpcEndpointId` in `createRoute`; "vpc-endpoint" stays for gateway endpoints). In `walk.ts`: `throughFirewall`, `firewallAnswer`, `backThroughFirewall`, and `Leg.firewall`, which `addLeg` sets on the stretch that went through one. `Stop` can carry the symptom "refused", for Reject rules. Tests: `test/aws/networkFirewall.test.ts`, with 150 random
+policies where the walk and the analyzer must agree. Web: `pages/networkFirewall.tsx` (three lists and their pages), a menu group, endpoints on the map, a crosswalk row for rule groups. `regression.cjs`: "aws network firewall", from a save without firewalls.
+- For 5.3b: an instance with a public address behind a firewall fails now with "The internet gateway hands the reply straight to ...", in `backThroughFirewall`; that's where the gateway's route table comes in, and in `enter` for connections from the internet. Domain lists need to know what's asked for: `AwsWalkRequest` has no host yet.
+- For 5.3c: `throughFirewall` stops at a transit gateway ("not simulated yet"), and `outOfTransit` stops at a firewall endpoint. The hints on the Firewalls pages say so too.
+- Stateful rules here have no flow keyword, so they count "for the first packet in each direction of the flow": the walk looks at the request, and at the reply when no rule decided about the request.
+- Pages used (docs.aws.amazon.com): network-firewall/latest/developerguide firewall-policy-processing, firewall-rules-engines, suricata-rule-evaluation-order, suricata-limitations-caveats, suricata-examples, rule-action, asymmetric-routing, stream-exception-policy, troubleshooting-general-issues, troubleshooting-rules, vpc-config, vpc-config-subnets,
+  vpc-config-route-tables, creating-firewall, firewall-deleting, firewall-policy-settings, stateful-rule-groups-basic, rule-group-stateless-creating, quotas; its APIReference CreateRuleGroup, MatchAttributes, Header, StatelessRuleGroupReference, StatefulRuleGroupReference, Firewall, DeleteFirewall, and the SDKs' CreateFirewall and DeleteFirewall;
+  CLI network-firewall create-rule-group; vpc/userguide subnet-route-tables, route-table-options, gateway-route-tables; vpc/latest/privatelink gateway-load-balancer-endpoints, vpce-gateway-load-balancer; vpc/reachability explanation-codes, how-reachability-analyzer-works; EC2 API CreateRoute; CloudFormation NetworkFirewall Firewall, FirewallPolicy,
+  RuleGroup, EC2 Route, Fn::Split, Fn::Select; Learn, firewall/rule-processing and policy-rule-sets. Terraform's arguments in `@pulumi/aws` 7.58. cfn-lint accepts the export (only W3010). Read with WebFetch, from copies up to eleven weeks old.
+- Not settled by the docs: that the network ACL of the endpoint's subnet counts (from the general rule that they work at a subnet's edge); which code the analyzer gives for a default action (FIREWALL_RULES_RESTRICTION here) and what it makes of Drop established or asymmetric routing ("not simulated"); UDP and ping when only one direction is forwarded to the
+  stateful rules ("not simulated"); whether an endpoint can be taken out of a subnet while a route leads to it (refused here, as deleting is); whether two firewalls or policies may share a name (refused: the name is in the ARN); whether an empty rule group can be deployed (the export says so); whether a firewall shows up in a traceroute.
+- The docs disagree on the three protections: AWS's API pages say a new firewall has them on, Terraform's that they're off. On here, and the export writes them out.
+- Simplified, and mostly said on screen: Drop established lets a TCP connection open and then drops it, which counts as a failed test; a reset always gets back to the sender; one address or range per stateful rule; signature ids are numbered for you. Not simulated: Next Generation policies, NAT/Proxy and transit gateway-attached firewalls, endpoint
+  associations in other VPCs, Suricata rules, managed rule groups, application protocols, TCP flags, custom actions, TLS inspection, logs, other stream exception policies, the application-layer default actions, fragments, IPv6.
+- `shell.test.ts` expects the three new empty lists, as in earlier steps.

@@ -11,7 +11,7 @@ const CODES = "https://docs.aws.amazon.com/vpc/latest/reachability/explanation-c
 const TYPES = { instance: "Instances", eni: "Network interfaces", igw: "Internet gateways", ip: "IP address" };
 type EndType = keyof typeof TYPES;
 const KIND: Record<aws.PathComponentKind, string> = {
-  instance: "Instance", "network-interface": "Network interface", "security-group": "Security group", "network-acl": "Network ACL", "route-table": "Route table", "nat-gateway": "NAT gateway", "vpc-peering-connection": "Peering connection", "transit-gateway-attachment": "Transit gateway attachment", "transit-gateway-route-table": "Transit gateway route table", "internet-gateway": "Internet gateway", "vpc-endpoint": "VPC endpoint",
+  instance: "Instance", "network-interface": "Network interface", "security-group": "Security group", "network-acl": "Network ACL", "route-table": "Route table", "nat-gateway": "NAT gateway", "vpc-peering-connection": "Peering connection", "transit-gateway-attachment": "Transit gateway attachment", "transit-gateway-route-table": "Transit gateway route table", "internet-gateway": "Internet gateway", "vpc-endpoint": "VPC endpoint", "network-firewall": "Firewall",
 };
 
 /** What can be picked for a type: ids with a label. */
@@ -35,6 +35,7 @@ function resourceOf(t: aws.AwsTopology, { kind, id }: { kind: aws.PathComponentK
     case "route-table": return at("routetables", find(t.routeTables));
     case "nat-gateway": return at("natgateways", find(t.natGateways));
     case "vpc-peering-connection": return at("peerings", find(t.peeringConnections));
+    case "network-firewall": return at("firewalls", find(t.networkFirewalls));
     case "vpc-endpoint": return at("endpoints", find(t.vpcEndpoints));
     case "transit-gateway-attachment": return at("tgwattachments", find(t.transitGatewayAttachments));
     case "transit-gateway-route-table": return at("tgwroutetables", find(t.transitGatewayRouteTables));

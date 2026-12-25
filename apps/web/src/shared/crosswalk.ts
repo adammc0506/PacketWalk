@@ -99,14 +99,19 @@ export const CROSSWALK: CrossTopic[] = [
       sources: [`${LEARN}firewall/ip-groups`, `${AWS}vpc/latest/userguide/managed-prefix-lists.html`],
     },
     {
-      id: "firewall", azure: { name: "Firewalls", page: "firewalls" }, aws: { name: "Network Firewall", page: "firewalls" },
-      difference: "Azure Firewall lives in one AzureFirewallSubnet and has one private IP address to route to. AWS Network Firewall puts an endpoint in a subnet you choose in each Availability Zone.",
+      id: "firewall", azure: { name: "Firewalls", page: "firewalls" }, aws: { name: "Network Firewall", page: "firewalls", built: true },
+      difference: "Azure Firewall lives in one AzureFirewallSubnet and has one private IP address to route to. AWS Network Firewall puts an endpoint in a subnet you choose in each Availability Zone, and routes lead to the endpoint, not to an address. Replies have to come back through the same endpoint. Azure Firewall translates addresses too; the AWS endpoints here leave them alone, so the way to the internet still needs a NAT gateway or public addresses.",
       sources: [`${LEARN}networking/design-guide/azure-firewall`, `${AWS}network-firewall/latest/developerguide/firewalls.html`],
     },
     {
-      id: "firewall-policy", azure: { name: "Firewall policies", page: "fwpolicies" }, aws: { name: "Network Firewall policies", page: "firewallpolicies" },
-      difference: "Azure groups rules as DNAT, network and application rules, checked in that order. AWS groups them as stateless and stateful rule groups.",
-      sources: [`${LEARN}networking/design-guide/azure-firewall`, `${AWS}network-firewall/latest/developerguide/firewall-components.html`],
+      id: "firewall-policy", azure: { name: "Firewall policies", page: "fwpolicies" }, aws: { name: "Network Firewall policies", page: "firewallpolicies", built: true },
+      difference: "Azure groups rules as DNAT, network and application rules, checked in that order. AWS groups them as stateless and stateful rule groups. Azure Firewall denies what no rule allows. AWS lets it through unless the policy's default actions drop it.",
+      sources: [`${LEARN}networking/design-guide/azure-firewall`, `${LEARN}firewall/rule-processing`, `${AWS}network-firewall/latest/developerguide/firewall-components.html`, `${AWS}network-firewall/latest/developerguide/firewall-rules-engines.html`],
+    },
+    {
+      id: "firewall-rule-groups", azure: { name: "Rule collections in a firewall policy", page: "fwpolicies" }, aws: { name: "Network Firewall rule groups", page: "rulegroups", built: true },
+      difference: "Azure's rule collections belong to one policy. An AWS rule group is a resource of its own that many policies can use, with a capacity you fix when you create it.",
+      sources: [`${LEARN}firewall/policy-rule-sets`, `${AWS}network-firewall/latest/developerguide/rule-groups.html`],
     },
     {
       id: "waf", azure: { name: "WAF policies", page: "wafpolicies" }, aws: { name: "AWS WAF web ACLs", page: "webacls", built: true },

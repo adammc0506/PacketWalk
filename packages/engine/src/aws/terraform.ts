@@ -2,14 +2,16 @@
 // https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/ (vpc, vpc_ipv4_cidr_block_association, subnet, internet_gateway, eip, nat_gateway,
 // route_table, default_route_table, route, route_table_association, security_group, default_security_group, vpc_security_group_ingress_rule and _egress_rule, network_acl,
 // default_network_acl, ec2_managed_prefix_list, vpc_dhcp_options, vpc_dhcp_options_association, vpc_peering_connection, ec2_transit_gateway, ec2_transit_gateway_vpc_attachment,
-// ec2_transit_gateway_route_table, _route_table_association, _route_table_propagation and _route, route53_zone, route53_record, vpc_endpoint, route53_resolver_endpoint, route53_resolver_rule, route53_resolver_rule_association, lb, lb_target_group, lb_target_group_attachment, lb_listener, lb_listener_rule, wafv2_ip_set, wafv2_web_acl, wafv2_web_acl_association, s3_bucket, s3_bucket_policy, cloudfront_distribution, cloudfront_origin_access_control, instance and ec2_instance_state), and the data source ec2_managed_prefix_list.
+// ec2_transit_gateway_route_table, _route_table_association, _route_table_propagation and _route, route53_zone, route53_record, vpc_endpoint, route53_resolver_endpoint, route53_resolver_rule, route53_resolver_rule_association, lb, lb_target_group, lb_target_group_attachment, lb_listener, lb_listener_rule, wafv2_ip_set, wafv2_web_acl, wafv2_web_acl_association, s3_bucket, s3_bucket_policy, cloudfront_distribution, cloudfront_origin_access_control, networkfirewall_rule_group, networkfirewall_firewall_policy, networkfirewall_firewall, instance and ec2_instance_state), and the data source ec2_managed_prefix_list.
 import { cidrCovers } from "./cidr";
-import { OBJECTS_TEXT, readersOf, goneReaderText, GONE_ORIGIN_TEXT, DISTRIBUTION_TEXT, CLOUDFRONT_POLICIES, balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, wafMetric, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
+import { EMPTY_GROUP_TEXT, FIREWALL_TEXT, PROTOCOL_NUMBERS, STATELESS_ACTIONS, OBJECTS_TEXT, readersOf, goneReaderText, GONE_ORIGIN_TEXT, DISTRIBUTION_TEXT, CLOUDFRONT_POLICIES, balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, wafMetric, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
 import { bucketPolicyFor, originBalancer, originBucket } from "./cloudfront";
 import { allowedMethods } from "./edge";
 import { peeringDns } from "./dns";
 import { vpcsOfZone } from "./hostedZones";
 import { vpcsOfRule } from "./resolver";
+import { firewallEndpoint } from "./networkFirewall";
+import { portBounds } from "./firewallInspection";
 import { gatewayOf } from "./internetGateways";
 import { isMain } from "./routes";
 import { isDefaultGroup } from "./securityGroups";
@@ -75,6 +77,7 @@ export function toTerraform(topology: AwsTopology): string {
     table = names("aws_route_table", "rtb"), mainTable = names("aws_default_route_table", "main"), group = names("aws_security_group", "group"), defaultGroup = names("aws_default_security_group", "default"),
     endpoint = names("aws_vpc_endpoint", "endpoint"), bucket = names("aws_s3_bucket", "bucket"), resolver = names("aws_route53_resolver_endpoint", "resolver"), rule = names("aws_route53_resolver_rule", "rule"),
     balancer = names("aws_lb", "lb"), targetGroup = names("aws_lb_target_group", "targets"), listener = names("aws_lb_listener", "listener"), webAcl = names("aws_wafv2_web_acl", "web_acl"), ipSet = names("aws_wafv2_ip_set", "ip_set"), distribution = names("aws_cloudfront_distribution", "distribution"),
+    ruleGroup = names("aws_networkfirewall_rule_group", "rule_group"), firewallPolicy = names("aws_networkfirewall_firewall_policy", "policy"), firewall = names("aws_networkfirewall_firewall", "firewall"),
     acl = names("aws_network_acl", "acl"), defaultAcl = names("aws_default_network_acl", "default");
   const vpcOf = (vpcId: string) => vpc(t.vpcs.find((v) => v.id === vpcId)!);
 
@@ -244,8 +247,39 @@ export function toTerraform(topology: AwsTopology): string {
     resource(nat(n), [...where, tagsOf(n.tags), dependsOn(igw && gateway(igw))]);
   }
 
+  // -- Network Firewall
+  const portBlock = (block: string, p: string): Item => { const [from, to] = portBounds(p); return { block, items: [["from_port", from], ["to_port", to]] }; };
+  for (const g of t.firewallRuleGroups) if (!g.rules.length) comment(EMPTY_GROUP_TEXT(g));
+  for (const g of t.firewallRuleGroups) resource(ruleGroup(g), [["name", str(g.name)], ["type", str(g.type)], ["capacity", g.capacity], tagsOf(g.tags), { block: "rule_group", items: [
+    { block: "rules_source", items: g.type === "STATELESS" ? [{ block: "stateless_rules_and_custom_actions", items: g.rules.map((r): Item => ({ block: "stateless_rule", items: [["priority", r.priority], { block: "rule_definition", items: [
+      ["actions", refs([str(STATELESS_ACTIONS[r.action])])], { block: "match_attributes", items: [
+        ["protocols", r.protocols.length ? refs(r.protocols.map((x) => String(PROTOCOL_NUMBERS[x]))) : undefined],
+        ...r.sources.map((c): Item => ({ block: "source", items: [["address_definition", str(c)]] })), ...r.destinations.map((c): Item => ({ block: "destination", items: [["address_definition", str(c)]] })),
+        ...r.sourcePorts.map((p) => portBlock("source_port", p)), ...r.destinationPorts.map((p) => portBlock("destination_port", p)),
+      ] }] }] })) }]
+      : g.rules.map((r): Item => ({ block: "stateful_rule", items: [["action", str(r.action)], { block: "header", items: [
+        ["protocol", str(r.protocol)], ["source", str(r.source)], ["source_port", str(r.sourcePort)], ["direction", str(r.direction)], ["destination", str(r.destination)], ["destination_port", str(r.destinationPort)],
+      ] }, { block: "rule_option", items: [["keyword", str("sid")], ["settings", refs([str(String(r.sid))])]] }] })) },
+    ...(g.type === "STATEFUL" ? [{ block: "stateful_rule_options", items: [["rule_order", str(g.ruleOrder)]] } as Item] : []),
+  ] }]);
+  const groupArn = (id: string) => `${ruleGroup(t.firewallRuleGroups.find((g) => g.id === id)!)}.arn`;
+  for (const p of t.firewallPolicies) resource(firewallPolicy(p), [["name", str(p.name)], tagsOf(p.tags), { block: "firewall_policy", items: [
+    ["stateless_default_actions", refs([str(STATELESS_ACTIONS[p.statelessDefaultAction])])], ["stateless_fragment_default_actions", refs([str(STATELESS_ACTIONS[p.statelessDefaultAction])])],
+    ["stateful_default_actions", p.statefulDefaultAction && refs([str(`aws:${p.statefulDefaultAction}`)])], { block: "stateful_engine_options", items: [["rule_order", str(p.ruleOrder)]] },
+    ...p.statelessGroups.map((x): Item => ({ block: "stateless_rule_group_reference", items: [["priority", x.priority], ["resource_arn", groupArn(x.id)]] })),
+    ...p.statefulGroups.map((x): Item => ({ block: "stateful_rule_group_reference", items: [["priority", p.ruleOrder === "STRICT_ORDER" ? x.priority : undefined], ["resource_arn", groupArn(x.id)]] })),
+  ] }]);
+  if (t.networkFirewalls.length) comment(FIREWALL_TEXT);
+  for (const f of t.networkFirewalls) resource(firewall(f), [
+    ["name", str(f.name)], ["firewall_policy_arn", `${firewallPolicy(t.firewallPolicies.find((p) => p.id === f.policyId)!)}.arn`], ["vpc_id", `${vpcOf(f.vpcId)}.id`],
+    ["delete_protection", f.deleteProtection], ["subnet_change_protection", f.subnetChangeProtection], ["firewall_policy_change_protection", f.policyChangeProtection], tagsOf(f.tags),
+    ...f.interfaces.map((n): Item => ({ block: "subnet_mapping", items: [["subnet_id", `${subnet(t.subnets.find((s) => s.id === n.subnetId)!)}.id`]] })),
+  ]);
+  /** `firewall_status` has a nested list `sync_states`, with an `availability_zone` and an `attachment` whose `endpoint_id` is for "the VPC route tables" (its page). */
+  const endpointId = (id: string) => { const at = firewallEndpoint(t, id)!; return `one([for s in ${firewall(at.firewall)}.firewall_status[0].sync_states : s.attachment[0].endpoint_id if s.availability_zone == ${str(at.subnet.az)}])`; };
+
   // -- Route tables
-  const target = (r: Route): Item => { const x = r.target; return x.type === "internet-gateway" ? ["gateway_id", `${gateway(t.internetGateways.find((g) => g.id === x.id)!)}.id`] : x.type === "vpc-peering-connection" ? ["vpc_peering_connection_id", `${peering(t.peeringConnections.find((p) => p.id === x.id)!)}.id`] : x.type === "transit-gateway" ? ["transit_gateway_id", `${tgw(t.transitGateways.find((g) => g.id === x.id)!)}.id`] : ["nat_gateway_id", x.type === "local" || x.type === "vpc-endpoint" ? undefined : `${nat(t.natGateways.find((n) => n.id === x.id)!)}.id`]; };
+  const target = (r: Route): Item => { const x = r.target; return x.type === "internet-gateway" ? ["gateway_id", `${gateway(t.internetGateways.find((g) => g.id === x.id)!)}.id`] : x.type === "vpc-peering-connection" ? ["vpc_peering_connection_id", `${peering(t.peeringConnections.find((p) => p.id === x.id)!)}.id`] : x.type === "firewall-endpoint" ? ["vpc_endpoint_id", endpointId(x.id)] : x.type === "transit-gateway" ? ["transit_gateway_id", `${tgw(t.transitGateways.find((g) => g.id === x.id)!)}.id`] : ["nat_gateway_id", x.type === "local" || x.type === "vpc-endpoint" ? undefined : `${nat(t.natGateways.find((n) => n.id === x.id)!)}.id`]; };
   /** The provider's own example has none, but AWS refuses the route until the VPC is attached. */
   const needsAttachment = (rt: { vpcId: string }, list: Route[]) => dependsOn(list.flatMap((r) => (r.target.type === "transit-gateway" ? [tgwAttachment(attachmentBetween(t, r.target.id, rt.vpcId)!)] : [])));
   for (const rt of t.routeTables) {

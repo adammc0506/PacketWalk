@@ -100,6 +100,8 @@ function RouteTargetLink({ route }: { route: aws.Route }) {
   if (tgw) return <ResourceLink page="transitgateways" of={tgw} />;
   const endpoint = target.type === "vpc-endpoint" ? t.vpcEndpoints.find((e) => e.id === target.id) : undefined;
   if (endpoint) return <ResourceLink page="endpoints" of={endpoint} />;
+  const firewall = target.type === "firewall-endpoint" ? aws.firewallEndpoint(t, target.id)?.firewall : undefined;
+  if (firewall) return <><a className="mono" href={awsHref("firewalls", firewall.id, "endpoints")}>{aws.targetLabel(route)}</a> | {firewall.name}</>;
   const igw = target.type === "internet-gateway" ? t.internetGateways.find((g) => g.id === target.id) : undefined;
   return igw ? <ResourceLink page="internetgateways" of={igw} /> : <span className="mono">{aws.targetLabel(route)}</span>;
 }
@@ -113,17 +115,20 @@ function RouteForm({ table, run }: { table: aws.RouteTable; run: ReturnType<type
   const nats = aws.natGatewaysInVpc(t, table.vpcId);
   const peerings = aws.peeringsOf(t, table.vpcId).filter((p) => p.status !== "failed");
   const tgws = aws.attachmentsInVpc(t, table.vpcId).flatMap((a) => t.transitGateways.filter((g) => g.id === a.transitGatewayId));
-  if (!igw && !nats.length && !peerings.length && !tgws.length) return <div className="panel"><p>To send traffic out of the VPC, <a href={awsHref("internetgateways")}>create an internet gateway</a> and attach it to this VPC. Then you can add a route to it here. To reach another VPC, <a href={awsHref("peerings")}>create a peering connection</a> or <a href={awsHref("tgwattachments")}>attach this VPC to a transit gateway</a>.</p></div>;
-  const nat = nats.find((n) => n.id === picked) ?? (igw || peerings.length || tgws.length ? undefined : nats[0]);
+  const endpoints = t.networkFirewalls.filter((f) => f.vpcId === table.vpcId).flatMap((f) => f.interfaces.map((n) => ({ id: n.endpointId, tags: [], name: f.name, az: t.subnets.find((s) => s.id === n.subnetId)?.az })));
+  if (!igw && !nats.length && !peerings.length && !tgws.length && !endpoints.length) return <div className="panel"><p>To send traffic out of the VPC, <a href={awsHref("internetgateways")}>create an internet gateway</a> and attach it to this VPC. Then you can add a route to it here. To reach another VPC, <a href={awsHref("peerings")}>create a peering connection</a> or <a href={awsHref("tgwattachments")}>attach this VPC to a transit gateway</a>.</p></div>;
+  const nat = nats.find((n) => n.id === picked) ?? (igw || peerings.length || tgws.length || endpoints.some((e) => e.id === picked) ? undefined : nats[0]);
   const pickedTgw = tgws.find((g) => g.id === picked);
-  const peering = nat || pickedTgw ? undefined : peerings.find((p) => p.id === picked) ?? (igw ? undefined : peerings[0]);
-  const tgw = pickedTgw ?? (nat || peering || igw ? undefined : tgws[0]);
-  const chosen: aws.Resource = nat ?? peering ?? tgw ?? igw!;
+  const pickedEndpoint = endpoints.find((e) => e.id === picked);
+  const peering = nat || pickedTgw || pickedEndpoint ? undefined : peerings.find((p) => p.id === picked) ?? (igw ? undefined : peerings[0]);
+  const tgw = pickedTgw ?? (nat || peering || igw || pickedEndpoint ? undefined : tgws[0]);
+  const endpoint = pickedEndpoint ?? (nat || peering || tgw || igw ? undefined : endpoints[0]);
+  const chosen: aws.Resource = nat ?? peering ?? tgw ?? endpoint ?? igw!;
   const peer = peering && t.vpcs.find((v) => v.id === aws.otherVpcId(peering, table.vpcId));
   // What the target is usually for, until something is typed: the peer's block, or everything else.
   const destination = typed ?? peer?.cidrs[0] ?? "0.0.0.0/0";
   const there = table.routes.find((r) => r.destination === aws.canonicalCidr(destination));
-  const to: aws.TargetInput = nat ? { natGatewayId: nat.id } : peering ? { vpcPeeringConnectionId: peering.id } : tgw ? { transitGatewayId: tgw.id } : { gatewayId: chosen.id };
+  const to: aws.TargetInput = nat ? { natGatewayId: nat.id } : peering ? { vpcPeeringConnectionId: peering.id } : tgw ? { transitGatewayId: tgw.id } : endpoint ? { vpcEndpointId: endpoint.id } : { gatewayId: chosen.id };
   const elsewhere = there && !(there.target.type !== "local" && there.target.id === chosen.id);
   return (
     <form className="panel" onSubmit={(e) => { e.preventDefault(); run((d) => (elsewhere ? aws.replaceRoute(d, table.id, there.destination, to) : aws.createRoute(d, table.id, { destination, ...to }))); }}>
@@ -135,9 +140,10 @@ function RouteForm({ table, run }: { table: aws.RouteTable; run: ReturnType<type
           {nats.map((n) => <option key={n.id} value={n.id}>NAT Gateway: {aws.labelOf(n)}</option>)}
           {peerings.map((p) => <option key={p.id} value={p.id}>Peering Connection: {aws.labelOf(p)}</option>)}
           {tgws.map((g) => <option key={g.id} value={g.id}>Transit Gateway: {aws.labelOf(g)}</option>)}
+          {endpoints.map((e) => <option key={e.id} value={e.id}>Firewall endpoint: {e.name}, {e.az} ({e.id})</option>)}
         </select></label>
       </div>
-      <p className="hint">{elsewhere ? "This destination already has a route. Saving changes where it goes." : peer ? `The CIDR block of ${aws.nameOf(peer) || peer.id}, or a part of it. The other VPC needs a route back to this one, or replies have nowhere to go.${peering.status === "active" ? "" : " The request isn't accepted yet, so until then the route is a blackhole."}` : `0.0.0.0/0 is every IPv4 address that no more specific route covers. ${tgw ? "The transit gateway decides what happens next, by the route table this VPC's attachment is associated with. The other VPC needs a route back." : nat && aws.isPrivateNat(nat) ? "A private NAT gateway leads to other VPCs through a transit gateway, not to the internet. Its own subnet needs the route to the transit gateway." : nat ? "A route to a NAT gateway gives the subnets that use this table a way out, and they stay private. The destination can also be the whole block of a subnet in this VPC." : "A route to an internet gateway makes every subnet that uses this table public."}`}</p>
+      <p className="hint">{elsewhere ? "This destination already has a route. Saving changes where it goes." : peer ? `The CIDR block of ${aws.nameOf(peer) || peer.id}, or a part of it. The other VPC needs a route back to this one, or replies have nowhere to go.${peering.status === "active" ? "" : " The request isn't accepted yet, so until then the route is a blackhole."}` : `0.0.0.0/0 is every IPv4 address that no more specific route covers. ${endpoint ? "The firewall inspects the traffic, and its own subnet's route table sends it on. Replies have to come back through the same endpoint, so the other side needs a route to it for this subnet's block. The destination can also be the whole block of a subnet in this VPC." : tgw ? "The transit gateway decides what happens next, by the route table this VPC's attachment is associated with. The other VPC needs a route back." : nat && aws.isPrivateNat(nat) ? "A private NAT gateway leads to other VPCs through a transit gateway, not to the internet. Its own subnet needs the route to the transit gateway." : nat ? "A route to a NAT gateway gives the subnets that use this table a way out, and they stay private. The destination can also be the whole block of a subnet in this VPC." : "A route to an internet gateway makes every subnet that uses this table public."}`}</p>
       <div className="actions"><button className="cmd primary" type="submit">{elsewhere ? "Change route" : "Add route"}</button></div>
     </form>
   );

@@ -21,13 +21,14 @@ export const publicIpOf = (t: AwsTopology, i: Instance): string | undefined => t
  * And an interface endpoint in each of its subnets: https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-access-aws-services.html ("Subnets and Availability Zones")
  * And a Resolver endpoint for each of its IP addresses: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-forwarding-inbound-queries-values.html
  * And a load balancer in each of its subnets, "to establish connections with the targets": https://docs.aws.amazon.com/elasticloadbalancing/latest/application/application-load-balancers.html
+ * And a firewall in each of its subnets, for its endpoint: "Each subnet must have at least one IP address available" (https://docs.aws.amazon.com/network-firewall/latest/developerguide/vpc-config-subnets.html).
  */
 export const usedIps = (t: AwsTopology, subnetId: string): string[] => [
   ...t.instances.filter((i) => i.subnetId === subnetId).map((i) => i.networkInterface.privateIp),
   ...t.natGateways.flatMap((n) => (n.availabilityMode === "zonal" && n.subnetId === subnetId ? [n.privateIp] : [])),
   ...t.transitGatewayAttachments.flatMap((a) => a.interfaces.flatMap((n) => (n.subnetId === subnetId ? [n.privateIp] : []))),
   ...interfaceEndpoints(t).flatMap((e) => e.interfaces.flatMap((n) => (n.subnetId === subnetId ? [n.privateIp] : []))),
-  ...[...t.resolverEndpoints, ...t.loadBalancers].flatMap((e) => e.interfaces.flatMap((n) => (n.subnetId === subnetId ? [n.privateIp] : []))),
+  ...[...t.resolverEndpoints, ...t.loadBalancers, ...t.networkFirewalls].flatMap((e) => e.interfaces.flatMap((n) => (n.subnetId === subnetId ? [n.privateIp] : []))),
 ];
 
 /** The console's "Available IPv4 addresses". */

@@ -59,6 +59,12 @@ export const AWS_MENU: MenuGroup[] = [
     link("securitygroups", "Security groups", "i-sg"),
     link("networkacls", "Network ACLs", "i-acl"),
   ] },
+  // "In the navigation pane, under Network Firewall, choose Firewalls": https://docs.aws.amazon.com/network-firewall/latest/developerguide/firewall-deleting.html
+  { id: "networkfirewall", label: "Network Firewall", links: [
+    link("firewalls", "Firewalls", "i-fw"),
+    link("firewallpolicies", "Firewall policies", "i-fwp"),
+    link("rulegroups", "Rule groups", "i-acl"),
+  ] },
   // CloudFront's own word for them, with the tabs Origins and Behaviors: https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/HowToUpdateDistribution.html
   { id: "cloudfront", label: "CloudFront", links: [
     link("distributions", "Distributions", "i-cdn"),

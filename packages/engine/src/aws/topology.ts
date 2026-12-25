@@ -78,8 +78,8 @@ export interface Subnet extends Resource {
   mapPublicIpOnLaunch?: boolean;
 }
 
-/** Where a route sends traffic. */
-export type RouteTarget = { type: "local" } | { type: "internet-gateway" | "nat-gateway" | "vpc-peering-connection" | "transit-gateway" | "vpc-endpoint"; id: string };
+/** Where a route sends traffic. "vpc-endpoint" is a gateway endpoint, "firewall-endpoint" an endpoint of a Network Firewall firewall (its `endpointId`). */
+export type RouteTarget = { type: "local" } | { type: "internet-gateway" | "nat-gateway" | "vpc-peering-connection" | "transit-gateway" | "vpc-endpoint" | "firewall-endpoint"; id: string };
 /** `prefixListId`: an endpoint route, whose destination is really that list. `destination` is the list's one range. Such routes are never stored: see `routesOf`. */
 export interface Route { destination: Cidr; target: RouteTarget; prefixListId?: string }
 
@@ -454,6 +454,50 @@ export interface Distribution extends Resource {
   webAclId?: string;
 }
 
+/** What a stateless rule does with a packet, and a policy with one that no stateless rule matches: let it go, drop it, or hand it to the stateful rules. */
+export type StatelessAction = "pass" | "drop" | "forward";
+export type StatefulAction = "PASS" | "DROP" | "REJECT" | "ALERT";
+/** One port or a range, as "443" or "1024:65535". */
+export type PortRange = string;
+/** An empty list matches anything. Ports are for TCP and UDP only. */
+export interface StatelessRule { priority: number; protocols: ("tcp" | "udp" | "icmp")[]; sources: Cidr[]; destinations: Cidr[]; sourcePorts: PortRange[]; destinationPorts: PortRange[]; action: StatelessAction }
+/** A standard stateful rule. `sid` is its signature id. "FORWARD" is for packets from the source to the destination, "ANY" for both ways. */
+export interface StatefulRule { sid: number; action: StatefulAction; protocol: "IP" | "TCP" | "UDP" | "ICMP"; source: Cidr | "ANY"; sourcePort: PortRange | "ANY"; direction: "FORWARD" | "ANY"; destination: Cidr | "ANY"; destinationPort: PortRange | "ANY" }
+/** How stateful rules are evaluated: by their action (pass, drop, reject, alert), or in the order they're written. */
+export type FirewallRuleOrder = "DEFAULT_ACTION_ORDER" | "STRICT_ORDER";
+interface FirewallRuleGroupBase extends Resource {
+  /** Can't be changed, and neither can the capacity. */
+  name: string;
+  capacity: number;
+}
+/** Rules for firewall policies of AWS Network Firewall. Rules: networkFirewall.ts. */
+export type FirewallRuleGroup = FirewallRuleGroupBase & ({ type: "STATELESS"; rules: StatelessRule[] } | { type: "STATEFUL"; ruleOrder: FirewallRuleOrder; rules: StatefulRule[] });
+/** A firewall policy, of the kind the console calls Classic. */
+export interface FirewallPolicy extends Resource {
+  /** Can't be changed, and neither can the rule order. */
+  name: string;
+  statelessDefaultAction: StatelessAction;
+  /** Lowest priority number first. */
+  statelessGroups: { id: string; priority: number }[];
+  ruleOrder: FirewallRuleOrder;
+  /** Strict order only: what happens to a packet that no stateful rule matches. Absent: it passes. */
+  statefulDefaultAction?: "drop_strict" | "drop_established";
+  /** The priority counts in strict order only. */
+  statefulGroups: { id: string; priority: number }[];
+}
+/** A firewall in one VPC. It filters what route tables send to its endpoints. */
+export interface NetworkFirewall extends Resource {
+  /** Can't be changed. */
+  name: string;
+  vpcId: string;
+  policyId: string;
+  /** One subnet per Availability Zone, each with the endpoint AWS makes in it. `id` is the endpoint's network interface. */
+  interfaces: { subnetId: string; id: string; privateIp: string; endpointId: string }[];
+  deleteProtection: boolean;
+  subnetChangeProtection: boolean;
+  policyChangeProtection: boolean;
+}
+
 export type Direction = "inbound" | "outbound";
 
 /** Everything in the simulated AWS account. */
@@ -484,9 +528,12 @@ export interface AwsTopology {
   webAcls: WebAcl[];
   ipSets: IpSet[];
   distributions: Distribution[];
+  networkFirewalls: NetworkFirewall[];
+  firewallPolicies: FirewallPolicy[];
+  firewallRuleGroups: FirewallRuleGroup[];
 }
 
-export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayRouteTables: [], instances: [], elasticIps: [], vpcEndpoints: [], buckets: [], resolverEndpoints: [], resolverRules: [], loadBalancers: [], targetGroups: [], webAcls: [], ipSets: [], distributions: [] });
+export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayRouteTables: [], instances: [], elasticIps: [], vpcEndpoints: [], buckets: [], resolverEndpoints: [], resolverRules: [], loadBalancers: [], targetGroups: [], webAcls: [], ipSets: [], distributions: [], networkFirewalls: [], firewallPolicies: [], firewallRuleGroups: [] });
 
 /**
  * Fill in what a save from an older version lacks. Everything already in it is kept.
