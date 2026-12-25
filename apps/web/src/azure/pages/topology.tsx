@@ -1,6 +1,7 @@
 import { agwInstanceIps, firewallPrivateIp, gatewaySubnet, vpnGatewayBgpIps, erGatewayIp, peeringState, peerStatuses, routeServerIps, ROUTE_SERVER_ASN, type Topology, type VNet } from "@packetwalk/engine";
 import { href, useStore, type LastTest } from "../store";
 import { useEffect, useRef, useState } from "react";
+import { PathArrows, rounded, TestedPath, type Pt } from "../../shared/testedPath";
 import { Blade, useReducedMotion } from "../ui";
 
 // Layout constants (SVG units).
@@ -15,7 +16,6 @@ const TOP = 28;
 const ARC = 64; // depth of the arc between same-row VNets that aren't side by side
 
 interface Box { x: number; y: number; w: number; h: number }
-interface Pt { x: number; y: number }
 
 type Kind = "vm" | "nva" | "fw" | "pe" | "lb" | "agw" | "vpn" | "er" | "rs";
 /** Things drawn inside subnets: VMs, appliances, firewalls, private endpoints and load balancer frontends. */
@@ -215,21 +215,6 @@ function peeringCurves(edges: Edge[], boxes: Map<string, Box>): Map<string, Curv
   return out;
 }
 
-/** A polyline with rounded corners (radius r), as path commands continuing from the first point. */
-function rounded(pts: Pt[], r = 10, move = true): string {
-  let d = move ? `M${f(pts[0].x)} ${f(pts[0].y)}` : `L${f(pts[0].x)} ${f(pts[0].y)}`;
-  for (let i = 1; i < pts.length; i++) {
-    const a = pts[i - 1], b = pts[i], c = pts[i + 1];
-    if (!c) { d += ` L${f(b.x)} ${f(b.y)}`; break; }
-    const l1 = Math.hypot(b.x - a.x, b.y - a.y) || 1, l2 = Math.hypot(c.x - b.x, c.y - b.y) || 1;
-    const rr = Math.min(r, l1 / 2, l2 / 2);
-    const p1 = { x: b.x - ((b.x - a.x) / l1) * rr, y: b.y - ((b.y - a.y) / l1) * rr };
-    const p2 = { x: b.x + ((c.x - b.x) / l2) * rr, y: b.y + ((c.y - b.y) / l2) * rr };
-    d += ` L${f(p1.x)} ${f(p1.y)} Q${f(b.x)} ${f(b.y)} ${f(p2.x)} ${f(p2.y)}`;
-  }
-  return d;
-}
-
 /**
  * The tested path, drawn like a circuit: from each device it runs out to its VNet's inner margin
  * (the gutter beside the subnets, where there's no text), along it to the VNet's edge, across the
@@ -367,8 +352,7 @@ export function TopologyMap({ compact = false }: { compact?: boolean }) {
         <defs>
           <pattern id="topo-dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r="1.1" className="topo-dot" /></pattern>
           <linearGradient id="topo-vnet-head" x1="0" x2="1"><stop offset="0" className="topo-head-a" /><stop offset="1" className="topo-head-b" /></linearGradient>
-          <marker id="arrow-ok" viewBox="0 0 12 12" refX="7" refY="6" markerWidth="7" markerHeight="7" orient="auto" markerUnits="strokeWidth"><path d="M1.5 1.5 L9 6 L1.5 10.5" className="arrow-ok" /></marker>
-          <marker id="arrow-bad" viewBox="0 0 12 12" refX="7" refY="6" markerWidth="7" markerHeight="7" orient="auto" markerUnits="strokeWidth"><path d="M1.5 1.5 L9 6 L1.5 10.5" className="arrow-bad" /></marker>
+          <PathArrows />
           <marker id="arrow-peer" viewBox="0 0 12 12" refX="8" refY="6" markerWidth="6" markerHeight="6" orient="auto" markerUnits="strokeWidth"><path d="M1.5 1.5 L9 6 L1.5 10.5" className="arrow-peer" /></marker>
         </defs>
         <rect x="0" y="0" width={L.width} height={L.height} fill="url(#topo-dots)" />
@@ -515,28 +499,7 @@ function pathIds(t: Topology, test: LastTest): { ids: string[] } {
 function PathOverlay({ L, ids, ok, reduced }: { L: Layout; ids: string[]; ok: boolean; reduced: boolean }) {
   const p = hopPath(L, ids);
   if (!p) return null;
-  const dur = Math.max(1.6, Math.min(5, p.length / 260));
-  return (
-    <g className={ok ? "path ok" : "path bad"} aria-hidden>
-      <path d={p.d} className="path-glow" />
-      <path d={p.d} className="path-line" pathLength={1} markerEnd={ok ? "url(#arrow-ok)" : undefined} />
-      {!reduced && <path d={p.d} className="path-flow" />}
-      {!reduced && (
-        <g className="path-packet">
-          <circle r="9" className="packet-halo" />
-          <circle r="4.5" className="packet-core" />
-          <animateMotion dur={`${dur}s`} begin="0.6s" repeatCount="indefinite" path={p.d} rotate="auto" keyPoints={ok ? "0;1" : "0;1;1"} keyTimes={ok ? "0;1" : "0;0.8;1"} calcMode="linear" />
-          {!ok && <animate attributeName="opacity" values="1;1;0" keyTimes="0;0.8;1" dur={`${dur}s`} begin="0.6s" repeatCount="indefinite" />}
-        </g>
-      )}
-      {!ok && (
-        <g transform={`translate(${f(p.end.x)} ${f(p.end.y)})`} className="path-x">
-          <circle r="10" />
-          <path d="M-3.8 -3.8 L3.8 3.8 M3.8 -3.8 L-3.8 3.8" />
-        </g>
-      )}
-    </g>
-  );
+  return <TestedPath path={p} ok={ok} reduced={reduced} />;
 }
 
 export function TopologyPage() {

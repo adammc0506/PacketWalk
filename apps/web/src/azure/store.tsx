@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, type R
 import { armIds, assignIps, ensureConnectionIdentities, withDevOpsProject, runPipeline, decideApproval, type PipelineRun, parseNetworkText, authorizationErrors, compliancePoliciesOf, defaultDirectory, devicesOf, directoryChangeErrors, directoryOf, directoryRoleAssignmentsOf, evaluateRequest, evaluateSignIn, portalSignIn, validate, visibleResources, wafTestMarks, type DirectoryUser, type ResourceKind, type Topology, type Trace } from "@packetwalk/engine";
 import { galleryById } from "./gallery";
 import { labById } from "./labs";
+import { EMPTY_TERMINAL, type TerminalSession } from "../shared/terminal";
 import type { LastTest } from "./lastTest";
 
 interface Store {
@@ -79,10 +80,6 @@ interface Store {
 export type Mode = "lab" | "sandbox";
 
 export interface SignInBlocked { userName: string; error: string; summary: string }
-
-export interface TerminalEntry { prompt: string; cmd: string; lines: string[] }
-export interface TerminalSession { entries: TerminalEntry[]; history: string[] }
-export const EMPTY_TERMINAL: TerminalSession = { entries: [], history: [] };
 
 export type { LastTest };
 

@@ -1,16 +1,18 @@
 // Terminal on a test machine: familiar commands whose output comes from the packet walk.
 // Nothing is sent anywhere; every answer is computed from the topology.
 
+import { broadcastOf, flag, gatewayOf, maskOf, parseCurl, tokens } from "../shared/shell";
 import { firewallPrivateIp, firewalls } from "./firewall";
 import { AZURE_DNS, AZURE_SUFFIX, CUSTOM_DNS_SUFFIX, resolveForVm, resolveForVmVia, vmDnsServers, vmDnsSource, vmUsesCustomDns } from "./dns";
 import { findSubnet } from "./model";
 import { endpointByIp, storageByPublicIp, WHATS_MY_IP } from "./privatelink";
 import type { Topology, Vm } from "./types";
 import { statusText, walk, type Trace } from "./walk";
-import type { HttpRequest } from "./types";
 import type { WafVerdict } from "./waf";
 import { isIp } from "./validate";
 import { runVtysh } from "./vtysh";
+
+export { parseCurl };
 
 export interface CommandResult {
   lines: string[];
@@ -35,59 +37,10 @@ function nameOf(t: Topology, ip: string): string | undefined {
   return t.vms.find((v) => v.privateIp === ip)?.name ?? firewalls(t).find((f) => f.publicIp === ip)?.name ?? endpointByIp(t, ip)?.name ?? storageByPublicIp(t, ip)?.name;
 }
 
-type CurlArgs = { verbose: boolean; resolveArg?: string; scheme: string; host: string; port: number; request: Omit<HttpRequest, "headers"> & { headers: Record<string, string> } };
-
-/** curl's options that matter here: -v, --resolve, -X, -H, -A, -b, -d (POST, form-encoded) and the URL. */
-export function parseCurl(args: string[]): CurlArgs | { error: string } {
-  let verbose = false;
-  let resolveArg: string | undefined;
-  let method: string | undefined;
-  let body: string | undefined;
-  let url: string | undefined;
-  const headers: Record<string, string> = { "user-agent": "curl/8.5.0", accept: "*/*" };
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    const next = () => args[++i] ?? "";
-    if (a === "-v" || a === "--verbose") verbose = true;
-    else if (a === "--resolve") resolveArg = next();
-    else if (a === "-X" || a === "--request") method = next().toUpperCase();
-    else if (a === "-A" || a === "--user-agent") headers["user-agent"] = next();
-    else if (a === "-b" || a === "--cookie") headers["cookie"] = next();
-    else if (a === "-H" || a === "--header") {
-      const h = next();
-      const j = h.indexOf(":");
-      if (j > 0) headers[h.slice(0, j).trim().toLowerCase()] = h.slice(j + 1).trim();
-    } else if (a === "-d" || a === "--data" || a === "--data-raw") { body = body === undefined ? next() : `${body}&${next()}`; }
-    else if (a === "-s" || a === "-k" || a === "-i" || a === "-L" || a === "--silent" || a === "--insecure") continue;
-    else if (!a.startsWith("-") && url === undefined) url = a;
-  }
-  if (!url) return { error: "curl: try 'curl http://<host>/'" };
-  const m = /^(?:(https?):\/\/)?([^/:?#]+)(?::(\d+))?([^#]*)/i.exec(url);
-  if (!m) return { error: "curl: (3) URL rejected: Malformed input" };
-  const scheme = (m[1] ?? "http").toLowerCase();
-  const port = Number(m[3] ?? (scheme === "https" ? 443 : 80));
-  let uri = m[4] || "/";
-  if (uri.startsWith("?")) uri = `/${uri}`;
-  // curl sends spaces and quotes as typed unless they're encoded; encode the ones a real URL can't hold.
-  uri = uri.replace(/ /g, "%20").replace(/"/g, "%22");
-  if (body !== undefined && !headers["content-type"]) headers["content-type"] = "application/x-www-form-urlencoded";
-  return { verbose, resolveArg, scheme, host: m[2], port, request: { method: method ?? (body !== undefined ? "POST" : "GET"), uri, headers, ...(body !== undefined ? { body } : {}) } };
-}
-
 /** The WAF log entries for a request, as comment lines. */
 function wafLines(w: WafVerdict | undefined): string[] {
   if (!w?.log.length) return [];
   return [`# WAF log (${w.policy}, ${w.mode}, policyScope ${w.scope}):`, ...w.log.map((e) => `#   ${e.ruleId} ${e.action}: ${e.message}${e.data ? ` (${e.data})` : ""}`)];
-}
-
-/** Split a command line, keeping "quoted strings" together. */
-function tokens(line: string): string[] {
-  return (line.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((s) => (/^"[^"]*"$|^'[^']*'$/.test(s) ? s.slice(1, -1) : s));
-}
-
-function flag(args: string[], ...names: string[]): string | undefined {
-  const i = args.findIndex((a) => names.some((n) => a.toLowerCase() === n.toLowerCase()));
-  return i >= 0 ? args[i + 1] : undefined;
 }
 
 export const COMMANDS: { name: string; usage: string; os?: "Windows" | "Linux" }[] = [
@@ -315,16 +268,3 @@ function pingLinux(host: string, ip: string, tr: Trace, t: Topology): string[] {
   const replies = tr.ok ? [1, 2, 3, 4].map((i) => `64 bytes from ${ip}: icmp_seq=${i} ttl=${ttl} time=1.0${i} ms`) : [];
   return [`PING ${host} (${ip}) 56(84) bytes of data.`, ...replies, "", `--- ${host} ping statistics ---`, `4 packets transmitted, ${tr.ok ? 4 : 0} received, ${tr.ok ? 0 : 100}% packet loss`, ...why(tr)];
 }
-
-function parse(prefix: string) {
-  const [ip, bits] = prefix.split("/");
-  const n = ip.split(".").reduce((a, o) => (a << 8) + Number(o), 0) >>> 0;
-  const mask = Number(bits) === 0 ? 0 : (0xffffffff << (32 - Number(bits))) >>> 0;
-  return { net: (n & mask) >>> 0, mask };
-}
-const dotted = (n: number) => [24, 16, 8, 0].map((s) => (n >>> s) & 255).join(".");
-const maskOf = (p: string) => dotted(parse(p).mask);
-/** Azure answers on the subnet's first address (.1) as the default gateway. */
-const gatewayOf = (p: string) => dotted(parse(p).net + 1);
-const broadcastOf = (p: string) => { const { net, mask } = parse(p); return dotted((net | (~mask >>> 0)) >>> 0); };
-

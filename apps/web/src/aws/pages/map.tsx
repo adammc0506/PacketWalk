@@ -2,16 +2,22 @@
 import { aws } from "@packetwalk/engine";
 import { awsHref } from "../../shared/nav";
 import { BladeLayout, Empty } from "../../shared/ui";
+import { rounded, PathArrows, TestedPath } from "../../shared/testedPath";
+import { useReducedMotion } from "../../shared/ui";
+import { pathLines, type Spot } from "../mapPath";
 import { useAwsStore } from "../store";
 
 // Layout, in SVG units.
 const COL = 214, GAP = 10, PAD = 14, HEAD = 56, ZONE = 24, SUB = 83, ROW = 54, BADGE = 44, EDGE = 12;
+/** The internet gateway's badge, and the internet's above the VPCs. */
+const CORNER_W = 190, CLOUD = 46;
 const WIDTH = 2 * EDGE + 2 * PAD + aws.AVAILABILITY_ZONES.length * COL + (aws.AVAILABILITY_ZONES.length - 1) * GAP;
 
 /** A subnet's height: room for its own lines, then a row per NAT gateway and instance. */
 const subnetHeight = (t: aws.AwsTopology, s: aws.Subnet) => { const n = inSubnet(t, s).length + natsIn(t, s).length; return SUB + (n ? n * ROW + 4 : 0); };
 const inSubnet = (t: aws.AwsTopology, s: aws.Subnet) => t.instances.filter((i) => i.subnetId === s.id);
 
+const columnX = (n: number) => EDGE + PAD + n * (COL + GAP);
 const natsIn = (t: aws.AwsTopology, s: aws.Subnet) => t.natGateways.flatMap((n) => (n.availabilityMode === "zonal" && n.subnetId === s.id ? [n] : []));
 /** Regional NAT gateways are in no subnet: they get rows of their own above the zones, three to a row. */
 const regionalIn = (t: aws.AwsTopology, v: aws.Vpc) => aws.natGatewaysInVpc(t, v.id).flatMap((n) => (n.availabilityMode === "regional" ? [n] : []));
@@ -34,8 +40,13 @@ const aclText = (t: aws.AwsTopology, s: aws.Subnet) => {
 };
 
 export function AwsMap({ vpcs }: { vpcs: aws.Vpc[] }) {
-  const { topology: t } = useAwsStore();
-  let y = EDGE;
+  const { topology: t, lastTest } = useAwsStore();
+  const reduced = useReducedMotion();
+  /** Show the internet only when the test went there, from an instance on this map. */
+  const from = t.instances.find((i) => i.id === lastTest?.request.source);
+  const outside = !!lastTest?.trace.path.includes(aws.INTERNET) && vpcs.some((v) => v.id === (from && aws.subnetOf(t, from)?.vpcId));
+  const cornerX = WIDTH - EDGE - PAD - CORNER_W;
+  let y = EDGE + (outside ? CLOUD : 0);
   const cards = vpcs.map((v) => {
     const zones = aws.AVAILABILITY_ZONES.map((az) => t.subnets.filter((s) => s.vpcId === v.id && s.az === az));
     const head = headHeight(t, v);
@@ -44,9 +55,18 @@ export function AwsMap({ vpcs }: { vpcs: aws.Vpc[] }) {
     y += h + 20;
     return card;
   });
+  const path = lastTest && testPath(t, cards, lastTest.trace.path);
   return (
+    <>
     <div className="topo aws-map">
       <svg viewBox={`0 0 ${WIDTH} ${y - 20 + EDGE}`} role="group" aria-label="Network map">
+        <defs><PathArrows /></defs>
+        {outside && (
+          <g>
+            <rect x={cornerX} y={EDGE} width={CORNER_W} height={30} rx="15" className="igw-box" />
+            <text x={cornerX + CORNER_W / 2} y={EDGE + 19} textAnchor="middle" className="az-name">Internet</text>
+          </g>
+        )}
         {cards.map(({ v, zones, y, h, head }) => (
           <g key={v.id} className="vnet">
             <a href={awsHref("vpcs", v.id)}>
@@ -92,21 +112,63 @@ export function AwsMap({ vpcs }: { vpcs: aws.Vpc[] }) {
             })}
           </g>
         ))}
+        {path && <g pointerEvents="none"><TestedPath key={`${lastTest.label}|${lastTest.trace.summary}|${path.d}`} path={path} ok={lastTest.trace.ok} reduced={reduced} /></g>}
       </svg>
     </div>
+    {path && (
+      <p className={lastTest.trace.ok ? "path-caption ok" : "path-caption bad"}>
+        <span className="path-dot" aria-hidden />Last test, {lastTest.label}: {lastTest.trace.ok ? "reachable" : "failed"}. {lastTest.trace.summary}
+      </p>
+    )}
+    </>
   );
+}
+
+type Card = { v: aws.Vpc; zones: aws.Subnet[][]; y: number; head: number };
+
+/** The last test's line. It stops at the first thing this map doesn't show, such as something deleted since. */
+function testPath(t: aws.AwsTopology, cards: Card[], ids: string[]) {
+  const spots = new Map<string, Spot>();
+  const corner = { in: "corner" as const, x: WIDTH - EDGE - PAD - CORNER_W / 2, right: WIDTH - EDGE - PAD };
+  spots.set(aws.INTERNET, { ...corner, bottom: EDGE + 30, y: EDGE + 15 });
+  for (const { v, zones, y, head } of cards) {
+    const strip = y + HEAD - 6;
+    const igw = aws.gatewayOf(t, v.id);
+    if (igw) spots.set(igw.id, { ...corner, vpcId: v.id, strip, bottom: y + 46, y: y + 28 });
+    regionalIn(t, v).forEach((n, k) => {
+      const column = k % aws.AVAILABILITY_ZONES.length;
+      spots.set(n.id, { in: "column", vpcId: v.id, column, strip, left: columnX(column), right: columnX(column) + COL, y: y + HEAD + Math.floor(k / aws.AVAILABILITY_ZONES.length) * BADGE + 18 });
+    });
+    zones.forEach((subnets, column) => {
+      let top = y + head + ZONE;
+      for (const s of subnets) {
+        [...natsIn(t, s), ...inSubnet(t, s)].forEach((r, k) => spots.set(r.id, { in: "column", vpcId: v.id, column, strip, left: columnX(column) + 12, right: columnX(column) + COL - 12, y: top + SUB + k * ROW + (ROW - 5) / 2 }));
+        top += subnetHeight(t, s) + GAP;
+      }
+    });
+  }
+  const gone = ids.findIndex((id) => !spots.has(id));
+  const found = pathLines((gone < 0 ? ids : ids.slice(0, gone)).map((id) => spots.get(id)!), (n) => columnX(n) - GAP / 2, WIDTH - 6);
+  return found && { d: found.lines.map((l) => rounded(l, 6)).join(" "), end: found.end, length: found.length };
+}
+
+/** Marks the boxes the last test went through. */
+function useOnPath(id: string) {
+  const { lastTest } = useAwsStore();
+  return lastTest?.trace.path.includes(id) ? ` on-path ${lastTest.trace.ok ? "ok" : "bad"}` : "";
 }
 
 /** The VPC's internet gateway, on its top edge. */
 function GatewayBadge({ vpc, y }: { vpc: aws.Vpc; y: number }) {
   const { topology: t } = useAwsStore();
   const igw = aws.gatewayOf(t, vpc.id);
+  const onPath = useOnPath(igw?.id ?? "");
   if (!igw) return null;
-  const w = 190, x = WIDTH - EDGE - PAD - w;
+  const w = CORNER_W, x = WIDTH - EDGE - PAD - w;
   return (
     <a href={awsHref("internetgateways", igw.id)}>
       <title>{`Internet gateway ${aws.labelOf(igw)}`}</title>
-      <rect x={x} y={y + 10} width={w} height={36} rx="8" className="igw-box" />
+      <rect x={x} y={y + 10} width={w} height={36} rx="8" className={`igw-box${onPath}`} />
       <text x={x + 10} y={y + 25} className="az-name">Internet gateway</text>
       <text x={x + 10} y={y + 40} className="vm-ip">{shown(igw, 24)}</text>
     </a>
@@ -119,7 +181,7 @@ function NatBadge({ nat, x, y }: { nat: aws.RegionalNatGateway; x: number; y: nu
   return (
     <a href={awsHref("natgateways", nat.id)}>
       <title>{`Regional NAT gateway ${aws.labelOf(nat)}: ${zones.map((z) => `${z.az} ${z.publicIp}`).join(", ") || "covers no zones yet"}`}</title>
-      <rect x={x} y={y} width={COL} height={36} rx="8" className="nat-box" />
+      <rect x={x} y={y} width={COL} height={36} rx="8" className={`nat-box${useOnPath(nat.id)}`} />
       <text x={x + 10} y={y + 15} className="az-name">Regional NAT gateway</text>
       <text x={x + 10} y={y + 30} className="vm-ip">{shown(nat, 26)}</text>
     </a>
@@ -133,7 +195,7 @@ function NatRow({ nat, x, y }: { nat: aws.ZonalNatGateway; x: number; y: number 
   return (
     <a href={awsHref("natgateways", nat.id)} className="aws-instance">
       <title>{`NAT gateway ${aws.labelOf(nat)}: ${nat.privateIp}, public ${publicIp}${stuck ? ", no route to an internet gateway" : ""}`}</title>
-      <rect x={x} y={y} width={COL - 24} height={ROW - 5} rx="6" className="nat-box" />
+      <rect x={x} y={y} width={COL - 24} height={ROW - 5} rx="6" className={`nat-box${useOnPath(nat.id)}`} />
       <text x={x + 8} y={y + 14} className="az-name">NAT {shown(nat, 20)}</text>
       <text x={x + 8} y={y + 28} className="aws-ips">{nat.privateIp}</text>
       <text x={x + 8} y={y + 42} className="aws-ips">{stuck ? "no route to the internet" : `public ${publicIp}`}</text>
@@ -148,7 +210,7 @@ function InstanceRow({ instance: i, x, y }: { instance: aws.Instance; x: number;
   return (
     <a href={awsHref("instances", i.id)} className="aws-instance">
       <title>{`Instance ${aws.labelOf(i)}: ${i.state}, ${i.networkInterface.privateIp}${publicIp ? `, public ${publicIp}` : ""}`}</title>
-      <rect x={x} y={y} width={COL - 24} height={ROW - 5} rx="6" className={stopped ? "instance-box stopped" : "instance-box"} />
+      <rect x={x} y={y} width={COL - 24} height={ROW - 5} rx="6" className={`instance-box${stopped ? " stopped" : ""}${useOnPath(i.id)}`} />
       <text x={x + 8} y={y + 14} className="az-name">{fit(aws.nameOf(i) || i.id, stopped ? 16 : 24)}{stopped ? " (stopped)" : ""}</text>
       <text x={x + 8} y={y + 28} className="aws-ips">{i.networkInterface.privateIp}</text>
       <text x={x + 8} y={y + 42} className="aws-ips">{publicIp ? `public ${publicIp}` : "no public address"}</text>
@@ -162,7 +224,7 @@ export function AwsMapPage() {
     <BladeLayout home={awsHref()} crumbs={[{ label: "Network map" }]} title="Network map" type="Live map of this network: click anything to open it" icon="i-map">
       {t.vpcs.length === 0 ? <Empty>Nothing to draw yet. <a href={awsHref("vpcs")}>Create a VPC</a></Empty> : (
         <>
-          <p className="hint">Each subnet sits in one Availability Zone's column. ⇄ is the route table it uses, ⛨ its network ACL. A public subnet is one whose route table has a route to an internet gateway.</p>
+          <p className="hint">Each subnet sits in one Availability Zone's column. ⇄ is the route table it uses, ⛨ its network ACL. A public subnet is one whose route table has a route to an internet gateway. Test a connection in an instance's Terminal tab and its path appears here: green if it works, red with a cross where it stops.</p>
           <AwsMap vpcs={t.vpcs} />
         </>
       )}

@@ -1,6 +1,8 @@
 // The AWS side's state. It sits beside the Azure store, never inside it: switching clouds leaves both as they were.
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { aws } from "@packetwalk/engine";
+import { EMPTY_TERMINAL, type TerminalSession } from "../shared/terminal";
+import { testMarks, type AwsLastTest } from "./lastTest";
 import { AWS_KEYS, newSandbox, parseGuide, parseSandbox, parseTopology, type AwsGuide, type AwsMode, type AwsSandbox } from "./saves";
 
 interface AwsStore {
@@ -16,6 +18,13 @@ interface AwsStore {
   /** Pages opened and things done, for lab steps: routes without `aws/`. */
   visited: string[];
   markVisited: (route: string) => void;
+  /** The last connection test, drawn on the map. In memory only, like the terminals. */
+  lastTest: AwsLastTest | null;
+  /** Keep a test for the map, and its result as marks for lab steps. */
+  recordTest: (test: AwsLastTest) => void;
+  /** Each instance's terminal: output and history. */
+  terminals: Record<string, TerminalSession>;
+  setTerminal: (instanceId: string, fn: (s: TerminalSession) => TerminalSession) => void;
 }
 
 const Ctx = createContext<AwsStore | null>(null);
@@ -58,11 +67,17 @@ export function AwsStoreProvider({ children }: { children: ReactNode }) {
     save(r.topology);
     return { id: r.id };
   };
-  const add = <T extends { visited: string[] }>(route: string) => (s: T): T => (s.visited.includes(route) ? s : { ...s, visited: [...s.visited, route] });
-  const markVisited = (route: string) => (mode === "lab" ? setGuide(add(route)) : setSandbox(add(route)));
-  const reset = () => setSandbox(newSandbox());
+  const add = <T extends { visited: string[] }>(marks: string[]) => (s: T): T => { const more = marks.filter((m) => !s.visited.includes(m)); return more.length ? { ...s, visited: [...s.visited, ...more] } : s; };
+  const mark = (marks: string[]) => (mode === "lab" ? setGuide(add(marks)) : setSandbox(add(marks)));
+  const markVisited = (route: string) => mark([route]);
 
-  return <Ctx.Provider value={{ topology, update, attempt, reset, mode, visited: mode === "lab" ? guide.visited : sandbox.visited, markVisited }}>{children}</Ctx.Provider>;
+  const [lastTest, setLastTest] = useState<AwsLastTest | null>(null);
+  const [terminals, setTerminals] = useState<Record<string, TerminalSession>>({});
+  const setTerminal = (id: string, fn: (s: TerminalSession) => TerminalSession) => setTerminals((all) => ({ ...all, [id]: fn(all[id] ?? EMPTY_TERMINAL) }));
+  const recordTest = (test: AwsLastTest) => { mark(testMarks(test)); setLastTest(test); };
+  const reset = () => { setLastTest(null); setTerminals({}); setSandbox(newSandbox()); };
+
+  return <Ctx.Provider value={{ topology, update, attempt, reset, mode, visited: mode === "lab" ? guide.visited : sandbox.visited, markVisited, lastTest, recordTest, terminals, setTerminal }}>{children}</Ctx.Provider>;
 }
 
 export function useAwsStore(): AwsStore {

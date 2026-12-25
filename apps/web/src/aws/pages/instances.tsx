@@ -4,6 +4,7 @@ import { Equivalent } from "../../shared/equivalent";
 import { awsHref } from "../../shared/nav";
 import { BladeLayout, Cmd, Empty, Essentials, Status } from "../../shared/ui";
 import { useAwsStore } from "../store";
+import { InstanceTerminal } from "./terminal";
 import { AwsBlade, AwsNotFound, DeleteButton, Name, Refusal, ResourceLink, useAction } from "../ui";
 
 const stateText = (i: aws.Instance) => (i.state === "running" ? "Running" : "Stopped");
@@ -108,7 +109,7 @@ function LaunchInstance({ onClose }: { onClose: () => void }) {
   );
 }
 
-const TABS = [{ key: "details", label: "Details" }, { key: "security", label: "Security" }, { key: "networking", label: "Networking" }];
+const TABS = [{ key: "details", label: "Details" }, { key: "security", label: "Security" }, { key: "networking", label: "Networking" }, { key: "terminal", label: "Terminal" }];
 
 export function InstancePage({ id, tab = "details" }: { id: string; tab?: string }) {
   const { topology: t } = useAwsStore();
@@ -144,6 +145,7 @@ export function InstancePage({ id, tab = "details" }: { id: string; tab?: string
         </>
       )}
       {tab === "security" && <Security key={i.networkInterface.securityGroupIds.join()} instance={i} vpcId={subnet?.vpcId ?? ""} />}
+      {tab === "terminal" && <InstanceTerminal instance={i} />}
       {tab === "networking" && (
         <>
           <Essentials rows={[

@@ -843,11 +843,81 @@ async function awsExport(browser) {
   await s.ctx.close();
 }
 
+/** Step 2.2: every example button in each instance's terminal, the marks a test leaves, and its path on the map. Starts from a 1.4 save. */
+async function awsTerminal(browser) {
+  const vpcId = "vpc-0abcdef0123456789";
+  const named = (id, name) => ({ id, tags: [{ key: "Name", value: name }], vpcId });
+  const all = [{ number: 100, protocol: "-1", cidr: "0.0.0.0/0", action: "allow" }];
+  const everything = (id) => [{ id, protocol: "-1", peer: { cidr: "0.0.0.0/0" } }];
+  const instance = (id, name, os, subnetId, privateIp, port, autoPublicIp) => ({ id, tags: [{ key: "Name", value: name }], subnetId, state: "running", os, listening: [{ protocol: "tcp", port }], networkInterface: { id: `eni-${id}`, privateIp, securityGroupIds: ["sg-1"], autoAssignPublicIp: !!autoPublicIp, ...(autoPublicIp ? { autoPublicIp } : {}) } });
+  const topology = {
+    region: "eu-west-2", vpcs: [{ id: vpcId, tags: [{ key: "Name", value: "shop" }], cidrs: ["10.2.0.0/16"], mainRouteTableId: "rtb-main", defaultNetworkAclId: "acl-1" }],
+    subnets: [{ ...named("subnet-1", "web"), az: "eu-west-2a", cidr: "10.2.0.0/24", routeTableId: "rtb-web" }, { ...named("subnet-2", "data"), az: "eu-west-2b", cidr: "10.2.1.0/24" }],
+    routeTables: [{ id: "rtb-main", tags: [], vpcId, routes: [{ destination: "0.0.0.0/0", target: { type: "nat-gateway", id: "nat-1" } }] }, { ...named("rtb-web", "web-routes"), routes: [{ destination: "0.0.0.0/0", target: { type: "internet-gateway", id: "igw-1" } }] }],
+    securityGroups: [{ id: "sg-1", tags: [], vpcId, name: "default", description: "default VPC security group", inbound: everything("sgr-2"), outbound: everything("sgr-1") }],
+    networkAcls: [{ id: "acl-1", tags: [], vpcId, inbound: all, outbound: all }], prefixLists: [], internetGateways: [named("igw-1", "edge")],
+    natGateways: [{ ...named("nat-1", "out"), availabilityMode: "zonal", subnetId: "subnet-1", networkInterfaceId: "eni-2", privateIp: "10.2.0.5" }],
+    instances: [instance("i-1", "web-1", "Amazon Linux", "subnet-1", "10.2.0.4", 80, "203.0.113.2"), instance("i-2", "win-1", "Windows", "subnet-1", "10.2.0.6", 443, "203.0.113.3"), instance("i-3", "db-1", "Ubuntu", "subnet-2", "10.2.1.4", 5432)],
+    elasticIps: [{ id: "eipalloc-1", tags: [], publicIp: "203.0.113.1", natGatewayId: "nat-1" }],
+  };
+  const s = await open(browser, { "packetwalk.aws.sandbox.v1": JSON.stringify({ topology, startId: "empty", visited: [] }) });
+  const main = s.page.locator("main");
+  const label = (t) => `aws terminal: ${t}`;
+  const log = main.locator('.term [role="log"]');
+  const says = async (text, what) => check(await until(async () => (await log.innerText()).includes(text)), label(what));
+  const type = async (line) => { await main.locator(".term-input").fill(line); await main.locator(".term-input").press("Enter"); };
+  for (const [id, name] of [["i-1", "web-1"], ["i-2", "win-1"], ["i-3", "db-1"]]) {
+    await go(s, `#/aws/instances/${id}/terminal`);
+    const examples = main.locator(".term-examples button");
+    const count = await examples.count();
+    check(count >= 6, label(`${name} has examples (${count})`));
+    for (let n = 0; n < count; n++) {
+      const line = await examples.nth(n).innerText();
+      await examples.nth(n).click();
+      check(await until(async () => (await log.locator(":scope > div").count()) === n + 1), label(`${name}: "${line}" answers`));
+      const text = await log.locator(":scope > div").last().innerText();
+      check(text.split("\n").length > 1 && !/not found|not recognized|usage|refused|timed out|100% packet loss|False/i.test(text), label(`${name}: "${line}" works`));
+    }
+  }
+  await says("203.0.113.1", "the private instance goes out with the NAT gateway's address");
+  await says("10.2.0.5", "traceroute shows the NAT gateway");
+  await go(s, "#/aws/map");
+  const map = main.locator(".aws-map");
+  const caption = async (text, what) => check(await until(async () => (await main.locator(".path-caption").innerText({ timeout: 1000 }).catch(() => "")).includes(text)), label(what));
+  await caption("reachable", "the map names the last test");
+  check((await map.locator(".path.ok .path-line").count()) === 1 && (await map.locator(".on-path.ok").count()) === 3, label("the map draws the path through both gateways"));
+  // Output is kept while pages change. A failed test is red, and stops where it was dropped.
+  await go(s, "#/aws/instances/i-3/terminal");
+  check((await log.locator(":scope > div").count()) >= 6, label("its output is still there"));
+  await type("nc -zv 10.2.0.4 22");
+  await says("Connection refused", "a closed port refuses");
+  await go(s, "#/aws/routetables/rtb-main/routes");
+  await main.getByRole("button", { name: /^(Delete|Remove)/ }).last().click();
+  check(await until(async () => (await main.locator("table.grid tbody tr").count()) === 1), label("the way out is deleted"));
+  await go(s, "#/aws/instances/i-3/terminal");
+  await type("curl https://checkip.amazonaws.com");
+  await says("no route to", "then curl says there's no route");
+  await go(s, "#/aws/map");
+  await caption("failed", "the map says the test failed");
+  check((await map.locator(".path.bad .path-x").count()) === 1 && (await map.locator(".path-line").count()) === 0, label("with a cross on the instance, and no line"));
+  const marks = await s.page.evaluate(() => JSON.parse(localStorage.getItem("packetwalk.aws.sandbox.v1")).visited);
+  check(["egress:i-3:203.0.113.1", "pass-via:nat-1:i-3:198.51.100.20", "fail-at:route-table:i-3:198.51.100.20:tcp-443", "dns:i-3:checkip.amazonaws.com:198.51.100.20"].every((m) => marks.includes(m)), label("tests are recorded for lab steps"));
+  await go(s, "#/aws/vpcs/" + vpcId + "/resourcemap");
+  await caption("failed", "the VPC's own map shows it too");
+  await go(s, "#/aws/instances/i-3");
+  await main.getByRole("button", { name: "Stop instance" }).click();
+  await go(s, "#/aws/instances/i-3/terminal");
+  await type("ip addr");
+  await says("The instance is stopped", "a stopped instance answers nothing");
+  noErrors(s, "aws terminal");
+  await s.ctx.close();
+}
+
 (async () => {
   const started = Date.now();
   const browser = await chromium.launch();
   // Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

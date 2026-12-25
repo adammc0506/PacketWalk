@@ -41,6 +41,11 @@ export interface AwsTraceStep extends TraceStep<AwsStepKind> {
 export interface AwsTrace extends Trace<AwsTraceStep> {
   /** The connection as the instance that got it sees it. Absent when none did. */
   delivered?: { instanceId: string; sourceIp: string };
+  /**
+   * Where the request got to, for the map: the source, then the ids of what it passed or was turned away by, in order. `INTERNET` stands for any
+   * host outside. Only the source when nothing left it, or when there's nothing at the address.
+   */
+  path: string[];
 }
 
 /** First and last port. */
@@ -132,6 +137,7 @@ function replyVerdict(acl: NetworkAcl, direction: Direction, protocol: string, r
 class Walk {
   steps: AwsTraceStep[] = [];
   hops: string[] = [];
+  path: string[] = [];
   legs: Leg[] = [];
   egressIp?: string;
   delivered?: AwsTrace["delivered"];
@@ -145,6 +151,8 @@ class Walk {
     this.step(kind, resource, detail, "fail", extra);
     throw new Stop(summary);
   }
+
+  goTo(id: string) { if (this.path[this.path.length - 1] !== id) this.path.push(id); }
 
   /** "TCP 443", or "ping". */
   get traffic(): string { return this.req.protocol === "icmp" ? "ping" : `${this.req.protocol.toUpperCase()} ${this.req.port}`; }
@@ -241,6 +249,7 @@ class Walk {
       this.stop("nat-gateway", short(from.at), `The route table of its own subnet sends ${dstIp} to ${route.target.id === from.at.id ? "the NAT gateway itself" : "another NAT gateway"}. A public NAT gateway belongs in a public subnet, with a route to an internet gateway.`, `${short(from.at)} has no way out: its subnet has no route to an internet gateway for ${dstIp}.`, { id: from.at.id });
     }
     const gateway = natNode(t, nat!);
+    this.goTo(nat!.id);
     if (gateway.subnet && !staysInside) this.networkAcl(gateway.subnet, "inbound", srcIp);
     this.hops.push(nat!.id);
     this.legs.push({ from, to: gateway, via: "vpc", srcIp, dstIp, ports });
@@ -269,8 +278,9 @@ class Walk {
     const vpcId = vpcIdOf(from);
     const subnet = t.subnets.find((s) => s.vpcId === vpcId && cidrContains(s.cidr, dstIp));
     if (!subnet) this.stop("instance", dstIp, `No subnet of the VPC contains ${dstIp}.`, `Nothing in the VPC has the address ${dstIp}.`);
-    if (subnet.id !== from.subnet?.id) this.networkAcl(subnet, "inbound", srcIp);
     const to = privateHolder(t, vpcId, dstIp);
+    if (to) this.goTo(to.at.id);
+    if (subnet.id !== from.subnet?.id) this.networkAcl(subnet, "inbound", srcIp);
     if (!to) this.stop("instance", dstIp, `Nothing in ${short(subnet)} has the address ${dstIp}.`, `Nothing answers at ${dstIp}.`);
     this.legs.push({ from, to, via: "vpc", srcIp, dstIp, ports });
     this.deliver(to, srcIp, groups);
@@ -282,6 +292,7 @@ class Walk {
     const igw = gatewayOf(t, vpcIdOf(from));
     if (!igw) this.stop("internet-gateway", vpcIdOf(from), "The VPC has no internet gateway attached.", "The VPC has no internet gateway attached.");
     const extra = { id: igw.id };
+    this.goTo(igw.id);
     if (inAny(PRIVATE_BLOCKS, dstIp)) this.stop("internet-gateway", short(igw), `${dstIp} is a private address. Internet gateways reject traffic to those.`, `${dstIp} is a private address, which can't be reached through an internet gateway.`, extra);
     const publicIp = this.publicAddress(from);
     // "To enable communication over the internet for IPv4, your instance must have a public IPv4 address":
@@ -299,6 +310,7 @@ class Walk {
       return this.enter(to, dstIp, publicIp, ports, from);
     }
     if (inAny(NOT_HOSTS, dstIp) || inAny(PUBLIC_POOL, dstIp)) this.stop("internet", dstIp, inAny(PUBLIC_POOL, dstIp) ? "Nothing has this address now. PacketWalk takes the account's public addresses from this block." : "No host on the internet can have this address.", `Nothing answers at ${dstIp}.`);
+    this.goTo(INTERNET);
     this.legs.push({ from, via: "internet", srcIp: publicIp, dstIp, ports });
     this.step("internet", dstIp, `A host on the internet answers ${this.traffic} (simulated: every one does). It sees ${publicIp} as the client.`, "pass");
   }
@@ -316,6 +328,8 @@ class Walk {
     const igw = gatewayOf(this.t, vpcIdOf(to));
     if (!igw) this.stop("internet-gateway", vpcIdOf(to), `${dstIp} belongs to ${short(to.at)}, but its VPC has no internet gateway attached.`, `${short(to.at)} can't be reached from the internet: its VPC has no internet gateway.`);
     if (!this.hops.includes(igw.id)) this.hops.push(igw.id);
+    this.goTo(igw.id);
+    this.goTo(to.at.id);
     if (to.type === "nat") this.refuseAtNat(to.at, dstIp);
     this.step("internet-gateway", short(igw), `Changes the destination from ${dstIp} to ${short(to.at)}'s private address, ${to.ip}.`, "pass", { id: igw.id });
     this.networkAcl(to.subnet, "inbound", srcIp);
@@ -359,6 +373,7 @@ class Walk {
   run(): AwsTrace {
     const { t, req } = this;
     const { destinationIp: dst } = req;
+    this.path.push(req.source);
     if (req.source === INTERNET) {
       const client = req.sourceIp ?? INTERNET_CLIENT_IP;
       if (!this.isAddress(client) || inAny([...PRIVATE_BLOCKS, ...NOT_HOSTS], client)) this.stop("internet", client, "A client on the internet needs a public IPv4 address. Internet gateways reject traffic from private ones.", `${client} isn't an address on the internet.`);
@@ -430,8 +445,8 @@ class Walk {
   }
 
   end(ok: boolean, symptom: AwsTrace["symptom"], summary: string): AwsTrace {
-    const { steps, hops, egressIp, delivered } = this;
-    return { ok, symptom, summary, steps, hops, ...(egressIp ? { egressIp } : {}), ...(delivered ? { delivered } : {}) };
+    const { steps, hops, path, egressIp, delivered } = this;
+    return { ok, symptom, summary, steps, hops, path, ...(egressIp ? { egressIp } : {}), ...(delivered ? { delivered } : {}) };
   }
 }
 

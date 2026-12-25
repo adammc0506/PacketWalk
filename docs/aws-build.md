@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 2.2 by 7a906b5d at 2026-12-25T03:12:47Z
+Claim: none
 
 ## Claiming a step
 
@@ -146,7 +146,7 @@ Vendor docs, for every step:
   group in. The reply skips security groups (stateful) but meets both network ACLs again on its ephemeral port. Same `Trace`
   shape as Azure (move the type to `shared`). Covers same subnet, cross subnet, IGW both ways, NAT.
   Done when: tests cover a blocked reply, same-subnet traffic ignoring network ACLs, and an instance with no public IP.
-- [ ] **2.2 Terminal and map path.** Terminal on instances (ping, curl, nc, traceroute, nslookup, ip addr) using the shared shell; results
+- [x] **2.2 Terminal and map path.** Terminal on instances (ping, curl, nc, traceroute, nslookup, ip addr) using the shared shell; results
   recorded as marks; tested path drawn on the map.
   Done when: every example command shown on screen works.
 - [ ] **2.3 Reachability Analyzer.** Page to pick source, destination, protocol and port; result lists the path components or the blocking
@@ -369,3 +369,14 @@ change). Tests: `test/aws/walk.test.ts`. No page uses it yet: that's 2.2.
 - Not settled by the docs, so the walk says "not simulated": traffic inside a VPC through a regional NAT gateway, and an instance connecting to its own public address. Also unsettled: whether the VPC router's address answers a ping (here nothing does).
 - Not from AWS's docs: the ports of instance metadata, DNS and time sync (80, 53, 123: the protocols' standard ones), ICMP types 8 and 0 (RFC 792), and which addresses no internet host has (IANA).
 - Simplified: every internet host answers everything, the internet client is a Linux one, instances' own firewalls let everything in, a closed UDP port is silence, and a regional NAT gateway covers a zone at once.
+
+**2.2 Terminal and map path (2026-12-25).** Engine: `aws/terminal.ts` (`runAwsCommand`, `exampleCommands`, `shellPrompt`, `INTERNET_HOSTS`); `shared/shell.ts` has the command-line, curl and mask helpers moved out of Azure's terminal; `walk` also returns `path`, the ids the request
+reached, with `INTERNET` for outside. Web: `shared/terminal.tsx` (`Shell`, used by both clouds) and `shared/testedPath.tsx` (the line and its cross, both maps); `aws/lastTest.ts` (`testMarks`), `aws/mapPath.ts` (the line's geometry), `aws/pages/terminal.tsx`. Tests: `test/aws/terminal.test.ts`. `regression.cjs` has a
+new part, "aws terminal", which presses every example button on each operating system.
+- For 2.3: `recordTest({ label, request, trace })` in the store puts a test on the map and leaves its marks. The map can already start a path at the internet, but shows its badge only when `request.source` is an instance on that map: widen `outside` in `map.tsx`.
+- For 2.4: marks are listed in `lastTest.ts`. `fail-at:reply-network-acl:...` is a reply that was dropped. The last test and the terminals are in memory only, so starting a lab must clear them, as `reset` does. The last test stays on the map after later edits, as on Azure.
+- For 4.1: private names (`ip-10-0-1-10.eu-west-2.compute.internal`) don't resolve yet, because AmazonDNS-concepts says both DNS attributes must be on and `enableDnsHostnames` is off in a nondefault VPC. `lookUp` in `terminal.ts` is the place to change. Only checkip.amazonaws.com and example.com exist on the internet.
+- Pages used (docs.aws.amazon.com): vpc/userguide AmazonDNS-concepts, DHCPOptionSetConcepts, nat-gateway-scenarios, nat-gateway-troubleshooting, VPC_Internet_Gateway; EC2 UserGuide hostname-types, understanding-ec2-instance-hostnames-domains, managing-users, ec2-instance-mtu, network_mtu, security-group-connection-tracking,
+  instancedata-data-retrieval; CLI cli-services-ec2-sg. Not AWS: man7.org traceroute(8); Learn, windows-commands/tracert and nettcpip/test-netconnection.
+- Not settled by the docs: the TTL of a ping reply inside a VPC (none is shown); what a regional NAT gateway shows in traceroute (`* * *`, with a note); whether the internet gateway shows itself (it isn't listed). NXDOMAIN for a private name is our reading of "cannot resolve".
+- Simplified, and said on screen: plain `traceroute` (UDP) to an instance says that the ICMP error it needs isn't simulated, and to use `-I` or `-T`; no nc over UDP, reverse lookups, instance metadata content or DNS servers on instances. Connecting to the instance (SSH, Session Manager) isn't needed.

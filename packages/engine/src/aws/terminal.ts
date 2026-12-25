@@ -1,0 +1,288 @@
+// The terminal on a simulated instance: familiar commands, answered by the packet walk. Nothing is sent.
+import { broadcastOf, flag, gatewayOf, maskOf, parseCurl, tokens } from "../shared/shell";
+import { dnsServerIp } from "./cidr";
+import { publicIpOf, subnetOf } from "./instances";
+import { networkAclFor, networkAclVerdict } from "./networkAcls";
+import { vpcOf } from "./routes";
+import { nameOf, REGION, type AwsTopology, type Instance, type Subnet, type Vpc } from "./topology";
+import { walk, type AwsTrace, type AwsWalkRequest } from "./walk";
+
+export interface AwsCommandResult {
+  lines: string[];
+  clear?: boolean;
+  /** The connection test behind the command, if any: for the map and lab steps. */
+  test?: { request: AwsWalkRequest; trace: AwsTrace };
+  /** For nslookup: the name asked, and the addresses returned (none when there's no such name). */
+  lookup?: { name: string; addresses: string[] };
+}
+
+/** "curl https://checkip.amazonaws.com" prints your public address: https://docs.aws.amazon.com/cli/latest/userguide/cli-services-ec2-sg.html */
+export const CHECK_IP = "checkip.amazonaws.com";
+/** The internet names PacketWalk knows. Their addresses are simulated ones, from a block reserved for documentation (RFC 5737). */
+export const INTERNET_HOSTS: Record<string, string> = { [CHECK_IP]: "198.51.100.20", "example.com": "198.51.100.21" };
+/** The Amazon DNS server's other address: https://docs.aws.amazon.com/vpc/latest/userguide/AmazonDNS-concepts.html */
+const LINK_LOCAL_DNS = "169.254.169.253";
+
+export const AWS_COMMANDS: { usage: string; os?: "Windows" | "Linux" }[] = [
+  { usage: "ping <host>" },
+  { usage: "curl [-v] [--resolve name:port:ip] http(s)://<host>[:port]/" },
+  { usage: "nc -zv <host> <port>", os: "Linux" },
+  { usage: "Test-NetConnection <host> [-Port <n>] (or tnc)", os: "Windows" },
+  { usage: "traceroute [-I | -T [-p <port>]] <host> (UDP, or ICMP, or TCP)", os: "Linux" },
+  { usage: "tracert <host>", os: "Windows" },
+  { usage: "nslookup <name> [server]" },
+  { usage: "ip addr", os: "Linux" },
+  { usage: "ipconfig [/all]", os: "Windows" },
+  { usage: "clear" },
+  { usage: "help" },
+];
+
+const note = (text: string) => `# PacketWalk: ${text}`;
+const isIp = (s: string) => /^\d+(\.\d+){3}$/.test(s) && s.split(".").every((o) => Number(o) <= 255);
+const portOf = (s: string | undefined) => (s && /^\d{1,5}$/.test(s) && Number(s) >= 1 && Number(s) <= 65535 ? Number(s) : undefined);
+const reached = (tr: AwsTrace) => tr.ok || tr.symptom === "refused";
+/** The simulator's explanation, under a failure. */
+const why = (tr: AwsTrace) => (tr.ok ? [] : ["", note(tr.summary)]);
+
+/**
+ * What the machine shows before each command. The user names are the images' own: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/managing-users.html
+ * The host's name comes from its private address, the default hostname type: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/hostname-types.html
+ */
+export function shellPrompt(i: Instance): string {
+  const host = `ip-${i.networkInterface.privateIp.replace(/\./g, "-")}`;
+  return i.os === "Windows" ? "PS C:\\Users\\Administrator>" : i.os === "Ubuntu" ? `ubuntu@${host}:~$` : `[ec2-user@${host} ~]$`;
+}
+
+type Lookup = { address: string } | { missing: string } | { unknown: string };
+
+/**
+ * A name, asked of the Amazon DNS server. `missing`: AWS wouldn't find it either. `unknown`: PacketWalk can't tell.
+ * An instance's private DNS name only resolves when the VPC's enableDnsSupport and enableDnsHostnames are both on, and the second is off "unless the VPC is a
+ * default VPC", which no VPC here is: https://docs.aws.amazon.com/vpc/latest/userguide/AmazonDNS-concepts.html ("DNS attributes")
+ * The two forms of that name: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/hostname-types.html
+ */
+function lookUp(t: AwsTopology, asked: string): Lookup {
+  const name = asked.toLowerCase().replace(/\.$/, "");
+  const address = Object.hasOwn(INTERNET_HOSTS, name) ? INTERNET_HOSTS[name] : undefined;
+  if (address) return { address };
+  if (new RegExp(`^(ip(-\\d{1,3}){4}|i-[0-9a-f]+)(\\.${REGION.code}\\.compute\\.internal)?$`).test(name)) {
+    return { missing: "The Amazon DNS server answers for instances' private names only when the VPC has enableDnsHostnames on. It's off in a new VPC, and PacketWalk can't change it yet. Use the private address." };
+  }
+  // Tags have no meaning to EC2 itself: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/Using_Tags.html
+  if (t.instances.some((i) => nameOf(i).toLowerCase() === name)) return { missing: `${asked} is an instance's Name tag. AWS doesn't make a DNS name of it, so use the instance's address.` };
+  return { unknown: `The only names simulated on the internet are ${Object.keys(INTERNET_HOSTS).join(" and ")}. Use an address for anything else.` };
+}
+
+export function runAwsCommand(t: AwsTopology, instanceId: string, line: string): AwsCommandResult {
+  const i = t.instances.find((x) => x.id === instanceId);
+  const subnet = i && subnetOf(t, i);
+  const vpc = subnet && vpcOf(t, subnet);
+  if (!i || !vpc) return { lines: ["There's no such instance."] };
+  if (i.state !== "running") return { lines: ["The instance is stopped. Start it to use its terminal."] };
+  const win = i.os === "Windows";
+  const words = tokens(line.trim());
+  // These sessions run as the image's own user, who may use sudo.
+  if (!win && words[0] === "sudo") words.shift();
+  const [cmdRaw, ...args] = words;
+  if (!cmdRaw) return { lines: [] };
+  const missing = (hint: string): AwsCommandResult => ({ lines: [win ? `${cmdRaw}: The term '${cmdRaw}' is not recognized. ${hint}` : `${cmdRaw}: command not found. ${hint}`] });
+
+  /** An address, or the lines to show instead. */
+  const target = (host: string, failure: string): { ip: string } | { lines: string[] } => {
+    if (isIp(host)) return { ip: host };
+    const found = lookUp(t, host);
+    return "address" in found ? { ip: found.address } : { lines: "missing" in found ? [failure, "", note(found.missing)] : [note(found.unknown)] };
+  };
+  const test = (request: AwsWalkRequest) => ({ request, trace: walk(t, request) });
+  const tcp = (destinationIp: string, port: number) => test({ source: i.id, destinationIp, protocol: "tcp", port });
+  const icmp = (destinationIp: string) => test({ source: i.id, destinationIp, protocol: "icmp" });
+
+  switch (cmdRaw.toLowerCase()) {
+    case "help":
+      return { lines: ["Commands on this simulated instance:", ...AWS_COMMANDS.filter((c) => !c.os || c.os === (win ? "Windows" : "Linux")).map((c) => `  ${c.usage}`),
+        `Hosts are IPv4 addresses, or one of the simulated names on the internet: ${Object.keys(INTERNET_HOSTS).join(", ")}.`, `curl${win ? ".exe" : ""} https://${CHECK_IP} shows the public address your internet traffic leaves from.`] };
+    case "clear":
+    case "cls":
+      return { lines: [], clear: true };
+
+    case "ip": {
+      if (win) return missing("Try ipconfig.");
+      if (!/^a(d|dd|ddr|ddre|ddres|ddress)?$/.test(args[0] ?? "")) return { lines: ["Only 'ip addr' is simulated."] };
+      return { lines: ["1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536", "    inet 127.0.0.1/8 scope host lo",
+        // eth0 and 9001: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-mtu.html, which adds that the interface can have another name.
+        "2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001", `    inet ${i.networkInterface.privateIp}/${subnet.cidr.split("/")[1]} brd ${broadcastOf(subnet.cidr)} scope global dynamic eth0`, ...publicNote(t, i)] };
+    }
+    case "ipconfig": {
+      if (!win) return missing("Try ip addr.");
+      const all = args.some((a) => a.toLowerCase() === "/all");
+      return { lines: ["", "Windows IP Configuration", "", "Ethernet adapter Ethernet:", "", `   IPv4 Address. . . . . . . . . . . : ${i.networkInterface.privateIp}`, `   Subnet Mask . . . . . . . . . . . : ${maskOf(subnet.cidr)}`,
+        // The VPC router's address: https://docs.aws.amazon.com/vpc/latest/userguide/subnet-sizing.html
+        `   Default Gateway . . . . . . . . . : ${gatewayOf(subnet.cidr)}`, ...(all ? [`   DNS Servers . . . . . . . . . . . : ${dnsServerIp(vpc)}`] : []), ...publicNote(t, i)] };
+    }
+
+    case "nslookup": return nslookup(t, i, vpc, args, win);
+
+    case "ping": {
+      // The host is the first word that isn't an option or an option's number, as in "ping -c 4 10.0.0.4".
+      const host = args.find((a, n) => !a.startsWith("-") && !(/^\d+$/.test(a) && args[n - 1]?.startsWith("-")));
+      if (!host) return { lines: ["Usage: ping <host>"] };
+      const to = target(host, win ? `Ping request could not find host ${host}. Please check the name and try again.` : `ping: ${host}: Name or service not known`);
+      if ("lines" in to) return to;
+      const done = icmp(to.ip);
+      const { ok } = done.trace;
+      // AWS doesn't document the TTL a reply arrives with inside a VPC, so none is shown.
+      const lines = win
+        ? [`Pinging ${host === to.ip ? "" : `${host} [`}${to.ip}${host === to.ip ? "" : "]"} with 32 bytes of data:`, ...Array(4).fill(ok ? `Reply from ${to.ip}: bytes=32 time=1ms` : "Request timed out."), "", `Ping statistics for ${to.ip}:`, `    Packets: Sent = 4, Received = ${ok ? 4 : 0}, Lost = ${ok ? 0 : 4} (${ok ? 0 : 100}% loss),`]
+        : [`PING ${host} (${to.ip}) 56(84) bytes of data.`, ...(ok ? [1, 2, 3, 4].map((n) => `64 bytes from ${to.ip}: icmp_seq=${n} time=1.0${n} ms`) : []), "", `--- ${host} ping statistics ---`, `4 packets transmitted, ${ok ? 4 : 0} received, ${ok ? 0 : 100}% packet loss`];
+      return { test: done, lines: [...lines, ...why(done.trace)] };
+    }
+
+    case "test-netconnection":
+    case "tnc": {
+      if (!win) return missing("It's a Windows PowerShell command. Try nc -zv.");
+      const host = flag(args, "-ComputerName") ?? args.find((a, n) => !a.startsWith("-") && !args[n - 1]?.startsWith("-"));
+      const portArg = flag(args, "-Port");
+      const port = portOf(portArg);
+      if (!host || (args.some((a) => /^-port$/i.test(a)) && !port)) return { lines: ["Usage: Test-NetConnection <host> [-Port <n>]"] };
+      const to = target(host, `WARNING: Name resolution of ${host} failed`);
+      if ("lines" in to) return to;
+      const done = port ? tcp(to.ip, port) : icmp(to.ip);
+      const { ok } = done.trace;
+      const table = [["ComputerName", host], ["RemoteAddress", to.ip], ...(port ? [["RemotePort", String(port)]] : []), ["InterfaceAlias", "Ethernet"], ["SourceAddress", i.networkInterface.privateIp],
+        ...(port ? [["TcpTestSucceeded", ok ? "True" : "False"]] : [["PingSucceeded", ok ? "True" : "False"], ...(ok ? [["PingReplyDetails (RTT)", "1 ms"]] : [])])];
+      return { test: done, lines: [...(ok ? [] : [port ? `WARNING: TCP connect to (${to.ip} : ${port}) failed` : `WARNING: Ping to ${to.ip} failed with status: TimedOut`, ""]), ...table.map(([k, v]) => `${k.padEnd(port ? 16 : 22)} : ${v}`), ...why(done.trace)] };
+    }
+
+    case "nc": {
+      if (win) return missing("Try Test-NetConnection.");
+      if (args.some((a) => /^-[a-z]*u/.test(a))) return { lines: [note("nc over UDP isn't simulated. It can't tell an open port from a silent one anyway.")] };
+      const [host, portArg] = args.filter((a, n) => !a.startsWith("-") && args[n - 1] !== "-w");
+      const port = portOf(portArg);
+      if (!host || !port) return { lines: ["usage: nc -zv <host> <port>"] };
+      const to = target(host, `nc: getaddrinfo for host "${host}" port ${port}: Name or service not known`);
+      if ("lines" in to) return to;
+      const done = tcp(to.ip, port);
+      const { ok, symptom } = done.trace;
+      return { test: done, lines: [ok ? `Connection to ${host} ${port} port [tcp/*] succeeded!` : `nc: connect to ${host} port ${port} (tcp) failed: Connection ${symptom === "refused" ? "refused" : "timed out"}`, ...why(done.trace)] };
+    }
+
+    case "curl":
+    case "curl.exe": {
+      if (!win && cmdRaw !== "curl") return missing("Try curl.");
+      const c = parseCurl(args);
+      if ("error" in c) return { lines: [c.error] };
+      if (!portOf(String(c.port))) return { lines: ["curl: (3) URL rejected: Port number was not a decimal number between 0 and 65535"] };
+      const [pinName, pinPort, pinIp] = c.resolveArg?.split(":") ?? [];
+      const to = pinName?.toLowerCase() === c.host.toLowerCase() && Number(pinPort) === c.port && isIp(pinIp ?? "") ? { ip: pinIp } : target(c.host, `curl: (6) Could not resolve host: ${c.host}`);
+      if ("lines" in to) return to;
+      const done = tcp(to.ip, c.port);
+      const tr = done.trace;
+      const trying = c.verbose ? [`*   Trying ${to.ip}:${c.port}...`] : [];
+      if (!tr.ok) return { test: done, lines: [...trying, tr.symptom === "refused" ? `curl: (7) Failed to connect to ${c.host} port ${c.port}: Connection refused` : `curl: (28) Failed to connect to ${c.host} port ${c.port}: Connection timed out`, ...why(tr)] };
+      const at = t.instances.find((x) => x.id === tr.delivered?.instanceId);
+      if (!at && !tr.path.includes("internet")) return { test: done, lines: [...trying, note(`${tr.summary} The connection is simulated, what it says isn't.`)] };
+      const body = at ? `Hello from ${nameOf(at) || at.id} (simulated web server)` : to.ip === INTERNET_HOSTS[CHECK_IP] ? tr.egressIp! : `Hello from ${c.host} (simulated internet host)`;
+      const talk = c.verbose ? [...trying, `* Connected to ${c.host} (${to.ip}) port ${c.port}`, `> ${c.request.method} ${c.request.uri} HTTP/1.1`, `> Host: ${c.host}`, ">", "< HTTP/1.1 200 OK", "<"] : [];
+      return { test: done, lines: [...talk, body] };
+    }
+
+    case "traceroute":
+    case "tracert": {
+      if (win !== (cmdRaw.toLowerCase() === "tracert")) return missing(win ? "Try tracert." : "Try traceroute.");
+      return traceroute(t, i, subnet, args, win, target, test);
+    }
+    default:
+      return missing("Type help.");
+  }
+}
+
+/** "Your instance is only aware of the private (internal) IP address space": https://docs.aws.amazon.com/vpc/latest/userguide/VPC_Internet_Gateway.html */
+function publicNote(t: AwsTopology, i: Instance): string[] {
+  const ip = publicIpOf(t, i);
+  return ip ? ["", note(`the public address ${ip} isn't here. Only the internet gateway knows it, and translates it.`)] : [];
+}
+
+/**
+ * Without a server it asks the VPC's own, at the base of its primary block plus two. No rule or route can stop that ("You cannot filter traffic to or from the
+ * Amazon DNS server using network ACLs or security groups"): https://docs.aws.amazon.com/vpc/latest/userguide/AmazonDNS-concepts.html
+ */
+function nslookup(t: AwsTopology, i: Instance, vpc: Vpc, args: string[], win: boolean): AwsCommandResult {
+  const [name, server = dnsServerIp(vpc)] = args;
+  if (!name || name.startsWith("-") || !isIp(server)) return { lines: ["Usage: nslookup <name> [server's address]"] };
+  if (isIp(name)) return { lines: [note("looking up a name by its address isn't simulated.")] };
+  const amazon = server === dnsServerIp(vpc) || server === LINK_LOCAL_DNS;
+  const request: AwsWalkRequest = { source: i.id, destinationIp: server, protocol: "udp", port: 53 };
+  const trace = walk(t, request);
+  // Asking the usual server is no connection test: it would only replace a real one on the map.
+  const test = amazon ? {} : { test: { request, trace } };
+  if (!trace.ok) return { ...test, lines: [...(win ? ["DNS request timed out.", "    timeout was 2 seconds."] : [";; connection timed out; no servers could be reached"]), ...why(trace)] };
+  if (trace.delivered) return { ...test, lines: [note(`${server} answers, but what a DNS server on an instance says isn't simulated.`)] };
+  const found = lookUp(t, name);
+  if ("unknown" in found) return { ...test, lines: [note(found.unknown)] };
+  const asked = name.toLowerCase().replace(/\.$/, "");
+  const head = [`Server:  ${win ? "UnKnown" : server}`, `Address:  ${server}${win ? "" : "#53"}`, ""];
+  if ("missing" in found) return { ...test, lookup: { name: asked, addresses: [] }, lines: [...head, win ? `*** UnKnown can't find ${asked}: Non-existent domain` : `** server can't find ${asked}: NXDOMAIN`, "", note(amazon ? found.missing : "a DNS server outside AWS knows no private names.")] };
+  return { ...test, lookup: { name: asked, addresses: [found.address] }, lines: [...head, "Non-authoritative answer:", `Name:    ${asked}`, `Address: ${found.address}`] };
+}
+
+/**
+ * Linux sends UDP to port 33434 and up unless told to use ICMP (-I) or TCP (-T, port 80 unless -p): https://man7.org/linux/man-pages/man8/traceroute.8.html
+ * Windows sends ICMP echo requests: https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tracert
+ * "You should see the private IP address of the NAT gateway in one of the hops (usually the first hop)", so the VPC's router doesn't show itself:
+ * https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-scenarios.html
+ */
+function traceroute(t: AwsTopology, i: Instance, subnet: Subnet, args: string[], win: boolean, target: (host: string, failure: string) => { ip: string } | { lines: string[] }, test: (r: AwsWalkRequest) => { request: AwsWalkRequest; trace: AwsTrace }): AwsCommandResult {
+  const host = args.find((a, n) => !a.startsWith("-") && args[n - 1] !== "-p");
+  const method = win || args.includes("-I") ? "icmp" : args.includes("-T") ? "tcp" : "udp";
+  const port = args.includes("-p") ? portOf(flag(args, "-p")) : method === "tcp" ? 80 : 33434;
+  if (!host || !port) return { lines: [win ? "Usage: tracert <host>" : "Usage: traceroute [-I | -T [-p <port>]] <host>"] };
+  const to = target(host, win ? `Unable to resolve target system name ${host}.` : `${host}: Name or service not known`);
+  if ("lines" in to) return to;
+  const { ip } = to;
+  const done = test(method === "icmp" ? { source: i.id, destinationIp: ip, protocol: "icmp" } : { source: i.id, destinationIp: ip, protocol: method, port });
+  const tr = done.trace;
+  const notes: string[] = [];
+  const rows: (string | undefined)[] = [];
+  for (const id of tr.hops) {
+    const nat = t.natGateways.find((n) => n.id === id);
+    if (!nat) continue;
+    if (nat.availabilityMode === "regional") { rows.push(undefined); notes.push(note("a regional NAT gateway has no private address, and AWS doesn't document what it shows here.")); continue; }
+    // It reveals itself with an ICMP "time exceeded" message (type 11, code 0: RFC 792), which stateless network ACLs check like anything else.
+    const natSubnet = t.subnets.find((s) => s.id === nat.subnetId);
+    const message = { protocol: "icmp", icmpType: 11, icmpCode: 0 };
+    const passes = (s: Subnet | undefined, direction: "inbound" | "outbound", remoteIp: string) => { const acl = s && networkAclFor(t, s); return !!acl && networkAclVerdict(acl, direction, { ...message, remoteIp }).allowed; };
+    const shown = nat.subnetId === subnet.id || (passes(natSubnet, "outbound", i.networkInterface.privateIp) && passes(subnet, "inbound", nat.privateIp));
+    rows.push(shown ? nat.privateIp : undefined);
+    if (!shown) notes.push(note("the NAT gateway stays hidden because a network ACL drops its ICMP message (time exceeded)."));
+  }
+  rows.push(reached(tr) ? ip : undefined);
+  const lines = rows.map((at, n) => (win ? `${String(n + 1).padStart(3)}  ${at ? `   1 ms     1 ms     1 ms  ${at}` : "   *        *        *     Request timed out."}` : `${String(n + 1).padStart(2)}  ${at ? `${at}  1.012 ms  0.987 ms  1.001 ms` : "* * *"}`));
+  const head = win ? [`Tracing route to ${ip} over a maximum of 30 hops`, ""] : [`traceroute to ${host} (${ip}), 30 hops max, 60 byte packets`];
+  // UDP that reaches a running instance finds no listener there. The machine would send an ICMP error, which the walk doesn't follow.
+  if (method === "udp" && !tr.ok && tr.delivered && tr.steps[tr.steps.length - 1].kind === "instance") {
+    return { lines: [...head, ...lines, "", ...notes, note("the UDP packets do arrive. A real instance would show itself with an ICMP error (port unreachable), which isn't simulated. Use traceroute -I or -T.")] };
+  }
+  if (tr.path.includes("internet") && tr.ok) notes.push(note("routers on the internet aren't simulated, so none are listed. Of AWS's own network, only a NAT gateway shows itself."));
+  return { test: done, lines: [...head, ...lines, ...(notes.length ? ["", ...notes] : []), ...(reached(tr) ? [] : why(tr))] };
+}
+
+/** Commands to try from an instance, aimed at a neighbour in its VPC (one that listens, if any) and at the internet. */
+export function exampleCommands(t: AwsTopology, i: Instance): string[] {
+  const vpcId = subnetOf(t, i)?.vpcId;
+  const others = t.instances.filter((x) => x.id !== i.id && x.state === "running" && subnetOf(t, x)?.vpcId === vpcId);
+  const tcpPort = (x: Instance) => x.listening.find((l) => l.protocol === "tcp")?.port;
+  const peer = others.find(tcpPort) ?? others[0];
+  const win = i.os === "Windows";
+  const curl = win ? "curl.exe" : "curl";
+  const ip = peer?.networkInterface.privateIp;
+  const port = peer && tcpPort(peer);
+  const url = port === 443 ? `https://${ip}/` : port === 80 ? `http://${ip}/` : `http://${ip}:${port}/`;
+  return [
+    win ? "ipconfig /all" : "ip addr",
+    ...(ip ? [`ping ${ip}`] : []),
+    ...(port ? [win ? `Test-NetConnection ${ip} -Port ${port}` : `nc -zv ${ip} ${port}`, ...(port === 22 || port === 3389 ? [] : [`${curl} -v ${url}`])] : []),
+    `nslookup ${CHECK_IP}`,
+    `${curl} https://${CHECK_IP}`,
+    win ? `tracert ${CHECK_IP}` : `sudo traceroute -T -p 443 ${CHECK_IP}`,
+  ];
+}
