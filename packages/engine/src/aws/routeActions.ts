@@ -53,7 +53,7 @@ export function createRoute(t: AwsTopology, routeTableId: string, input: { desti
   const target = targetOf(input);
   const problem = destinationProblem(destination, routesOf(t, rt)) ?? insideVpcProblem(t, rt, destination, target) ?? targetProblem(t, rt, target);
   if (problem) return { error: problem };
-  if (rt.routes.length >= QUOTAS.routesPerRouteTable) return refuse("RouteLimitExceeded", `${routeTableId} has reached the default quota of ${QUOTAS.routesPerRouteTable} routes.`);
+  if (routesOf(t, rt).length >= QUOTAS.routesPerRouteTable) return refuse("RouteLimitExceeded", `${routeTableId} has reached the default quota of ${QUOTAS.routesPerRouteTable} routes. Local routes count too.`);
   const route: Route = { destination, target };
   return { topology: { ...t, routeTables: replace(t.routeTables, routeTableId, { routes: [...rt.routes, route] }) } };
 }

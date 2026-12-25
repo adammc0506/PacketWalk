@@ -149,6 +149,17 @@ describe("AWS routes to an internet gateway", () => {
     t = { ...t, routeTables: t.routeTables.map((r) => ({ ...r, routes })) };
     expect(code(add(t, main, ALL, igw.id))).toBe("RouteLimitExceeded");
   });
+
+  it("number 500 with the local routes, so a new CIDR block needs room as well", () => {
+    const { t, igw, main } = network();
+    const filled = (n: number) => ({ ...t, routeTables: t.routeTables.map((r) => ({ ...r, routes: Array.from({ length: n }, (_, i) => ({ destination: `100.${64 + (i >> 8)}.${i & 255}.0/24`, target: { type: "internet-gateway" as const, id: igw.id } })) })) });
+    const vpcId = t.vpcs[0].id;
+    // One local route: 498 more leave room for one, 499 for none.
+    ok(add(filled(498), main, ALL, igw.id));
+    ok(aws.associateVpcCidr(filled(498), vpcId, "10.200.0.0/16"));
+    expect(code(add(filled(499), main, ALL, igw.id))).toBe("RouteLimitExceeded");
+    expect(code(aws.associateVpcCidr(filled(499), vpcId, "10.200.0.0/16"))).toBe("RouteLimitExceeded");
+  });
 });
 
 describe("EC2 instances", () => {

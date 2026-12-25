@@ -17,7 +17,10 @@ export const QUOTAS = {
   regionalNatGatewaysPerVpc: 5,
   /** Also on https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/elastic-ip-addresses-eip.html */
   elasticIpsPerRegion: 5,
-  /** "Routes per route table (non-propagated routes)". We count the added routes, not the local ones. */
+  /**
+   * "Routes per route table (non-propagated routes)". The local routes count: adding a CIDR block to a VPC is refused when it would exceed "the number of routes
+   * you can add to a route table", and all it adds there is a local route. https://docs.aws.amazon.com/vpc/latest/userguide/vpc-cidr-blocks.html
+   */
   routesPerRouteTable: 500,
   securityGroupsPerInterface: 5,
   prefixListsPerRegion: 100, entriesPerPrefixList: 1000,

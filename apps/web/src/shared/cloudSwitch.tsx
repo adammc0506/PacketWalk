@@ -25,7 +25,7 @@ export function CloudSwitch({ cloud, address, onPick }: { cloud: Cloud; /** The 
   return (
     <nav className="cloud-switch" aria-label="Cloud">
       {CLOUDS.map((c) => (
-        <a key={c} href={now[c]} onClick={pick(c)} aria-current={c === cloud ? "true" : undefined}>{CLOUD_NAMES[c]}{c === "aws" && <> <span className="pill">Preview</span></>}</a>
+        <a key={c} href={now[c]} onClick={pick(c)} aria-current={c === cloud ? "true" : undefined}>{CLOUD_NAMES[c]}</a>
       ))}
     </nav>
   );

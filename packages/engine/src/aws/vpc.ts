@@ -11,6 +11,7 @@ import { natGatewayProblems, natGatewaysInVpc } from "./natGateways";
 import { networkAclProblems } from "./networkAcls";
 import { prefixListProblems } from "./prefixLists";
 import { routeProblems } from "./routeActions";
+import { routesOf } from "./routes";
 import { securityGroupProblems } from "./securityGroups";
 import { AVAILABILITY_ZONES, labelOf, newId, type AwsTopology, type Instance, type NatGateway, type Resource, type RouteTable, type Subnet, type Tag, type Vpc } from "./topology";
 
@@ -65,6 +66,9 @@ export function associateVpcCidr(t: AwsTopology, vpcId: string, cidr: string): R
   if (problem) return { error: problem };
   // The error-code page has no code for this quota.
   if (vpc.cidrs.length >= QUOTAS.cidrsPerVpc) return refuse("ResourceLimitExceeded", `${vpcId} already has ${QUOTAS.cidrsPerVpc} IPv4 CIDR blocks, the default quota. The primary block counts.`);
+  // Its local route has to fit in every route table: "You cannot associate a CIDR block if this results in you exceeding your quotas" (vpc-cidr-blocks.html).
+  const full = t.routeTables.find((r) => r.vpcId === vpcId && routesOf(t, r).length >= QUOTAS.routesPerRouteTable);
+  if (full) return refuse("RouteLimitExceeded", `${labelOf(full)} has reached the default quota of ${QUOTAS.routesPerRouteTable} routes, so it has no room for the local route of ${canonicalCidr(cidr)}.`);
   return { topology: { ...t, vpcs: replace(t.vpcs, vpcId, { cidrs: [...vpc.cidrs, canonicalCidr(cidr)!] }) } };
 }
 

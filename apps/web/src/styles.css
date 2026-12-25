@@ -49,12 +49,10 @@ h1, h2, h3 { font-weight: 600; margin: 0; }
 .brand { color: #fff; font-weight: 600; font-size: 15px; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 .brand:hover { text-decoration: none; }
 .logo { width: 18px; height: 18px; border-radius: 4px; background: linear-gradient(135deg, #3ccbf4 0 50%, #2f7cf6 50% 100%); }
-.pill { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 10px; background: rgba(255,255,255,0.16); }
 .cloud-switch { display: flex; flex: none; border: 1px solid rgba(255,255,255,0.3); border-radius: 4px; overflow: hidden; font-size: 13px; }
 .cloud-switch a { color: #fff; padding: 3px 10px; white-space: nowrap; }
 .cloud-switch a:hover { background: rgba(255,255,255,0.12); text-decoration: none; }
 .cloud-switch a[aria-current] { background: #fff; color: #1b2430; font-weight: 600; }
-.cloud-switch a[aria-current] .pill { background: rgba(27,36,48,0.12); }
 .cloud-switch a:focus-visible { outline: 2px solid #3ccbf4; outline-offset: -2px; }
 .region { flex: none; font-size: 13px; white-space: nowrap; }
 .menu-btn { display: none; background: none; border: 0; color: #fff; font-size: 18px; cursor: pointer; padding: 4px 6px; }
@@ -191,7 +189,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
   .topbar { gap: 8px; padding: 0 8px; }
   .brand-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .cloud-switch a { padding: 3px 8px; }
-  .cloud-switch a:not([aria-current]) .pill, .region-name { display: none; }
+  .region-name { display: none; }
   .search-results { position: fixed; top: 40px; left: 8px; right: 8px; }
   /* Little room for the search box: it covers the bar while it's in use. */
   .search:focus-within { position: absolute; inset: 0 8px; z-index: 1; display: flex; align-items: center; background: var(--topbar); }
@@ -685,7 +683,7 @@ label.check input { width: auto; }
   .lz-area > .lz-node { width: auto; }
   .lz-split:not(.net) .lz-detail { top: auto; bottom: 8px; max-height: 34vh; overflow: auto; border: 1px solid var(--line-strong); box-shadow: 0 -4px 18px rgba(0,0,0,0.16); }
 }
-@media (max-width: 360px) { .cloud-switch .pill { display: none !important; } .account select { max-width: 76px; } }
+@media (max-width: 360px) { .account select { max-width: 76px; } }
 
 /* Compare page: Azure and AWS side by side; stacked on a phone. */
 .i-compare { background: #37546d; } .i-compare::before { content: "≍"; font-size: 1.3em; }
@@ -705,7 +703,6 @@ label.check input { width: auto; }
 .lp-clouds { display: inline-flex; margin: 0 0 20px; border: 1px solid var(--lp-line); border-radius: 999px; padding: 4px; background: var(--lp-surface); }
 .lp-clouds button { font: inherit; font-size: 15px; font-weight: 600; border: 0; border-radius: 999px; padding: 6px 20px; background: none; color: var(--lp-text-2); cursor: pointer; }
 .lp-clouds button[aria-pressed="true"] { background: var(--lp-text); color: #0b1220; }
-.lp-clouds button[aria-pressed="true"] .pill { background: rgba(11,18,32,0.12); }
 .lp-clouds button:focus-visible { outline: 2px solid var(--lp-cyan); outline-offset: 3px; }
 .lp-plan { list-style: none; margin: 12px 0 0; padding: 0; font-size: 15px; }
 .lp-plan li { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; }

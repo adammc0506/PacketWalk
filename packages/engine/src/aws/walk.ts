@@ -76,12 +76,15 @@ const clientPorts = (os: OperatingSystem): Ports => (os === "Windows" ? EPHEMERA
 /**
  * Services every instance reaches through its own host: "Security groups and network ACLs do not filter this traffic", and it isn't forwarded
  * "according to customer-configured routes". https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-instance-addressing.html ("Link-local addresses")
- * The ports are the standard ones of HTTP, DNS and NTP. Other services there, such as Windows activation, aren't simulated.
+ * The ports are the standard ones of HTTP, DNS and NTP. Windows activation, "License activation for Windows instances" in the lists of what security groups
+ * and network ACLs don't filter (vpc-security-groups.html, vpc-network-acls.html), has its address and port on
+ * https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/common-messages.html
  */
 const HOST_SERVICES: { ip: string; name: string; port: number; protocols: string[] }[] = [
   { ip: "169.254.169.254", name: "Instance Metadata Service", port: 80, protocols: ["tcp"] },
   { ip: "169.254.169.253", name: "Amazon DNS server", port: 53, protocols: ["udp", "tcp"] },
   { ip: "169.254.169.123", name: "Amazon Time Sync Service", port: 123, protocols: ["udp"] },
+  { ip: "169.254.169.250", name: "Windows license activation", port: 1688, protocols: ["tcp"] },
 ];
 
 /** The DNS server is also at the base of the VPC's primary block plus two: https://docs.aws.amazon.com/vpc/latest/userguide/AmazonDNS-concepts.html */

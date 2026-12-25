@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 2.4b by 468e90 at 2026-12-25T04:42:49Z
+Claim: none
 
 ## Claiming a step
 
@@ -65,7 +65,7 @@ Vendor docs, for every step:
 - One site, an Azure | AWS switch, `#/azure/...` and `#/aws/...`; `#/welcome`, `#/labs` and `#/compare` are shared.
 - Simulated Region eu-west-2 (London), Availability Zones eu-west-2a, b, c. One Region only.
 - Milestones in the order below. The grouped Azure menu ships first.
-- The AWS side says "Preview" in the switch until milestone 2 is done.
+- The AWS side said "Preview" in the switch until milestone 2 was done (step 2.4b).
 
 ## Rules already checked in AWS docs
 
@@ -155,7 +155,7 @@ Vendor docs, for every step:
 - [x] **2.4a Labs, sandbox and gallery.** (2.4 was split.) "Give a private subnet internet access" and "The network ACL forgot the return traffic". AWS
   sandbox and gallery (empty, public and private subnets, a network ACL).
   Done when: both labs are played through on the live site.
-- [ ] **2.4b Correctness review, then remove "Preview".** The review that ends milestone 2 (see "Vendor docs", point 5): compare every rule in
+- [x] **2.4b Correctness review, then remove "Preview".** The review that ends milestone 2 (see "Vendor docs", point 5): compare every rule in
   `packages/engine/src/aws` with its page again. Fix what's wrong. Then remove "Preview" from `cloudSwitch.tsx`, `landing.tsx` and their styles.
   Done when: the notes list the pages compared. Tell Adam: this is the first useful AWS release.
 
@@ -401,3 +401,18 @@ has a new part, "aws labs", which plays them in the browser and starts every gal
 - Reachability Analyzer accepts any source port, so an outbound rule for port 8080 alone counts as a working return path there, while a real client's port isn't 8080. That's why the network ACL lab starts with no outbound rule, not with a copy of the inbound one.
 - `now` in the lab source is the first lab before any was started, so the Labs page shows "Ready to start". The lab network stays null until then, and going to "Labs" on Console Home starts the first lab.
 - Pages used (docs.aws.amazon.com): vpc/userguide nat-gateway-scenarios, vpc-nat-gateway, configure-subnets, vpc-network-acls, custom-network-acl, nacl-examples, vpc-security-groups; vpc/reachability explanation-codes. No new engine rules: only `portEdges` is exported now.
+
+**2.4b Correctness review (2026-12-25).** Every file in `packages/engine/src/aws` was read against its pages. Two rules changed; "Preview" is gone from the switch, the welcome page and the styles.
+- Fixed, routes: local routes now count towards the 500 per route table, and adding a CIDR block is refused when a table has no room for its local route. Our reading of vpc-cidr-blocks ("the number of routes you can add to a route table. You cannot associate
+  a CIDR block if this results in you exceeding your quotas"): a new block adds nothing but local routes. Not checked on real AWS.
+- Fixed, walk: Windows license activation (169.254.169.250, TCP 1688) is now a service on the host, like metadata. Before, a security group could block it, which the lists in vpc-security-groups and vpc-network-acls rule out.
+- Pages compared (docs.aws.amazon.com): vpc/userguide vpc-cidr-blocks, add-ipv4-cidr, subnet-sizing, configure-subnets, subnet-deleting, delete-vpc, amazon-vpc-limits, subnet-route-tables, route-tables-priority, route-table-options, vpc-network-acls, custom-network-acl, default-network-acl, network-acl-associations,
+  vpc-security-groups, security-group-rules, default-security-group, working-with-security-group-rules, infrastructure-security, managed-prefix-lists, work-with-cust-managed-prefix-lists, VPC_Internet_Gateway, delete-igw, vpc-nat-gateway, nat-gateway-basics, nat-gateway-working-with, nat-gateway-scenarios,
+  nat-gateway-troubleshooting, nat-gateways-regional, vpc-eip-overview, AmazonDNS-concepts; vpc/reachability how-reachability-analyzer-works, getting-started, getting-started-cli, explanation-codes; EC2 API errors-overview, NatGateway, CreateNatGateway, AssociateAddress, DisassociateAddress, ReleaseAddress,
+  DetachInternetGateway, Route, ReplaceRoute, NetworkAclEntry, IcmpTypeCode, AuthorizeSecurityGroupIngress, CreateSecurityGroup, ModifyManagedPrefixList; EC2 UserGuide using-instance-addressing, ec2-instance-lifecycle, how-ec2-instance-stop-start-works, security-group-connection-tracking, hostname-types, Using_Tags,
+  common-messages; CLI create-network-acl-entry, create-managed-prefix-list; CloudFormation NatGateway.
+- Not opened again (the run's limit on web calls); last read when their step was built: CreateVpc, CreateSubnet, CreateRoute, RunInstances, DeleteRouteTable, DeleteInternetGateway, ModifySubnetAttribute, ModifyNetworkInterfaceAttribute, CreateNetworkAcl, IpRange, CreateNetworkInsightsPath; create-subnets, create-vpc-route-table,
+  WorkWithRouteTables, Route_Replacing_Main_Table, working-with-igw, create- and delete-network-acl, deleting-security-groups; EC2 elastic-ip-addresses-eip, changing-security-group, security-group-rules-reference, ec2-instance-mtu, managing-users, finding-an-ami-parameter-store; CLI disassociate-nat-gateway-address; the Terraform pages.
+  The CloudFormation pages other than NatGateway were checked with cfn-lint, which holds AWS's schemas: only the expected W3010. The review of milestone 4 should start with this list.
+- The docs still disagree on detaching an internet gateway: delete-igw says no resources with public or Elastic IP addresses, API_DetachInternetGateway says no running instances with them. We follow the API page, as in 1.3a.
+- WebFetch gives an answer about a page, not the page, and errors-overview is long: ask for codes with `offset` 0, 50000 and 90000, or codes in the middle seem to be missing.

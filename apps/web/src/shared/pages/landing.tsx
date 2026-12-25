@@ -189,7 +189,7 @@ export function LandingPage({ first, labs, onEnter }: { /** The cloud picked to 
           <p className="lp-eyebrow"><span className="lp-dot" aria-hidden />Free · runs in your browser</p>
           <h1>Learn {CLOUD_NAMES[cloud]} networking <span className="lp-grad">by breaking it.</span></h1>
           <div className="lp-clouds" role="group" aria-label="Pick a cloud">
-            {CLOUDS.map((c) => <button key={c} type="button" aria-pressed={c === cloud} onClick={() => setCloud(c)}>{CLOUD_NAMES[c]}{c === "aws" && <> <span className="pill">Preview</span></>}</button>)}
+            {CLOUDS.map((c) => <button key={c} type="button" aria-pressed={c === cloud} onClick={() => setCloud(c)}>{CLOUD_NAMES[c]}</button>)}
           </div>
           {aws ? <>
           <p className="lp-lede">

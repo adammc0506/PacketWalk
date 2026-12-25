@@ -187,6 +187,7 @@ describe("services on the host", () => {
     expect(aws.walk(shut, tcp(n.db, "169.254.169.254")).ok).toBe(true);
     for (const ip of ["169.254.169.253", "10.0.0.2"]) expect(aws.walk(shut, { source: n.db, destinationIp: ip, protocol: "udp", port: 53 }).ok, ip).toBe(true);
     expect(aws.walk(shut, { source: n.db, destinationIp: "169.254.169.123", protocol: "udp", port: 123 }).ok).toBe(true);
+    expect(aws.walk(shut, tcp(n.db, "169.254.169.250", 1688)).ok).toBe(true);
     expect(aws.walk(n.t, ping(n.web, "169.254.169.254")).ok).toBe(false);
   });
 
