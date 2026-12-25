@@ -104,7 +104,7 @@ function PeerLabel({ peer, stale }: { peer: aws.RulePeer; stale: boolean }) {
     const vpc = t.vpcs.find((v) => v.id === peer.vpcId);
     return <>{other ? <ResourceLink page="securitygroups" of={other} /> : <span className="mono">{peer.groupId}</span>}{stale ? <strong> (stale)</strong> : ` in ${vpc ? aws.nameOf(vpc) || vpc.id : peer.vpcId}`}</>;
   }
-  return "groupId" in peer ? <ResourceLink page="securitygroups" of={t.securityGroups.find((g) => g.id === peer.groupId)} /> : <ResourceLink page="prefixlists" of={t.prefixLists.find((p) => p.id === peer.prefixListId)} />;
+  return "groupId" in peer ? <ResourceLink page="securitygroups" of={t.securityGroups.find((g) => g.id === peer.groupId)} /> : <ResourceLink page="prefixlists" of={aws.findPrefixList(t, peer.prefixListId)} />;
 }
 
 function Rules({ group: g, direction }: { group: aws.SecurityGroup; direction: aws.Direction }) {
@@ -169,8 +169,9 @@ function RuleForm({ group: g, direction, rule, onClose }: { group: aws.SecurityG
   /** "Security groups in a peer VPC are not displayed in the console for you to select": https://docs.aws.amazon.com/vpc/latest/peering/vpc-peering-security-groups.html */
   const [typed, setTyped] = useState(!!rule && "groupId" in rule.peer && !!rule.peer.vpcId);
   const peered = kind === "groupId" && (typed || aws.peeringsOf(t, g.vpcId).some((p) => p.status === "active"));
-  const options: aws.Resource[] = kind === "groupId" ? groups : t.prefixLists;
-  const pick = (k: PeerKind) => { setTyped(false); setKind(k); setValue(k === "cidr" ? "" : (k === "groupId" ? groups : t.prefixLists)[0]?.id ?? ""); };
+  const lists = [...t.prefixLists, ...aws.AWS_PREFIX_LISTS];
+  const options: aws.Resource[] = kind === "groupId" ? groups : lists;
+  const pick = (k: PeerKind) => { setTyped(false); setKind(k); setValue(k === "cidr" ? "" : (k === "groupId" ? groups : lists)[0]?.id ?? ""); };
   return (
     <form className="panel" onSubmit={(e) => {
       e.preventDefault();
@@ -195,7 +196,7 @@ function RuleForm({ group: g, direction, rule, onClose }: { group: aws.SecurityG
       </div>
       <p className="hint">
         {typed ? "The console doesn't list the groups of a peered VPC, so copy the ID from the group's own page. The peering connection has to be active." : kind === "groupId" ? "Matches every resource that has that group, by its private address. It doesn't copy that group's rules."
-          : kind === "prefixListId" ? "Matches every address in the list. It counts as the list's maximum number of entries, not as one rule."
+          : kind === "prefixListId" ? "Matches every address in the list. It counts as the list's maximum number of entries, not as one rule. The com.amazonaws ones are AWS's own, for Amazon S3 and Amazon DynamoDB in this Region."
             : "A single address needs /32. 0.0.0.0/0 is any IPv4 address."}
         {rule && ` You can't change the ${side.toLowerCase()} type of a rule: delete it and add another.`}
       </p>

@@ -21,6 +21,8 @@ export const AWS_MENU: MenuGroup[] = [
     link("elasticips", "Elastic IPs", "i-eip"),
     // nat-gateway-working-with.html, in the VPC user guide.
     link("natgateways", "NAT gateways", "i-nat"),
+    // https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-s3.html ("In the navigation pane, choose Endpoints").
+    link("endpoints", "Endpoints", "i-vpce"),
     // https://docs.aws.amazon.com/vpc/latest/peering/create-vpc-peering-connection.html ("In the navigation pane, choose Peering connections").
     link("peerings", "Peering connections", "i-peer"),
     // https://docs.aws.amazon.com/vpc/latest/userguide/DHCPOptionSet.html ("In the navigation pane, choose DHCP option sets").
@@ -37,6 +39,10 @@ export const AWS_MENU: MenuGroup[] = [
   // https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/changing-security-group.html ("In the navigation pane, choose Instances").
   { id: "ec2", label: "EC2", links: [
     link("instances", "Instances", "i-instance"),
+  ] },
+  // "In the left navigation pane, choose General purpose buckets": https://docs.aws.amazon.com/AmazonS3/latest/userguide/create-bucket-overview.html
+  { id: "s3", label: "S3", links: [
+    link("buckets", "General purpose buckets", "i-s3"),
   ] },
   // "If you're already using Route 53, choose Hosted zones in the navigation pane": https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/hosted-zone-private-creating.html
   { id: "route53", label: "Route 53", links: [

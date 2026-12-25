@@ -71,7 +71,7 @@ export function VpcPage({ id, tab = "details" }: { id: string; tab?: string }) {
   return (
     <AwsBlade page="vpcs" list="Your VPCs" resource={vpc} type="VPC" icon="i-vnet" tabs={TABS} tab={tab}
       actions={<DeleteButton label="Delete VPC" back={awsHref("vpcs")} run={run} action={(d) => aws.deleteVpc(d, id)}
-        confirmText={`Delete ${aws.labelOf(vpc)}? Its ${subnets.length} subnet(s) and ${tables.length} route table(s), and its security groups, network ACLs, internet gateway and peering connections, are deleted with it, as in the AWS console.`} />}>
+        confirmText={`Delete ${aws.labelOf(vpc)}? Its ${subnets.length} subnet(s) and ${tables.length} route table(s), and its security groups, network ACLs, gateway endpoints, internet gateway and peering connections, are deleted with it, as in the AWS console.`} />}>
       <Refusal error={error} onDismiss={clear} />
       {tab === "details" && (
         <Essentials rows={[
@@ -83,6 +83,7 @@ export function VpcPage({ id, tab = "details" }: { id: string; tab?: string }) {
           ["Default network ACL", <ResourceLink page="networkacls" of={t.networkAcls.find((a) => a.id === vpc.defaultNetworkAclId)} />],
           ["Internet gateway", aws.gatewayOf(t, id) ? <ResourceLink page="internetgateways" of={aws.gatewayOf(t, id)} /> : "None attached"],
           ["NAT gateways", aws.natGatewaysInVpc(t, id).length ? aws.natGatewaysInVpc(t, id).map((n, i) => <span key={n.id}>{i > 0 && ", "}<ResourceLink page="natgateways" of={n} /></span>) : "None"],
+          ["Endpoints", aws.endpointsInVpc(t, id).length ? aws.endpointsInVpc(t, id).map((e, i) => <span key={e.id}>{i > 0 && ", "}<ResourceLink page="endpoints" of={e} /></span>) : "None"],
           ["Peering connections", aws.peeringsOf(t, id).length ? aws.peeringsOf(t, id).map((p, i) => <span key={p.id}>{i > 0 && ", "}<ResourceLink page="peerings" of={p} /></span>) : "None"],
           ["Transit gateway attachments", aws.attachmentsInVpc(t, id).length ? aws.attachmentsInVpc(t, id).map((a, i) => <span key={a.id}>{i > 0 && ", "}<ResourceLink page="tgwattachments" of={a} /></span>) : "None"],
           ["Subnets", <a href={awsHref("vpcs", id, "subnets")}>{subnets.length}</a>],

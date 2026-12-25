@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 4.2 by 16ab59 at 2026-12-25T07:42Z
+Claim: none
 
 ## Claiming a step
 
@@ -174,8 +174,11 @@ Vendor docs, for every step:
   sets, DNS resolution over peering. nslookup and every other command use them.
 - [x] **4.1b Private hosted zones.** Route 53 private hosted zones associated with VPCs, with A and CNAME records at least, answered by the Amazon DNS server.
   Done when: tests cover both DNS attributes being needed, the most specific of overlapping zones, and a name the zone doesn't have (NXDOMAIN, not the public answer).
-- [ ] **4.2 Endpoints.** Gateway endpoints for S3 and DynamoDB; interface endpoints with ENIs, security groups and private DNS; simulated S3
-  buckets; endpoint policies kept to allow or deny a bucket. Lab "S3 traffic still goes through the NAT".
+- [x] **4.2a Gateway endpoints.** (4.2 was split.) Gateway endpoints for S3 and DynamoDB as routes to AWS's prefix lists, simulated S3 buckets, endpoint policies kept to
+  allow or deny a bucket, `aws s3 ls` in the terminal, AWS-managed prefix lists in security group rules.
+- [ ] **4.2b Lab.** "S3 traffic still goes through the NAT": a private subnet whose instance reaches a bucket through a NAT gateway, to be moved to a gateway endpoint.
+- [ ] **4.2c Interface endpoints.** With network interfaces, security groups and private DNS, for S3 and at least one service that has no gateway endpoint.
+  Done when: tests cover a security group that blocks TCP 443, private DNS with the VPC's DNS attributes off, and use from a peered VPC and through a transit gateway.
 - [ ] **4.3 Resolver.** Inbound and outbound endpoints, forward and system rules, rule associations with VPCs. Lab "The VPC can't resolve
   on-premises names" (pairs with the DNS Private Resolver lab).
 
@@ -496,3 +499,20 @@ the rest of `answer()` and follows CNAME records; `unusedZone` says why a zone w
   of the top-level domains only two-letter ones and the oldest others are known.
 - `shell.test.ts` expects the new empty list, as in earlier steps.
 - In `regression.cjs`, find a select or textarea inside its label with `getByRole("combobox" or "textbox", { name, exact: true })`: `getByLabel` with `exact` also counts the options' text, and finds nothing.
+
+**4.2a Gateway endpoints and buckets (2026-12-25).** Engine: `aws/vpcEndpoints.ts` (`createVpcEndpoint`, `setEndpointRouteTables`, `setEndpointPolicy`, `deleteVpcEndpoint`, `policyDocument`, `policyAllows`), `aws/services.ts` (S3 and DynamoDB: names, simulated addresses, AWS's prefix lists,
+`findPrefixList`, `serviceNamed`), `aws/buckets.ts`. `routesOf` adds the endpoint routes, with a `prefixListId`; they're never stored in a route table. In `walk.ts`: `throughEndpoint`, `reachService`. In `terminal.ts`: `awsCli`, `serviceReply`. Tests: `test/aws/vpcEndpoints.test.ts`.
+Web: `pages/endpoints.tsx`, `pages/buckets.tsx`, AWS's own lists on the prefix list page, a badge on the map. `regression.cjs` has a new part, "aws endpoints", which starts from a 4.1b save.
+- For 4.2b: `trace.path` has the endpoint's id instead of the NAT gateway's once traffic goes through it, and the test's marks come from `aws s3 ls`. Ticking the public subnet's table instead of the private one is the likely mistake: a NAT gateway whose own subnet has the endpoint route is "not simulated", with a message that says which table to use.
+- For 4.2c: `VpcEndpoint.type` is only "gateway". Private DNS belongs in `privateAnswer` (dns.ts), before the public names in `regularAnswer`. `endpointsInVpc` then also holds ones with interfaces: they block `deleteVpc` and `deleteSubnet` ("interface VPC endpoints" have to go first, delete-vpc), need `usedIps` and `privateHolder`,
+  and `terminal.ts` (`endpointOf`) reads the policy from the endpoint in the path. With both kinds for S3 and private DNS on, VPC traffic uses the interface endpoint unless private DNS is only for the inbound resolver endpoint, and the gateway endpoint can't be deleted while that is on (vpc-endpoints-s3).
+- A policy doesn't stop the connection, only the request: the walk succeeds and `aws s3 ls` says AccessDenied. Its text stays "Access Denied", because the more detailed messages aren't given for a VPC endpoint policy (troubleshoot-403-errors).
+- Pages used (docs.aws.amazon.com): vpc/latest/privatelink gateway-endpoints, vpc-endpoints-s3, vpc-endpoints-ddb, vpc-endpoints-access, vpc-limits-endpoints; vpc/userguide route-tables-priority, route-table-options, working-with-aws-managed-prefix-lists, delete-vpc, nat-gateway-basics; vpc/reachability explanation-codes and
+  how-reachability-analyzer-works; EC2 API CreateVpcEndpoint, ModifyVpcEndpoint, errors-overview; IAM UserGuide reference_policies_evaluation-logic_policy-eval-denyallow; general/latest/gr s3 and ddb; AmazonS3 userguide bucketnamingrules, BucketRestrictions, create-bucket-overview, VirtualHosting, troubleshoot-403-errors, and its
+  ErrorResponses, API_CreateBucket and API_ListObjectsV2; CLI cli-services-s3-commands; CloudFormation VPCEndpoint and S3 Bucket. Terraform's pages in `@pulumi/aws` 7.58. cfn-lint accepts the export (only W3010).
+- Not settled by the docs: what a NAT gateway does with an endpoint route of its own subnet ("not simulated"); what breaks when the VPC's DNS attributes are off, which AWS says "you must enable" (a warning on the endpoint's page; the public names keep resolving); deleting a route table an endpoint uses (it leaves the endpoint);
+  whether the policy's refusal or NoSuchBucket comes first (the policy's here); what Reachability Analyzer makes of an address of S3 behind an endpoint ("not simulated"). The texts of the CLI's connection errors, and of curl's certificate error, are the tools' usual ones, not from AWS's docs.
+- Simplified, and mostly said on screen: AWS's prefix lists have made-up ids and one documentation range each, inside 198.51.100.0/24. Buckets are empty, private and only have a name; no bucket policies, so no `aws:sourceVpce`. An instance is taken to have the AWS CLI and a role that may list buckets, until 7.1. DynamoDB has no tables and no
+  custom policy. Your own prefix lists can't be a route's destination. The exports take the real list's id as a parameter (CloudFormation) or look it up (Terraform).
+- `shell.test.ts` expects the two new empty lists, as in earlier steps.
+- `label.toggle` hides its check box (it draws a switch beside it). In a list of check boxes use `className="aws-check"` in a `fieldset.aws-groups`. Playwright clicks on a label don't notice a box nobody can see, so look at new forms in a screenshot.

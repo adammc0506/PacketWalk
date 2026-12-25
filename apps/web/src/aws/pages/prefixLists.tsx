@@ -26,7 +26,14 @@ export function PrefixListsPage() {
           </table>
         </div>
       )}
-      <p className="hint">These are customer-managed lists. The lists AWS manages for its own services, such as Amazon S3, aren't simulated yet, and neither are routes to a prefix list.</p>
+      <h2>AWS-managed prefix lists</h2>
+      <div className="grid-wrap">
+        <table className="grid">
+          <thead><tr><th>Prefix list ID</th><th>Prefix list name</th><th>Weight</th></tr></thead>
+          <tbody>{aws.AWS_PREFIX_LISTS.map((p) => <tr key={p.id}><td className="mono"><a href={awsHref("prefixlists", p.id)}>{p.id}</a></td><td>{p.name}</td><td>{p.maxEntries}</td></tr>)}</tbody>
+        </table>
+      </div>
+      <p className="hint">AWS keeps lists of its own services' addresses, for security group rules and gateway endpoints. You can use them, but not change them. Their IDs and addresses here are simulated. AWS has more of them, and lets you route to your own lists too, which isn't simulated.</p>
     </BladeLayout>
   );
 }
@@ -55,6 +62,8 @@ export function PrefixListPage({ id, tab = "details" }: { id: string; tab?: stri
   const { topology: t } = useAwsStore();
   const { error, run, clear } = useAction();
   const p = t.prefixLists.find((x) => x.id === id);
+  const managed = aws.AWS_PREFIX_LISTS.find((x) => x.id === id);
+  if (managed) return <AwsManagedList list={managed} />;
   if (!p) return <AwsNotFound what="prefix list" page="prefixlists" list="Managed prefix lists" />;
   const users = aws.groupsUsingList(t, id);
   return (
@@ -83,6 +92,26 @@ export function PrefixListPage({ id, tab = "details" }: { id: string; tab?: stri
         </div>
       ))}
     </AwsBlade>
+  );
+}
+
+/** One of AWS's own lists: to look at only. */
+function AwsManagedList({ list: p }: { list: aws.PrefixList }) {
+  const { topology: t } = useAwsStore();
+  const users = aws.groupsUsingList(t, p.id);
+  const endpoints = t.vpcEndpoints.filter((e) => aws.serviceOf(e.service).list.id === p.id);
+  return (
+    <BladeLayout home={awsHref()} crumbs={[{ label: "Managed prefix lists", to: awsHref("prefixlists") }, { label: p.name }]} title={p.name} type={`AWS-managed prefix list ${p.id}`} icon="i-pl">
+      <Essentials rows={[
+        ["Prefix list ID", <span className="mono">{p.id}</span>],
+        ["Owner ID", "AWS"],
+        ["Entries (simulated)", <span className="mono">{p.entries.map((e) => e.cidr).join(", ")}</span>],
+        ["Weight", p.maxEntries],
+        ["Gateway endpoints", endpoints.length ? endpoints.map((e, i) => <span key={e.id}>{i > 0 && ", "}<ResourceLink page="endpoints" of={e} /></span>) : "None"],
+        ["Security groups", users.length ? users.map((g, i) => <span key={g.id}>{i > 0 && ", "}<ResourceLink page="securitygroups" of={g} /></span>) : "None"],
+      ]} />
+      <p className="hint">The weight is how many rules or routes the list counts as. A network ACL rule can't name a prefix list, so it needs the addresses themselves.</p>
+    </BladeLayout>
   );
 }
 

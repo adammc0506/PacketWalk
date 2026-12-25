@@ -7,6 +7,8 @@ import { AwsNotFoundPage, ConsoleHomePage } from "./pages/home";
 import { AwsGuideBar } from "./guide";
 import { awsSearch } from "./search";
 import { useAwsStore } from "./store";
+import { BucketPage, BucketsPage } from "./pages/buckets";
+import { EndpointPage, EndpointsPage } from "./pages/endpoints";
 import { DhcpOptionsListPage, DhcpOptionsPage } from "./pages/dhcpOptions";
 import { ElasticIpPage, ElasticIpsPage } from "./pages/elasticIps";
 import { AwsExportPage } from "./pages/export";
@@ -49,6 +51,8 @@ function AwsPage({ route: [kind, id, tab] }: { route: string[] }) {
   if (kind === "tgwattachments") return id ? <AttachmentPage key={id} id={id} tab={tab} /> : <AttachmentsPage />;
   if (kind === "tgwroutetables") return id ? <TgwRouteTablePage key={id} id={id} tab={tab} /> : <TgwRouteTablesPage />;
   if (kind === "elasticips") return id ? <ElasticIpPage key={id} id={id} tab={tab} /> : <ElasticIpsPage />;
+  if (kind === "endpoints") return id ? <EndpointPage key={id} id={id} tab={tab} /> : <EndpointsPage />;
+  if (kind === "buckets") return id ? <BucketPage key={id} id={id} tab={tab} /> : <BucketsPage />;
   if (kind === "instances") return id ? <InstancePage key={id} id={id} tab={tab} /> : <InstancesPage />;
   if (kind === "securitygroups") return id ? <SecurityGroupPage key={id} id={id} tab={tab} /> : <SecurityGroupsPage />;
   if (kind === "networkacls") return id ? <NetworkAclPage key={id} id={id} tab={tab} /> : <NetworkAclsPage />;

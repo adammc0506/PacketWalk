@@ -1,6 +1,8 @@
 // The terminal on a simulated instance: familiar commands, answered by the packet walk. Nothing is sent.
 import { broadcastOf, flag, gatewayOf, maskOf, parseCurl, tokens } from "../shared/shell";
 import { CHECK_IP, dnsSettings, INTERNET_HOSTS, privateDnsName, publicDnsName, queryDns } from "./dns";
+import { serviceAt, serviceNamed, serviceOf } from "./services";
+import { policyAllows } from "./vpcEndpoints";
 import { zonesOfVpc } from "./hostedZones";
 import { publicIpOf, subnetOf } from "./instances";
 import { networkAclFor, networkAclVerdict } from "./networkAcls";
@@ -27,6 +29,7 @@ export const AWS_COMMANDS: { usage: string; os?: "Windows" | "Linux" }[] = [
   { usage: "traceroute [-I | -T [-p <port>]] <host> (UDP, or ICMP, or TCP)", os: "Linux" },
   { usage: "tracert <host>", os: "Windows" },
   { usage: "nslookup <name> [server]" },
+  { usage: "aws s3 ls s3://<bucket>" },
   { usage: "ip addr", os: "Linux" },
   { usage: "ipconfig [/all]", os: "Windows" },
   { usage: "clear" },
@@ -98,6 +101,8 @@ export function runAwsCommand(t: AwsTopology, instanceId: string, line: string):
         `   Default Gateway . . . . . . . . . : ${gatewayOf(subnet.cidr)}`, ...(all ? dns.servers.map((s, n) => `${n ? " ".repeat(39) : "   DNS Servers . . . . . . . . . . . : "}${s}`) : []), ...publicNote(t, i)] };
     }
 
+    case "aws": return awsCli(t, args, target, tcp);
+
     case "nslookup": return nslookup(t, i, args, win);
 
     case "ping": {
@@ -158,6 +163,7 @@ export function runAwsCommand(t: AwsTopology, instanceId: string, line: string):
       const trying = c.verbose ? [`*   Trying ${to.ip}:${c.port}...`] : [];
       if (!tr.ok) return { test: done, lines: [...trying, tr.symptom === "refused" ? `curl: (7) Failed to connect to ${c.host} port ${c.port}: Connection refused` : `curl: (28) Failed to connect to ${c.host} port ${c.port}: Connection timed out`, ...why(tr)] };
       const at = t.instances.find((x) => x.id === tr.delivered?.instanceId);
+      if (serviceAt(to.ip)) return { test: done, lines: [...trying, ...serviceReply(t, tr, c.scheme, c.host, c.request.uri, c.verbose, to.ip)] };
       if (!at && !tr.path.includes("internet")) return { test: done, lines: [...trying, note(`${tr.summary} The connection is simulated, what it says isn't.`)] };
       const body = at ? `Hello from ${nameOf(at) || at.id} (simulated web server)` : to.ip === INTERNET_HOSTS[CHECK_IP] ? tr.egressIp! : `Hello from ${c.host} (simulated internet host)`;
       const talk = c.verbose ? [...trying, `* Connected to ${c.host} (${to.ip}) port ${c.port}`, `> ${c.request.method} ${c.request.uri} HTTP/1.1`, `> Host: ${c.host}`, ">", "< HTTP/1.1 200 OK", "<"] : [];
@@ -172,6 +178,63 @@ export function runAwsCommand(t: AwsTopology, instanceId: string, line: string):
     default:
       return missing("Type help.");
   }
+}
+
+/** The gateway endpoint a connection went through, if any. */
+const endpointOf = (t: AwsTopology, tr: AwsTrace) => t.vpcEndpoints.find((e) => tr.path.includes(e.id));
+
+/**
+ * What S3 says to a request about a bucket. The endpoint's policy comes on top of every other permission ("An endpoint policy does not override or replace identity-based policies or
+ * resource-based policies": https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html), and only counts on the way through that endpoint. AWS doesn't say which of the two errors comes first for a bucket that isn't there; here it's the policy's.
+ * Codes and texts: https://docs.aws.amazon.com/AmazonS3/latest/developerguide/ErrorResponses.html. A policy's refusal says no more than "Access Denied":
+ * https://docs.aws.amazon.com/AmazonS3/latest/userguide/troubleshoot-403-errors.html
+ */
+function bucketAnswer(t: AwsTopology, tr: AwsTrace, bucket: string): { code: "AccessDenied" | "NoSuchBucket"; text: string; why: string } | undefined {
+  const e = endpointOf(t, tr);
+  if (e && !policyAllows(e.policy, bucket)) return { code: "AccessDenied", text: "Access Denied", why: `the network is fine: the connection reached Amazon S3 through ${nameOf(e) || e.id}. That endpoint's policy ${e.policy!.effect === "Deny" ? "denies" : "doesn't allow"} the bucket ${bucket}.` };
+  if (!t.buckets.some((b) => b.id === bucket)) return { code: "NoSuchBucket", text: "The specified bucket does not exist", why: `the network is fine, but there's no bucket called ${bucket}. Create it on the Buckets page.` };
+  return undefined;
+}
+
+const wayText = (t: AwsTopology, tr: AwsTrace): string => {
+  const e = endpointOf(t, tr);
+  return e ? `through the gateway endpoint ${nameOf(e) || e.id}, from a private address.` : `over the public endpoint, from ${tr.egressIp}.`;
+};
+
+/**
+ * `aws s3 ls s3://bucket`: https://docs.aws.amazon.com/cli/latest/userguide/cli-services-s3-commands.html. The instance is taken to have the AWS CLI and a role that may list every bucket: IAM isn't simulated yet.
+ * The bucket's name goes in the host name, except when it has a period, which the certificate wouldn't cover (VirtualHosting.html).
+ */
+function awsCli(t: AwsTopology, args: string[], target: (host: string, failure: string) => { ip: string } | { lines: string[] }, tcp: (ip: string, port: number) => { request: AwsWalkRequest; trace: AwsTrace }): AwsCommandResult {
+  const uri = args[2];
+  const bucket = /^s3:\/\/([^/]+)\/?$/.exec(uri ?? "")?.[1];
+  if (args[0] !== "s3" || args[1] !== "ls" || !bucket || args.length > 3) return { lines: [note("of the AWS CLI, only 'aws s3 ls s3://<bucket>' is simulated, in the instance's own Region.")] };
+  const { host: s3 } = serviceOf("s3");
+  const host = bucket.includes(".") ? s3 : `${bucket}.${s3}`;
+  if (!serviceNamed(host)) return { lines: [note(`'${bucket}' can't be a bucket's name.`)] };
+  const url = `https://${host}/${host === s3 ? bucket : ""}`;
+  const to = target(host, `Could not connect to the endpoint URL: "${url}"`);
+  if ("lines" in to) return to;
+  const done = tcp(to.ip, 443);
+  const tr = done.trace;
+  if (!tr.ok) return { test: done, lines: [tr.symptom === "refused" ? `Could not connect to the endpoint URL: "${url}"` : `Connect timeout on endpoint URL: "${url}"`, ...why(tr)] };
+  if (!serviceAt(to.ip)) return { test: done, lines: [note(`${host} leads to ${to.ip}, which isn't Amazon S3.`)] };
+  const refused = bucketAnswer(t, tr, bucket);
+  if (refused) return { test: done, lines: [`An error occurred (${refused.code}) when calling the ListObjectsV2 operation: ${refused.text}`, "", note(refused.why)] };
+  return { test: done, lines: [note(`it worked. Simulated buckets are empty, so there's nothing to list. The request went ${wayText(t, tr)}`)] };
+}
+
+/** What S3 or DynamoDB sends back to curl, which has no AWS credentials: "By default, new buckets, access points, and objects don't allow public access" (create-bucket-overview.html, S3 user guide). */
+function serviceReply(t: AwsTopology, tr: AwsTrace, scheme: string, host: string, uri: string, verbose: boolean, ip: string): string[] {
+  const service = serviceAt(ip)!;
+  const connected = `the connection to ${service.label} works, ${wayText(t, tr)}`;
+  const named = serviceNamed(host.toLowerCase());
+  const bucket = named?.service.key === "s3" ? named.bucket ?? uri.split(/[/?]/)[1] : undefined;
+  if (!bucket) return [note(`${connected} What it says to this request isn't simulated.`)];
+  if (named?.bucket?.includes(".") && scheme === "https") return [`curl: (60) SSL: no alternative certificate subject name matches target host name '${host}'`, "", note("S3's certificate doesn't cover bucket names with a period in the host name. Use http, or put the bucket's name in the path.")];
+  const answer = bucketAnswer(t, tr, bucket) ?? { code: "AccessDenied", text: "Access Denied", why: `${connected} But curl sends no AWS credentials, and buckets aren't public by default. 'aws s3 ls s3://${bucket}' does send them.` };
+  const status = answer.code === "NoSuchBucket" ? "404 Not Found" : "403 Forbidden";
+  return [...(verbose ? [`* Connected to ${host} (${ip}) port ${scheme === "https" ? 443 : 80}`, `< HTTP/1.1 ${status}`, "<"] : []), '<?xml version="1.0" encoding="UTF-8"?>', `<Error><Code>${answer.code}</Code><Message>${answer.text}</Message></Error>`, "", note(answer.why)];
 }
 
 /** "Your instance is only aware of the private (internal) IP address space": https://docs.aws.amazon.com/vpc/latest/userguide/VPC_Internet_Gateway.html */
@@ -258,12 +321,14 @@ export function exampleCommands(t: AwsTopology, i: Instance): string[] {
   const curl = win ? "curl.exe" : "curl";
   const ip = peer?.networkInterface.privateIp;
   const port = peer && tcpPort(peer);
+  const bucket = t.buckets[0]?.id;
   const url = port === 443 ? `https://${ip}/` : port === 80 ? `http://${ip}/` : `http://${ip}:${port}/`;
   return [
     win ? "ipconfig /all" : "ip addr",
     ...(ip ? [`ping ${ip}`] : []),
     ...(port ? [win ? `Test-NetConnection ${ip} -Port ${port}` : `nc -zv ${ip} ${port}`, ...(port === 22 || port === 3389 ? [] : [`${curl} -v ${url}`])] : []),
     ...[...(peer ? [privateDnsName(peer), publicDnsName(t, peer)] : []), zoneName].flatMap((name) => { const found = name && queryDns(t, i, name).answer; return found && "address" in found ? [`nslookup ${name}`] : []; }),
+    ...(bucket ? [`aws s3 ls s3://${bucket}`] : []),
     `nslookup ${CHECK_IP}`,
     `${curl} https://${CHECK_IP}`,
     win ? `tracert ${CHECK_IP}` : `sudo traceroute -T -p 443 ${CHECK_IP}`,

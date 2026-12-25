@@ -4,6 +4,7 @@ import { canonicalCidr } from "./cidr";
 import { noGroup, noPrefixList, noVpc, QUOTAS, replace } from "./common";
 import { activePeering } from "./peering";
 import { refuse, type AwsError, type Result } from "./errors";
+import { findPrefixList } from "./services";
 import { matchesTraffic, sameTraffic, trafficMatch, type TrafficSample } from "./rules";
 import { labelOf, newId, type AwsTopology, type Direction, type Instance, type RulePeer, type SecurityGroup, type SecurityGroupRule, type TrafficMatch } from "./topology";
 
@@ -70,10 +71,10 @@ export function deleteSecurityGroup(t: AwsTopology, id: string): Result {
 
 /**
  * How much of the quota rules use up. A CIDR block or a security group counts as one rule, a customer-managed prefix list as its maximum
- * number of entries: "Security group size", https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html
+ * number of entries, and an AWS-managed one as its weight: "Security group size", https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html
  */
 export const ruleCount = (t: AwsTopology, rules: SecurityGroupRule[]): number =>
-  rules.reduce((n, { peer }) => n + ("prefixListId" in peer ? t.prefixLists.find((p) => p.id === peer.prefixListId)?.maxEntries ?? 1 : 1), 0);
+  rules.reduce((n, { peer }) => n + ("prefixListId" in peer ? findPrefixList(t, peer.prefixListId)?.maxEntries ?? 1 : 1), 0);
 
 /**
  * "a rule that references a deleted security group in the same VPC or in a peer VPC, or that references a security group in a peer VPC for which the VPC peering
@@ -107,7 +108,7 @@ function checkRule(t: AwsTopology, group: SecurityGroup, input: SecurityGroupRul
       if (!activePeering(t, group.vpcId, other.vpcId) && !mayBeStale) return refuse("InvalidGroup.NotFound", `You have specified two resources that belong to different networks: ${groupId} isn't in ${group.vpcId}, or in a VPC with an active peering connection to it.`);
       peer = { groupId, vpcId: other.vpcId };
     } else if (other) peer = { groupId };
-  } else if (!t.prefixLists.some((p) => p.id === (peer as { prefixListId: string }).prefixListId)) return noPrefixList(peer.prefixListId);
+  } else if (!findPrefixList(t, peer.prefixListId)) return noPrefixList(peer.prefixListId);
   const description = input.description?.trim();
   const text = textProblem("rule's description", description ?? "");
   if (text) return { error: text };
@@ -159,7 +160,7 @@ export function securityGroupVerdict(t: AwsTopology, groups: SecurityGroup[], di
   const covers = (peer: RulePeer): boolean =>
     "cidr" in peer ? cidrContains(peer.cidr, sample.remoteIp)
       : "groupId" in peer ? !!sample.remoteGroups?.includes(peer.groupId)
-        : !!t.prefixLists.find((p) => p.id === peer.prefixListId)?.entries.some((e) => cidrContains(e.cidr, sample.remoteIp));
+        : !!findPrefixList(t, peer.prefixListId)?.entries.some((e) => cidrContains(e.cidr, sample.remoteIp));
   const matches = groups.flatMap((group) => group[direction].filter((r) => matchesTraffic(r, sample) && covers(r.peer)).map((rule) => ({ group, rule })));
   return { allowed: matches.length > 0, matches };
 }

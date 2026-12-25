@@ -2,14 +2,16 @@
 // https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/ (vpc, vpc_ipv4_cidr_block_association, subnet, internet_gateway, eip, nat_gateway,
 // route_table, default_route_table, route, route_table_association, security_group, default_security_group, vpc_security_group_ingress_rule and _egress_rule, network_acl,
 // default_network_acl, ec2_managed_prefix_list, vpc_dhcp_options, vpc_dhcp_options_association, vpc_peering_connection, ec2_transit_gateway, ec2_transit_gateway_vpc_attachment,
-// ec2_transit_gateway_route_table, _route_table_association, _route_table_propagation and _route, route53_zone, route53_record, instance and ec2_instance_state).
+// ec2_transit_gateway_route_table, _route_table_association, _route_table_propagation and _route, route53_zone, route53_record, vpc_endpoint, s3_bucket, instance and ec2_instance_state), and the data source ec2_managed_prefix_list.
 import { cidrCovers } from "./cidr";
-import { blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
+import { BUCKET_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
 import { peeringDns } from "./dns";
 import { vpcsOfZone } from "./hostedZones";
 import { gatewayOf } from "./internetGateways";
 import { isMain } from "./routes";
 import { isDefaultGroup } from "./securityGroups";
+import { isAwsManagedList, serviceOf } from "./services";
+import { policyDocument } from "./vpcEndpoints";
 import { attachmentBetween } from "./transitGateways";
 import { REGION, type AwsTopology, type Direction, type NetworkAcl, type NetworkAclEntry, type Resource, type Route, type SecurityGroup, type SecurityGroupRule, type Tag } from "./topology";
 
@@ -50,6 +52,7 @@ export function toTerraform(topology: AwsTopology): string {
     list = names("aws_ec2_managed_prefix_list", "list"), dhcp = names("aws_vpc_dhcp_options", "dhcp"), zone = names("aws_route53_zone", "zone"), instance = names("aws_instance", "instance"), peering = names("aws_vpc_peering_connection", "peering"),
     tgw = names("aws_ec2_transit_gateway", "tgw"), tgwAttachment = names("aws_ec2_transit_gateway_vpc_attachment", "attachment"), tgwTable = names("aws_ec2_transit_gateway_route_table", "tgw_rtb"),
     table = names("aws_route_table", "rtb"), mainTable = names("aws_default_route_table", "main"), group = names("aws_security_group", "group"), defaultGroup = names("aws_default_security_group", "default"),
+    endpoint = names("aws_vpc_endpoint", "endpoint"), bucket = names("aws_s3_bucket", "bucket"),
     acl = names("aws_network_acl", "acl"), defaultAcl = names("aws_default_network_acl", "default");
   const vpcOf = (vpcId: string) => vpc(t.vpcs.find((v) => v.id === vpcId)!);
 
@@ -149,7 +152,8 @@ export function toTerraform(topology: AwsTopology): string {
     const g = t.securityGroups.find((x) => x.id === id)!;
     return !isDefaultGroup(g) ? `${group(g)}.id` : adopted(g) ? `${defaultGroup(g)}.id` : `${vpcOf(g.vpcId)}.default_security_group_id`;
   };
-  const listId = (id: string) => `${list(t.prefixLists.find((p) => p.id === id)!)}.id`;
+  for (const s of managedListsUsed(t)) out.push("", `data "aws_ec2_managed_prefix_list" "${s.key}" {`, ...hcl([["name", str(s.serviceName)]], 2), "}");
+  const listId = (id: string) => isAwsManagedList(id) ? `data.aws_ec2_managed_prefix_list.${managedListsUsed(t).find((s) => s.list.id === id)!.key}.id` : `${list(t.prefixLists.find((p) => p.id === id)!)}.id`;
   // "All" needs ports of 0 in an inline rule, and none in a rule of its own.
   const inline = (g: SecurityGroup, r: SecurityGroupRule, direction: Direction): Item => ({ block: direction === "inbound" ? "ingress" : "egress", items: [
     ["protocol", str(r.protocol)], ["from_port", r.from ?? 0], ["to_port", r.to ?? 0],
@@ -219,7 +223,7 @@ export function toTerraform(topology: AwsTopology): string {
   }
 
   // -- Route tables
-  const target = (r: Route): Item => { const x = r.target; return x.type === "internet-gateway" ? ["gateway_id", `${gateway(t.internetGateways.find((g) => g.id === x.id)!)}.id`] : x.type === "vpc-peering-connection" ? ["vpc_peering_connection_id", `${peering(t.peeringConnections.find((p) => p.id === x.id)!)}.id`] : x.type === "transit-gateway" ? ["transit_gateway_id", `${tgw(t.transitGateways.find((g) => g.id === x.id)!)}.id`] : ["nat_gateway_id", x.type === "local" ? undefined : `${nat(t.natGateways.find((n) => n.id === x.id)!)}.id`]; };
+  const target = (r: Route): Item => { const x = r.target; return x.type === "internet-gateway" ? ["gateway_id", `${gateway(t.internetGateways.find((g) => g.id === x.id)!)}.id`] : x.type === "vpc-peering-connection" ? ["vpc_peering_connection_id", `${peering(t.peeringConnections.find((p) => p.id === x.id)!)}.id`] : x.type === "transit-gateway" ? ["transit_gateway_id", `${tgw(t.transitGateways.find((g) => g.id === x.id)!)}.id`] : ["nat_gateway_id", x.type === "local" || x.type === "vpc-endpoint" ? undefined : `${nat(t.natGateways.find((n) => n.id === x.id)!)}.id`]; };
   /** The provider's own example has none, but AWS refuses the route until the VPC is attached. */
   const needsAttachment = (rt: { vpcId: string }, list: Route[]) => dependsOn(list.flatMap((r) => (r.target.type === "transit-gateway" ? [tgwAttachment(attachmentBetween(t, r.target.id, rt.vpcId)!)] : [])));
   for (const rt of t.routeTables) {
@@ -239,6 +243,18 @@ export function toTerraform(topology: AwsTopology): string {
     const id = !isMain(t, rt) ? `${table(rt)}.id` : `${vpcOf(rt.vpcId)}.default_route_table_id`;
     resource(`aws_route_table_association.${subnet(s).split(".")[1]}`, [["subnet_id", `${subnet(s)}.id`], ["route_table_id", id]]);
   }
+
+  // -- Gateway endpoints and buckets. AWS adds the endpoint's routes itself.
+  for (const e of t.vpcEndpoints) {
+    const tables = e.routeTableIds.map((id) => { const rt = t.routeTables.find((r) => r.id === id)!; 
+      if (!isMain(t, rt)) return `${table(rt)}.id`;
+      // Adopting the main table removes the routes it has, so the endpoint waits for that.
+      return splitRoutes(t, rt).active.length || rt.tags.length ? `${mainTable(rt)}.id` : `${vpcOf(rt.vpcId)}.default_route_table_id`;
+    });
+    resource(endpoint(e), [["vpc_id", `${vpcOf(e.vpcId)}.id`], ["service_name", str(serviceOf(e.service).serviceName)], ["vpc_endpoint_type", str("Gateway")], ["route_table_ids", tables.length ? refs(tables) : undefined], ["policy", e.policy && `jsonencode(${JSON.stringify(policyDocument(e.policy), null, 2)})`], tagsOf(e.tags)]);
+  }
+  if (t.buckets.length) comment(BUCKET_TEXT);
+  for (const b of t.buckets) resource(bucket(b), [["bucket", str(b.id)], tagsOf(b.tags)]);
 
   return [
     "# Generated by PacketWalk. Deploy with:",

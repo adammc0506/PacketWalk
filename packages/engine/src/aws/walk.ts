@@ -12,6 +12,7 @@ import { coveredZones, isPrivateNat, natElasticIp, natSubnetOf } from "./natGate
 import { entryLabel, networkAclFor, networkAclVerdict } from "./networkAcls";
 import { otherVpcId, peeringsOf } from "./peering";
 import { matchRoute, RESERVED_DESTINATION, routeState, routesOf, routeTableFor, targetLabel } from "./routes";
+import { SERVICE_PORTS, serviceAt, type AwsService } from "./services";
 import { portLabel, protocolLabel, type TrafficSample } from "./rules";
 import { securityGroupVerdict } from "./securityGroups";
 import { labelOf, nameOf, type AwsTopology, type Direction, type Instance, type InternetGateway, type NatGateway, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Route, type RouteTarget, type Subnet, type Vpc, type TransitGateway, type TransitGatewayAttachment, type VpcPeeringConnection, type ZonalNatGateway } from "./topology";
@@ -31,7 +32,7 @@ export type AwsWalkRequest = {
   destinationIp: string;
 } & ({ protocol: "tcp" | "udp"; port: number } | { protocol: "icmp" });
 
-export type AwsStepKind = "security-group" | "network-acl" | "route-table" | "internet-gateway" | "nat-gateway" | "vpc-peering-connection" | "transit-gateway-attachment" | "transit-gateway-route-table" | "internet" | "instance" | "service";
+export type AwsStepKind = "security-group" | "network-acl" | "route-table" | "internet-gateway" | "nat-gateway" | "vpc-peering-connection" | "transit-gateway-attachment" | "transit-gateway-route-table" | "vpc-endpoint" | "internet" | "instance" | "service";
 export interface AwsTraceStep extends TraceStep<AwsStepKind> {
   /** The resource that decided, when it's one in the account. */
   id?: string;
@@ -50,12 +51,13 @@ export type ExplanationCode =
   | "IGW_EXPECTS_PUBLIC_ADDRESS" | "IGW_NAT_REFLECTION" | "IGW_PRIVATE_IP_ASSOCIATION_FOR_INGRESS" | "IGW_PUBLIC_IP_ASSOCIATION_FOR_EGRESS" | "MORE_SPECIFIC_ROUTE"
   | "NGW_REQUIRES_SOURCE_IN_VPC" | "NO_PATH" | "NO_ROUTE_TO_DESTINATION" | "PCX_REQUIRES_ADDRESS_IN_VPC_CIDR" | "REGIONAL_NGW_ROUTE_AZ_RESTRICTION" | "SUBNET_ACL_RESTRICTION"
   | "TGW_ATTACH_MISSING_TGW_RTB_ASSOCIATION" | "TGW_ROUTE_AZ_RESTRICTION" | "TGW_RTB_BAD_STATE_ROUTE" | "TGW_RTB_NO_ROUTE_TO_TGW_ATTACHMENT" | "UNASSOCIATED_COMPONENT"
+  | "VPCE_GATEWAY_PROTOCOL_RESTRICTION"
   | "not-simulated";
 
 /** What a step can say besides its text. */
 interface StepExtra { id?: string; reply?: boolean; code?: ExplanationCode }
 
-/** `hops` are the ids of the NAT gateways, VPC peering connections, transit gateways and internet gateways it went through. */
+/** `hops` are the ids of the NAT gateways, gateway endpoints, VPC peering connections, transit gateways and internet gateways it went through. */
 export interface AwsTrace extends Trace<AwsTraceStep> {
   /** The connection as the instance that got it sees it. Absent when none did. */
   delivered?: { instanceId: string; sourceIp: string };
@@ -113,7 +115,7 @@ export type Node =
 
 /**
  * One stretch of the way there, between two places that keep the packet's addresses the same. The reply crosses it in the other direction.
- * `from` is absent for a client on the internet, and `to` for a host there.
+ * `from` is absent for a client on the internet, and `to` for a host there, or for a service behind a gateway endpoint.
  */
 export interface Leg { from?: Node; to?: Node; via: "vpc" | "internet" | VpcPeeringConnection | TransitPath; srcIp: string; dstIp: string; ports: Ports }
 
@@ -255,7 +257,7 @@ export class Walk {
     return { table, route: table && matchRoute(routesOf(this.t, table), ip) };
   }
   routed({ table, route }: ReturnType<Walk["lookup"]>, ip: string, reply = false) {
-    this.step("route-table", short(table!), `${ip} matches ${route!.destination}, target ${route!.target.type === "local" ? "local" : route!.target.id}.`, "pass", { id: table!.id, reply });
+    this.step("route-table", short(table!), `${ip} matches ${route!.prefixListId ? `${route!.prefixListId} (${route!.destination})` : route!.destination}, target ${route!.target.type === "local" ? "local" : route!.target.id}.`, "pass", { id: table!.id, reply });
   }
 
   /**
@@ -287,11 +289,38 @@ export class Walk {
     if (route.target.type === "internet-gateway") return this.throughInternetGateway(from, dstIp, ports);
     if (route.target.type === "vpc-peering-connection") return this.throughPeering(from, dstIp, srcIp, ports, route.target.id, groups);
     if (route.target.type === "transit-gateway") return this.outOfTransit(from, this.throughTransit(subnet, route.target.id, srcIp, dstIp), dstIp, srcIp, ports);
+    if (route.target.type === "vpc-endpoint") return this.throughEndpoint(from, dstIp, srcIp, ports, route.target.id);
 
     if (from.type === "nat") {
       this.stop("nat-gateway", short(from.at), `The route table of its own subnet sends ${dstIp} to ${route.target.id === from.at.id ? "the NAT gateway itself" : "another NAT gateway"}. ${isPrivateNat(from.at) ? "A private NAT gateway belongs in a subnet with a route to a transit gateway." : "A public NAT gateway belongs in a public subnet, with a route to an internet gateway."}`, `${short(from.at)} has no way out: its subnet has no route to ${isPrivateNat(from.at) ? "a transit gateway" : "an internet gateway"} for ${dstIp}.`, { id: from.at.id, code: "NO_PATH" });
     }
     this.throughNat(from, nat!, dstIp, srcIp, ports, "vpc", staysInside);
+  }
+
+  /**
+   * Through a gateway endpoint to its service. The addresses stay as they are: the service sees private addresses, and answers from its public ones
+   * (vpc-endpoints-s3.html, https://docs.aws.amazon.com/vpc/latest/privatelink/). So the reply meets the subnet's network ACL as coming from there, and needs no route of ours.
+   * The endpoint's policy is about requests, not connections: it comes in when a command asks for something (terminal.ts).
+   */
+  throughEndpoint(from: Node, dstIp: string, srcIp: string, ports: Ports, id: string): void {
+    const e = this.t.vpcEndpoints.find((x) => x.id === id)!;
+    const service = serviceAt(dstIp)!;
+    this.goTo(id);
+    // "All instances in the subnets associated with a route table associated with a gateway endpoint automatically use the gateway endpoint" (gateway-endpoints.html). A NAT gateway isn't mentioned.
+    if (from.type === "nat") this.stop("vpc-endpoint", short(e), `Not simulated: the NAT gateway's own subnet has the endpoint route, and AWS's documentation doesn't say what happens then. Add the endpoint to the route table of the subnet the traffic starts in, so the NAT gateway isn't needed.`, "PacketWalk doesn't simulate a NAT gateway sending traffic to a gateway endpoint. Associate the instance's own route table with the endpoint.", { id, code: "not-simulated" });
+    // "VPC gateway endpoints accept only TCP or ICMP ECHO traffic": https://docs.aws.amazon.com/vpc/latest/reachability/explanation-codes.html
+    if (this.req.protocol === "udp") this.stop("vpc-endpoint", short(e), "Gateway endpoints accept only TCP and ping (ICMP echo), so UDP is dropped.", `The gateway endpoint ${short(e)} accepts only TCP and ping.`, { id, code: "VPCE_GATEWAY_PROTOCOL_RESTRICTION" });
+    this.step("vpc-endpoint", short(e), `Takes it to ${service.label} without an internet gateway or NAT device. The addresses stay the same.`, "pass", { id });
+    this.hops.push(id);
+    this.legs.push({ from, via: "vpc", srcIp, dstIp, ports });
+    this.reachService(service, srcIp);
+  }
+
+  /** At Amazon S3 or DynamoDB, whichever way the traffic came. */
+  reachService({ label, host }: AwsService, srcIp: string): void {
+    const { req } = this;
+    if (req.protocol !== "icmp" && !(req.protocol === "tcp" && SERVICE_PORTS.includes(req.port))) this.stop("service", label, `PacketWalk simulates ${host} on TCP ports ${SERVICE_PORTS.join(" and ")} only.`, `${label}: only TCP ${SERVICE_PORTS.join(" and ")} is simulated.`, { code: "not-simulated" });
+    this.step("service", label, `Answers ${this.traffic}. It sees ${srcIp} as the client.`, "pass");
   }
 
   /** `staysInside`: the packet gets to it without leaving the gateway's own subnet. */
@@ -412,6 +441,12 @@ export class Walk {
       this.goTo(igw.id);
       this.stop("internet-gateway", short(igw), `${srcIp} comes from another VPC and has no public address here, so the internet gateway drops it. Attach the VPC through a private subnet whose route goes to a NAT gateway.`, `${short(exit)} sends traffic from the transit gateway straight to the internet gateway, which drops it.`, { id: igw.id, code: "IGW_PUBLIC_IP_ASSOCIATION_FOR_EGRESS" });
     }
+    // "Endpoint connections cannot be extended out of a VPC. Resources on the other side of a [...] transit gateway [...] cannot use a gateway endpoint" (vpc-endpoints-s3.html).
+    if (type === "vpc-endpoint") {
+      const e = t.vpcEndpoints.find((x) => x.id === targetLabel(route))!;
+      this.goTo(e.id);
+      this.stop("vpc-endpoint", short(e), `${srcIp} is in another VPC. A gateway endpoint only serves its own VPC: nothing on the other side of a transit gateway can use it.`, `The gateway endpoint ${short(e)} can't be used through a transit gateway.`, { id: e.id, code: "NO_PATH" });
+    }
     const id = targetLabel(route);
     if (id === via.tgw.id) this.stop("route-table", short(found.table!), `The attachment's own subnet sends ${dstIp} back to ${short(via.tgw)}, so it never gets anywhere.`, `${short(exit)} sends ${dstIp} back to the transit gateway it came from.`, { id: found.table!.id, code: "NO_PATH" });
     this.stop("route-table", short(found.table!), `Not simulated: AWS's documentation doesn't say what happens to traffic from a transit gateway that the VPC sends on to ${id}.`, "PacketWalk doesn't simulate traffic from a transit gateway going on to a peering connection or another transit gateway.", { id: found.table!.id, code: "not-simulated" });
@@ -480,6 +515,8 @@ export class Walk {
     if (inAny(NOT_HOSTS, dstIp) || inAny(PUBLIC_POOL, dstIp)) this.stop("internet", dstIp, inAny(PUBLIC_POOL, dstIp) ? "Nothing has this address now. PacketWalk takes the account's public addresses from this block." : "No host on the internet can have this address.", `Nothing answers at ${dstIp}.`);
     this.goTo(INTERNET);
     this.legs.push({ from, via: "internet", srcIp: publicIp, dstIp, ports });
+    const service = serviceAt(dstIp);
+    if (service) return this.reachService(service, publicIp);
     this.step("internet", dstIp, `A host on the internet answers ${this.traffic} (simulated: every one does). It sees ${publicIp} as the client.`, "pass");
   }
 

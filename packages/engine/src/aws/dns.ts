@@ -6,6 +6,7 @@ import { inDomain, lookInZone, vpcsOfZone, zoneForName, zonesOfVpc } from "./hos
 import { publicIpOf, subnetOf } from "./instances";
 import { activePeering } from "./peering";
 import { labelOf, nameOf, newId, REGION, type AwsTopology, type DhcpOptions, type Instance, type Vpc, type VpcPeeringConnection } from "./topology";
+import { serviceNamed } from "./services";
 import { shareTransitGateway } from "./transitGateways";
 import { walk, type AwsTrace, type AwsWalkRequest } from "./walk";
 
@@ -225,6 +226,10 @@ function answer(t: AwsTopology, name: string, asker: Vpc | undefined, path: stri
 /** Without private hosted zones: instances' names, and public DNS. */
 function regularAnswer(t: AwsTopology, name: string, asker: Vpc | undefined): DnsAnswer {
   if (Object.hasOwn(INTERNET_HOSTS, name)) return { address: INTERNET_HOSTS[name] };
+  // A gateway endpoint changes nothing here: through one, instances "access the service using its public endpoint", and only the route differs.
+  // https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html ("Security")
+  const named = serviceNamed(name);
+  if (named) return { address: named.service.address };
   const publicIp = PUBLIC_NAME.exec(name)?.[1];
   if (publicIp) {
     const i = t.instances.find((x) => publicIpOf(t, x) === undash(publicIp));

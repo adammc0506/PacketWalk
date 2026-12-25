@@ -12,6 +12,8 @@ import { internetGatewayProblems } from "./internetGateways";
 import { natGatewayProblems, natGatewaysInVpc } from "./natGateways";
 import { networkAclProblems } from "./networkAcls";
 import { newCidrAndPeerings, peeringProblems, peeringsOf } from "./peering";
+import { bucketProblems } from "./buckets";
+import { vpcEndpointProblems } from "./vpcEndpoints";
 import { prefixListProblems } from "./prefixLists";
 import { routeProblems } from "./routeActions";
 import { routesOf } from "./routes";
@@ -40,7 +42,7 @@ export function createVpc(t: AwsTopology, input: { name?: string; cidr: string }
 }
 
 /**
- * Refused until its instances are terminated and its NAT gateways and transit gateway attachments deleted. Deletes the VPC's subnets, route tables, security groups, network ACLs and internet gateway with it, as the
+ * Refused until its instances are terminated and its NAT gateways and transit gateway attachments deleted. Deletes the VPC's subnets, route tables, security groups, network ACLs, gateway endpoints and internet gateway with it, as the
  * console does (the API and CLI ask for them to be deleted first):
  * https://docs.aws.amazon.com/vpc/latest/userguide/delete-vpc.html
  * Its peering connections go too: https://docs.aws.amazon.com/vpc/latest/peering/delete-vpc-peering-connection.html, which says so of active ones, and of requests to
@@ -56,6 +58,7 @@ export function deleteVpc(t: AwsTopology, id: string): Result {
     ...t, vpcs: t.vpcs.filter((v) => v.id !== id), peeringConnections: t.peeringConnections.filter((p) => !peerings.includes(p)), internetGateways: t.internetGateways.filter((g) => g.vpcId !== id),
     subnets: t.subnets.filter((s) => s.vpcId !== id), routeTables: t.routeTables.filter((r) => r.vpcId !== id),
     securityGroups: t.securityGroups.filter((g) => g.vpcId !== id), networkAcls: t.networkAcls.filter((a) => a.vpcId !== id),
+    vpcEndpoints: t.vpcEndpoints.filter((e) => e.vpcId !== id),
   } };
 }
 
@@ -140,13 +143,13 @@ export function createRouteTable(t: AwsTopology, input: { vpcId: string; name?: 
   return { topology: { ...t, routeTables: [...t.routeTables, rt] }, id: rt.id };
 }
 
-/** Not the main one, and not while subnets are associated: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DeleteRouteTable.html */
+/** Not the main one, and not while subnets are associated: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DeleteRouteTable.html. That page doesn't mention gateway endpoints: here the table leaves theirs. */
 export function deleteRouteTable(t: AwsTopology, id: string): Result {
   if (!t.routeTables.some((r) => r.id === id)) return noTable(id);
   if (t.vpcs.some((v) => v.mainRouteTableId === id)) return refuse("DependencyViolation", `${id} is the main route table of its VPC, which can't be deleted. Make another table the main one first.`);
   const used = t.subnets.filter((s) => s.routeTableId === id);
   if (used.length) return refuse("DependencyViolation", `The routeTable '${id}' has dependencies and cannot be deleted. Disassociate ${used.map(labelOf).join(", ")} first.`);
-  return { topology: { ...t, routeTables: t.routeTables.filter((r) => r.id !== id) } };
+  return { topology: { ...t, routeTables: t.routeTables.filter((r) => r.id !== id), vpcEndpoints: t.vpcEndpoints.map((e) => (e.routeTableIds.includes(id) ? { ...e, routeTableIds: e.routeTableIds.filter((x) => x !== id) } : e)) } };
 }
 
 /**
@@ -182,7 +185,7 @@ export function setTags(t: AwsTopology, id: string, tags: Tag[]): Result {
   return { topology: {
     ...t, vpcs: set(t.vpcs), subnets: set(t.subnets), routeTables: set(t.routeTables),
     securityGroups: set(t.securityGroups), networkAcls: set(t.networkAcls), prefixLists: set(t.prefixLists), dhcpOptions: set(t.dhcpOptions), hostedZones: set(t.hostedZones),
-    internetGateways: set(t.internetGateways), natGateways: set(t.natGateways), peeringConnections: set(t.peeringConnections), transitGateways: set(t.transitGateways), transitGatewayAttachments: set(t.transitGatewayAttachments), transitGatewayRouteTables: set(t.transitGatewayRouteTables), instances: set(t.instances), elasticIps: set(t.elasticIps),
+    internetGateways: set(t.internetGateways), natGateways: set(t.natGateways), peeringConnections: set(t.peeringConnections), transitGateways: set(t.transitGateways), transitGatewayAttachments: set(t.transitGatewayAttachments), transitGatewayRouteTables: set(t.transitGatewayRouteTables), instances: set(t.instances), elasticIps: set(t.elasticIps), vpcEndpoints: set(t.vpcEndpoints), buckets: set(t.buckets),
   } };
 }
 
@@ -202,7 +205,7 @@ export function validate(t: AwsTopology): AwsError[] {
     problems.push(subnetCidrProblem(s.cidr, vpc, t.subnets.slice(0, i).filter((x) => x.vpcId === vpc.id)));
     if (s.routeTableId) { const r = associateRouteTable(t, s.id, s.routeTableId); if (r.error) add(r); }
   });
-  problems.push(...securityGroupProblems(t), ...networkAclProblems(t), ...prefixListProblems(t), ...dnsProblems(t), ...hostedZoneProblems(t), ...internetGatewayProblems(t), ...routeProblems(t), ...instanceProblems(t), ...natGatewayProblems(t), ...elasticIpProblems(t), ...peeringProblems(t), ...transitGatewayProblems(t));
+  problems.push(...securityGroupProblems(t), ...networkAclProblems(t), ...prefixListProblems(t), ...dnsProblems(t), ...hostedZoneProblems(t), ...internetGatewayProblems(t), ...routeProblems(t), ...instanceProblems(t), ...natGatewayProblems(t), ...elasticIpProblems(t), ...peeringProblems(t), ...transitGatewayProblems(t), ...vpcEndpointProblems(t), ...bucketProblems(t));
   for (const r of [...t.vpcs, ...t.subnets, ...t.routeTables, ...t.securityGroups, ...t.networkAcls, ...t.prefixLists, ...t.dhcpOptions, ...t.internetGateways, ...t.natGateways, ...t.peeringConnections, ...t.transitGateways, ...t.transitGatewayAttachments, ...t.transitGatewayRouteTables, ...t.instances, ...t.elasticIps]) problems.push(tagProblem(r.tags));
   return problems.filter((p): p is AwsError => !!p);
 }

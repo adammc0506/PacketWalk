@@ -4,15 +4,18 @@
 // -subnetnetworkaclassociation, -subnetroutetableassociation, -prefixlist, -dhcpoptions, -vpcdhcpoptionsassociation, -vpcpeeringconnection (with aws-properties-ec2-vpcpeeringconnection-vpcpeeringconnectionoptions.html), -transitgateway,
 // -transitgatewayvpcattachment, -transitgatewayroutetable, -transitgatewayroutetableassociation, -transitgatewayroutetablepropagation, -transitgatewayroute and -instance.html.
 // Outside EC2: aws-resource-route53-hostedzone.html (with aws-properties-route53-hostedzone-vpc.html and -hostedzonetag.html) and aws-resource-route53-recordset.html.
+// Also aws-resource-ec2-vpcendpoint.html and aws-resource-s3-bucket.html.
 // Functions are written in full (`Ref:`, `Fn::GetAtt:`), not as `!Ref`, because our YAML reader has no tags.
 import { cidrCovers } from "./cidr";
-import { blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
+import { BUCKET_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
 import { peeringDns } from "./dns";
 import { vpcsOfZone } from "./hostedZones";
 import { gatewayOf } from "./internetGateways";
 import { networkAclFor } from "./networkAcls";
 import { isMain, routeTableFor } from "./routes";
 import { isDefaultGroup } from "./securityGroups";
+import { isAwsManagedList, serviceOf } from "./services";
+import { policyDocument } from "./vpcEndpoints";
 import { attachmentBetween } from "./transitGateways";
 import { REGION, type AwsTopology, type Direction, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Resource, type RulePeer, type SecurityGroup, type SecurityGroupRule, type Tag, type TrafficMatch } from "./topology";
 
@@ -53,8 +56,9 @@ export function toCloudFormation(topology: AwsTopology): string {
   const unique = uniqueNames(logicalId);
   for (const os of Object.keys(IMAGE_PARAMETERS) as OperatingSystem[]) unique(imageParameter(os));
   unique("InstanceType");
+  const listParameters = new Map(managedListsUsed(t).map((s) => [s.list.id, { name: unique(`${s.key} PrefixListId`), service: s }]));
   const names = (kind: string) => namesById(unique, (r: Resource) => `${kind} ${nameWords(r)}`);
-  const [vpc, subnet, table, gateway, eip, nat, group, acl, list, instance, peering, tgw, tgwAttachment, tgwTable, dhcp, zone] = ["Vpc", "Subnet", "RouteTable", "InternetGateway", "ElasticIp", "NatGateway", "SecurityGroup", "NetworkAcl", "PrefixList", "Instance", "Peering", "TransitGateway", "TgwAttachment", "TgwRouteTable", "DhcpOptions", "HostedZone"].map(names);
+  const [vpc, subnet, table, gateway, eip, nat, group, acl, list, instance, peering, tgw, tgwAttachment, tgwTable, dhcp, zone, endpoint, bucket] = ["Vpc", "Subnet", "RouteTable", "InternetGateway", "ElasticIp", "NatGateway", "SecurityGroup", "NetworkAcl", "PrefixList", "Instance", "Peering", "TransitGateway", "TgwAttachment", "TgwRouteTable", "DhcpOptions", "HostedZone", "Endpoint", "Bucket"].map(names);
 
   const lines: string[] = [];
   const comment = (text: string) => lines.push(`  # ${text}`);
@@ -153,7 +157,7 @@ export function toCloudFormation(topology: AwsTopology): string {
 
   // -- Security groups
   const ports = (m: TrafficMatch) => (m.from === undefined ? {} : { FromPort: m.from, ToPort: m.to });
-  const peerOf = (peer: RulePeer, end: "Source" | "Destination") => ("cidr" in peer ? { CidrIp: peer.cidr } : "groupId" in peer ? { [`${end}SecurityGroupId`]: groupRef(peer.groupId) } : { [`${end}PrefixListId`]: ref(list(t.prefixLists.find((p) => p.id === peer.prefixListId)!)) });
+  const peerOf = (peer: RulePeer, end: "Source" | "Destination") => ("cidr" in peer ? { CidrIp: peer.cidr } : "groupId" in peer ? { [`${end}SecurityGroupId`]: groupRef(peer.groupId) } : { [`${end}PrefixListId`]: ref(isAwsManagedList(peer.prefixListId) ? listParameters.get(peer.prefixListId)!.name : list(t.prefixLists.find((p) => p.id === peer.prefixListId)!)) });
   const rule = (r: SecurityGroupRule, direction: Direction) => ({ IpProtocol: r.protocol, ...ports(r), ...peerOf(r.peer, direction === "inbound" ? "Source" : "Destination"), Description: r.description });
   const peeringName = (g: SecurityGroup, r: SecurityGroupRule) => { const p = peeringForRule(t, g, r); return p && peering(p); };
   const namesGroup = (r: SecurityGroupRule) => "groupId" in r.peer;
@@ -238,13 +242,13 @@ export function toCloudFormation(topology: AwsTopology): string {
   }
 
   // -- Route tables
-  const exportedTables = t.routeTables.filter((rt) => !isMain(t, rt) || rt.routes.length || rt.tags.length);
+  const exportedTables = t.routeTables.filter((rt) => !isMain(t, rt) || rt.routes.length || rt.tags.length || t.vpcEndpoints.some((e) => e.routeTableIds.includes(rt.id)));
   for (const rt of exportedTables) {
     if (isMain(t, rt)) comment(`${commentText(rt)} is a main route table. A template can't change the one AWS makes, so this is an extra table, associated with each subnet that followed the main one.`);
     resource(table(rt), "RouteTable", { VpcId: vpcRef(rt.vpcId), Tags: tagList(rt.tags) });
     const { active, blackhole } = splitRoutes(t, rt);
     for (const r of active) {
-      if (r.target.type === "local") continue;
+      if (r.target.type === "local" || r.target.type === "vpc-endpoint") continue;
       const { type, id } = r.target;
       const target = type === "internet-gateway" ? { GatewayId: ref(gateway(t.internetGateways.find((g) => g.id === id)!)) } : type === "vpc-peering-connection" ? { VpcPeeringConnectionId: ref(peering(t.peeringConnections.find((p) => p.id === id)!)) } : type === "transit-gateway" ? { TransitGatewayId: ref(tgw(t.transitGateways.find((g) => g.id === id)!)) } : { NatGatewayId: ref(nat(t.natGateways.find((n) => n.id === id)!)) };
       // "You must declare a dependency on the transit gateway attachment" (-route.html).
@@ -258,16 +262,25 @@ export function toCloudFormation(topology: AwsTopology): string {
     if (used && exportedTables.includes(used)) resource(unique(`${subnet(s)} RouteTable`), "SubnetRouteTableAssociation", { SubnetId: ref(subnet(s)), RouteTableId: ref(table(used)) });
   }
 
+  // -- Gateway endpoints and buckets. AWS adds the endpoint's routes itself.
+  for (const e of t.vpcEndpoints) resource(endpoint(e), "VPCEndpoint", {
+    VpcEndpointType: "Gateway", VpcId: vpcRef(e.vpcId), ServiceName: serviceOf(e.service).serviceName, RouteTableIds: e.routeTableIds.map((id) => ref(table(t.routeTables.find((r) => r.id === id)!))),
+    PolicyDocument: e.policy && (policyDocument(e.policy) as unknown as Yaml), Tags: tagList(e.tags),
+  });
+  if (t.buckets.length) comment(BUCKET_TEXT);
+  for (const b of t.buckets) resource(bucket(b), "AWS::S3::Bucket", { BucketName: b.id, Tags: tagList(b.tags) });
+
   const parameters: { [key: string]: Yaml } = {};
   if (t.instances.length) {
     parameters.InstanceType = { Type: "String", Default: INSTANCE_TYPE };
     // The newest image's id, looked up at deployment: https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/systems-manager-parameter-types.html
     for (const os of Object.keys(IMAGE_PARAMETERS) as OperatingSystem[]) if (t.instances.some((i) => i.os === os)) parameters[imageParameter(os)] = { Type: "AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>", Default: IMAGE_PARAMETERS[os] };
   }
+  for (const { name, service } of listParameters.values()) parameters[name] = { Type: "String", Description: `The ID of AWS's own prefix list ${service.serviceName}. To find it: aws ec2 describe-managed-prefix-lists --filters Name=prefix-list-name,Values=${service.serviceName}` };
   const hasResources = lines.some((l) => !l.startsWith("  #"));
   return [
     "# Generated by PacketWalk. Deploy with:",
-    `#   aws cloudformation deploy --region ${REGION.code} --stack-name packetwalk --template-file main.yaml`,
+    `#   aws cloudformation deploy --region ${REGION.code} --stack-name packetwalk --template-file main.yaml${[...listParameters.values()].map((p, n) => `${n ? "" : " --parameter-overrides"} ${p.name}=<pl-...>`).join("")}`,
     // The only valid value: https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/format-version-structure.html
     'AWSTemplateFormatVersion: "2010-09-09"',
     "Description: A network built in PacketWalk",

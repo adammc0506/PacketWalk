@@ -71,18 +71,18 @@ export function RoutesView({ table, onRemove }: { table: aws.RouteTable; /** Wit
         <table className="grid">
           <thead><tr><th>Destination</th><th>Target</th><th>Status</th>{onRemove && <th><span className="sr-only">Actions</span></th>}</tr></thead>
           <tbody>{routes.map((r) => (
-            <tr key={r.destination} aria-selected={r === hit}>
-              <td className="mono">{r.destination}</td>
+            <tr key={aws.destinationLabel(r)} aria-selected={r === hit}>
+              <td className="mono">{r.prefixListId ? <><a href={awsHref("prefixlists", r.prefixListId)}>{r.prefixListId}</a> ({r.destination})</> : r.destination}</td>
               <td><RouteTargetLink route={r} /></td>
               <td>{stateOf(r) === "active" ? "Active" : "Blackhole"}</td>
-              {onRemove && <td>{r.target.type !== "local" && <button type="button" className="link" aria-label={`Remove the route to ${r.destination}`} onClick={() => onRemove(r.destination)}>Remove</button>}</td>}
+              {onRemove && <td>{r.target.type === "vpc-endpoint" ? <a href={awsHref("endpoints", r.target.id, "routetables")}>Managed by the endpoint</a> : r.target.type !== "local" && <button type="button" className="link" aria-label={`Remove the route to ${r.destination}`} onClick={() => onRemove(r.destination)}>Remove</button>}</td>}
             </tr>
           ))}</tbody>
         </table>
       </div>
       <label className="aws-pick">Which route would an address take?<input className="mono" value={ip} onChange={(e) => setIp(e.target.value)} placeholder="10.0.1.20" /></label>
       <p className="hint" role="status">
-        {!ip.trim() ? "The most specific route that matches wins." : !valid ? "Type a full IPv4 address." : reserved(ip.trim()) ? `${aws.RESERVED_DESTINATION} is reserved by AWS for services such as instance metadata. No route forwards it.` : hit ? `${ip.trim()} takes ${hit.destination}, to ${aws.targetLabel(hit)}.${stateOf(hit) === "blackhole" ? " That target isn't available, so the traffic goes nowhere." : ""}` : `No route matches ${ip.trim()}, so this table has nowhere to send it.`}
+        {!ip.trim() ? "The most specific route that matches wins." : !valid ? "Type a full IPv4 address." : reserved(ip.trim()) ? `${aws.RESERVED_DESTINATION} is reserved by AWS for services such as instance metadata. No route forwards it.` : hit ? `${ip.trim()} takes ${aws.destinationLabel(hit)}, to ${aws.targetLabel(hit)}.${stateOf(hit) === "blackhole" ? " That target isn't available, so the traffic goes nowhere." : ""}` : `No route matches ${ip.trim()}, so this table has nowhere to send it.`}
       </p>
     </>
   );
@@ -98,6 +98,8 @@ function RouteTargetLink({ route }: { route: aws.Route }) {
   if (peering) return <ResourceLink page="peerings" of={peering} />;
   const tgw = target.type === "transit-gateway" ? t.transitGateways.find((g) => g.id === target.id) : undefined;
   if (tgw) return <ResourceLink page="transitgateways" of={tgw} />;
+  const endpoint = target.type === "vpc-endpoint" ? t.vpcEndpoints.find((e) => e.id === target.id) : undefined;
+  if (endpoint) return <ResourceLink page="endpoints" of={endpoint} />;
   const igw = target.type === "internet-gateway" ? t.internetGateways.find((g) => g.id === target.id) : undefined;
   return igw ? <ResourceLink page="internetgateways" of={igw} /> : <span className="mono">{aws.targetLabel(route)}</span>;
 }
@@ -173,7 +175,7 @@ export function RouteTablePage({ id, tab = "details" }: { id: string; tab?: stri
         <>
           <RoutesView table={rt} onRemove={(destination) => run((d) => aws.deleteRoute(d, id, destination))} />
           <RouteForm table={rt} run={run} />
-          <p className="hint">The local routes keep the VPC connected inside and follow its CIDR blocks. A blackhole route is one whose target is gone or detached. Network interfaces as targets, prefix lists as destinations, and replacing a local route's target aren't simulated.</p>
+          <p className="hint">The local routes keep the VPC connected inside and follow its CIDR blocks. A blackhole route is one whose target is gone or detached. A route to an AWS service's prefix list (pl-...) comes from a gateway endpoint: change it on the endpoint's page. Network interfaces as targets, your own prefix lists as destinations, and replacing a local route's target aren't simulated.</p>
         </>
       )}
       {tab === "associations" && (

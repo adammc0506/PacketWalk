@@ -79,12 +79,13 @@ export interface Subnet extends Resource {
 }
 
 /** Where a route sends traffic. */
-export type RouteTarget = { type: "local" } | { type: "internet-gateway" | "nat-gateway" | "vpc-peering-connection" | "transit-gateway"; id: string };
-export interface Route { destination: Cidr; target: RouteTarget }
+export type RouteTarget = { type: "local" } | { type: "internet-gateway" | "nat-gateway" | "vpc-peering-connection" | "transit-gateway" | "vpc-endpoint"; id: string };
+/** `prefixListId`: an endpoint route, whose destination is really that list. `destination` is the list's one range. Such routes are never stored: see `routesOf`. */
+export interface Route { destination: Cidr; target: RouteTarget; prefixListId?: string }
 
 export interface RouteTable extends Resource {
   vpcId: string;
-  /** Routes someone added. The local routes aren't stored: they always follow the VPC's CIDR blocks (see `routesOf`). */
+  /** Routes someone added. Local routes aren't stored, because they always follow the VPC's CIDR blocks, nor are those of gateway endpoints, which follow the endpoint (see `routesOf`). */
   routes: Route[];
 }
 
@@ -194,6 +195,24 @@ export interface TransitGatewayRouteTable extends Resource {
   routes: { destination: Cidr; attachmentId?: string }[];
 }
 
+/** The services with gateway endpoints. More about them: services.ts. */
+export type EndpointService = "s3" | "dynamodb";
+/** A custom endpoint policy, kept to buckets: only these ("Allow"), or all but these ("Deny"). */
+export interface EndpointPolicy { effect: "Allow" | "Deny"; buckets: string[] }
+
+/** A gateway endpoint: a route to the service in each of its route tables. Rules: vpcEndpoints.ts. */
+export interface VpcEndpoint extends Resource {
+  type: "gateway";
+  vpcId: string;
+  service: EndpointService;
+  routeTableIds: string[];
+  /** Absent for the default policy, which allows full access. */
+  policy?: EndpointPolicy;
+}
+
+/** An S3 general purpose bucket. Its id is its name. It's in the Region, and in no VPC. */
+export type Bucket = Resource;
+
 export type OperatingSystem = "Amazon Linux" | "Ubuntu" | "Windows";
 /** A port something on the instance answers on. Simulated: AWS knows nothing about it. */
 export interface ListeningPort { protocol: "tcp" | "udp"; port: number }
@@ -252,9 +271,11 @@ export interface AwsTopology {
   transitGatewayRouteTables: TransitGatewayRouteTable[];
   instances: Instance[];
   elasticIps: ElasticIp[];
+  vpcEndpoints: VpcEndpoint[];
+  buckets: Bucket[];
 }
 
-export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayRouteTables: [], instances: [], elasticIps: [] });
+export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayRouteTables: [], instances: [], elasticIps: [], vpcEndpoints: [], buckets: [] });
 
 /**
  * Fill in what a save from an older version lacks. Everything already in it is kept.
@@ -285,5 +306,5 @@ export const shownName = (r: Resource & { name?: string }): string => r.name || 
 export const labelOf = (r: Resource & { name?: string }): string => (shownName(r) ? `${shownName(r)} (${r.id})` : r.id);
 
 /** A new id in the form AWS uses, such as vpc-010e1791024eb0af9: https://docs.aws.amazon.com/cli/latest/reference/ec2/create-vpc.html */
-export const newId = (prefix: "vpc" | "subnet" | "rtb" | "sg" | "sgr" | "acl" | "pl" | "dopt" | "igw" | "nat" | "pcx" | "tgw" | "tgw-attach" | "tgw-rtb" | "i" | "eni" | "eipalloc"): string =>
+export const newId = (prefix: "vpc" | "subnet" | "rtb" | "sg" | "sgr" | "acl" | "pl" | "dopt" | "igw" | "nat" | "pcx" | "tgw" | "tgw-attach" | "tgw-rtb" | "vpce" | "i" | "eni" | "eipalloc"): string =>
   `${prefix}-0${Array.from({ length: 16 }, () => Math.floor(Math.random() * 16).toString(16)).join("")}`;

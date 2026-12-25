@@ -24,6 +24,8 @@ export const QUOTAS = {
   routesPerRouteTable: 500,
   /** https://docs.aws.amazon.com/vpc/latest/tgw/transit-gateway-quotas.html. Its other quotas (5,000 attachments, 10,000 routes) are out of reach here. */
   transitGatewaysPerAccount: 5, transitGatewaysPerVpc: 5, tgwRouteTablesPerTgw: 20,
+  /** https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-limits-endpoints.html */
+  gatewayEndpointsPerRegion: 20,
   securityGroupsPerInterface: 5,
   prefixListsPerRegion: 100, entriesPerPrefixList: 1000,
 } as const;
@@ -43,6 +45,7 @@ export const noDhcpOptions = (id: string) => refuse("InvalidDhcpOptionID.NotFoun
 export const noGateway = (id: string) => refuse("InvalidInternetGatewayID.NotFound", `The internetGateway ID '${id}' does not exist`);
 export const noNatGateway = (id: string) => refuse("InvalidNatGatewayID.NotFound", `The NAT gateway ID '${id}' does not exist`);
 export const noPeering = (id: string) => refuse("InvalidVpcPeeringConnectionID.NotFound", `The vpcPeeringConnection ID '${id}' does not exist`);
+export const noEndpoint = (id: string) => refuse("InvalidVpcEndpointId.NotFound", `The Vpc Endpoint Id '${id}' does not exist`);
 export const noInstance = (id: string) => refuse("InvalidInstanceID.NotFound", `The instance ID '${id}' does not exist`);
 export const noAllocation = (id: string) => refuse("InvalidAllocationID.NotFound", `The allocation ID '${id}' does not exist`);
 

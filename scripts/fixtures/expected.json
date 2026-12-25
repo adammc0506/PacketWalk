@@ -331,6 +331,16 @@
       "heading": "NAT gateways"
     },
     {
+      "label": "Endpoints",
+      "address": "#/aws/endpoints",
+      "heading": "Endpoints"
+    },
+    {
+      "label": "General purpose buckets",
+      "address": "#/aws/buckets",
+      "heading": "General purpose buckets"
+    },
+    {
       "label": "Peering connections",
       "address": "#/aws/peerings",
       "heading": "Peering connections"

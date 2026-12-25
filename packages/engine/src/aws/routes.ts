@@ -1,15 +1,22 @@
 // Which route table a subnet uses, what's in it, and which route a packet takes.
 import { cidrContains, parseCidr, type Cidr } from "../shared/ip";
+import { serviceOf } from "./services";
 import type { AwsTopology, Route, RouteTable, Subnet, Vpc } from "./topology";
 
 /**
  * All routes in a table, most specific first. Every table has a local route for each of the VPC's CIDR blocks, so adding a block adds
  * its route everywhere: https://docs.aws.amazon.com/vpc/latest/userguide/subnet-route-tables.html
+ * A gateway endpoint has a route in each of its tables, to the service's prefix list. It comes after one that someone added for exactly the same range: "If there is a route that
+ * specifies the exact IP address range for the service [...] that route takes precedence over the endpoint route" (https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html).
  */
 export function routesOf(t: AwsTopology, rt: RouteTable): Route[] {
   const vpc = t.vpcs.find((v) => v.id === rt.vpcId);
   const local = (vpc?.cidrs ?? []).map((destination): Route => ({ destination, target: { type: "local" } }));
-  return [...local, ...rt.routes].sort((a, b) => parseCidr(b.destination).prefix - parseCidr(a.destination).prefix);
+  const endpoints = t.vpcEndpoints.filter((e) => e.routeTableIds.includes(rt.id)).map((e): Route => {
+    const { list } = serviceOf(e.service);
+    return { destination: list.entries[0].cidr, prefixListId: list.id, target: { type: "vpc-endpoint", id: e.id } };
+  });
+  return [...local, ...rt.routes, ...endpoints].sort((a, b) => parseCidr(b.destination).prefix - parseCidr(a.destination).prefix);
 }
 
 export const isMain = (t: AwsTopology, rt: RouteTable): boolean => t.vpcs.some((v) => v.mainRouteTableId === rt.id);
@@ -59,7 +66,8 @@ export const RESERVED_DESTINATION: Cidr = "169.254.168.0/22";
  * The route itself stays: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_Route.html
  */
 export function routeState(t: AwsTopology, rt: RouteTable, { target }: Route): "active" | "blackhole" {
-  if (target.type === "local") return "active";
+  // An endpoint's routes go when it does, so its target is always there.
+  if (target.type === "local" || target.type === "vpc-endpoint") return "active";
   // "You can add a route for a VPC peering connection that's in the `pending-acceptance` state. However, the route has a state of `blackhole`, and has no effect
   // until the VPC peering connection is in the `active` state": https://docs.aws.amazon.com/vpc/latest/peering/vpc-peering-routing.html
   if (target.type === "vpc-peering-connection") return t.peeringConnections.some((p) => p.id === target.id && p.status === "active" && (p.requesterVpcId === rt.vpcId || p.accepterVpcId === rt.vpcId)) ? "active" : "blackhole";
@@ -81,5 +89,8 @@ export function isPublicSubnet(t: AwsTopology, subnet: Subnet): boolean {
 }
 
 export const targetLabel = (r: Route): string => (r.target.type === "local" ? "local" : r.target.id);
+
+/** Where a route is for, as the console shows it: a prefix list by its id. */
+export const destinationLabel = (r: Route): string => r.prefixListId ?? r.destination;
 
 export const vpcOf = (t: AwsTopology, r: { vpcId: string }): Vpc | undefined => t.vpcs.find((v) => v.id === r.vpcId);

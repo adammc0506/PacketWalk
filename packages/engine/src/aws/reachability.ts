@@ -83,6 +83,7 @@ export const EXPLANATIONS: Record<Explanation["code"], string> = {
   TGW_ATTACH_MISSING_TGW_RTB_ASSOCIATION: "The transit gateway attachment isn't associated with a transit gateway route table.",
   TGW_ROUTE_AZ_RESTRICTION: "The transit gateway's attachment has no subnet in the Availability Zone the traffic comes from.",
   TGW_RTB_BAD_STATE_ROUTE: "The transit gateway route table has a route to the destination, but it doesn't work: it's a blackhole.",
+  VPCE_GATEWAY_PROTOCOL_RESTRICTION: "A gateway endpoint accepts only TCP and ping.",
   TGW_RTB_NO_ROUTE_TO_TGW_ATTACHMENT: "The transit gateway route table has no route that leads to the destination's attachment.",
   UNASSOCIATED_COMPONENT: "The component isn't associated with a VPC.",
 };
@@ -157,6 +158,11 @@ class AnalysisWalk extends Walk {
     if (to.type === "nat") this.refuseAtNat(to.at, to.ip ?? "");
     this.securityGroups(to.at, "inbound", srcIp, groups);
     this.delivered = { instanceId: to.at.id, sourceIp: srcIp };
+  }
+
+  /** The analyzer takes a VPC endpoint as a destination, but the guide doesn't say what it makes of an address of the service behind one. */
+  override throughEndpoint(_from: Node, dstIp: string, _srcIp: string, _ports: Ports, id: string): void {
+    this.unsimulated(`The traffic gets as far as the gateway endpoint ${id}. AWS's documentation doesn't say what the result is for ${dstIp}, an address of the service behind it. Test it from the instance's terminal instead.`);
   }
 
   override refuseAtNat(nat: NatGateway, ip: string): never {

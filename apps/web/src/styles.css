@@ -717,10 +717,12 @@ label.check input { width: auto; }
 .i-instance { background: #b1460e; } .i-instance::before { content: "▣"; font-size: 1.15em; }
 .i-peer { background: #1f6f5c; } .i-peer::before { content: "⇌"; font-size: 1.15em; }
 .i-tgw { background: #7a3e9d; } .i-tgw::before { content: "✳"; font-size: 1.1em; }
+.i-vpce { background: #00607a; } .i-vpce::before { content: "⇥"; font-size: 1.15em; }
+.i-s3 { background: #4b6b1f; } .i-s3::before { content: "S3"; }
 .i-eip { background: #6d5a00; } .i-eip::before { content: "IP"; }
-.igw-box, .nat-box, .peering-box, .tgw-box, .zone-box, .instance-box { fill: var(--surface); stroke: var(--line-strong); }
+.igw-box, .nat-box, .peering-box, .tgw-box, .zone-box, .endpoint-box, .instance-box { fill: var(--surface); stroke: var(--line-strong); }
 .aws-map .on-path { stroke-width: 2; } .aws-map .on-path.ok { stroke: var(--good); } .aws-map .on-path.bad { stroke: var(--bad); }
-.instance-box.stopped, .peering-box.pending, .zone-box.pending { stroke-dasharray: 3 3; }
+.instance-box.stopped, .peering-box.pending, .zone-box.pending, .endpoint-box.pending { stroke-dasharray: 3 3; }
 .aws-ips { font-size: 10.5px; fill: var(--text-2); font-family: var(--mono); }
 .subnet-kind.public { fill: var(--text); font-weight: 600; }
 .aws-groups { border: 0; padding: 0; margin: 12px 0; }

@@ -1532,11 +1532,101 @@ async function awsZones(browser) {
   await s.ctx.close();
 }
 
+/** Step 4.2a: S3 traffic moves from the NAT gateway to a gateway endpoint, starting from a 4.1b save (no lists of endpoints or buckets). */
+async function awsEndpoints(browser) {
+  const label = (t) => `aws endpoints: ${t}`;
+  const all = [{ number: 100, protocol: "-1", cidr: "0.0.0.0/0", action: "allow" }];
+  const any = (id) => [{ id, protocol: "-1", peer: { cidr: "0.0.0.0/0" } }];
+  const tags = (x) => [{ key: "Name", value: x }];
+  const topology = {
+    region: "eu-west-2", prefixLists: [], dhcpOptions: [], hostedZones: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayRouteTables: [], peeringConnections: [],
+    vpcs: [{ id: "vpc-1", tags: tags("shop"), cidrs: ["10.1.0.0/16"], mainRouteTableId: "rtb-1", defaultNetworkAclId: "acl-1" }],
+    subnets: [{ id: "subnet-1", tags: tags("public"), vpcId: "vpc-1", az: "eu-west-2a", cidr: "10.1.1.0/24" }, { id: "subnet-2", tags: tags("private"), vpcId: "vpc-1", az: "eu-west-2a", cidr: "10.1.2.0/24", routeTableId: "rtb-2" }],
+    routeTables: [{ id: "rtb-1", tags: [], vpcId: "vpc-1", routes: [{ destination: "0.0.0.0/0", target: { type: "internet-gateway", id: "igw-1" } }] }, { id: "rtb-2", tags: tags("private"), vpcId: "vpc-1", routes: [{ destination: "0.0.0.0/0", target: { type: "nat-gateway", id: "nat-1" } }] }],
+    securityGroups: [{ id: "sg-1", tags: [], vpcId: "vpc-1", name: "default", description: "default VPC security group", inbound: any("sgr-1"), outbound: any("sgr-2") }],
+    networkAcls: [{ id: "acl-1", tags: [], vpcId: "vpc-1", inbound: all, outbound: all }],
+    internetGateways: [{ id: "igw-1", tags: [], vpcId: "vpc-1" }],
+    natGateways: [{ id: "nat-1", tags: tags("nat"), vpcId: "vpc-1", availabilityMode: "zonal", subnetId: "subnet-1", networkInterfaceId: "eni-9", privateIp: "10.1.1.9" }],
+    elasticIps: [{ id: "eipalloc-1", tags: [], publicIp: "203.0.113.5", natGatewayId: "nat-1" }],
+    instances: [{ id: "i-1", tags: tags("app"), subnetId: "subnet-2", state: "running", os: "Amazon Linux", listening: [], networkInterface: { id: "eni-1", privateIp: "10.1.2.10", securityGroupIds: ["sg-1"], autoAssignPublicIp: false } }],
+  };
+  const s = await open(browser, { "packetwalk.aws.sandbox.v1": JSON.stringify({ topology, startId: "empty", visited: [] }) });
+  const main = s.page.locator("main");
+  const submit = (name) => main.locator("form").getByRole("button", { name, exact: true }).click();
+  const shows = async (text, what) => check(await until(async () => (await main.innerText()).includes(text)), label(what));
+  const last = () => main.locator('.term [role="log"] > div').last().innerText({ timeout: 1000 }).catch(() => "");
+  const says = async (line, text, what) => { await main.locator(".term-input").fill(line); await main.locator(".term-input").press("Enter"); check(await until(async () => (await last()).includes(line) && (await last()).includes(text)), label(what)); };
+  const terminal = () => go(s, "#/aws/instances/i-1/terminal");
+  const ls = "aws s3 ls s3://shop-data";
+
+  await go(s, "#/aws/buckets");
+  await main.getByRole("button", { name: "Create bucket", exact: true }).first().click();
+  await main.getByLabel("Bucket name", { exact: true }).fill("Shop_Data");
+  await submit("Create bucket");
+  await shows("InvalidBucketName", "a wrong bucket name is refused");
+  await main.getByLabel("Bucket name", { exact: true }).fill("shop-data");
+  await submit("Create bucket");
+  await headingIs(s, label("the bucket has a page"), (h) => h === "shop-data | Properties", false);
+  await terminal();
+  await says(ls, "over the public endpoint, from 203.0.113.5", "without an endpoint S3 traffic uses the NAT gateway");
+
+  await go(s, "#/aws/endpoints");
+  await main.getByRole("button", { name: "Create endpoint", exact: true }).first().click();
+  await main.getByLabel("Name (optional)", { exact: true }).fill("s3");
+  await submit("Create endpoint");
+  await headingIs(s, label("the endpoint has a page"), (h) => h === "s3 | Details", false);
+  const id = (await s.page.evaluate(() => window.location.hash)).split("/")[3];
+  await shows("No route table uses this endpoint", "it says that no route table uses it");
+  await shows("doesn't have both on", "it says that the VPC's DNS settings are off");
+  await terminal();
+  await says(ls, "over the public endpoint", "an endpoint without route tables changes nothing");
+  await go(s, `#/aws/endpoints/${id}/routetables`);
+  const box = main.getByRole("checkbox", { name: /rtb-2/ });
+  check(((await box.boundingBox()) ?? { width: 0 }).width > 10, label("the route tables have visible check boxes"));
+  await box.check();
+  await submit("Modify route tables");
+  check(await until(async () => main.locator("form").getByRole("button", { name: "Modify route tables", exact: true }).isDisabled()), label("a route table is associated"));
+  await terminal();
+  await says(ls, "through the gateway endpoint s3", "S3 traffic now uses the endpoint");
+  await go(s, "#/aws/map");
+  check(await until(async () => (await main.locator(".aws-map .endpoint-box.on-path.ok").count()) === 1 && (await main.locator(".aws-map .nat-box.on-path").count()) === 0), label("the map draws the test to the endpoint"));
+  await go(s, "#/aws/routetables/rtb-2/routes");
+  await shows("Managed by the endpoint", "the route table lists the endpoint route, without a Remove button");
+  await go(s, `#/aws/endpoints/${id}/policy`);
+  await main.getByRole("combobox", { name: "Policy", exact: true }).selectOption("Deny");
+  await main.getByRole("textbox", { name: "Bucket names", exact: true }).fill("shop-data");
+  await submit("Save");
+  await shows("arn:aws:s3:::shop-data/*", "the policy is shown as JSON");
+  await terminal();
+  await says(ls, "AccessDenied", "the policy denies the bucket");
+  await says("curl https://dynamodb.eu-west-2.amazonaws.com/", "Amazon DynamoDB works, over the public endpoint", "DynamoDB still goes the old way");
+  await go(s, "#/aws/securitygroups/sg-1/outbound");
+  await main.getByRole("button", { name: "Add rule", exact: true }).click();
+  await main.getByRole("combobox", { name: "Type", exact: true }).selectOption("HTTPS");
+  await main.getByRole("combobox", { name: "Destination type", exact: true }).selectOption("prefixListId");
+  await submit("Save rule");
+  check(await until(async () => (await main.locator("form.panel").getByRole("button", { name: "Save rule" }).count()) === 0 && (await main.innerText()).includes("com.amazonaws.eu-west-2.s3")), label("a rule can name AWS's prefix list"));
+  await go(s, `#/aws/endpoints/${id}`);
+  await everyTab(s, "aws endpoint", true);
+  await go(s, "#/aws/prefixlists/pl-00000053");
+  await headingIs(s, label("AWS's prefix list has a page"), (h) => h.startsWith("com.amazonaws.eu-west-2.s3"), false);
+  await go(s, "#/aws/export");
+  for (const type of ["AWS::EC2::VPCEndpoint", "AWS::S3::Bucket", "S3PrefixListId"]) await shows(type, `the export has ${type}`);
+  await s.page.reload();
+  await go(s, `#/aws/endpoints/${id}`);
+  await main.getByRole("button", { name: "Delete VPC endpoint", exact: true }).click();
+  await headingIs(s, label("back to the list after deleting"), (h) => h === "Endpoints", false);
+  await terminal();
+  await says(ls, "over the public endpoint", "without the endpoint it's the NAT gateway again");
+  noErrors(s, "aws endpoints");
+  await s.ctx.close();
+}
+
 (async () => {
   const started = Date.now();
   const browser = await chromium.launch();
   // Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

@@ -5,6 +5,7 @@ import { isDefaultGroup, isStaleRule } from "./securityGroups";
 import { gatewayOf } from "./internetGateways";
 import { newDefaultNetworkAcl } from "./defaults";
 import { routeState } from "./routes";
+import { AWS_SERVICES, type AwsService } from "./services";
 import { labelOf, shownName, type AwsTopology, type HostedZone, type Instance, type NetworkAcl, type OperatingSystem, type Resource, type Route, type RouteTable, type SecurityGroup, type SecurityGroupRule, type TrafficMatch, type TransitGateway, type TransitGatewayRouteTable, type Vpc, type VpcPeeringConnection } from "./topology";
 
 /**
@@ -86,6 +87,10 @@ export const HOSTNAMES_TEXT = (v: Vpc): string => `${commentText(v)}: DNS hostna
 
 /** A hosted zone needs a VPC to be private. "VPCs" left out would make a public zone (aws-resource-route53-hostedzone.html), so one whose VPCs are all gone isn't exported. */
 export const LONE_ZONE_TEXT = (z: HostedZone): string => `Left out: the private hosted zone ${commentText(z)}. Its VPCs were deleted, and without one it would be public.`;
+
+/** AWS-managed prefix lists that security group rules name. Their ids differ by Region, and PacketWalk's are simulated. */
+export const managedListsUsed = (t: AwsTopology): AwsService[] => AWS_SERVICES.filter((s) => t.securityGroups.some((g) => [...g.inbound, ...g.outbound].some((r) => "prefixListId" in r.peer && r.peer.prefixListId === s.list.id)));
+export const BUCKET_TEXT = "No two AWS accounts can have a bucket with the same name, so change any name below that turns out to be taken.";
 
 const traffic = ({ protocol, from, to }: TrafficMatch) => [protocol, from, to];
 

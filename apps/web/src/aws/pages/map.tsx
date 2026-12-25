@@ -19,10 +19,10 @@ const inSubnet = (t: aws.AwsTopology, s: aws.Subnet) => t.instances.filter((i) =
 
 const columnX = (n: number) => EDGE + PAD + n * (COL + GAP);
 const natsIn = (t: aws.AwsTopology, s: aws.Subnet) => t.natGateways.flatMap((n) => (n.availabilityMode === "zonal" && n.subnetId === s.id ? [n] : []));
-/** Regional NAT gateways, peering connections and transit gateways are in no subnet: they get rows of their own above the zones, three to a row. A connection has a badge in both its VPCs, and a transit gateway or private hosted zone one in each of its VPCs. */
+/** Regional NAT gateways, gateway endpoints, peering connections and transit gateways are in no subnet: they get rows of their own above the zones, three to a row. A connection has a badge in both its VPCs, and a transit gateway or private hosted zone one in each of its VPCs. */
 const regionalIn = (t: aws.AwsTopology, v: aws.Vpc) => aws.natGatewaysInVpc(t, v.id).flatMap((n) => (n.availabilityMode === "regional" ? [n] : []));
 const peeringsIn = (t: aws.AwsTopology, v: aws.Vpc) => aws.peeringsOf(t, v.id).filter((p) => p.status !== "failed");
-const badgesIn = (t: aws.AwsTopology, v: aws.Vpc) => [...regionalIn(t, v), ...peeringsIn(t, v), ...aws.attachmentsInVpc(t, v.id), ...aws.zonesOfVpc(t, v.id)];
+const badgesIn = (t: aws.AwsTopology, v: aws.Vpc) => [...regionalIn(t, v), ...peeringsIn(t, v), ...aws.attachmentsInVpc(t, v.id), ...aws.zonesOfVpc(t, v.id), ...aws.endpointsInVpc(t, v.id)];
 const headHeight = (t: aws.AwsTopology, v: aws.Vpc) => HEAD + Math.ceil(badgesIn(t, v).length / aws.AVAILABILITY_ZONES.length) * BADGE;
 
 /** Shorten `text` to `max` characters; the whole of it stays in the tooltip. */
@@ -81,7 +81,7 @@ export function AwsMap({ vpcs }: { vpcs: aws.Vpc[] }) {
             {badgesIn(t, v).map((r, k) => {
               const across = aws.AVAILABILITY_ZONES.length;
               const at = { x: EDGE + PAD + (k % across) * (COL + GAP), y: y + HEAD + Math.floor(k / across) * BADGE };
-              return "records" in r ? <ZoneBadge key={r.id} zone={r} vpc={v} {...at} /> : "transitGatewayId" in r ? <TransitBadge key={r.id} attachment={r} {...at} /> : "status" in r ? <PeeringBadge key={r.id} peering={r} vpc={v} {...at} /> : <NatBadge key={r.id} nat={r} {...at} />;
+              return "service" in r ? <EndpointBadge key={r.id} endpoint={r} {...at} /> : "records" in r ? <ZoneBadge key={r.id} zone={r} vpc={v} {...at} /> : "transitGatewayId" in r ? <TransitBadge key={r.id} attachment={r} {...at} /> : "status" in r ? <PeeringBadge key={r.id} peering={r} vpc={v} {...at} /> : <NatBadge key={r.id} nat={r} {...at} />;
             })}
             {zones.map((subnets, i) => {
               const x = EDGE + PAD + i * (COL + GAP);
@@ -251,6 +251,18 @@ function ZoneBadge({ zone: z, vpc, x, y }: { zone: aws.HostedZone; vpc: aws.Vpc;
   );
 }
 
+function EndpointBadge({ endpoint: e, x, y }: { endpoint: aws.VpcEndpoint; x: number; y: number }) {
+  const unused = e.routeTableIds.length === 0;
+  return (
+    <a href={awsHref("endpoints", e.id)}>
+      <title>{`Gateway endpoint ${aws.labelOf(e)} for ${aws.serviceOf(e.service).label}: ${unused ? "no route table uses it" : `${e.routeTableIds.length} route table(s)`}`}</title>
+      <rect x={x} y={y} width={COL} height={36} rx="8" className={`endpoint-box${unused ? " pending" : ""}${useOnPath(e.id)}`} />
+      <text x={x + 10} y={y + 15} className="az-name">⇥ {aws.serviceOf(e.service).label}{unused ? " (no routes)" : ""}</text>
+      <text x={x + 10} y={y + 30} className="vm-ip">{shown(e, 26)}</text>
+    </a>
+  );
+}
+
 function NatRow({ nat, x, y }: { nat: aws.ZonalNatGateway; x: number; y: number }) {
   const { topology: t } = useAwsStore();
   const publicIp = aws.natElasticIp(t, nat)?.publicIp;
@@ -288,7 +300,7 @@ export function AwsMapPage() {
     <BladeLayout home={awsHref()} crumbs={[{ label: "Network map" }]} title="Network map" type="Live map of this network: click anything to open it" icon="i-map">
       {t.vpcs.length === 0 ? <Empty>Nothing to draw yet. <a href={awsHref("vpcs")}>Create a VPC</a></Empty> : (
         <>
-          <p className="hint">Each subnet sits in one Availability Zone's column. ⇄ is the route table it uses, ⛨ its network ACL, ⇌ a peering connection to another VPC, ✳ a transit gateway with the zones it's attached in, and ◎ a private hosted zone. A public subnet is one whose route table has a route to an internet gateway. Test a connection in an instance's Terminal tab, or analyze a path in <a href={awsHref("reachability")}>Reachability Analyzer</a>, and its path appears here: green if it works, red with a cross where it stops.</p>
+          <p className="hint">Each subnet sits in one Availability Zone's column. ⇄ is the route table it uses, ⛨ its network ACL, ⇌ a peering connection to another VPC, ✳ a transit gateway with the zones it's attached in, ◎ a private hosted zone, and ⇥ a gateway endpoint to an AWS service. A public subnet is one whose route table has a route to an internet gateway. Test a connection in an instance's Terminal tab, or analyze a path in <a href={awsHref("reachability")}>Reachability Analyzer</a>, and its path appears here: green if it works, red with a cross where it stops.</p>
           <AwsMap vpcs={t.vpcs} />
         </>
       )}

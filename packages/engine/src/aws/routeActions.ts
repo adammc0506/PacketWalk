@@ -3,7 +3,7 @@ import type { Cidr } from "../shared/ip";
 import { canonicalCidr, cidrCovers } from "./cidr";
 import { noGateway, noNatGateway, noPeering, noTable, QUOTAS, replace } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
-import { RESERVED_DESTINATION, routesOf } from "./routes";
+import { RESERVED_DESTINATION, routesOf, targetLabel } from "./routes";
 import type { AwsTopology, Route, RouteTable, RouteTarget } from "./topology";
 
 /** The API has a parameter per kind of target, and a route has one target: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateRoute.html */
@@ -47,7 +47,8 @@ function targetProblem(t: AwsTopology, rt: RouteTable, { type, id }: Exclude<Rou
 function destinationProblem(cidr: Cidr, routes: Route[]): AwsError | null {
   const bad = (message: string): AwsError => ({ code: "InvalidParameterValue", message });
   if (cidrCovers(RESERVED_DESTINATION, cidr)) return bad(`${cidr} is inside ${RESERVED_DESTINATION}, which AWS reserves for services such as instance metadata. No route can be added for it.`);
-  if (routes.some((r) => r.destination === cidr)) return { code: "RouteAlreadyExists", message: `The route identified by ${cidr} already exists.` };
+  // An endpoint route for the same range isn't in the way: its destination is a prefix list, and the new route wins (see `routesOf`).
+  if (routes.some((r) => r.destination === cidr && !r.prefixListId)) return { code: "RouteAlreadyExists", message: `The route identified by ${cidr} already exists.` };
   return null;
 }
 
@@ -82,6 +83,9 @@ function addedRoute(t: AwsTopology, routeTableId: string, destination: Cidr): { 
   const rt = t.routeTables.find((r) => r.id === routeTableId);
   if (!rt) return noTable(routeTableId);
   if (rt.routes.some((r) => r.destination === destination)) return { rt };
+  // "You cannot modify or delete them": https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html
+  const endpoint = routesOf(t, rt).find((r) => r.prefixListId && (r.prefixListId === destination || r.destination === destination));
+  if (endpoint) return refuse("InvalidParameterValue", `The route to ${endpoint.prefixListId} belongs to ${targetLabel(endpoint)}. To remove it, take ${routeTableId} out of the endpoint's route tables.`);
   if (routesOf(t, rt).some((r) => r.destination === destination)) return refuse("InvalidParameterValue", `${destination} is a local route. You can only change or remove routes that you've added.`);
   return refuse("InvalidRoute.NotFound", `No route with destination-cidr-block ${destination} in route table ${routeTableId}`);
 }

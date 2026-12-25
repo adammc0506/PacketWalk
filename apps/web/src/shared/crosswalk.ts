@@ -116,12 +116,12 @@ export const CROSSWALK: CrossTopic[] = [
   ] },
   { id: "private", title: "Private access and DNS", rows: [
     {
-      id: "endpoints", azure: { name: "Private endpoints", page: "privateendpoints" }, aws: { name: "VPC endpoints", page: "endpoints" },
+      id: "endpoints", azure: { name: "Private endpoints", page: "privateendpoints" }, aws: { name: "VPC endpoints", page: "endpoints", built: true },
       difference: "An Azure private endpoint is a network interface with a private IP address. An AWS interface endpoint works the same way, with one in each subnet you pick. For S3 and DynamoDB, AWS also has gateway endpoints: a route in your route table, at no extra charge, that on-premises networks can't use.",
       sources: [`${LEARN}private-link/private-endpoint-overview`, `${AWS}vpc/latest/privatelink/vpc-endpoints-s3.html`, `${AWS}vpc/latest/privatelink/create-interface-endpoint.html`],
     },
     {
-      id: "storage", azure: { name: "Storage accounts", page: "storage" }, aws: { name: "S3 buckets", page: "buckets" },
+      id: "storage", azure: { name: "Storage accounts", page: "storage" }, aws: { name: "S3 buckets", page: "buckets", built: true },
       difference: "By default a storage account accepts connections from any network (requests must still be authorised), and network rules narrow that. A new S3 bucket blocks public access until someone changes it.",
       sources: [`${LEARN}storage/common/storage-network-security`, `${AWS}AmazonS3/latest/userguide/access-control-block-public-access.html`],
     },
