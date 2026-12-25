@@ -795,11 +795,59 @@ async function awsNat(browser) {
   await s.ctx.close();
 }
 
+/** Step 1.4: both export formats, from a network with changed defaults, an instance and a NAT gateway. */
+async function awsExport(browser) {
+  const label = (t) => `aws export: ${t}`;
+  const empty = await open(browser);
+  await go(empty, "#/aws/export");
+  check(await until(async () => (await empty.page.locator("main").innerText()).includes("nothing to export yet")), label("an empty network has nothing to export"));
+  noErrors(empty, "aws export, empty");
+  await empty.ctx.close();
+
+  const vpcId = "vpc-0abcdef0123456789";
+  const named = (id, name) => ({ id, tags: [{ key: "Name", value: name }], vpcId });
+  const all = [{ number: 100, protocol: "-1", cidr: "0.0.0.0/0", action: "allow" }];
+  const topology = {
+    region: "eu-west-2", vpcs: [{ id: vpcId, tags: [{ key: "Name", value: "shop" }], cidrs: ["10.2.0.0/16"], mainRouteTableId: "rtb-main", defaultNetworkAclId: "acl-1" }],
+    subnets: [{ ...named("subnet-1", "web"), az: "eu-west-2a", cidr: "10.2.0.0/24" }],
+    routeTables: [{ id: "rtb-main", tags: [], vpcId, routes: [{ destination: "0.0.0.0/0", target: { type: "internet-gateway", id: "igw-1" } }] }],
+    securityGroups: [{ id: "sg-1", tags: [], vpcId, name: "default", description: "default VPC security group", inbound: [], outbound: [] }],
+    networkAcls: [{ id: "acl-1", tags: [], vpcId, inbound: all, outbound: all }], prefixLists: [], internetGateways: [named("igw-1", "edge")],
+    natGateways: [{ ...named("nat-1", "out"), availabilityMode: "zonal", subnetId: "subnet-1", networkInterfaceId: "eni-2", privateIp: "10.2.0.5" }],
+    instances: [{ id: "i-1", tags: [{ key: "Name", value: "web-1" }], subnetId: "subnet-1", state: "running", os: "Ubuntu", listening: [], networkInterface: { id: "eni-1", privateIp: "10.2.0.4", securityGroupIds: ["sg-1"], autoAssignPublicIp: false } }],
+    elasticIps: [{ id: "eipalloc-1", tags: [], publicIp: "203.0.113.1", natGatewayId: "nat-1" }],
+  };
+  const s = await open(browser, { "packetwalk.aws.sandbox.v1": JSON.stringify({ topology, startId: "empty", visited: [] }) });
+  const main = s.page.locator("main");
+  const has = async (text, what) => check(await until(async () => (await main.locator("pre.code").innerText().catch(() => "")).includes(text)), label(what));
+  const saves = async (name, text) => {
+    const [d] = await Promise.all([s.page.waitForEvent("download"), main.getByRole("button", { name: `Download ${name}`, exact: true }).click()]);
+    check(d.suggestedFilename() === name && fs.readFileSync(await d.path(), "utf8").includes(text), label(`${name} downloads`));
+  };
+  await go(s, "#/aws/export");
+  await has('AWSTemplateFormatVersion: "2010-09-09"', "CloudFormation comes first");
+  await has("Type: AWS::EC2::NatGateway", "the template has the NAT gateway");
+  await has("GroupName: packetwalk-default", "a changed default group is replaced in the template");
+  await saves("main.yaml", "Type: AWS::EC2::Instance");
+  await main.getByRole("button", { name: "Terraform", exact: true }).click();
+  await has('resource "aws_nat_gateway" "out"', "Terraform has the NAT gateway");
+  await has('resource "aws_default_security_group" "default"', "Terraform adopts the changed default group");
+  await saves("main.tf", 'resource "aws_instance" "web_1"');
+  // It follows changes.
+  await go(s, "#/aws/subnets/subnet-1/tags");
+  await main.getByLabel("Value of tag 1").fill("front");
+  await main.getByRole("button", { name: "Save", exact: true }).click();
+  await go(s, "#/aws/export");
+  await has("SubnetFront:", "a new name shows up in the template");
+  noErrors(s, "aws export");
+  await s.ctx.close();
+}
+
 (async () => {
   const started = Date.now();
   const browser = await chromium.launch();
   // Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

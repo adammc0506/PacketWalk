@@ -33,4 +33,8 @@ export const AWS_MENU: MenuGroup[] = [
     link("securitygroups", "Security groups", "i-sg"),
     link("networkacls", "Network ACLs", "i-acl"),
   ] },
+  // PacketWalk's own page. "Template" is CloudFormation's word: https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-formats.html
+  { id: "code", label: "Code", links: [
+    link("export", "Export template", "i-code"),
+  ] },
 ];

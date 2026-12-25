@@ -1,0 +1,217 @@
+// The network as a CloudFormation template (YAML). Property names, types and what's required come from each type's own page in the template reference:
+// https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-vpc.html, and in the same place -vpccidrblock, -subnet, -routetable, -route,
+// -internetgateway, -vpcgatewayattachment, -eip, -natgateway, -securitygroup, -securitygroupingress, -securitygroupegress, -networkacl, -networkaclentry,
+// -subnetnetworkaclassociation, -subnetroutetableassociation, -prefixlist and -instance.html.
+// Functions are written in full (`Ref:`, `Fn::GetAtt:`), not as `!Ref`, because our YAML reader has no tags.
+import { cidrCovers } from "./cidr";
+import { commentText, gatewayForInstance, IMAGE_PARAMETERS, INSTANCE_TYPE, isUntouchedDefaultAcl, isUntouchedDefaultGroup, namesById, nameWords, splitRoutes, uniqueNames } from "./exportCommon";
+import { gatewayOf } from "./internetGateways";
+import { networkAclFor } from "./networkAcls";
+import { isMain, routeTableFor } from "./routes";
+import { isDefaultGroup } from "./securityGroups";
+import { REGION, type AwsTopology, type Direction, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Resource, type RulePeer, type SecurityGroup, type SecurityGroupRule, type Tag, type TrafficMatch } from "./topology";
+
+type Yaml = string | number | boolean | Yaml[] | { [key: string]: Yaml | undefined };
+
+/** Plain only when no YAML reader could take it for something else; quoted (as in JSON) otherwise. */
+const scalar = (v: string | number | boolean): string =>
+  typeof v !== "string" ? String(v) : /^[A-Za-z][A-Za-z0-9:./_-]*[A-Za-z0-9]$/.test(v) && !/^(true|false|yes|no|on|off|null)$/i.test(v) ? v : JSON.stringify(v);
+
+function toYaml(value: Yaml, indent: number): string[] {
+  const pad = " ".repeat(indent);
+  if (Array.isArray(value)) return value.flatMap((item) => {
+    if (typeof item !== "object") return [`${pad}- ${scalar(item)}`];
+    const [first, ...rest] = toYaml(item, indent + 2);
+    return [`${pad}- ${first.trimStart()}`, ...rest];
+  });
+  if (typeof value !== "object") return [pad + scalar(value)];
+  return Object.entries(value).flatMap(([key, v]) => {
+    if (v === undefined || (Array.isArray(v) && !v.length)) return [];
+    return typeof v === "object" ? [`${pad}${key}:`, ...toYaml(v, indent + 2)] : [`${pad}${key}: ${scalar(v)}`];
+  });
+}
+
+const ref = (id: string): Yaml => ({ Ref: id });
+const getAtt = (id: string, attribute: string): Yaml => ({ "Fn::GetAtt": [id, attribute] });
+const tagList = (tags: Tag[]): Yaml => tags.map((g) => ({ Key: g.key, Value: g.value }));
+
+/** "These names must be alphanumeric (A-Za-z0-9) and unique within the template": https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/resources-section-structure.html */
+const logicalId = (wish: string): string => wish.replace(/[^A-Za-z0-9]+/g, " ").trim().split(" ").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join("");
+
+/** "You must specify -1 or a protocol number" for a network ACL entry (-networkaclentry.html). */
+const protocolNumber = (m: TrafficMatch): number => ({ tcp: 6, udp: 17, icmp: 1 }[m.protocol] ?? Number(m.protocol));
+
+const imageParameter = (os: OperatingSystem) => `${logicalId(os)}Image`;
+
+export function toCloudFormation(t: AwsTopology): string {
+  const unique = uniqueNames(logicalId);
+  for (const os of Object.keys(IMAGE_PARAMETERS) as OperatingSystem[]) unique(imageParameter(os));
+  unique("InstanceType");
+  const names = (kind: string) => namesById(unique, (r: Resource) => `${kind} ${nameWords(r)}`);
+  const [vpc, subnet, table, gateway, eip, nat, group, acl, list, instance] = ["Vpc", "Subnet", "RouteTable", "InternetGateway", "ElasticIp", "NatGateway", "SecurityGroup", "NetworkAcl", "PrefixList", "Instance"].map(names);
+
+  const lines: string[] = [];
+  const comment = (text: string) => lines.push(`  # ${text}`);
+  const resource = (id: string, type: string, properties: { [key: string]: Yaml | undefined }, dependsOn?: string) =>
+    lines.push(...toYaml({ [id]: { Type: `AWS::EC2::${type}`, DependsOn: dependsOn, ...(Object.values(properties).some((p) => p !== undefined && !(Array.isArray(p) && !p.length)) ? { Properties: properties } : {}) } }, 2));
+  const vpcRef = (vpcId: string) => ref(vpc(t.vpcs.find((v) => v.id === vpcId)!));
+
+  // An unchanged default group or ACL is the one AWS makes with the VPC. A changed one is exported as a new resource, because a template can add
+  // rules to the VPC's own default ones but can't take away the rules they start with. The main route table can't be reached at all: -vpc.html
+  // lists only DefaultNetworkAcl and DefaultSecurityGroup among the VPC's return values.
+  const groupRef = (id: string): Yaml => {
+    const g = t.securityGroups.find((x) => x.id === id)!;
+    return isUntouchedDefaultGroup(g) ? getAtt(vpc(t.vpcs.find((v) => v.id === g.vpcId)!), "DefaultSecurityGroup") : getAtt(group(g), "GroupId");
+  };
+  const attachments = new Map<string, string>();
+  const attachmentOf = (vpcId: string) => { const igw = gatewayOf(t, vpcId); return igw && attachments.get(igw.id); };
+
+  for (const p of t.prefixLists) resource(list(p), "PrefixList", {
+    PrefixListName: p.name, AddressFamily: "IPv4", MaxEntries: p.maxEntries,
+    Entries: p.entries.map((e) => ({ Cidr: e.cidr, Description: e.description })), Tags: tagList(p.tags),
+  });
+
+  const blocks = new Map<string, string>();
+  for (const v of t.vpcs) {
+    resource(vpc(v), "VPC", { CidrBlock: v.cidrs[0], Tags: tagList(v.tags) });
+    for (const cidr of v.cidrs.slice(1)) {
+      const id = unique(`${vpc(v)} Cidr ${cidr}`);
+      blocks.set(`${v.id} ${cidr}`, id);
+      resource(id, "VPCCidrBlock", { VpcId: ref(vpc(v)), CidrBlock: cidr });
+    }
+  }
+
+  for (const g of t.internetGateways) {
+    resource(gateway(g), "InternetGateway", { Tags: tagList(g.tags) });
+    if (!g.vpcId) continue;
+    attachments.set(g.id, unique(`${gateway(g)} Attachment`));
+    resource(attachments.get(g.id)!, "VPCGatewayAttachment", { VpcId: vpcRef(g.vpcId), InternetGatewayId: ref(gateway(g)) });
+  }
+
+  for (const s of t.subnets) {
+    // Nothing in the subnet's properties says it needs the secondary block first.
+    const block = t.vpcs.find((v) => v.id === s.vpcId)!.cidrs.slice(1).find((c) => cidrCovers(c, s.cidr));
+    resource(subnet(s), "Subnet", { VpcId: vpcRef(s.vpcId), AvailabilityZone: s.az, CidrBlock: s.cidr, MapPublicIpOnLaunch: !!s.mapPublicIpOnLaunch, Tags: tagList(s.tags) }, block && blocks.get(`${s.vpcId} ${block}`));
+  }
+
+  // -- Security groups
+  const ports = (m: TrafficMatch) => (m.from === undefined ? {} : { FromPort: m.from, ToPort: m.to });
+  const peerOf = (peer: RulePeer, end: "Source" | "Destination") => ("cidr" in peer ? { CidrIp: peer.cidr } : "groupId" in peer ? { [`${end}SecurityGroupId`]: groupRef(peer.groupId) } : { [`${end}PrefixListId`]: ref(list(t.prefixLists.find((p) => p.id === peer.prefixListId)!)) });
+  const rule = (r: SecurityGroupRule, direction: Direction) => ({ IpProtocol: r.protocol, ...ports(r), ...peerOf(r.peer, direction === "inbound" ? "Source" : "Destination"), Description: r.description });
+  const namesGroup = (r: SecurityGroupRule) => "groupId" in r.peer;
+  const exported = t.securityGroups.filter((g) => !isUntouchedDefaultGroup(g));
+  const groupName = (g: SecurityGroup): string => {
+    if (!isDefaultGroup(g)) return g.name;
+    // "default" is reserved, so its replacement needs another name, one that's free in the VPC.
+    const taken = t.securityGroups.filter((x) => x.vpcId === g.vpcId).map((x) => x.name.toLowerCase());
+    let name = "packetwalk-default";
+    for (let n = 2; taken.includes(name); n++) name = `packetwalk-default-${n}`;
+    return name;
+  };
+  for (const g of exported) {
+    if (isDefaultGroup(g)) comment(`The default security group ${commentText(g)} has changed rules. A template can't remove the ones AWS starts it with, so this group takes its place.`);
+    const outbound: Yaml[] = g.outbound.filter((r) => !namesGroup(r)).map((r) => rule(r, "outbound"));
+    // Without an embedded egress rule EC2 adds one that allows everything. The page's own way to avoid that is a rule to the localhost (-securitygroup.html).
+    if (!outbound.length) {
+      comment(`${group(g)}: a rule to 127.0.0.1/32 allows nothing useful. Without an egress rule here, AWS would add one that allows all outbound traffic.`);
+      outbound.push({ IpProtocol: "-1", CidrIp: "127.0.0.1/32" });
+    }
+    resource(group(g), "SecurityGroup", {
+      GroupName: groupName(g), GroupDescription: g.description, VpcId: vpcRef(g.vpcId),
+      SecurityGroupIngress: g.inbound.filter((r) => !namesGroup(r)).map((r) => rule(r, "inbound")), SecurityGroupEgress: outbound, Tags: tagList(g.tags),
+    });
+  }
+  // Rules that name a group are resources of their own: two groups naming each other in embedded rules is "a circular dependency, which CloudFormation doesn't allow" (-securitygroup.html).
+  for (const g of exported) for (const direction of ["inbound", "outbound"] as const) for (const r of g[direction].filter(namesGroup)) {
+    const kind = direction === "inbound" ? "Ingress" : "Egress";
+    resource(unique(`${group(g)} ${kind}`), `SecurityGroup${kind}`, { GroupId: groupRef(g.id), ...rule(r, direction) });
+  }
+
+  // -- Network ACLs
+  const changed = (a: NetworkAcl) => !(t.vpcs.some((v) => v.defaultNetworkAclId === a.id) && isUntouchedDefaultAcl(a));
+  const entry = (a: NetworkAcl, e: NetworkAclEntry, egress: boolean) => resource(unique(`${acl(a)} ${egress ? "Out" : "In"} ${e.number}`), "NetworkAclEntry", {
+    NetworkAclId: ref(acl(a)), RuleNumber: e.number, Egress: egress, Protocol: protocolNumber(e), RuleAction: e.action, CidrBlock: e.cidr,
+    PortRange: e.protocol === "tcp" || e.protocol === "udp" ? { From: e.from!, To: e.to! } : undefined,
+    Icmp: e.protocol === "icmp" ? { Type: e.from!, Code: e.to! } : undefined,
+  });
+  for (const a of t.networkAcls) {
+    const isDefault = t.vpcs.some((v) => v.defaultNetworkAclId === a.id);
+    if (!changed(a)) { if (a.tags.length) comment(`The tags of the default network ACL ${commentText(a)} are left out: a template can't tag it.`); continue; }
+    if (isDefault) comment(`The default network ACL ${commentText(a)} has changed rules. A template can't remove the ones AWS starts it with, so this one takes its place.`);
+    resource(acl(a), "NetworkAcl", { VpcId: vpcRef(a.vpcId), Tags: tagList(a.tags) });
+    for (const e of a.inbound) entry(a, e, false);
+    for (const e of a.outbound) entry(a, e, true);
+  }
+  for (const s of t.subnets) {
+    const a = networkAclFor(t, s);
+    if (a && changed(a)) resource(unique(`${subnet(s)} Acl`), "SubnetNetworkAclAssociation", { SubnetId: ref(subnet(s)), NetworkAclId: ref(acl(a)) });
+  }
+
+  // -- Instances, addresses and NAT gateways
+  // These "depend on a VPC-gateway attachment when they have an associated public IP address": instances and Elastic IP addresses, and also routes to the
+  // internet gateway. https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-dependson.html
+  for (const i of t.instances) {
+    const igw = gatewayForInstance(t, i);
+    const eni = i.networkInterface;
+    if (i.state === "stopped") comment(`${commentText(i)} is stopped in PacketWalk. A template can only launch it running.`);
+    resource(instance(i), "Instance", {
+      ImageId: ref(imageParameter(i.os)), InstanceType: ref("InstanceType"),
+      // The subnet, groups and addresses belong to the interface when there is one (-instance.html).
+      NetworkInterfaces: [{ DeviceIndex: "0", SubnetId: ref(subnet(t.subnets.find((s) => s.id === i.subnetId)!)), PrivateIpAddress: eni.privateIp, AssociatePublicIpAddress: eni.autoAssignPublicIp, GroupSet: eni.securityGroupIds.map(groupRef) }],
+      Tags: tagList(i.tags),
+    }, igw && attachments.get(igw.id));
+  }
+  for (const e of t.elasticIps) {
+    const i = t.instances.find((x) => x.id === e.instanceId);
+    const vpcId = i ? t.subnets.find((s) => s.id === i.subnetId)?.vpcId : t.natGateways.find((n) => n.id === e.natGatewayId)?.vpcId;
+    resource(eip(e), "EIP", { Domain: "vpc", InstanceId: i && ref(instance(i)), Tags: tagList(e.tags) }, vpcId && attachmentOf(vpcId));
+  }
+  for (const n of t.natGateways) {
+    if (n.availabilityMode === "regional") {
+      // AWS picks its addresses when AvailabilityZoneAddresses is left out (-natgateway.html). It has no Elastic IP address here to wait for the gateway, so it waits itself.
+      resource(nat(n), "NatGateway", { AvailabilityMode: "regional", VpcId: vpcRef(n.vpcId), Tags: tagList(n.tags) }, attachmentOf(n.vpcId));
+      continue;
+    }
+    const address = t.elasticIps.find((e) => e.natGatewayId === n.id);
+    resource(nat(n), "NatGateway", {
+      SubnetId: ref(subnet(t.subnets.find((s) => s.id === n.subnetId)!)), AllocationId: address && getAtt(eip(address), "AllocationId"), PrivateIpAddress: n.privateIp, Tags: tagList(n.tags),
+    });
+  }
+
+  // -- Route tables
+  const exportedTables = t.routeTables.filter((rt) => !isMain(t, rt) || rt.routes.length || rt.tags.length);
+  for (const rt of exportedTables) {
+    if (isMain(t, rt)) comment(`${commentText(rt)} is a main route table. A template can't change the one AWS makes, so this is an extra table, associated with each subnet that followed the main one.`);
+    resource(table(rt), "RouteTable", { VpcId: vpcRef(rt.vpcId), Tags: tagList(rt.tags) });
+    const { active, blackhole } = splitRoutes(t, rt);
+    for (const r of active) {
+      if (r.target.type === "local") continue;
+      const { type, id } = r.target;
+      const target = type === "internet-gateway" ? { GatewayId: ref(gateway(t.internetGateways.find((g) => g.id === id)!)) } : { NatGatewayId: ref(nat(t.natGateways.find((n) => n.id === id)!)) };
+      resource(unique(`${table(rt)} Route ${r.destination === "0.0.0.0/0" ? "Default" : r.destination}`), "Route", { RouteTableId: ref(table(rt)), DestinationCidrBlock: r.destination, ...target }, type === "internet-gateway" ? attachments.get(id) : undefined);
+    }
+    for (const r of blackhole) comment(`Left out: the blackhole route for ${r.destination}. Its target, ${r.target.type === "local" ? "" : r.target.id}, is gone or detached.`);
+  }
+  for (const s of t.subnets) {
+    const used = routeTableFor(t, s)?.table;
+    if (used && exportedTables.includes(used)) resource(unique(`${subnet(s)} RouteTable`), "SubnetRouteTableAssociation", { SubnetId: ref(subnet(s)), RouteTableId: ref(table(used)) });
+  }
+
+  const parameters: { [key: string]: Yaml } = {};
+  if (t.instances.length) {
+    parameters.InstanceType = { Type: "String", Default: INSTANCE_TYPE };
+    // The newest image's id, looked up at deployment: https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/systems-manager-parameter-types.html
+    for (const os of Object.keys(IMAGE_PARAMETERS) as OperatingSystem[]) if (t.instances.some((i) => i.os === os)) parameters[imageParameter(os)] = { Type: "AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>", Default: IMAGE_PARAMETERS[os] };
+  }
+  const hasResources = lines.some((l) => !l.startsWith("  #"));
+  return [
+    "# Generated by PacketWalk. Deploy with:",
+    `#   aws cloudformation deploy --region ${REGION.code} --stack-name packetwalk --template-file main.yaml`,
+    // The only valid value: https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/format-version-structure.html
+    'AWSTemplateFormatVersion: "2010-09-09"',
+    "Description: A network built in PacketWalk",
+    ...(Object.keys(parameters).length ? ["Parameters:", ...toYaml(parameters, 2)] : []),
+    ...(hasResources ? ["Resources:", ...lines] : ["Resources: {}"]),
+    "",
+  ].join("\n");
+}

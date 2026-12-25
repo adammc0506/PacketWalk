@@ -207,7 +207,7 @@ export const CROSSWALK: CrossTopic[] = [
       sources: [`${LEARN}architecture/aws-professional/accounts`, `${AWS}IAM/latest/UserGuide/reference_policies_evaluation-logic.html`],
     },
     {
-      id: "templates", azure: { name: "Export template (Bicep, Terraform)", page: "export" }, aws: { name: "Export (CloudFormation, Terraform)", page: "export" },
+      id: "templates", azure: { name: "Export template (Bicep, Terraform)", page: "export" }, aws: { name: "Export template (CloudFormation, Terraform)", page: "export", built: true },
       difference: "By default an Azure deployment leaves alone anything the template doesn't mention. CloudFormation keeps what it created together as a stack: delete the stack and its resources go too.",
       sources: [`${LEARN}azure-resource-manager/templates/deployment-modes`, `${AWS}AWSCloudFormation/latest/UserGuide/stacks.html`],
     },

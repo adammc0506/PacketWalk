@@ -1,0 +1,64 @@
+import { aws } from "@packetwalk/engine";
+import { useState } from "react";
+import { awsHref } from "../../shared/nav";
+import { BladeLayout, Cmd, Empty } from "../../shared/ui";
+import { Equivalent } from "../../shared/equivalent";
+import { useAwsStore } from "../store";
+
+const FORMATS = {
+  cloudformation: { label: "CloudFormation", file: "main.yaml", write: aws.toCloudFormation },
+  terraform: { label: "Terraform", file: "main.tf", write: aws.toTerraform },
+};
+
+export function AwsExportPage() {
+  const { topology: t } = useAwsStore();
+  const [format, setFormat] = useState<keyof typeof FORMATS>("cloudformation");
+  const [copied, setCopied] = useState(false);
+  const { file, write } = FORMATS[format];
+  const code = write(t);
+  const empty = ![t.vpcs, t.internetGateways, t.elasticIps, t.prefixLists].some((list) => list.length);
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      /* clipboard blocked: the text is still selectable */
+    }
+  };
+  const download = () => {
+    const url = URL.createObjectURL(new Blob([code], { type: "text/plain" }));
+    Object.assign(document.createElement("a"), { href: url, download: file }).click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <BladeLayout home={awsHref()} crumbs={[{ label: "Export template" }]} title="Export template" type="This network as infrastructure as code, updated as you change it" icon="i-code">
+      <Equivalent cloud="aws" page="export" />
+      <div className="commandbar">
+        <div className="segmented" role="group" aria-label="Format">
+          {(Object.keys(FORMATS) as (keyof typeof FORMATS)[]).map((f) => (
+            <button key={f} type="button" aria-pressed={format === f} onClick={() => { setFormat(f); setCopied(false); }}>{FORMATS[f].label}</button>
+          ))}
+        </div>
+        {!empty && <Cmd onClick={copy}>{copied ? "Copied" : "Copy"}</Cmd>}
+        {!empty && <Cmd onClick={download}>Download {file}</Cmd>}
+      </div>
+      {empty ? <Empty>There's nothing to export yet. <a href={awsHref("vpcs")}>Create a VPC</a> first.</Empty> : <>
+        <p className="hint">
+          {format === "cloudformation"
+            ? <>Every VPC comes with a main route table, a default security group and a default network ACL. A template can't take away what they start with, so ones you've changed are exported as new resources that do the same job. Templates over 51,200 bytes have to be uploaded to an S3 bucket first (<code>--s3-bucket</code>).</>
+            : <>Every VPC comes with a main route table, a default security group and a default network ACL. Terraform can adopt those, so ones you've changed appear as <code>aws_default_…</code> resources.</>}
+          {" "}AWS gives public addresses out itself, so they'll differ from the ones here. Routes in the blackhole state are left out, with a comment.
+        </p>
+        {t.instances.length > 0 && <p className="hint">
+          PacketWalk's instances have no image or instance type, so the export uses the newest x86 image of each operating system and <code>{aws.INSTANCE_TYPE}</code>, which you can change. Listening ports are simulated and aren't exported, and there's no key pair to sign in with.
+          {format === "cloudformation" && t.instances.some((i) => i.state === "stopped") && " Stopped instances will be running after deployment."}
+        </p>}
+        <p className="hint">It hasn't been tested on a real AWS account. Deploying it costs money, above all NAT gateways, instances and public addresses, so delete the {format === "cloudformation" ? "stack" : "resources"} afterwards.</p>
+        <pre className="code" tabIndex={0} aria-label={`${file} contents`}><code>{code}</code></pre>
+      </>}
+    </BladeLayout>
+  );
+}

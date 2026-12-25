@@ -7,6 +7,7 @@ import { AwsNotFoundPage, ConsoleHomePage } from "./pages/home";
 import { awsSearch } from "./search";
 import { useAwsStore } from "./store";
 import { ElasticIpPage, ElasticIpsPage } from "./pages/elasticIps";
+import { AwsExportPage } from "./pages/export";
 import { InstancePage, InstancesPage } from "./pages/instances";
 import { InternetGatewayPage, InternetGatewaysPage } from "./pages/internetGateways";
 import { AwsMapPage } from "./pages/map";
@@ -42,6 +43,7 @@ function AwsPage({ route: [kind, id, tab] }: { route: string[] }) {
   if (kind === "securitygroups") return id ? <SecurityGroupPage key={id} id={id} tab={tab} /> : <SecurityGroupsPage />;
   if (kind === "networkacls") return id ? <NetworkAclPage key={id} id={id} tab={tab} /> : <NetworkAclsPage />;
   if (kind === "prefixlists") return id ? <PrefixListPage key={id} id={id} tab={tab} /> : <PrefixListsPage />;
+  if (kind === "export") return <AwsExportPage />;
   return <AwsNotFoundPage />;
 }
 

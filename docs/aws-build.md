@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 1.4 by 971b248d at 2026-12-25T02:12:48Z
+Claim: none
 
 ## Claiming a step
 
@@ -137,7 +137,7 @@ Vendor docs, for every step:
 - [x] **1.3b NAT gateways.** Zonal (public subnet, Elastic IP address) and regional, as route targets; a route to a deleted one becomes a blackhole;
   a route more specific than the local one, for a whole subnet's block, to a NAT gateway. Crosswalk row `nat-gateway`, map, search.
   Done when: tests cover both kinds, their quotas and refusals, and a private subnet's default route to each.
-- [ ] **1.4 Export.** CloudFormation YAML and Terraform aws for everything in 1.1-1.3b, on an Export page.
+- [x] **1.4 Export.** CloudFormation YAML and Terraform aws for everything in 1.1-1.3b, on an Export page.
   Done when: our YAML and HCL readers parse both outputs; property names checked against the CloudFormation reference.
 
 ### Milestone 2: packet walk and Reachability Analyzer
@@ -344,3 +344,16 @@ an object, or a plain string for an internet gateway. Tests: `test/aws/natGatewa
   with InvalidParameterValue, because connections must start in the gateway's own VPC); what happens to a route for a subnet's block when that subnet is deleted (it stays).
 - Not simulated, and said on screen: private connectivity (see 3.2), secondary addresses, the regional manual method, adding routes to a regional one's table.
 - `shell.test.ts` expects the new empty list, as in earlier steps.
+
+**1.4 Export (2026-12-25).** Engine, `packages/engine/src/aws`: `cloudformation.ts` (`toCloudFormation`), `terraform.ts` (`toTerraform`), `exportCommon.ts` (names, images, "is this default unchanged?"). Tests: `test/aws/export.test.ts`. Web: `pages/export.tsx`, menu group "Code". `regression.cjs` has a new
+part, "aws export", which starts from a 1.3b save.
+- **When a later step adds a resource or property, add it to both exporters and to the `REFERENCE` and `ARGUMENTS` tables in the test**: the test fails for a type or property that isn't in them, and for a table entry nothing uses.
+- What a VPC comes with: unchanged defaults are left to AWS. Changed ones become new resources in CloudFormation (it can't reach the main route table, and can't remove a default group's or ACL's first rules), and `aws_default_*` resources in Terraform.
+- For 8.1: `Ref` and `Fn::GetAtt` are written in full because `shared/yaml.ts` refuses tags. Import has to read `!Ref` too, turn the CloudFormation replacements ("packetwalk-default", the extra main table) back into defaults, and drop the 127.0.0.1/32 egress rule, which stands for "no outbound rules".
+- To check by hand: `EXPORT_DIR=<dir> npx vitest run test/aws/export.test.ts` in `packages/engine` writes both files. Then `cfn-lint -r eu-west-2 main.yaml` (pip, AWS's own tool, checks against its schemas) gives only W3010, the zone names we write on purpose. No Terraform binary here, so `terraform validate` was not run.
+- Pages used (docs.aws.amazon.com): CloudFormation TemplateReference aws-resource-ec2- vpc, vpccidrblock, subnet, routetable, route, subnetroutetableassociation, internetgateway, vpcgatewayattachment, eip, natgateway, securitygroup, securitygroupingress, securitygroupegress, networkaclentry, subnetnetworkaclassociation, prefixlist,
+  instance; aws-properties-ec2-instance-networkinterface, aws-properties-ec2-networkaclentry-icmp, aws-attribute-dependson; UserGuide resources-section-structure, format-version-structure, systems-manager-parameter-types; EC2 finding-an-ami-parameter-store; CLI cloudformation deploy. Ubuntu's image: ubuntu.com tutorial, linked in the code.
+  developer.hashicorp.com: expressions/strings, syntax/configuration.
+- The Terraform registry needs JavaScript and the shell can't reach it. Its text was read in the npm package `@pulumi/aws` 7.58 (which carries the provider's docs) and argument names were compared with the 6.25 schema in `@cdktf/provider-aws` 21.22; hence `~> 6.25`.
+- Not settled by the docs: port values in Terraform for a protocol without ports, such as 50. The page says they're required, AWS says it ignores them, so we write 0. Not checked on real AWS.
+- Simplified, and said on screen: public addresses change, blackhole routes are left out, images and `t3.micro` are our choice, no key pair, listening ports aren't exported, and CloudFormation can't start an instance stopped (Terraform stops it after launch).

@@ -335,6 +335,11 @@
       "heading": "Network ACLs"
     },
     {
+      "label": "Export template",
+      "address": "#/aws/export",
+      "heading": "Export template"
+    },
+    {
       "label": "Labs",
       "address": "#/labs",
       "heading": "Labs"

@@ -1,0 +1,196 @@
+// The network as Terraform, for the hashicorp/aws provider. Argument names and rules come from each resource's page under
+// https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/ (vpc, vpc_ipv4_cidr_block_association, subnet, internet_gateway, eip, nat_gateway,
+// route_table, default_route_table, route, route_table_association, security_group, default_security_group, vpc_security_group_ingress_rule and _egress_rule, network_acl,
+// default_network_acl, ec2_managed_prefix_list, instance and ec2_instance_state).
+import { cidrCovers } from "./cidr";
+import { commentText, gatewayForInstance, IMAGE_PARAMETERS, INSTANCE_TYPE, isUntouchedDefaultAcl, isUntouchedDefaultGroup, namesById, nameWords, splitRoutes, uniqueNames } from "./exportCommon";
+import { gatewayOf } from "./internetGateways";
+import { isMain } from "./routes";
+import { isDefaultGroup } from "./securityGroups";
+import { REGION, type AwsTopology, type Direction, type NetworkAcl, type NetworkAclEntry, type Resource, type Route, type SecurityGroup, type SecurityGroupRule, type Tag } from "./topology";
+
+/** `${` and `%{` start a template in a quoted string; doubling the first character writes them as they are: https://developer.hashicorp.com/terraform/language/expressions/strings */
+const str = (s: string): string => JSON.stringify(s).replace(/([$%])\{/g, "$1$1{");
+const refs = (list: string[]): string => `[${list.join(", ")}]`;
+
+/** An argument, a nested block, or a comment. An argument without a value is left out. */
+type Item = [name: string, value: string | number | boolean | undefined] | { block: string; items: Item[] } | { comment: string };
+
+/** Lines up the `=` signs of neighbouring arguments, as `terraform fmt` does. */
+function hcl(items: Item[], indent: number): string[] {
+  const pad = " ".repeat(indent);
+  const shown = items.filter((i) => !Array.isArray(i) || (i[1] !== undefined && i[1] !== ""));
+  const multiline = (i: Item) => !Array.isArray(i) || String(i[1]).includes("\n");
+  return shown.flatMap((item, at) => {
+    if ("comment" in item) return [`${pad}# ${item.comment}`];
+    if ("block" in item) return [...(at ? [""] : []), `${pad}${item.block} {`, ...hcl(item.items, indent + 2), `${pad}}`];
+    let from = at, to = at;
+    while (from > 0 && !multiline(item) && !multiline(shown[from - 1])) from--;
+    while (to < shown.length - 1 && !multiline(item) && !multiline(shown[to + 1])) to++;
+    const width = Math.max(...shown.slice(from, to + 1).map((i) => (i as [string, unknown])[0].length));
+    return [`${pad}${item[0].padEnd(width)} = ${String(item[1]).replace(/\n/g, `\n${pad}`)}`];
+  });
+}
+
+/** Keys are always quoted: a tag can be called anything, such as `for`. */
+const tagsOf = (tags: Tag[]): Item => ["tags", tags.length ? `{\n${tags.map((g) => `  ${str(g.key)} = ${str(g.value)}`).join("\n")}\n}` : undefined];
+
+/** Letters, digits, underscores and hyphens, not starting with a digit: https://developer.hashicorp.com/terraform/language/syntax/configuration */
+const identifier = (wish: string): string => { const name = wish.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, ""); return /^[a-z]/.test(name) ? name : `r_${name}`; };
+
+export function toTerraform(t: AwsTopology): string {
+  // An identifier has to be unique for its resource type only.
+  const names = (type: string, fallback: string) => { const name = namesById(uniqueNames(identifier), (r: Resource) => nameWords(r).replace(/[^A-Za-z0-9]+/g, " ").trim() || fallback); return (r: Resource) => `${type}.${name(r)}`; };
+  const vpc = names("aws_vpc", "vpc"), subnet = names("aws_subnet", "subnet"), gateway = names("aws_internet_gateway", "igw"), eip = names("aws_eip", "eip"), nat = names("aws_nat_gateway", "nat"),
+    list = names("aws_ec2_managed_prefix_list", "list"), instance = names("aws_instance", "instance"),
+    table = names("aws_route_table", "rtb"), mainTable = names("aws_default_route_table", "main"), group = names("aws_security_group", "group"), defaultGroup = names("aws_default_security_group", "default"),
+    acl = names("aws_network_acl", "acl"), defaultAcl = names("aws_default_network_acl", "default");
+  const vpcOf = (vpcId: string) => vpc(t.vpcs.find((v) => v.id === vpcId)!);
+
+  const out: string[] = [];
+  /** `address` is type.name, as other resources refer to it. */
+  const resource = (address: string, items: Item[]) => { const [type, name] = address.split("."); out.push("", `resource "${type}" "${name}" {`, ...hcl(items, 2), "}"); };
+  const comment = (text: string) => out.push("", `# ${text}`);
+  const dependsOn = (address?: string): Item => ["depends_on", address && refs([address])];
+
+  for (const p of t.prefixLists) resource(list(p), [
+    ["name", str(p.name)], ["address_family", str("IPv4")], ["max_entries", p.maxEntries], tagsOf(p.tags),
+    ...p.entries.map((e): Item => ({ block: "entry", items: [["cidr", str(e.cidr)], ["description", e.description && str(e.description)]] })),
+  ]);
+
+  const blocks = new Map<string, string>();
+  for (const v of t.vpcs) {
+    resource(vpc(v), [["cidr_block", str(v.cidrs[0])], tagsOf(v.tags)]);
+    v.cidrs.slice(1).forEach((cidr) => {
+      const address = `aws_vpc_ipv4_cidr_block_association.${vpc(v).split(".")[1]}_${identifier(`cidr ${cidr}`)}`;
+      blocks.set(`${v.id} ${cidr}`, address);
+      resource(address, [["vpc_id", `${vpc(v)}.id`], ["cidr_block", str(cidr)]]);
+    });
+  }
+
+  for (const g of t.internetGateways) resource(gateway(g), [["vpc_id", g.vpcId && `${vpcOf(g.vpcId)}.id`], tagsOf(g.tags)]);
+
+  for (const s of t.subnets) {
+    // Nothing in the subnet's arguments says it needs the secondary block first.
+    const block = t.vpcs.find((v) => v.id === s.vpcId)!.cidrs.slice(1).find((c) => cidrCovers(c, s.cidr));
+    resource(subnet(s), [["vpc_id", `${vpcOf(s.vpcId)}.id`], ["availability_zone", str(s.az)], ["cidr_block", str(s.cidr)], ["map_public_ip_on_launch", !!s.mapPublicIpOnLaunch], tagsOf(s.tags), dependsOn(block && blocks.get(`${s.vpcId} ${block}`))]);
+  }
+
+  // -- Security groups
+  // Terraform adopts a VPC's default group, network ACL and main route table. The provider then removes the rules or routes they have, and adds the ones listed. An
+  // unchanged one isn't adopted: its id comes from the VPC (aws_default_security_group, aws_default_network_acl and aws_default_route_table pages).
+  const adopted = (g: SecurityGroup) => isDefaultGroup(g) && (!isUntouchedDefaultGroup(g) || g.tags.length > 0);
+  const groupId = (id: string): string => {
+    const g = t.securityGroups.find((x) => x.id === id)!;
+    return !isDefaultGroup(g) ? `${group(g)}.id` : adopted(g) ? `${defaultGroup(g)}.id` : `${vpcOf(g.vpcId)}.default_security_group_id`;
+  };
+  const listId = (id: string) => `${list(t.prefixLists.find((p) => p.id === id)!)}.id`;
+  // "All" needs ports of 0 in an inline rule, and none in a rule of its own.
+  const inline = (g: SecurityGroup, r: SecurityGroupRule, direction: Direction): Item => ({ block: direction === "inbound" ? "ingress" : "egress", items: [
+    ["protocol", str(r.protocol)], ["from_port", r.from ?? 0], ["to_port", r.to ?? 0],
+    ...("cidr" in r.peer ? [["cidr_blocks", refs([str(r.peer.cidr)])] as Item] : "prefixListId" in r.peer ? [["prefix_list_ids", refs([listId(r.peer.prefixListId)])] as Item]
+      : [(r.peer.groupId === g.id ? ["self", true] : ["security_groups", refs([groupId(r.peer.groupId)])]) as Item]),
+    ["description", r.description && str(r.description)],
+  ] });
+  for (const g of t.securityGroups) {
+    if (adopted(g)) resource(defaultGroup(g), [["vpc_id", `${vpcOf(g.vpcId)}.id`], tagsOf(g.tags), ...g.inbound.map((r) => inline(g, r, "inbound")), ...g.outbound.map((r) => inline(g, r, "outbound"))]);
+    if (isDefaultGroup(g)) continue;
+    // The provider removes AWS's allow-all outbound rule from a new group, so only the rules below exist.
+    resource(group(g), [["name", str(g.name)], ["description", str(g.description)], ["vpc_id", `${vpcOf(g.vpcId)}.id`], tagsOf(g.tags)]);
+    for (const direction of ["inbound", "outbound"] as const) g[direction].forEach((r, n) => {
+      const kind = direction === "inbound" ? "ingress" : "egress";
+      // "The from_port and to_port arguments are required unless ip_protocol is set to -1 or icmpv6." AWS ignores them for protocols without ports.
+      const all = r.protocol === "-1";
+      resource(`aws_vpc_security_group_${kind}_rule.${group(g).split(".")[1]}_${n + 1}`, [
+        ["security_group_id", `${group(g)}.id`], ["ip_protocol", str(r.protocol)], ["from_port", all ? undefined : r.from ?? 0], ["to_port", all ? undefined : r.to ?? 0],
+        ...("cidr" in r.peer ? [["cidr_ipv4", str(r.peer.cidr)] as Item] : "prefixListId" in r.peer ? [["prefix_list_id", listId(r.peer.prefixListId)] as Item] : [["referenced_security_group_id", groupId(r.peer.groupId)] as Item]),
+        ["description", r.description && str(r.description)],
+      ]);
+    });
+  }
+
+  // -- Network ACLs. "If using the -1 'all' protocol, you must specify a from and to port of 0."
+  const aclRule = (e: NetworkAclEntry, kind: string): Item => { const icmp = e.protocol === "icmp"; return { block: kind, items: [
+    ["rule_no", e.number], ["action", str(e.action)], ["protocol", str(e.protocol)], ["cidr_block", str(e.cidr)], ["from_port", icmp ? 0 : e.from ?? 0], ["to_port", icmp ? 0 : e.to ?? 0],
+    ["icmp_type", icmp ? e.from : undefined], ["icmp_code", icmp ? e.to : undefined],
+  ] }; };
+  const aclRules = (a: NetworkAcl): Item[] => [...a.inbound.map((e) => aclRule(e, "ingress")), ...a.outbound.map((e) => aclRule(e, "egress"))];
+  for (const a of t.networkAcls) {
+    const owner = t.vpcs.find((v) => v.defaultNetworkAclId === a.id);
+    if (!owner) { const used = t.subnets.filter((s) => s.networkAclId === a.id); resource(acl(a), [["vpc_id", `${vpcOf(a.vpcId)}.id`], ["subnet_ids", used.length ? refs(used.map((s) => `${subnet(s)}.id`)) : undefined], tagsOf(a.tags), ...aclRules(a)]); continue; }
+    if (isUntouchedDefaultAcl(a) && !a.tags.length) continue;
+    // Subnets use it without being told to, which would show up as a change in every plan. This is the page's own way to prevent that.
+    resource(defaultAcl(a), [["default_network_acl_id", `${vpc(owner)}.default_network_acl_id`], tagsOf(a.tags), ...aclRules(a), { block: "lifecycle", items: [["ignore_changes", "[subnet_ids]"]] }]);
+  }
+
+  // -- Instances, addresses and NAT gateways. The eip, nat_gateway and internet_gateway pages recommend an explicit dependency on the internet gateway.
+  for (const i of t.instances) {
+    const igw = gatewayForInstance(t, i);
+    const eni = i.networkInterface;
+    const home = t.subnets.find((s) => s.id === i.subnetId)!;
+    resource(instance(i), [
+      ["ami", str(`resolve:ssm:${IMAGE_PARAMETERS[i.os]}`)], ["instance_type", "var.instance_type"], ["subnet_id", `${subnet(home)}.id`], ["private_ip", str(eni.privateIp)],
+      ["vpc_security_group_ids", refs(eni.securityGroupIds.map(groupId))],
+      // Only when it overrides the subnet's own setting.
+      ["associate_public_ip_address", eni.autoAssignPublicIp === !!home.mapPublicIpOnLaunch ? undefined : eni.autoAssignPublicIp],
+      tagsOf(i.tags), dependsOn(igw && gateway(igw)),
+    ]);
+    if (i.state === "stopped") resource(`aws_ec2_instance_state.${instance(i).split(".")[1]}`, [["instance_id", `${instance(i)}.id`], ["state", str("stopped")]]);
+  }
+  for (const e of t.elasticIps) {
+    const i = t.instances.find((x) => x.id === e.instanceId);
+    const vpcId = i ? t.subnets.find((s) => s.id === i.subnetId)?.vpcId : t.natGateways.find((n) => n.id === e.natGatewayId)?.vpcId;
+    const igw = vpcId ? gatewayOf(t, vpcId) : undefined;
+    resource(eip(e), [["domain", str("vpc")], ["instance", i && `${instance(i)}.id`], tagsOf(e.tags), dependsOn(igw && gateway(igw))]);
+  }
+  for (const n of t.natGateways) {
+    const igw = gatewayOf(t, n.vpcId);
+    const address = t.elasticIps.find((e) => e.natGatewayId === n.id);
+    const where: Item[] = n.availabilityMode === "regional" ? [["availability_mode", str("regional")], ["vpc_id", `${vpcOf(n.vpcId)}.id`]]
+      : [["subnet_id", `${subnet(t.subnets.find((s) => s.id === n.subnetId)!)}.id`], ["allocation_id", address && `${eip(address)}.id`], ["private_ip", str(n.privateIp)]];
+    resource(nat(n), [...where, tagsOf(n.tags), dependsOn(igw && gateway(igw))]);
+  }
+
+  // -- Route tables
+  const target = (r: Route): Item => { const x = r.target; return x.type === "internet-gateway" ? ["gateway_id", `${gateway(t.internetGateways.find((g) => g.id === x.id)!)}.id`] : ["nat_gateway_id", x.type === "local" ? undefined : `${nat(t.natGateways.find((n) => n.id === x.id)!)}.id`]; };
+  for (const rt of t.routeTables) {
+    const { active, blackhole } = splitRoutes(t, rt);
+    for (const r of blackhole) comment(`Left out: the blackhole route for ${r.destination} in ${commentText(rt)}. Its target, ${r.target.type === "local" ? "" : r.target.id}, is gone or detached.`);
+    if (isMain(t, rt)) {
+      // Its page has the routes inline, and says that adopting the table first removes the routes it has: so no separate aws_route resources for this one.
+      if (active.length || rt.tags.length) resource(mainTable(rt), [["default_route_table_id", `${vpcOf(rt.vpcId)}.default_route_table_id`], tagsOf(rt.tags), ...active.map((r): Item => ({ block: "route", items: [["cidr_block", str(r.destination)], target(r)] }))]);
+    } else {
+      resource(table(rt), [["vpc_id", `${vpcOf(rt.vpcId)}.id`], tagsOf(rt.tags)]);
+      for (const r of active) resource(`aws_route.${table(rt).split(".")[1]}_${r.destination === "0.0.0.0/0" ? "default" : identifier(`to ${r.destination}`)}`, [["route_table_id", `${table(rt)}.id`], ["destination_cidr_block", str(r.destination)], target(r)]);
+    }
+  }
+  for (const s of t.subnets) {
+    const rt = t.routeTables.find((r) => r.id === s.routeTableId);
+    if (!rt) continue;
+    const id = !isMain(t, rt) ? `${table(rt)}.id` : `${vpcOf(rt.vpcId)}.default_route_table_id`;
+    resource(`aws_route_table_association.${subnet(s).split(".")[1]}`, [["subnet_id", `${subnet(s)}.id`], ["route_table_id", id]]);
+  }
+
+  return [
+    "# Generated by PacketWalk. Deploy with:",
+    "#   terraform init",
+    "#   terraform apply",
+    "",
+    "terraform {",
+    "  required_providers {",
+    "    aws = {",
+    '      source  = "hashicorp/aws"',
+    // The version whose arguments this file was checked against. Older ones lack regional NAT gateways.
+    '      version = "~> 6.25"',
+    "    }",
+    "  }",
+    "}",
+    "",
+    'provider "aws" {',
+    `  region = ${str(REGION.code)}`,
+    "}",
+    ...(t.instances.length ? ["", 'variable "instance_type" {', "  type    = string", `  default = ${str(INSTANCE_TYPE)}`, "}"] : []),
+    ...out,
+    "",
+  ].join("\n");
+}
