@@ -1,6 +1,7 @@
 import { aws } from "@packetwalk/engine";
 import { awsHref } from "../../shared/nav";
 import { EMPTY_TERMINAL, Shell } from "../../shared/terminal";
+import { lookupMark } from "../lastTest";
 import { useAwsStore } from "../store";
 
 /** A shell on an instance. The engine answers; each connection test also goes to the map and the lab marks. */
@@ -9,7 +10,7 @@ export function InstanceTerminal({ instance: i }: { instance: aws.Instance }) {
   const name = aws.nameOf(i) || i.id;
   const run = (line: string) => {
     const r = aws.runAwsCommand(t, i.id, line);
-    if (r.lookup) markVisited(`dns:${i.id}:${r.lookup.name}:${r.lookup.addresses.join(",") || "nx"}`);
+    if (r.lookup) markVisited(lookupMark(i.id, r.lookup));
     if (r.test) recordTest({ label: `${name}: ${line.trim()}`, ...r.test });
     return r;
   };

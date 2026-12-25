@@ -1,6 +1,6 @@
 // Starting points for the AWS sandbox. "Reset sandbox" goes back to the one it started from.
 import { aws } from "@packetwalk/engine";
-import { aclTemplate, peeringTemplate, publicPrivateTemplate, s3Template, tgwTemplate } from "./templates";
+import { aclTemplate, peeringTemplate, publicPrivateTemplate, resolverTemplate, s3Template, tgwTemplate } from "./templates";
 
 export interface AwsGalleryTemplate { id: string; title: string; description: string; build: () => aws.AwsTopology }
 
@@ -17,6 +17,10 @@ export const AWS_GALLERY: AwsGalleryTemplate[] = [
   {
     id: "s3-gateway-endpoint", title: "Private subnet with a gateway endpoint for S3", build: s3Template,
     description: "worker-1 reaches the bucket packetwalk-reports through a gateway endpoint, and everything else through a NAT gateway. Run aws s3 ls s3://packetwalk-reports, then curl https://checkip.amazonaws.com, and compare the paths on the map.",
+  },
+  {
+    id: "resolver-outbound", title: "Names from another network's DNS server", build: resolverTemplate,
+    description: "The VPC app forwards corp.example through an outbound Resolver endpoint to dns-1 in the VPC office. Run nslookup files.corp.example on app-1, then add an inbound endpoint for the other direction.",
   },
   {
     id: "transit-gateway", title: "Dev and prod apart, with shared services", build: tgwTemplate,

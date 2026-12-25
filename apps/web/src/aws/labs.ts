@@ -2,7 +2,7 @@
 import { aws } from "@packetwalk/engine";
 import type { LabStepText, LabText } from "../shared/labSteps";
 import { awsHref } from "../shared/nav";
-import { ACL_LAB_IDS as ACL, aclLab, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, S3_LAB_IDS as S3, s3Lab, TGW_LAB_IDS as TGW, tgwLab } from "./templates";
+import { ACL_LAB_IDS as ACL, aclLab, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, RESOLVER_LAB_IDS as RES, resolverLab, S3_LAB_IDS as S3, s3Lab, TGW_LAB_IDS as TGW, tgwLab } from "./templates";
 
 export interface AwsLabContext {
   t: aws.AwsTopology;
@@ -315,6 +315,92 @@ export const S3_LAB: AwsLab = {
   ],
 };
 
+/** The rule that decides what app's Resolver does with the file server's name, if it forwards it to the office's DNS server. */
+function officeRule(rules: aws.ResolverRule[]): aws.ResolverRule | undefined {
+  const [rule] = aws.rulesFor(rules, RES.name);
+  return rule?.type === "FORWARD" && rule.targets.some((x) => x.ip === RES.dnsIp && x.port === 53) ? rule : undefined;
+}
+/** The groups of the endpoint the rule uses let DNS out to the office's DNS server, over both protocols. */
+function dnsAllowedOut(t: aws.AwsTopology): boolean {
+  const through = officeRule(t.resolverRules)?.resolverEndpointId ?? RES.endpoint;
+  const e = t.resolverEndpoints.find((x) => x.id === through);
+  const groups = t.securityGroups.filter((g) => e?.securityGroupIds.includes(g.id));
+  return (["tcp", "udp"] as const).every((protocol) => aws.securityGroupVerdict(t, groups, "outbound", { protocol, port: 53, remoteIp: RES.dnsIp }).allowed);
+}
+
+/*
+ * From https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/: resolver.html (what VPC Resolver answers by itself, and what an outbound endpoint is for), resolver-overview-forward-vpc-to-network.html (the
+ * three steps: endpoint, rules, associating them), resolver-forwarding-outbound-queries-rule-values.html ("a domain name and all its subdomains"), resolver-rules-managing.html ("The rules will only work after
+ * they are associated with a VPC") and resolver-forwarding-outbound-queries-endpoint-values.html ("Outbound rules must allow TCP and UDP access"; the choice of groups can't change afterwards).
+ */
+export const RESOLVER_LAB: AwsLab = {
+  id: "aws-resolver-on-premises",
+  title: "The VPC can't resolve on-premises names",
+  goal: `app-1 in the VPC app needs the file server ${RES.name}. Only dns-1 (${RES.dnsIp}), the office's own DNS server, knows that name. The network between them works, and someone already created an outbound Resolver endpoint, to-office. Make the name resolve on app-1 without changing anything on app-1 itself.`,
+  hint: "Forwarding takes three things: an outbound endpoint that can reach the other DNS server, a rule that says which domain goes there, and a VPC that uses the rule. The VPC office stands in for an on-premises network, joined by a peering connection where a real one would have a VPN or Direct Connect.",
+  doneText: `app-1 still asks its VPC's own DNS server. That one forwards ${RES.domain}, and only that, through the outbound endpoint to dns-1. Other VPCs can use the same rule, without an endpoint of their own. For the other direction, office machines that look up names in the VPC, you'd add an inbound endpoint.`,
+  template: resolverLab,
+  steps: [
+    {
+      id: "see-failure", title: "See the name fail",
+      todo: `Open app-1's Terminal and run nslookup ${RES.name}.`,
+      why: "NXDOMAIN. The VPC's DNS server answers for private hosted zones, for instances' own names and for public DNS. The office's domain is in none of them.",
+      link: awsHref("instances", RES.app, "terminal"), linkLabel: "Open app-1's terminal",
+      done: (c) => c.visited.includes(`dns:${RES.app}:${RES.name}:nx`),
+    },
+    {
+      id: "read-endpoint", title: "Look at the endpoint that's already there",
+      todo: "Open to-office and its Rules tab.",
+      why: "It has an address in each of two zones, and no rules. An outbound endpoint is only a way out for DNS queries: without a rule, nothing is ever sent through it.",
+      link: awsHref("resolverendpoints", RES.endpoint, "rules"), linkLabel: "Open to-office's rules",
+      done: (c) => c.visited.includes(`resolverendpoints/${RES.endpoint}/rules`),
+    },
+    {
+      id: "create-rule", title: "Create a rule for the office's domain",
+      todo: `Create a Forward rule for ${RES.domain} through to-office, with the target IP address ${RES.dnsIp}. Leave the VPCs for the next step.`,
+      why: "The rule covers the domain and every name below it. All other names are still answered as before. The target is the DNS server to ask, not the file server you're looking for.",
+      link: awsHref("resolverrules"), linkLabel: "Open Resolver rules",
+      done: (c) => !!officeRule(c.t.resolverRules),
+    },
+    {
+      id: "associate", title: "Let the VPC use it",
+      todo: "On the rule's VPCs tab, associate the VPC app.",
+      why: "A rule does nothing until a VPC is associated with it, not even in the VPC its endpoint is in. This is easy to miss, because the rule looks finished.",
+      link: awsHref("resolverrules"), linkLabel: "Open Resolver rules",
+      done: (c) => !!officeRule(aws.rulesOfVpc(c.t, RES.appVpc)),
+    },
+    {
+      id: "ask-again", title: "Ask again, and read the new error",
+      todo: `Run nslookup ${RES.name} on app-1 again.`,
+      why: "SERVFAIL instead of NXDOMAIN is progress: the query is forwarded now, but no answer comes back. The explanation under it names what stops it, on the way out of the endpoint.",
+      link: awsHref("instances", RES.app, "terminal"), linkLabel: "Open app-1's terminal",
+      // The endpoint's own test, not app-1's. It may also have worked at once, if the security group was fixed first.
+      done: (c) => c.visited.some((m) => m.startsWith("test:eni-") && m.endsWith(`:${RES.dnsIp}`)),
+    },
+    {
+      id: "allow-udp", title: "Let the endpoint send DNS queries",
+      todo: `In the outbound rules of resolver, the endpoint's security group, add a rule: Custom UDP, port 53, destination ${RES.dnsIp}/32. Keep the TCP rule.`,
+      why: "The group only allows TCP. AWS asks for both TCP and UDP on the DNS server's port. You can't give an endpoint other security groups after you create it, but you can change the rules of the ones it has.",
+      link: awsHref("securitygroups", RES.group, "outbound"), linkLabel: "Open resolver's outbound rules",
+      done: (c) => dnsAllowedOut(c.t),
+    },
+    {
+      id: "resolve", title: "Resolve the name",
+      todo: `Run nslookup ${RES.name} on app-1 once more.`,
+      why: "app-1 asked the same server as before, the VPC's own. The network map draws the forwarded query, from the endpoint to dns-1 and not from app-1.",
+      link: awsHref("instances", RES.app, "terminal"), linkLabel: "Open app-1's terminal",
+      done: (c) => c.visited.includes(`dns:${RES.app}:${RES.name}:${RES.filesIp}`),
+    },
+    {
+      id: "use-it", title: "Reach the file server by its name",
+      todo: `On app-1, run nc -zv ${RES.name} 443.`,
+      why: "Now the traffic goes from app-1 straight to files-1, not through the Resolver endpoint. DNS only gives the address: routes and security groups still have to let the connection through, and here they do.",
+      link: awsHref("instances", RES.app, "terminal"), linkLabel: "Open app-1's terminal",
+      done: (c) => c.visited.includes(`dns:${RES.app}:${RES.name}:${RES.filesIp}`) && c.visited.includes(`pass:${RES.app}:${RES.filesIp}:tcp-443`),
+    },
+  ],
+};
+
 const DEV_IP = "10.40.1.10", PROD_IP = "10.50.1.10", REPO_IP = "10.60.1.10";
 /** The VPC a transit gateway route table sends an address to, if any. */
 function leadsTo(t: aws.AwsTopology, table: aws.TransitGatewayRouteTable | undefined, ip: string): string | undefined {
@@ -399,6 +485,6 @@ export const TGW_LAB: AwsLab = {
   ],
 };
 
-export const AWS_LABS: AwsLab[] = [NAT_LAB, PEERING_LAB, ACL_LAB, S3_LAB, TGW_LAB];
+export const AWS_LABS: AwsLab[] = [NAT_LAB, PEERING_LAB, ACL_LAB, S3_LAB, RESOLVER_LAB, TGW_LAB];
 /** The first lab stands in for one that doesn't exist, such as one in a damaged save. */
 export const awsLabById = (id: string | undefined): AwsLab => AWS_LABS.find((l) => l.id === id) ?? AWS_LABS[0];

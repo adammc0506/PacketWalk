@@ -1290,6 +1290,38 @@ async function awsLabs(browser) {
       () => type("aws s3 ls s3://packetwalk-reports"),
       () => type("curl https://checkip.amazonaws.com"),
     ],
+    "The VPC can't resolve on-premises names": [
+      () => type("nslookup files.corp.example"),
+      () => {},
+      async () => {
+        await button("Create rule").first().click();
+        await field("Rule name (optional)").fill("corp");
+        await main.getByRole("textbox", { name: "Domain name", exact: true }).fill("corp.example");
+        await main.getByRole("textbox", { name: "Target IP addresses", exact: true }).fill("192.168.1.53");
+        await submit("Create rule");
+      },
+      async () => {
+        await main.locator("tbody a[href^='#/aws/resolverrules/']").first().click();
+        await main.getByRole("link", { name: "Associate a VPC", exact: true }).click();
+        await pick("VPC", "app");
+        await submit("Associate");
+      },
+      () => type("nslookup files.corp.example"),
+      async () => {
+        await button("Add rule").click();
+        await main.getByRole("combobox", { name: "Type", exact: true }).selectOption("Custom UDP");
+        await field("Port range").fill("53");
+        await field("Destination").fill("192.168.1.53/32");
+        await submit("Save rule");
+      },
+      async () => {
+        await type("nslookup files.corp.example");
+        await until(async () => (await main.locator('.term [role="log"]').innerText()).includes("192.168.1.10"));
+        await go(s, "#/aws/map");
+        check(await until(async () => (await main.locator(".aws-map .resolver-box.on-path.ok").count()) === 1), label("the map draws the forwarded query from the endpoint"));
+      },
+      () => type("nc -zv files.corp.example 443"),
+    ],
     "Keep dev apart from prod": [
       () => type("nc -zv 10.50.1.10 443"),
       () => {},
@@ -1302,7 +1334,7 @@ async function awsLabs(browser) {
     ],
   };
   /** Subnets in each lab's network and each gallery template: two, unless it's listed here. */
-  const SUBNETS = { "Peer two VPCs": 3, "Three VPCs, two peering connections": 3, "Keep dev apart from prod": 3, "Dev and prod apart, with shared services": 3 };
+  const SUBNETS = { "Peer two VPCs": 3, "The VPC can't resolve on-premises names": 3, "Names from another network's DNS server": 3, "Three VPCs, two peering connections": 3, "Keep dev apart from prod": 3, "Dev and prod apart, with shared services": 3 };
   check(JSON.stringify(Object.keys(PLAY)) === JSON.stringify(expected.awsLabs), label("every lab is played"));
   await go(s, "#/aws");
   for (const [n, title] of expected.awsLabs.entries()) {

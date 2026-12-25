@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { aws } from "../../src";
 import { AWS_GALLERY } from "../../../../apps/web/src/aws/gallery";
-import { ACL_LAB, AWS_LABS, NAT_LAB, PEERING_LAB, S3_LAB, TGW_LAB, type AwsLab } from "../../../../apps/web/src/aws/labs";
-import { testMarks } from "../../../../apps/web/src/aws/lastTest";
+import { ACL_LAB, AWS_LABS, NAT_LAB, PEERING_LAB, RESOLVER_LAB, S3_LAB, TGW_LAB, type AwsLab } from "../../../../apps/web/src/aws/labs";
+import { lookupMark, testMarks } from "../../../../apps/web/src/aws/lastTest";
 import { newSandbox, parseSandbox, parseTopology } from "../../../../apps/web/src/aws/saves";
-import { ACL_LAB_IDS as ACL, aclLab, aclTemplate, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, peeringTemplate, publicPrivateTemplate, S3_LAB_IDS as S3, s3Lab, s3Template, TGW_LAB_IDS as TGW, tgwLab, tgwTemplate } from "../../../../apps/web/src/aws/templates";
+import { ACL_LAB_IDS as ACL, aclLab, aclTemplate, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, peeringTemplate, publicPrivateTemplate, RESOLVER_LAB_IDS as RES, resolverLab, resolverTemplate, S3_LAB_IDS as S3, s3Lab, s3Template, TGW_LAB_IDS as TGW, tgwLab, tgwTemplate } from "../../../../apps/web/src/aws/templates";
 import { AWS_LAB_ORDER } from "../../../../apps/web/src/shared/labCatalogue";
 import { progress } from "../../../../apps/web/src/shared/labSteps";
 
@@ -17,6 +17,7 @@ class Player {
   open(page: string) { this.visited.push(page); }
   run(instance: string, command: string) {
     const r = aws.runAwsCommand(this.t, instance, command);
+    if (r.lookup) this.visited.push(lookupMark(instance, r.lookup));
     if (r.test) this.visited.push(...testMarks(r.test));
     return r;
   }
@@ -270,6 +271,90 @@ describe("lab: S3 traffic still goes through the NAT", () => {
     expect(way(alone.topology, CURL).test?.trace.ok).toBe(false);
     expect(way(t).test?.trace.hops).not.toContain(S3.nat);
     expect(way(t, CURL).lines).toContain("203.0.113.20");
+  });
+});
+
+describe("lab: the VPC can't resolve on-premises names", () => {
+  const ASK = `nslookup ${RES.name}`;
+  const rule = (p: Player, more: Partial<aws.ResolverRuleInput> = {}) => p.act(aws.createResolverRule(p.t, { name: "corp", domain: RES.domain, type: "FORWARD", resolverEndpointId: RES.endpoint, targets: [{ ip: RES.dnsIp }], ...more }));
+  const allow = (p: Player, protocol: string, cidr = `${RES.dnsIp}/32`) => p.act(aws.addSecurityGroupRule(p.t, RES.group, "outbound", { protocol, from: 53, to: 53, peer: { cidr } }));
+  const use = (p: Player, r: string, vpcId: string = RES.appVpc) => p.act(aws.associateResolverRule(p.t, r, vpcId));
+  const said = (p: Player, command = ASK) => p.run(RES.app, command).lines.join("\n");
+
+  it("can be played to the end, one step at a time", () => {
+    const p = new Player(RESOLVER_LAB);
+    const ids = RESOLVER_LAB.steps.map((s) => s.id);
+    const done = (n: number) => expect(p.ticked).toEqual(ids.slice(0, n));
+    expect(said(p)).toContain("NXDOMAIN"); done(1);
+    p.open(`resolverendpoints/${RES.endpoint}/rules`); done(2);
+    const r = rule(p); done(3);
+    // A rule that no VPC uses changes nothing.
+    expect(said(p)).toContain("NXDOMAIN"); done(3);
+    use(p, r); done(4);
+    const failed = said(p);
+    expect(failed).toContain("SERVFAIL");
+    expect(failed).toContain("don't allow outbound UDP 53"); done(5);
+    allow(p, "udp"); done(6);
+    expect(said(p)).toContain(`Address: ${RES.filesIp}`); done(7);
+    expect(said(p, `nc -zv ${RES.name} 443`)).toContain("succeeded"); done(8);
+    expect(progress(RESOLVER_LAB, p).complete).toBe(true);
+  });
+
+  it("can be finished when the security group is fixed first, or the VPC is picked in the rule's form", () => {
+    const p = new Player(RESOLVER_LAB);
+    allow(p, "udp");
+    expect(p.ticked).toEqual(["allow-udp"]);
+    said(p);
+    p.open(`resolverendpoints/${RES.endpoint}/rules`);
+    use(p, rule(p));
+    said(p);
+    said(p, `nc -zv ${RES.name} 443`);
+    expect(progress(RESOLVER_LAB, p).complete).toBe(true);
+  });
+
+  it("a rule for another domain, the wrong server or the wrong VPC isn't the fix; one for the name itself or for every name is", () => {
+    for (const wrong of [{ domain: "example.com" }, { targets: [{ ip: RES.filesIp }] }, { targets: [{ ip: RES.dnsIp, port: 5353 }] }, { type: "SYSTEM" as const, resolverEndpointId: undefined, targets: undefined }]) {
+      const p = new Player(RESOLVER_LAB);
+      use(p, rule(p, wrong));
+      allow(p, "udp");
+      said(p);
+      for (const step of ["create-rule", "associate", "resolve"]) expect(p.ticked, JSON.stringify(wrong)).not.toContain(step);
+    }
+    const p = new Player(RESOLVER_LAB);
+    use(p, rule(p), p.t.vpcs.find((v) => v.id !== RES.appVpc)!.id);
+    expect(p.ticked).toEqual(["create-rule"]);
+    for (const domain of [RES.name, "."]) {
+      const q = new Player(RESOLVER_LAB);
+      allow(q, "udp");
+      use(q, rule(q, { domain }));
+      expect(said(q), domain).toContain(`Address: ${RES.filesIp}`);
+      expect(q.ticked).toEqual(expect.arrayContaining(["create-rule", "associate", "resolve"]));
+    }
+  });
+
+  it("the endpoint needs UDP and TCP, to the DNS server itself", () => {
+    const p = new Player(RESOLVER_LAB);
+    allow(p, "udp", "10.70.0.0/16");
+    expect(p.ticked).toEqual([]);
+    allow(p, "udp");
+    expect(p.ticked).toEqual(["allow-udp"]);
+    const tcp = resolverLab().securityGroups.find((g) => g.id === RES.group)!.outbound[0].id;
+    p.act(aws.deleteSecurityGroupRule(p.t, RES.group, "outbound", tcp));
+    expect(p.ticked).toEqual([]);
+  });
+
+  it("asking dns-1 directly works from the start, and isn't mistaken for the endpoint's query", () => {
+    const p = new Player(RESOLVER_LAB);
+    expect(said(p, `${ASK} ${RES.dnsIp}`)).toContain(`Address: ${RES.filesIp}`);
+    expect(p.ticked).not.toContain("ask-again");
+  });
+
+  it("the finished network resolves the name from both of the endpoint's addresses, and leaves other names alone", () => {
+    const t = resolverTemplate();
+    const r = aws.runAwsCommand(t, RES.app, ASK);
+    expect(r.lines.join("\n")).toContain(`Address: ${RES.filesIp}`);
+    expect(r.lines.join("\n")).not.toContain("gets no answer");
+    expect(aws.runAwsCommand(t, RES.app, "nslookup example.com").test).toBeUndefined();
   });
 });
 

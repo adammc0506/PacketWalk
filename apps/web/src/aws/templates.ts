@@ -159,6 +159,53 @@ export function peeringTemplate(): aws.AwsTopology {
   };
 }
 
+/** Ids and names in the lab "The VPC can't resolve on-premises names". */
+export const RESOLVER_LAB_IDS = {
+  appVpc: id("vpc", "2a0"), app: id("i", "2a1"), endpoint: id("rslvr-out", "2a1"), group: id("sg", "2a2"), dns: id("i", "2b2"),
+  domain: "corp.example", name: "files.corp.example", dnsIp: "192.168.1.53", filesIp: "192.168.1.10",
+};
+
+/**
+ * app has an outbound Resolver endpoint in two zones, and no rule that uses it. The VPC office stands for an on-premises network until there's a VPN: outbound endpoints "allow DNS queries from your
+ * VPC to your on-premises network or another VPC" (https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver.html).
+ */
+function appAndOffice(dnsOut: aws.SecurityGroupRule[], rules: aws.ResolverRule[]): aws.AwsTopology {
+  const L = RESOLVER_LAB_IDS;
+  const pcx = id("pcx", "2ab");
+  const fromApp = (end: string, protocol: "tcp" | "udp", port: number): aws.SecurityGroupRule => ({ id: id("sgr", end), protocol, from: port, to: port, peer: { cidr: "10.70.0.0/16" } });
+  const app = smallVpc("2a", "10.70", "app", "app-1", 8080, []);
+  const office = smallVpc("2b", "192.168", "office", "files-1", 443, [fromApp("2b11", "tcp", 443)]);
+  const [files] = office.instances;
+  const dnsGroup: aws.SecurityGroup = { ...office.securityGroups[1], id: id("sg", "2b2"), name: "dns", description: "DNS queries from app", inbound: [fromApp("2b21", "tcp", 53), fromApp("2b23", "udp", 53)], outbound: allOut("2b22") };
+  const subnetB: aws.Subnet = { ...app.subnets[0], ...named("subnet", "2a2", "app-b"), az: "eu-west-2b", cidr: "10.70.2.0/24" };
+  const to = (cidr: string): aws.Route[] => [{ destination: cidr, target: { type: "vpc-peering-connection", id: pcx } }];
+  return {
+    ...aws.emptyTopology(), vpcs: [...app.vpcs, ...office.vpcs], subnets: [...app.subnets, subnetB, ...office.subnets], networkAcls: [...app.networkAcls, ...office.networkAcls],
+    routeTables: [...app.routeTables.map((r) => ({ ...r, routes: to("192.168.0.0/16") })), ...office.routeTables.map((r) => ({ ...r, routes: to("10.70.0.0/16") }))],
+    securityGroups: [...app.securityGroups, { ...app.securityGroups[1], id: L.group, name: "resolver", description: "For the outbound Resolver endpoint", inbound: [], outbound: dnsOut }, ...office.securityGroups, dnsGroup],
+    instances: [...app.instances, files, {
+      ...files, ...named("i", "2b2", "dns-1"), listening: [{ protocol: "udp", port: 53 }, { protocol: "tcp", port: 53 }], networkInterface: { ...files.networkInterface, id: id("eni", "2b2"), privateIp: L.dnsIp, securityGroupIds: [dnsGroup.id] },
+      dnsServer: { domain: L.domain, records: [{ name: L.name, address: L.filesIp }] },
+    }],
+    peeringConnections: [{ ...named("pcx", "2ab", "app-office"), requesterVpcId: L.appVpc, accepterVpcId: office.vpcs[0].id, status: "active" }],
+    resolverEndpoints: [{
+      id: L.endpoint, tags: [], name: "to-office", direction: "OUTBOUND", vpcId: L.appVpc, securityGroupIds: [L.group],
+      interfaces: [{ subnetId: app.subnets[0].id, id: id("eni", "2a3"), privateIp: "10.70.1.20" }, { subnetId: subnetB.id, id: id("eni", "2a4"), privateIp: "10.70.2.20" }],
+    }],
+    resolverRules: rules,
+  };
+}
+const dnsRule = (end: string, protocol: "tcp" | "udp"): aws.SecurityGroupRule => ({ id: id("sgr", end), protocol, from: 53, to: 53, peer: { cidr: `${RESOLVER_LAB_IDS.dnsIp}/32` } });
+
+/** Two things are missing: a rule, and the endpoint's way out over UDP. */
+export const resolverLab = () => appAndOffice([dnsRule("2a21", "tcp")], []);
+
+/** The same network, finished. "Outbound rules must allow TCP and UDP access": https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-forwarding-outbound-queries-endpoint-values.html */
+export const resolverTemplate = () => appAndOffice([dnsRule("2a21", "tcp"), dnsRule("2a22", "udp")], [{
+  id: id("rslvr-rr", "2a1"), tags: [], name: "corp", domain: RESOLVER_LAB_IDS.domain, type: "FORWARD", resolverEndpointId: RESOLVER_LAB_IDS.endpoint,
+  targets: [{ ip: RESOLVER_LAB_IDS.dnsIp, port: 53 }], vpcIds: [RESOLVER_LAB_IDS.appVpc],
+}]);
+
 /** Ids in the lab "Keep dev apart from prod". */
 export const TGW_LAB_IDS = {
   hub: id("tgw", "a0"), hubTable: id("tgw-rtb", "a0"), devVpc: id("vpc", "1a0"), prodVpc: id("vpc", "1b0"), sharedVpc: id("vpc", "1c0"),

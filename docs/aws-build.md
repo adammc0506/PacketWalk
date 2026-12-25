@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 4.3b by c5f668 at 2026-12-25T09:42:53Z
+Claim: none
 
 ## Claiming a step
 
@@ -181,7 +181,7 @@ Vendor docs, for every step:
   Done when: tests cover a security group that blocks TCP 443, private DNS with the VPC's DNS attributes off, and use from a peered VPC and through a transit gateway.
 - [x] **4.3a Resolver.** (4.3 was split.) Inbound and outbound endpoints, forward and system rules, rule associations with VPCs, and a DNS server on an instance for them to ask.
   Done when: tests cover the most specific rule, a rule against a private hosted zone, a blocked query, a VPC without any connection to the endpoint's, and a loop.
-- [ ] **4.3b Lab.** "The VPC can't resolve on-premises names" (pairs with the DNS Private Resolver lab).
+- [x] **4.3b Lab.** "The VPC can't resolve on-premises names" (pairs with the DNS Private Resolver lab).
 - [ ] **4.3c Correctness review.** The review that ends milestone 4 (see "Vendor docs", point 5): peering, transit gateways, DNS, endpoints and the Resolver.
 
 ### Milestone 5: load balancing and firewalls
@@ -564,3 +564,11 @@ outbound endpoint, `serverAnswer` is what the far end says, and `DnsAnswer` can 
 - Simplified, and mostly said on screen: every pair of endpoint address and target is tried, one that works is enough, and a broken one gives a warning; only the query over UDP is tested, not TCP; an endpoint works at once. Not simulated: delegation, IPv6, DNS over HTTPS, rule sharing, reverse lookups and their autodefined rules, Reachability
   Analyzer with an endpoint at an end.
 - `shell.test.ts` expects the two new empty lists, as in earlier steps.
+
+**4.3b Lab: The VPC can't resolve on-premises names (2026-12-25).** `RESOLVER_LAB` in `aws/labs.ts`, `resolverLab` and `resolverTemplate` in `aws/templates.ts`, a gallery network, paired with `dns-private-resolver`. Played in `labs.test.ts` and in the "aws labs" part of `regression.cjs`. No new engine rules.
+- Two faults: no rule uses the outbound endpoint, and the endpoint's security group allows only TCP 53. The first gives NXDOMAIN, the second SERVFAIL, so the error changes on the way. The VPC office stands for the on-premises network, and the hint says so: when 6.1 has a VPN, only that hint may need another look.
+- "Ask again" ticks on `test:eni-...:<DNS server>`, the endpoint's own query, whether it failed or not. So fixing the security group first doesn't block the lab, and asking dns-1 directly from app-1 doesn't tick it. Both are tested.
+- nslookup's mark is now made by `lookupMark` in `aws/lastTest.ts`, so the labs' test player leaves it too.
+- The query is only tested over UDP (see 4.3a), so with UDP alone the name resolves, but the step still wants TCP as well, as AWS does.
+- Pages compared (docs.aws.amazon.com, Route53/latest/DeveloperGuide): resolver, resolver-overview-forward-vpc-to-network, -using-rules, resolver-forwarding-outbound-queries-endpoint-values, -rule-values, resolver-rules-managing.
+- WebFetch may refuse a docs address that hasn't come up in the session. Find the page with WebSearch first, then fetch the link it returns.
