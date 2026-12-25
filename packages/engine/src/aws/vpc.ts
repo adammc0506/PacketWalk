@@ -7,11 +7,12 @@ import { newDefaultNetworkAcl, newDefaultSecurityGroup } from "./defaults";
 import { elasticIpProblems } from "./elasticIps";
 import { instanceProblems, instancesInVpc } from "./instances";
 import { internetGatewayProblems } from "./internetGateways";
+import { natGatewayProblems, natGatewaysInVpc } from "./natGateways";
 import { networkAclProblems } from "./networkAcls";
 import { prefixListProblems } from "./prefixLists";
 import { routeProblems } from "./routeActions";
 import { securityGroupProblems } from "./securityGroups";
-import { AVAILABILITY_ZONES, labelOf, newId, type AwsTopology, type Resource, type RouteTable, type Subnet, type Tag, type Vpc } from "./topology";
+import { AVAILABILITY_ZONES, labelOf, newId, type AwsTopology, type Instance, type NatGateway, type Resource, type RouteTable, type Subnet, type Tag, type Vpc } from "./topology";
 
 /**
  * A new VPC comes with its main route table, its default security group and its default network ACL:
@@ -34,19 +35,26 @@ export function createVpc(t: AwsTopology, input: { name?: string; cidr: string }
 }
 
 /**
- * Refused until its instances are terminated. Deletes the VPC's subnets, route tables, security groups, network ACLs and internet gateway with it, as the
+ * Refused until its instances are terminated and its NAT gateways deleted. Deletes the VPC's subnets, route tables, security groups, network ACLs and internet gateway with it, as the
  * console does (the API and CLI ask for them to be deleted first):
  * https://docs.aws.amazon.com/vpc/latest/userguide/delete-vpc.html
  */
 export function deleteVpc(t: AwsTopology, id: string): Result {
   if (!t.vpcs.some((v) => v.id === id)) return noVpc(id);
-  const inside = instancesInVpc(t, id);
-  if (inside.length) return refuse("DependencyViolation", `The vpc '${id}' has dependencies and cannot be deleted. Terminate ${inside.map(labelOf).join(", ")} first.`);
+  const first = whatToRemove(instancesInVpc(t, id), natGatewaysInVpc(t, id));
+  if (first) return refuse("DependencyViolation", `The vpc '${id}' has dependencies and cannot be deleted. ${first}`);
   return { topology: {
     ...t, vpcs: t.vpcs.filter((v) => v.id !== id), internetGateways: t.internetGateways.filter((g) => g.vpcId !== id),
     subnets: t.subnets.filter((s) => s.vpcId !== id), routeTables: t.routeTables.filter((r) => r.vpcId !== id),
     securityGroups: t.securityGroups.filter((g) => g.vpcId !== id), networkAcls: t.networkAcls.filter((a) => a.vpcId !== id),
   } };
+}
+
+/** "Terminate x, y, and delete z first.", or "" when there's nothing in the way. */
+function whatToRemove(instances: Instance[], nats: NatGateway[]): string {
+  const names = (list: Resource[]) => list.map(labelOf).join(", ");
+  if (instances.length) return `Terminate ${names(instances)}${nats.length ? `, and delete ${names(nats)}` : ""} first.`;
+  return nats.length ? `Delete ${names(nats)} first.` : "";
 }
 
 /** Add a secondary CIDR block. Its local route appears in every route table of the VPC (see `routesOf`). */
@@ -91,11 +99,11 @@ export function createSubnet(t: AwsTopology, input: { vpcId: string; name?: stri
   return { topology: { ...t, subnets: [...t.subnets, subnet] }, id: subnet.id };
 }
 
-/** Refused while the subnet has network interfaces, so also while an instance there is stopped: https://docs.aws.amazon.com/vpc/latest/userguide/subnet-deleting.html */
+/** Refused while the subnet has network interfaces, so also while an instance there is stopped, or a NAT gateway is in it: https://docs.aws.amazon.com/vpc/latest/userguide/subnet-deleting.html */
 export function deleteSubnet(t: AwsTopology, id: string): Result {
   if (!t.subnets.some((s) => s.id === id)) return noSubnet(id);
-  const inside = t.instances.filter((i) => i.subnetId === id);
-  if (inside.length) return refuse("DependencyViolation", `The subnet '${id}' has dependencies and cannot be deleted. Terminate ${inside.map(labelOf).join(", ")} first.`);
+  const first = whatToRemove(t.instances.filter((i) => i.subnetId === id), t.natGateways.filter((n) => n.availabilityMode === "zonal" && n.subnetId === id));
+  if (first) return refuse("DependencyViolation", `The subnet '${id}' has dependencies and cannot be deleted. ${first}`);
   return { topology: { ...t, subnets: t.subnets.filter((s) => s.id !== id) } };
 }
 
@@ -157,7 +165,7 @@ export function setTags(t: AwsTopology, id: string, tags: Tag[]): Result {
   return { topology: {
     ...t, vpcs: set(t.vpcs), subnets: set(t.subnets), routeTables: set(t.routeTables),
     securityGroups: set(t.securityGroups), networkAcls: set(t.networkAcls), prefixLists: set(t.prefixLists),
-    internetGateways: set(t.internetGateways), instances: set(t.instances), elasticIps: set(t.elasticIps),
+    internetGateways: set(t.internetGateways), natGateways: set(t.natGateways), instances: set(t.instances), elasticIps: set(t.elasticIps),
   } };
 }
 
@@ -177,7 +185,7 @@ export function validate(t: AwsTopology): AwsError[] {
     problems.push(subnetCidrProblem(s.cidr, vpc, t.subnets.slice(0, i).filter((x) => x.vpcId === vpc.id)));
     if (s.routeTableId) { const r = associateRouteTable(t, s.id, s.routeTableId); if (r.error) add(r); }
   });
-  problems.push(...securityGroupProblems(t), ...networkAclProblems(t), ...prefixListProblems(t), ...internetGatewayProblems(t), ...routeProblems(t), ...instanceProblems(t), ...elasticIpProblems(t));
-  for (const r of [...t.vpcs, ...t.subnets, ...t.routeTables, ...t.securityGroups, ...t.networkAcls, ...t.prefixLists, ...t.internetGateways, ...t.instances, ...t.elasticIps]) problems.push(tagProblem(r.tags));
+  problems.push(...securityGroupProblems(t), ...networkAclProblems(t), ...prefixListProblems(t), ...internetGatewayProblems(t), ...routeProblems(t), ...instanceProblems(t), ...natGatewayProblems(t), ...elasticIpProblems(t));
+  for (const r of [...t.vpcs, ...t.subnets, ...t.routeTables, ...t.securityGroups, ...t.networkAcls, ...t.prefixLists, ...t.internetGateways, ...t.natGateways, ...t.instances, ...t.elasticIps]) problems.push(tagProblem(r.tags));
   return problems.filter((p): p is AwsError => !!p);
 }

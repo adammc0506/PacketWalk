@@ -718,7 +718,7 @@ label.check input { width: auto; }
 .i-igw { background: #0b6e8a; } .i-igw::before { content: "⇅"; font-size: 1.15em; }
 .i-instance { background: #b1460e; } .i-instance::before { content: "▣"; font-size: 1.15em; }
 .i-eip { background: #6d5a00; } .i-eip::before { content: "IP"; }
-.igw-box, .instance-box { fill: var(--surface); stroke: var(--line-strong); }
+.igw-box, .nat-box, .instance-box { fill: var(--surface); stroke: var(--line-strong); }
 .instance-box.stopped { stroke-dasharray: 3 3; }
 .aws-ips { font-size: 10.5px; fill: var(--text-2); font-family: var(--mono); }
 .subnet-kind.public { fill: var(--text); font-weight: 600; }

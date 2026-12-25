@@ -92,6 +92,8 @@ export function RoutesView({ table, onRemove }: { table: aws.RouteTable; /** Wit
 function RouteTargetLink({ route }: { route: aws.Route }) {
   const { topology: t } = useAwsStore();
   const { target } = route;
+  const nat = target.type === "nat-gateway" ? t.natGateways.find((n) => n.id === target.id) : undefined;
+  if (nat) return <ResourceLink page="natgateways" of={nat} />;
   const igw = target.type === "internet-gateway" ? t.internetGateways.find((g) => g.id === target.id) : undefined;
   return igw ? <ResourceLink page="internetgateways" of={igw} /> : <span className="mono">{aws.targetLabel(route)}</span>;
 }
@@ -100,18 +102,27 @@ function RouteTargetLink({ route }: { route: aws.Route }) {
 function RouteForm({ table, run }: { table: aws.RouteTable; run: ReturnType<typeof useAction>["run"] }) {
   const { topology: t } = useAwsStore();
   const [destination, setDestination] = useState("0.0.0.0/0");
+  const [picked, setPicked] = useState("");
   const igw = aws.gatewayOf(t, table.vpcId);
+  const nats = aws.natGatewaysInVpc(t, table.vpcId);
+  // A NAT gateway keeps its VPC's internet gateway attached, so without one there's no other target either.
   if (!igw) return <div className="panel"><p>To send traffic out of the VPC, <a href={awsHref("internetgateways")}>create an internet gateway</a> and attach it to this VPC. Then you can add a route to it here.</p></div>;
   const there = table.routes.find((r) => r.destination === aws.canonicalCidr(destination));
-  const elsewhere = there && !(there.target.type === "internet-gateway" && there.target.id === igw.id);
+  const nat = nats.find((n) => n.id === picked);
+  const chosen = nat ?? igw;
+  const to = nat ? { natGatewayId: nat.id } : { gatewayId: igw.id };
+  const elsewhere = there && !(there.target.type !== "local" && there.target.id === chosen.id);
   return (
-    <form className="panel" onSubmit={(e) => { e.preventDefault(); run((d) => (elsewhere ? aws.replaceRoute(d, table.id, there.destination, igw.id) : aws.createRoute(d, table.id, { destination, gatewayId: igw.id }))); }}>
+    <form className="panel" onSubmit={(e) => { e.preventDefault(); run((d) => (elsewhere ? aws.replaceRoute(d, table.id, there.destination, to) : aws.createRoute(d, table.id, { destination, ...to }))); }}>
       <h2>Add route</h2>
       <div className="form-grid">
         <label>Destination<input className="mono" value={destination} onChange={(e) => setDestination(e.target.value)} required /></label>
-        <label>Target<select defaultValue={igw.id}><option value={igw.id}>Internet Gateway: {aws.labelOf(igw)}</option></select></label>
+        <label>Target<select value={chosen.id} onChange={(e) => setPicked(e.target.value)}>
+          <option value={igw.id}>Internet Gateway: {aws.labelOf(igw)}</option>
+          {nats.map((n) => <option key={n.id} value={n.id}>NAT Gateway: {aws.labelOf(n)}</option>)}
+        </select></label>
       </div>
-      <p className="hint">{elsewhere ? "This destination already has a route. Saving changes where it goes." : "0.0.0.0/0 is every IPv4 address that no more specific route covers. A route to an internet gateway makes every subnet that uses this table public."}</p>
+      <p className="hint">{elsewhere ? "This destination already has a route. Saving changes where it goes." : `0.0.0.0/0 is every IPv4 address that no more specific route covers. ${nat ? "A route to a NAT gateway gives the subnets that use this table a way out, and they stay private. The destination can also be the whole block of a subnet in this VPC." : "A route to an internet gateway makes every subnet that uses this table public."}`}</p>
       <div className="actions"><button className="cmd primary" type="submit">{elsewhere ? "Change route" : "Add route"}</button></div>
     </form>
   );
@@ -149,7 +160,7 @@ export function RouteTablePage({ id, tab = "details" }: { id: string; tab?: stri
         <>
           <RoutesView table={rt} onRemove={(destination) => run((d) => aws.deleteRoute(d, id, destination))} />
           <RouteForm table={rt} run={run} />
-          <p className="hint">The local routes keep the VPC connected inside and follow its CIDR blocks. A blackhole route is one whose target is gone or detached. NAT gateways as targets aren't built yet. Network interfaces as targets, prefix lists as destinations, and replacing a local route's target aren't simulated.</p>
+          <p className="hint">The local routes keep the VPC connected inside and follow its CIDR blocks. A blackhole route is one whose target is gone or detached. Network interfaces as targets, prefix lists as destinations, and replacing a local route's target aren't simulated.</p>
         </>
       )}
       {tab === "associations" && (

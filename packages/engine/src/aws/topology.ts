@@ -40,7 +40,7 @@ export interface Subnet extends Resource {
   mapPublicIpOnLaunch?: boolean;
 }
 
-/** Where a route sends traffic. Step 1.3b adds NAT gateways; until then a `nat-gateway` target never exists. */
+/** Where a route sends traffic. */
 export type RouteTarget = { type: "local" } | { type: "internet-gateway" | "nat-gateway"; id: string };
 export interface Route { destination: Cidr; target: RouteTarget }
 
@@ -97,6 +97,24 @@ export interface InternetGateway extends Resource {
   vpcId?: string;
 }
 
+interface NatGatewayBase extends Resource { vpcId: string }
+/** In one Availability Zone, that of its subnet. Its public address is the Elastic IP address that names it (`natGatewayId`). */
+export interface ZonalNatGateway extends NatGatewayBase {
+  availabilityMode: "zonal";
+  subnetId: string;
+  /** The interface AWS makes for it in the subnet. */
+  networkInterfaceId: string;
+  /** Never changes. */
+  privateIp: string;
+}
+/** For the whole VPC, in no subnet. AWS manages its addresses ("automatic mode"). */
+export interface RegionalNatGateway extends NatGatewayBase {
+  availabilityMode: "regional";
+  /** The public address it uses in each Availability Zone, once it covers that zone (see `coveredZones`). */
+  zoneIps: Record<string, string>;
+}
+export type NatGateway = ZonalNatGateway | RegionalNatGateway;
+
 export type OperatingSystem = "Amazon Linux" | "Ubuntu" | "Windows";
 /** A port something on the instance answers on. Simulated: AWS knows nothing about it. */
 export interface ListeningPort { protocol: "tcp" | "udp"; port: number }
@@ -130,6 +148,8 @@ export interface ElasticIp extends Resource {
   publicIp: string;
   /** The instance whose primary network interface it's associated with. */
   instanceId?: string;
+  /** The zonal NAT gateway it belongs to. Never set together with `instanceId`. */
+  natGatewayId?: string;
 }
 
 export type Direction = "inbound" | "outbound";
@@ -144,11 +164,12 @@ export interface AwsTopology {
   networkAcls: NetworkAcl[];
   prefixLists: PrefixList[];
   internetGateways: InternetGateway[];
+  natGateways: NatGateway[];
   instances: Instance[];
   elasticIps: ElasticIp[];
 }
 
-export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], internetGateways: [], instances: [], elasticIps: [] });
+export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], internetGateways: [], natGateways: [], instances: [], elasticIps: [] });
 
 /**
  * Fill in what a save from an older version lacks. Everything already in it is kept.
@@ -179,5 +200,5 @@ export const shownName = (r: Resource & { name?: string }): string => r.name || 
 export const labelOf = (r: Resource & { name?: string }): string => (shownName(r) ? `${shownName(r)} (${r.id})` : r.id);
 
 /** A new id in the form AWS uses, such as vpc-010e1791024eb0af9: https://docs.aws.amazon.com/cli/latest/reference/ec2/create-vpc.html */
-export const newId = (prefix: "vpc" | "subnet" | "rtb" | "sg" | "sgr" | "acl" | "pl" | "igw" | "i" | "eni" | "eipalloc"): string =>
+export const newId = (prefix: "vpc" | "subnet" | "rtb" | "sg" | "sgr" | "acl" | "pl" | "igw" | "nat" | "i" | "eni" | "eipalloc"): string =>
   `${prefix}-0${Array.from({ length: 16 }, () => Math.floor(Math.random() * 16).toString(16)).join("")}`;

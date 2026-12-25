@@ -160,7 +160,7 @@ export function LandingPage({ first, labs, onEnter }: { /** The cloud picked to 
           </div>
           {aws ? <>
           <p className="lp-lede">
-            The AWS side is being built now, one page at a time, and it's early: you can build VPCs with subnets, routes, internet gateways, instances and firewall rules, but you can't send test traffic yet, and there are no labs.
+            The AWS side is being built now, one page at a time, and it's early: you can build VPCs with subnets, routes, internet and NAT gateways, instances and firewall rules, but you can't send test traffic yet, and there are no labs.
             If you know Azure, start with what each thing is called in AWS and what works differently.
           </p>
           <div className="lp-cta">

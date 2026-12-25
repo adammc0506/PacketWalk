@@ -704,11 +704,102 @@ async function awsInternet(browser) {
   await s.ctx.close();
 }
 
+/** Step 1.3b: a zonal and a regional NAT gateway for a private subnet, starting from a 1.3a save (no `natGateways` in it). */
+async function awsNat(browser) {
+  const vpcId = "vpc-0abcdef0123456789";
+  const everything = (id) => [{ id, protocol: "-1", peer: { cidr: "0.0.0.0/0" } }];
+  const named = (id, name) => ({ id, tags: [{ key: "Name", value: name }], vpcId });
+  const all = [{ number: 100, protocol: "-1", cidr: "0.0.0.0/0", action: "allow" }];
+  const topology = {
+    region: "eu-west-2", vpcs: [{ id: vpcId, tags: [{ key: "Name", value: "shop" }], cidrs: ["10.2.0.0/16"], mainRouteTableId: "rtb-main", defaultNetworkAclId: "acl-1" }],
+    subnets: [{ ...named("subnet-1", "web"), az: "eu-west-2a", cidr: "10.2.0.0/24", routeTableId: "rtb-web" }, { ...named("subnet-2", "data"), az: "eu-west-2b", cidr: "10.2.1.0/24" }],
+    routeTables: [{ id: "rtb-main", tags: [], vpcId, routes: [] }, { ...named("rtb-web", "web-routes"), routes: [{ destination: "0.0.0.0/0", target: { type: "internet-gateway", id: "igw-1" } }] }],
+    securityGroups: [{ id: "sg-1", tags: [], vpcId, name: "default", description: "default VPC security group", inbound: [], outbound: everything("sgr-1") }],
+    networkAcls: [{ id: "acl-1", tags: [], vpcId, inbound: all, outbound: all }], prefixLists: [], internetGateways: [named("igw-1", "edge")],
+    instances: [{ id: "i-1", tags: [{ key: "Name", value: "db-1" }], subnetId: "subnet-2", state: "running", os: "Ubuntu", listening: [], networkInterface: { id: "eni-1", privateIp: "10.2.1.4", securityGroupIds: ["sg-1"], autoAssignPublicIp: false } }], elasticIps: [],
+  };
+  const s = await open(browser, { "packetwalk.aws.sandbox.v1": JSON.stringify({ topology, startId: "empty", visited: [] }) });
+  const main = s.page.locator("main");
+  const label = (t) => `aws nat: ${t}`;
+  const button = (name) => main.getByRole("button", { name, exact: true });
+  const submit = (name) => main.locator("form").getByRole("button", { name, exact: true }).click();
+  const field = (name) => main.getByLabel(name, { exact: true });
+  const pick = (name) => main.locator("label", { hasText: name }).locator("select");
+  const refused = async (code, what) => check(await until(async () => (await main.locator('[role="alert"]').first().innerText({ timeout: 1000 }).catch(() => "")).startsWith(code)), label(`${what} is refused with ${code}`));
+  const shows = async (text, what) => check(await until(async () => (await main.innerText()).includes(text)), label(what));
+  const here = () => s.page.evaluate(() => window.location.hash);
+
+  // Zonal.
+  await go(s, "#/aws/natgateways");
+  await button("Create NAT gateway").click();
+  await submit("Create NAT gateway");
+  await refused("MissingParameter", "a zonal one without an Elastic IP address");
+  await submit("Allocate Elastic IP");
+  check(await until(async () => /^\d+\.\d+\.\d+\.\d+ /.test(await pick("Elastic IP allocation ID").locator("option").first().innerText())), label("an address is allocated in the form"));
+  await field("Name (optional)").fill("nat-a");
+  await submit("Create NAT gateway");
+  await headingIs(s, label("the new zonal one opens"), (h) => h === "nat-a | Details", false);
+  const zonal = await here();
+  await shows("10.2.0.4", "it has a private address in the public subnet");
+  await everyTab(s, "aws nat gateway");
+  // The private subnet's route.
+  await go(s, "#/aws/routetables/rtb-main/routes");
+  await pick("Target").selectOption({ label: await pick("Target").locator("option", { hasText: "nat-a" }).innerText() });
+  await submit("Add route");
+  check(await until(async () => (await main.locator("table.grid tbody tr", { hasText: "nat-a" }).innerText().catch(() => "")).includes("Active")), label("the private subnet's table gets a route to it"));
+  await go(s, "#/aws/subnets/subnet-2");
+  await shows("Private: its route table", "the subnet stays private");
+  // What it holds in place.
+  await go(s, "#/aws/elasticips");
+  await main.locator("tbody a").first().click();
+  await shows("A NAT gateway keeps this address", "its Elastic IP address says who has it");
+  await button("Release Elastic IP address").click();
+  await refused("InvalidIPAddress.InUse", "releasing its address");
+  await go(s, "#/aws/internetgateways/igw-1");
+  await button("Detach from VPC").click();
+  await refused("DependencyViolation", "detaching the internet gateway");
+  await go(s, "#/aws/subnets/subnet-1");
+  await button("Delete subnet").click();
+  await refused("DependencyViolation", "deleting its subnet");
+  // Regional.
+  await go(s, "#/aws/natgateways");
+  await button("Create NAT gateway").click();
+  await pick("Availability mode").selectOption("regional");
+  await field("Name (optional)").fill("nat-all");
+  await submit("Create NAT gateway");
+  await headingIs(s, label("the new regional one opens"), (h) => h === "nat-all | Details", false);
+  const regional = await here();
+  await shows("eu-west-2b", "it covers the instance's zone");
+  await go(s, "#/aws/map");
+  check(await until(async () => (await main.locator(".aws-map .nat-box").count()) === 2), label("the map shows both"));
+  await s.page.reload();
+  check(await until(async () => (await main.locator(".aws-map .nat-box").count()) === 2), label("the map is the same after a reload"));
+  // Deleting the zonal one leaves a blackhole, which can point at the regional one.
+  await go(s, zonal);
+  await button("Delete NAT gateway").click();
+  await headingIs(s, label("back to the list after deleting"), (h) => h === "NAT gateways", false);
+  await go(s, "#/aws/routetables/rtb-main/routes");
+  await shows("Blackhole", "its route becomes a blackhole");
+  await pick("Target").selectOption({ label: await pick("Target").locator("option", { hasText: "nat-all" }).innerText() });
+  await submit("Change route");
+  check(await until(async () => (await main.locator("table.grid tbody tr", { hasText: "nat-all" }).innerText().catch(() => "")).includes("Active")), label("the route moves to the regional one"));
+  await go(s, `#/aws/vpcs/${vpcId}`);
+  await shows("nat-all", "the VPC lists it");
+  await go(s, regional);
+  await button("Delete NAT gateway").click();
+  await headingIs(s, label("the regional one can be deleted too"), (h) => h === "NAT gateways", false);
+  await go(s, "#/aws/internetgateways/igw-1");
+  await button("Detach from VPC").click();
+  await shows("Detached", "the internet gateway detaches after that");
+  noErrors(s, "aws nat");
+  await s.ctx.close();
+}
+
 (async () => {
   const started = Date.now();
   const browser = await chromium.launch();
   // Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

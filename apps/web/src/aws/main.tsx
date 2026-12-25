@@ -10,6 +10,7 @@ import { ElasticIpPage, ElasticIpsPage } from "./pages/elasticIps";
 import { InstancePage, InstancesPage } from "./pages/instances";
 import { InternetGatewayPage, InternetGatewaysPage } from "./pages/internetGateways";
 import { AwsMapPage } from "./pages/map";
+import { NatGatewayPage, NatGatewaysPage } from "./pages/natGateways";
 import { NetworkAclPage, NetworkAclsPage } from "./pages/networkAcls";
 import { PrefixListPage, PrefixListsPage } from "./pages/prefixLists";
 import { RouteTablePage, RouteTablesPage } from "./pages/routeTables";
@@ -35,6 +36,7 @@ function AwsPage({ route: [kind, id, tab] }: { route: string[] }) {
   if (kind === "subnets") return id ? <SubnetPage key={id} id={id} tab={tab} /> : <SubnetsPage />;
   if (kind === "routetables") return id ? <RouteTablePage key={id} id={id} tab={tab} /> : <RouteTablesPage />;
   if (kind === "internetgateways") return id ? <InternetGatewayPage key={id} id={id} tab={tab} /> : <InternetGatewaysPage />;
+  if (kind === "natgateways") return id ? <NatGatewayPage key={id} id={id} tab={tab} /> : <NatGatewaysPage />;
   if (kind === "elasticips") return id ? <ElasticIpPage key={id} id={id} tab={tab} /> : <ElasticIpsPage />;
   if (kind === "instances") return id ? <InstancePage key={id} id={id} tab={tab} /> : <InstancesPage />;
   if (kind === "securitygroups") return id ? <SecurityGroupPage key={id} id={id} tab={tab} /> : <SecurityGroupsPage />;

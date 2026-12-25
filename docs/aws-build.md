@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 1.3b by a974e2 at 2026-12-25T01:42:41Z
+Claim: none
 
 ## Claiming a step
 
@@ -134,7 +134,7 @@ Vendor docs, for every step:
 - [x] **1.3a Instances and internet gateways.** (1.3 was split.) EC2 instances with a primary ENI, listening ports and an OS; internet gateway
   attach; Elastic and auto-assigned public IPs; adding routes; a route to a detached or deleted gateway becomes a blackhole.
   Done when: a subnet is labelled public only because its route table reaches an internet gateway.
-- [ ] **1.3b NAT gateways.** Zonal (public subnet, Elastic IP address) and regional, as route targets; a route to a deleted one becomes a blackhole;
+- [x] **1.3b NAT gateways.** Zonal (public subnet, Elastic IP address) and regional, as route targets; a route to a deleted one becomes a blackhole;
   a route more specific than the local one, for a whole subnet's block, to a NAT gateway. Crosswalk row `nat-gateway`, map, search.
   Done when: tests cover both kinds, their quotas and refusals, and a private subnet's default route to each.
 - [ ] **1.4 Export.** CloudFormation YAML and Terraform aws for everything in 1.1-1.3b, on an Export page.
@@ -161,7 +161,8 @@ Vendor docs, for every step:
 - [ ] **3.1 VPC peering.** Request and accept, routes on both sides, overlap refusal, no transitive or edge-to-edge use, security group
   references across it. Lab "Peer two VPCs" (pairs with "Peer two VNets").
 - [ ] **3.2 Transit Gateway.** Attachments with one subnet per AZ, default association and propagation, several TGW route tables, static and
-  blackhole routes, the AZ rule, appliance mode (verify). Walk goes through it.
+  blackhole routes, the AZ rule, appliance mode (verify). Walk goes through it. Private NAT gateways,
+  left out of 1.3b, belong here: they only lead to a transit gateway or virtual private gateway.
 - [ ] **3.3 Lab.** "Keep dev apart from prod" with two TGW route tables and shared services both can reach.
 
 ### Milestone 4: DNS and endpoints
@@ -328,3 +329,18 @@ labels, console types), `defaults.ts` (what every VPC comes with), `common.ts` (
 - Detaching is refused for running instances with a public address only, as the API page says. Stopped ones with an Elastic IP address don't block it here; not checked on real AWS.
 - Simplified, and said on screen: no pending, stopping or terminated states, images, instance types, key pairs or storage; primary interface only; no network interface targets or prefix list destinations. A free private address is the lowest one. Public addresses come from RFC 5737 ranges.
 - `shell.test.ts` expects the three new empty lists, as in 1.1 and 1.2. `regression.cjs` has a new part, "aws internet", which starts from a 1.2 save.
+
+**1.3b NAT gateways (2026-12-25).** Engine, `packages/engine/src/aws/natGateways.ts`: `createNatGateway`, `deleteNatGateway`, `coveredZones`, `natWayOut`, `natElasticIp`, `natGatewaysInVpc`. `createRoute` takes `gatewayId` or `natGatewayId`; `replaceRoute` takes either as
+an object, or a plain string for an internet gateway. Tests: `test/aws/natGateways.test.ts`. Web: `natGateways.tsx`; route form, map, Elastic IP, subnet and VPC pages extended. `regression.cjs` has a new part, "aws nat", which starts from a 1.3a save.
+- For 1.4: a zonal one exports `SubnetId` and `AllocationId`, a regional one `AvailabilityMode: regional` and `VpcId` (aws-resource-ec2-natgateway.html). Its zone addresses are AWS's own: don't export them.
+- For 2.1: `natWayOut` says whether a NAT gateway reaches the internet. The source address is the Elastic IP address, or a regional one's `zoneIps` for the sender's zone. A zonal one is in its subnet, so network ACLs apply on both sides of it, and it uses ports 1024-65535; it has no security
+  groups, doesn't answer ping, and only passes TCP, UDP and ICMP (nat-gateway-basics.html, nat-gateway-troubleshooting.html). A route for a subnet's own block can send traffic inside the VPC to it.
+- Pages used (docs.aws.amazon.com): vpc/userguide vpc-nat-gateway, nat-gateway-basics, nat-gateway-working-with, nat-gateways-regional, nat-gateway-scenarios, nat-gateway-troubleshooting, nat-gateway-pricing, amazon-vpc-limits, subnet-route-tables, delete-igw, delete-vpc, subnet-deleting; EC2 API
+  CreateNatGateway, NatGateway, AssociateNatGatewayAddress, CreateRoute, Address, errors-overview; CLI disassociate-nat-gateway-address; CloudFormation NatGateway.
+- From AWS's launch post, not its docs (networking blog, "Introducing Amazon VPC Regional NAT Gateway"): five regional gateways per VPC, and the default route to the internet gateway in a regional one's own route table. The user guide only says that it has a table.
+- The docs disagree: API_NatGateway says a regional one covers zones with subnets, while the user guide, API_CreateNatGateway and CloudFormation say zones with a network interface. We follow the latter, and count a zonal NAT gateway's interface too.
+- AWS accepts a request that can't work and shows the gateway as `failed` for an hour. We refuse at once, with the documented failure code and message. No pending, deleting or deleted states.
+- Not settled by the docs: whether a regional one's addresses count towards the five Elastic IP addresses (we don't count them); the code for taking a NAT gateway's address away (OperationNotPermitted, or Resource.AlreadyAssociated when moving it to an instance); a route to a NAT gateway in another VPC (refused
+  with InvalidParameterValue, because connections must start in the gateway's own VPC); what happens to a route for a subnet's block when that subnet is deleted (it stays).
+- Not simulated, and said on screen: private connectivity (see 3.2), secondary addresses, the regional manual method, adding routes to a regional one's table.
+- `shell.test.ts` expects the new empty list, as in earlier steps.

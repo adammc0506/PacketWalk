@@ -19,6 +19,8 @@ export const AWS_MENU: MenuGroup[] = [
     // working-with-igw.html, in the same guide, and working-with-eips.html in the EC2 user guide.
     link("internetgateways", "Internet gateways", "i-igw"),
     link("elasticips", "Elastic IPs", "i-eip"),
+    // nat-gateway-working-with.html, in the VPC user guide.
+    link("natgateways", "NAT gateways", "i-nat"),
     // work-with-cust-managed-prefix-lists.html, in the same guide.
     link("prefixlists", "Managed prefix lists", "i-pl"),
   ] },

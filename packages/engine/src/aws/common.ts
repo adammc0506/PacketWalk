@@ -12,6 +12,9 @@ export const QUOTAS = {
   /** Inbound and outbound are counted apart. */
   rulesPerNetworkAcl: 20,
   internetGatewaysPerRegion: 5,
+  natGatewaysPerZone: 5,
+  /** Not on that page: see `quotaProblem` in natGateways.ts. */
+  regionalNatGatewaysPerVpc: 5,
   /** Also on https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/elastic-ip-addresses-eip.html */
   elasticIpsPerRegion: 5,
   /** "Routes per route table (non-propagated routes)". We count the added routes, not the local ones. */
@@ -32,6 +35,7 @@ export const noAcl = (id: string) => refuse("InvalidNetworkAclID.NotFound", `The
 export const noPrefixList = (id: string) => refuse("InvalidPrefixListID.NotFound", `The prefix list ID '${id}' does not exist`);
 
 export const noGateway = (id: string) => refuse("InvalidInternetGatewayID.NotFound", `The internetGateway ID '${id}' does not exist`);
+export const noNatGateway = (id: string) => refuse("InvalidNatGatewayID.NotFound", `The NAT gateway ID '${id}' does not exist`);
 export const noInstance = (id: string) => refuse("InvalidInstanceID.NotFound", `The instance ID '${id}' does not exist`);
 export const noAllocation = (id: string) => refuse("InvalidAllocationID.NotFound", `The allocation ID '${id}' does not exist`);
 

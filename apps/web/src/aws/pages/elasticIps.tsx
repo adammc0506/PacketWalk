@@ -14,17 +14,17 @@ export function ElasticIpsPage() {
       commands={<Cmd onClick={() => setCreating(true)}>Allocate Elastic IP address</Cmd>}>
       <Equivalent cloud="aws" page="elasticips" />
       {creating && <Allocate onClose={() => setCreating(false)} />}
-      {t.elasticIps.length === 0 ? <Empty>No Elastic IP addresses. Allocate one when an instance needs a public address that survives a stop.</Empty> : (
+      {t.elasticIps.length === 0 ? <Empty>No Elastic IP addresses. Allocate one for a NAT gateway, or when an instance needs a public address that survives a stop.</Empty> : (
         <div className="grid-wrap">
           <table className="grid">
-            <thead><tr><th>Name</th><th>Allocated IPv4 address</th><th>Allocation ID</th><th>Associated instance</th></tr></thead>
+            <thead><tr><th>Name</th><th>Allocated IPv4 address</th><th>Allocation ID</th><th>Associated with</th></tr></thead>
             <tbody>
               {t.elasticIps.map((e) => (
                 <tr key={e.id}>
                   <td><Name of={e} /></td>
                   <td className="mono"><a href={awsHref("elasticips", e.id)}>{e.publicIp}</a></td>
                   <td className="mono">{e.id}</td>
-                  <td><ResourceLink page="instances" of={t.instances.find((i) => i.id === e.instanceId)} /></td>
+                  <td>{e.natGatewayId ? <ResourceLink page="natgateways" of={t.natGateways.find((n) => n.id === e.natGatewayId)} /> : <ResourceLink page="instances" of={t.instances.find((i) => i.id === e.instanceId)} />}</td>
                 </tr>
               ))}
             </tbody>
@@ -56,6 +56,7 @@ export function ElasticIpPage({ id, tab = "details" }: { id: string; tab?: strin
   const e = t.elasticIps.find((x) => x.id === id);
   if (!e) return <AwsNotFound what="Elastic IP address" page="elasticips" list="Elastic IPs" />;
   const instance = t.instances.find((i) => i.id === e.instanceId);
+  const nat = t.natGateways.find((n) => n.id === e.natGatewayId);
   const others = t.instances.filter((i) => i.id !== e.instanceId);
   const chosen = others.find((i) => i.id === picked) ?? others[0];
   return (
@@ -70,10 +71,10 @@ export function ElasticIpPage({ id, tab = "details" }: { id: string; tab?: strin
           <Essentials rows={[
             ["Allocated IPv4 address", <span className="mono">{e.publicIp}</span>],
             ["Allocation ID", <span className="mono">{e.id}</span>],
-            ["Associated instance", <ResourceLink page="instances" of={instance} />],
-            ["Private IP address", <span className="mono">{instance?.networkInterface.privateIp ?? "–"}</span>],
+            nat ? ["Associated NAT gateway", <ResourceLink page="natgateways" of={nat} />] : ["Associated instance", <ResourceLink page="instances" of={instance} />],
+            ["Private IP address", <span className="mono">{(nat?.availabilityMode === "zonal" ? nat.privateIp : instance?.networkInterface.privateIp) ?? "–"}</span>],
           ]} />
-          {chosen ? (
+          {nat ? <p className="aws-after">A NAT gateway keeps this address until it's deleted. After that the address is free to use again.</p> : chosen ? (
             <form className="panel aws-after" onSubmit={(x) => { x.preventDefault(); run((d) => aws.associateAddress(d, id, chosen.id)); }}>
               <h2>Associate Elastic IP address</h2>
               <label>Instance<select value={chosen.id} onChange={(x) => setPicked(x.target.value)}>{others.map((i) => <option key={i.id} value={i.id}>{aws.labelOf(i)}</option>)}</select></label>

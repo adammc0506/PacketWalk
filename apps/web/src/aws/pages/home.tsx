@@ -14,7 +14,7 @@ export function ConsoleHomePage() {
         {t.vpcs.length
           ? <p>You have {count(t.vpcs.length, "VPC")}, {count(t.subnets.length, "subnet")}, {count(t.routeTables.length, "route table")} and {count(t.instances.length, "instance")}. <a href={awsHref("map")}>Open the map</a> or go to <a href={awsHref("vpcs")}>Your VPCs</a>.</p>
           : <p>A VPC is your own network in AWS, split into subnets that each sit in one Availability Zone. <a href={awsHref("vpcs")}>Create a VPC</a>, add subnets, then see which route table each one uses.</p>}
-        <p>The AWS side is still being built. VPCs, subnets, route tables, internet gateways, EC2 instances, Elastic IPs, security groups and network ACLs work now. NAT gateways, export and the packet walk come next, and each page appears in the menu when it's ready.</p>
+        <p>The AWS side is still being built. VPCs, subnets, route tables, internet and NAT gateways, EC2 instances, Elastic IPs, security groups and network ACLs work now. Export and the packet walk come next, and each page appears in the menu when it's ready.</p>
         <p>Know Azure already? <a href={sharedHref("compare")}>Compare Azure and AWS</a> shows what each thing is called here, and what works differently.</p>
         <p className="hint">Your Azure network is safe: the two sides are saved separately, and the switch at the top takes you back to the page you left.</p>
         {t.vpcs.length > 0 && <button type="button" className="cmd" onClick={() => { if (confirm("Delete everything in this AWS network and start again? Your Azure network isn't touched.")) reset(); }}>Reset AWS network</button>}

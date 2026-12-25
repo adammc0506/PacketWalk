@@ -2,6 +2,7 @@
 import { nameTag, noAllocation, noInstance, QUOTAS, replace, tagProblem } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
 import { freePublicIp, releasePublicIp, subnetOf, withPublicIp } from "./instances";
+import { natExists } from "./natGateways";
 import { newId, type AwsTopology, type ElasticIp } from "./topology";
 
 /** Five per Region by default: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/elastic-ip-addresses-eip.html */
@@ -26,12 +27,14 @@ const readdress = (t: AwsTopology, instanceId?: string): AwsTopology => ({ ...t,
  * https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_AssociateAddress.html and elastic-ip-addresses-eip.html (EC2 user guide).
  * "Ensure that an internet gateway is attached to the relevant VPC": Gateway.NotAttached on
  * https://docs.aws.amazon.com/AWSEC2/latest/APIReference/errors-overview.html
+ * A NAT gateway's address can't be taken from it (see `disassociateAddress`), so it can't move here either.
  */
 export function associateAddress(t: AwsTopology, id: string, instanceId: string): Result {
   const eip = t.elasticIps.find((e) => e.id === id);
   if (!eip) return noAllocation(id);
   const instance = t.instances.find((i) => i.id === instanceId);
   if (!instance) return noInstance(instanceId);
+  if (eip.natGatewayId) return refuse("Resource.AlreadyAssociated", `${eip.publicIp} is in use by NAT gateway ${eip.natGatewayId}, which keeps it until it's deleted.`);
   // Repeating it is fine: "this is an idempotent operation".
   if (eip.instanceId === instanceId) return { topology: t };
   const vpcId = subnetOf(t, instance)?.vpcId;
@@ -47,10 +50,13 @@ export function associateAddress(t: AwsTopology, id: string, instanceId: string)
 /**
  * The instance gets a new auto-assigned address if it's set to have one ("if it had one"): https://docs.aws.amazon.com/vpc/latest/userguide/vpc-eip-overview.html
  * Doing it twice is fine: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DisassociateAddress.html
+ * A NAT gateway keeps its address for life: "You cannot disassociate your primary EIP".
+ * https://docs.aws.amazon.com/cli/latest/reference/ec2/disassociate-nat-gateway-address.html (no code given there; we use OperationNotPermitted)
  */
 export function disassociateAddress(t: AwsTopology, id: string): Result {
   const eip = t.elasticIps.find((e) => e.id === id);
   if (!eip) return noAllocation(id);
+  if (eip.natGatewayId) return refuse("OperationNotPermitted", `${eip.publicIp} is the primary address of NAT gateway ${eip.natGatewayId}, so it can't be disassociated. Delete the NAT gateway instead.`);
   return { topology: readdress({ ...t, elasticIps: t.elasticIps.map((e) => (e.id === id ? without(e) : e)) }, eip.instanceId) };
 }
 
@@ -60,12 +66,14 @@ export function releaseAddress(t: AwsTopology, id: string): Result {
   // Releasing has a code of its own: InvalidAddressID.NotFound on errors-overview.html.
   if (!eip) return refuse("InvalidAddressID.NotFound", `The allocation ID '${id}' does not exist`);
   if (eip.instanceId) return refuse("InvalidIPAddress.InUse", `Address ${eip.publicIp} is in use by ${eip.instanceId}. Disassociate it first.`);
+  if (eip.natGatewayId) return refuse("InvalidIPAddress.InUse", `Address ${eip.publicIp} is in use by ${eip.natGatewayId}. Delete that NAT gateway first.`);
   return { topology: { ...t, elasticIps: t.elasticIps.filter((e) => e.id !== id) } };
 }
 
-/** For `validate`: associations with instances that don't exist, and two addresses on one instance. */
+/** For `validate`: associations with instances or NAT gateways that don't exist or with both, and two addresses on one instance. */
 export function elasticIpProblems(t: AwsTopology): (AwsError | null)[] {
   return t.elasticIps.map((e, n) => {
+    if (e.natGatewayId) return e.instanceId ? refuse("Resource.AlreadyAssociated", `${e.publicIp} is on both ${e.instanceId} and ${e.natGatewayId}.`).error : natExists(t, e.natGatewayId);
     if (!e.instanceId) return null;
     if (!t.instances.some((i) => i.id === e.instanceId)) return noInstance(e.instanceId).error;
     return t.elasticIps.slice(0, n).some((x) => x.instanceId === e.instanceId) ? refuse("Resource.AlreadyAssociated", `${e.instanceId} already has an Elastic IP address.`).error : null;

@@ -72,7 +72,7 @@ export const CROSSWALK: CrossTopic[] = [
       sources: [`${LEARN}virtual-network/ip-services/public-ip-addresses`, `${AWS}AWSEC2/latest/UserGuide/using-instance-addressing.html`],
     },
     {
-      id: "nat-gateway", azure: { name: "NAT gateways", page: "natgateways" }, aws: { name: "NAT gateways", page: "natgateways" },
+      id: "nat-gateway", azure: { name: "NAT gateways", page: "natgateways" }, aws: { name: "NAT gateways", page: "natgateways", built: true },
       difference: "In Azure you attach it to the subnet and it works, with no route to add. In AWS the private subnet's route table needs a route to the NAT gateway, and a zonal one sits in a public subnet.",
       sources: [`${LEARN}nat-gateway/nat-overview`, `${AWS}vpc/latest/userguide/create-a-vpc-with-private-subnets-and-nat-gateways-using-aws-cli.html`, `${AWS}vpc/latest/userguide/nat-gateways-regional.html`],
     },

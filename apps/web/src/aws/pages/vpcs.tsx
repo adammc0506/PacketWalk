@@ -81,6 +81,7 @@ export function VpcPage({ id, tab = "details" }: { id: string; tab?: string }) {
           ["Default security group", <ResourceLink page="securitygroups" of={t.securityGroups.find((g) => g.vpcId === id && aws.isDefaultGroup(g))} />],
           ["Default network ACL", <ResourceLink page="networkacls" of={t.networkAcls.find((a) => a.id === vpc.defaultNetworkAclId)} />],
           ["Internet gateway", aws.gatewayOf(t, id) ? <ResourceLink page="internetgateways" of={aws.gatewayOf(t, id)} /> : "None attached"],
+          ["NAT gateways", aws.natGatewaysInVpc(t, id).length ? aws.natGatewaysInVpc(t, id).map((n, i) => <span key={n.id}>{i > 0 && ", "}<ResourceLink page="natgateways" of={n} /></span>) : "None"],
           ["Subnets", <a href={awsHref("vpcs", id, "subnets")}>{subnets.length}</a>],
           ["Route tables", tables.length],
           ["Amazon DNS server", <span className="mono">{aws.dnsServerIp(vpc)}</span>],

@@ -16,6 +16,7 @@ export function awsSearch(q: string, t: aws.AwsTopology = aws.emptyTopology()): 
     ...resources("subnets", "Subnet", t.subnets, (s: aws.Subnet) => [s.cidr]),
     ...resources("routetables", "Route table", t.routeTables),
     ...resources("internetgateways", "Internet gateway", t.internetGateways),
+    ...resources("natgateways", "NAT gateway", t.natGateways, (n: aws.NatGateway) => [aws.natElasticIp(t, n)?.publicIp ?? "", ...(n.availabilityMode === "zonal" ? [n.networkInterfaceId, n.privateIp] : Object.values(n.zoneIps))]),
     ...resources("elasticips", "Elastic IP address", t.elasticIps, (e: aws.ElasticIp) => [e.publicIp]),
     ...resources("instances", "Instance", t.instances, (i: aws.Instance) => [i.networkInterface.id, i.networkInterface.privateIp, i.networkInterface.autoPublicIp ?? ""]),
     ...resources("securitygroups", "Security group", t.securityGroups, (g: aws.SecurityGroup) => [g.name, g.description]),

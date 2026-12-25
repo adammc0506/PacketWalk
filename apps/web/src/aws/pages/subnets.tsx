@@ -86,6 +86,7 @@ export function SubnetPage({ id, tab = "details" }: { id: string; tab?: string }
   if (!s) return <AwsNotFound what="subnet" page="subnets" list="Subnets" />;
   const used = aws.effectiveRoutes(t, s);
   const acl = aws.networkAclFor(t, s);
+  const nats = t.natGateways.filter((n) => n.availabilityMode === "zonal" && n.subnetId === id);
   return (
     <AwsBlade page="subnets" list="Subnets" resource={s} type="Subnet" icon="i-subnet" tabs={TABS} tab={tab}
       actions={<DeleteButton label="Delete subnet" back={awsHref("subnets")} run={run} action={(d) => aws.deleteSubnet(d, id)} confirmText={`Delete ${aws.labelOf(s)}?`} />}>
@@ -101,6 +102,7 @@ export function SubnetPage({ id, tab = "details" }: { id: string; tab?: string }
             ["Availability Zone", s.az],
             ["Route table", <ResourceLink page="routetables" of={used?.table} />],
             ["Network ACL", <ResourceLink page="networkacls" of={acl} />],
+            ["NAT gateways here", nats.length ? nats.map((n, i) => <span key={n.id}>{i > 0 && ", "}<ResourceLink page="natgateways" of={n} /></span>) : "None"],
           ]} />
           <div className="aws-after"><Toggle label="Auto-assign public IPv4 address" checked={!!s.mapPublicIpOnLaunch} onChange={(on) => run((d) => aws.setAutoAssignPublicIp(d, id, on))} /></div>
           <p className="hint">For instances launched here from now on, unless their launch says otherwise. It doesn't make the subnet public: only a route to an internet gateway does.</p>

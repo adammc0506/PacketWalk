@@ -60,7 +60,9 @@ export const RESERVED_DESTINATION: Cidr = "169.254.168.0/22";
  */
 export function routeState(t: AwsTopology, rt: RouteTable, { target }: Route): "active" | "blackhole" {
   if (target.type === "local") return "active";
-  return target.type === "internet-gateway" && t.internetGateways.some((g) => g.id === target.id && g.vpcId === rt.vpcId) ? "active" : "blackhole";
+  // "If you delete a NAT gateway, the NAT gateway routes remain in a blackhole status": https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-working-with.html
+  const targets = target.type === "internet-gateway" ? t.internetGateways : t.natGateways;
+  return targets.some((g) => g.id === target.id && g.vpcId === rt.vpcId) ? "active" : "blackhole";
 }
 
 /**

@@ -13,8 +13,14 @@ export const instancesInVpc = (t: AwsTopology, vpcId: string): Instance[] => t.i
 /** An instance's public address: its Elastic IP address, or else the one AWS assigned. It's the internet gateway that knows it, not the instance: https://docs.aws.amazon.com/vpc/latest/userguide/VPC_Internet_Gateway.html */
 export const publicIpOf = (t: AwsTopology, i: Instance): string | undefined => t.elasticIps.find((e) => e.instanceId === i.id)?.publicIp ?? i.networkInterface.autoPublicIp;
 
-/** Private addresses in use in a subnet. A stopped instance keeps its own: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-instance-addressing.html */
-const usedIps = (t: AwsTopology, subnetId: string): string[] => t.instances.filter((i) => i.subnetId === subnetId).map((i) => i.networkInterface.privateIp);
+/**
+ * Private addresses in use in a subnet. A stopped instance keeps its own: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-instance-addressing.html
+ * A zonal NAT gateway has one too: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateNatGateway.html
+ */
+export const usedIps = (t: AwsTopology, subnetId: string): string[] => [
+  ...t.instances.filter((i) => i.subnetId === subnetId).map((i) => i.networkInterface.privateIp),
+  ...t.natGateways.flatMap((n) => (n.availabilityMode === "zonal" && n.subnetId === subnetId ? [n.privateIp] : [])),
+];
 
 /** The console's "Available IPv4 addresses". */
 export const availableAddresses = (t: AwsTopology, s: Subnet): number => usableAddresses(s.cidr) - usedIps(t, s.id).length;
@@ -24,7 +30,7 @@ const PUBLIC_POOL: Cidr[] = ["203.0.113.0/24", "192.0.2.0/24"];
 
 /** A free simulated public address, never `not` (the one just released). */
 export function freePublicIp(t: AwsTopology, not?: string): string | undefined {
-  const taken = new Set([not, ...t.elasticIps.map((e) => e.publicIp), ...t.instances.map((i) => i.networkInterface.autoPublicIp)]);
+  const taken = new Set([not, ...t.elasticIps.map((e) => e.publicIp), ...t.instances.map((i) => i.networkInterface.autoPublicIp), ...t.natGateways.flatMap((n) => (n.availabilityMode === "regional" ? Object.values(n.zoneIps) : []))]);
   for (const block of PUBLIC_POOL) {
     const { network, size } = parseCidr(block);
     for (let n = 1; n < size - 1; n++) { const ip = intToIp(network + n); if (!taken.has(ip)) return ip; }
@@ -79,7 +85,7 @@ function groupsProblem(t: AwsTopology, vpcId: string, ids: string[]): AwsError |
 }
 
 /** An address picked by hand must come "from the IPv4 address range of the subnet": https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_RunInstances.html */
-function privateIpProblem(ip: string, subnet: Subnet, used: string[]): AwsError | null {
+export function privateIpProblem(ip: string, subnet: Subnet, used: string[]): AwsError | null {
   const bad = (message: string): AwsError => ({ code: "InvalidParameterValue", message });
   try { if (!/^\d+(\.\d+){3}$/.test(ip)) throw 0; ipToInt(ip); } catch { return bad(`Value (${ip}) for parameter privateIpAddress is invalid. This is not a valid IPv4 address.`); }
   if (!cidrContains(subnet.cidr, ip)) return bad(`Address ${ip} does not fall within the subnet's address range (${subnet.cidr}).`);
@@ -175,6 +181,6 @@ export function instanceProblems(t: AwsTopology): (AwsError | null)[] {
     const subnet = subnetOf(t, i);
     if (!subnet) return [noSubnet(i.subnetId).error];
     const { privateIp, securityGroupIds } = i.networkInterface;
-    return [groupsProblem(t, subnet.vpcId, securityGroupIds), privateIpProblem(privateIp, subnet, usedIps({ ...t, instances: t.instances.slice(0, n) }, subnet.id))];
+    return [groupsProblem(t, subnet.vpcId, securityGroupIds), privateIpProblem(privateIp, subnet, usedIps({ ...t, instances: t.instances.slice(0, n), natGateways: [] }, subnet.id))];
   });
 }

@@ -310,6 +310,11 @@
       "heading": "Elastic IPs"
     },
     {
+      "label": "NAT gateways",
+      "address": "#/aws/natgateways",
+      "heading": "NAT gateways"
+    },
+    {
       "label": "Managed prefix lists",
       "address": "#/aws/prefixlists",
       "heading": "Managed prefix lists"

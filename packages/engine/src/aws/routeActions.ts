@@ -1,13 +1,23 @@
-// Adding, changing and deleting routes. Internet gateways are the only targets until NAT gateways arrive (step 1.3b).
+// Adding, changing and deleting routes to internet gateways and NAT gateways.
 import type { Cidr } from "../shared/ip";
 import { canonicalCidr, cidrCovers } from "./cidr";
-import { noGateway, noTable, QUOTAS, replace } from "./common";
+import { noGateway, noNatGateway, noTable, QUOTAS, replace } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
 import { RESERVED_DESTINATION, routesOf } from "./routes";
-import type { AwsTopology, Route, RouteTable } from "./topology";
+import type { AwsTopology, Route, RouteTable, RouteTarget } from "./topology";
+
+/** The API has a parameter per kind of target, and a route has one target: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateRoute.html */
+export type TargetInput = { gatewayId: string; natGatewayId?: undefined } | { natGatewayId: string; gatewayId?: undefined };
+const targetOf = (x: TargetInput): Exclude<RouteTarget, { type: "local" }> => (x.natGatewayId !== undefined ? { type: "nat-gateway", id: x.natGatewayId } : { type: "internet-gateway", id: x.gatewayId });
 
 /** The gateway must be "attached to your VPC": https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateRoute.html */
-function gatewayProblem(t: AwsTopology, rt: RouteTable, id: string): AwsError | null {
+function targetProblem(t: AwsTopology, rt: RouteTable, { type, id }: Exclude<RouteTarget, { type: "local" }>): AwsError | null {
+  if (type === "nat-gateway") {
+    // "Connections must always be initiated from within the VPC containing the NAT gateway": https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html
+    const nat = t.natGateways.find((n) => n.id === id);
+    if (!nat) return noNatGateway(id).error;
+    return nat.vpcId === rt.vpcId ? null : refuse("InvalidParameterValue", `Route table ${rt.id} and NAT gateway ${id} belong to different VPCs.`).error;
+  }
   const igw = t.internetGateways.find((g) => g.id === id);
   if (!igw) return noGateway(id).error;
   if (!igw.vpcId) return refuse("Gateway.NotAttached", `${id} is not attached to a VPC. Attach it to ${rt.vpcId} first.`).error;
@@ -19,21 +29,32 @@ function destinationProblem(cidr: Cidr, routes: Route[]): AwsError | null {
   const bad = (message: string): AwsError => ({ code: "InvalidParameterValue", message });
   if (cidrCovers(RESERVED_DESTINATION, cidr)) return bad(`${cidr} is inside ${RESERVED_DESTINATION}, which AWS reserves for services such as instance metadata. No route can be added for it.`);
   if (routes.some((r) => r.destination === cidr)) return { code: "RouteAlreadyExists", message: `The route identified by ${cidr} already exists.` };
-  // "The target must be a NAT gateway, network interface, or Gateway Load Balancer endpoint."
-  const local = routes.find((r) => r.target.type === "local" && cidrCovers(r.destination, cidr));
-  return local ? bad(`${cidr} is more specific than the local route ${local.destination}. Such a route can't go to an internet gateway: only to a NAT gateway, a network interface or a Gateway Load Balancer endpoint.`) : null;
+  return null;
+}
+
+/**
+ * A route more specific than the local one: "The destination must match the entire IPv4 or IPv6 CIDR block of a subnet in your VPC. The target must be a NAT gateway,
+ * network interface, or Gateway Load Balancer endpoint." Same page as `destinationProblem`.
+ */
+function insideVpcProblem(t: AwsTopology, rt: RouteTable, cidr: Cidr, target: RouteTarget): AwsError | null {
+  const local = routesOf(t, rt).find((r) => r.target.type === "local" && r.destination !== cidr && cidrCovers(r.destination, cidr));
+  if (!local) return null;
+  const bad = (message: string): AwsError => ({ code: "InvalidParameterValue", message: `${cidr} is more specific than the local route ${local.destination}. ${message}` });
+  if (target.type === "internet-gateway") return bad("Such a route can't go to an internet gateway: only to a NAT gateway, a network interface or a Gateway Load Balancer endpoint.");
+  return t.subnets.some((s) => s.vpcId === rt.vpcId && s.cidr === cidr) ? null : bad("Its destination must be the whole CIDR block of one of the VPC's subnets.");
 }
 
 /** The destination is stored in canonical form: 100.68.0.18/18 becomes 100.68.0.0/18 (API_CreateRoute.html). */
-export function createRoute(t: AwsTopology, routeTableId: string, input: { destination: string; gatewayId: string }): Result {
+export function createRoute(t: AwsTopology, routeTableId: string, input: { destination: string } & TargetInput): Result {
   const rt = t.routeTables.find((r) => r.id === routeTableId);
   if (!rt) return noTable(routeTableId);
   const destination = canonicalCidr(input.destination);
   if (!destination) return refuse("InvalidParameterValue", `Value (${input.destination.trim()}) for parameter destinationCidrBlock is invalid. This is not a valid IPv4 CIDR block, such as 0.0.0.0/0. A single address needs /32.`);
-  const problem = destinationProblem(destination, routesOf(t, rt)) ?? gatewayProblem(t, rt, input.gatewayId);
+  const target = targetOf(input);
+  const problem = destinationProblem(destination, routesOf(t, rt)) ?? insideVpcProblem(t, rt, destination, target) ?? targetProblem(t, rt, target);
   if (problem) return { error: problem };
   if (rt.routes.length >= QUOTAS.routesPerRouteTable) return refuse("RouteLimitExceeded", `${routeTableId} has reached the default quota of ${QUOTAS.routesPerRouteTable} routes.`);
-  const route: Route = { destination, target: { type: "internet-gateway", id: input.gatewayId } };
+  const route: Route = { destination, target };
   return { topology: { ...t, routeTables: replace(t.routeTables, routeTableId, { routes: [...rt.routes, route] }) } };
 }
 
@@ -46,13 +67,14 @@ function addedRoute(t: AwsTopology, routeTableId: string, destination: Cidr): { 
   return refuse("InvalidRoute.NotFound", `No route with destination-cidr-block ${destination} in route table ${routeTableId}`);
 }
 
-/** Send an existing route somewhere else: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ReplaceRoute.html */
-export function replaceRoute(t: AwsTopology, routeTableId: string, destination: Cidr, gatewayId: string): Result {
+/** Send an existing route somewhere else. A plain string is an internet gateway's id. https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ReplaceRoute.html */
+export function replaceRoute(t: AwsTopology, routeTableId: string, destination: Cidr, to: string | TargetInput): Result {
   const found = addedRoute(t, routeTableId, destination);
   if (found.error) return { error: found.error };
-  const problem = gatewayProblem(t, found.rt, gatewayId);
+  const target = targetOf(typeof to === "string" ? { gatewayId: to } : to);
+  const problem = insideVpcProblem(t, found.rt, destination, target) ?? targetProblem(t, found.rt, target);
   if (problem) return { error: problem };
-  return { topology: { ...t, routeTables: replace(t.routeTables, routeTableId, { routes: found.rt.routes.map((r) => (r.destination === destination ? { destination, target: { type: "internet-gateway", id: gatewayId } } : r)) }) } };
+  return { topology: { ...t, routeTables: replace(t.routeTables, routeTableId, { routes: found.rt.routes.map((r) => (r.destination === destination ? { destination, target } : r)) }) } };
 }
 
 export function deleteRoute(t: AwsTopology, routeTableId: string, destination: Cidr): Result {
@@ -61,12 +83,15 @@ export function deleteRoute(t: AwsTopology, routeTableId: string, destination: C
   return { topology: { ...t, routeTables: replace(t.routeTables, routeTableId, { routes: found.rt.routes.filter((r) => r.destination !== destination) }) } };
 }
 
-/** For `validate`. A blackhole route isn't a problem here: AWS keeps those. */
+/**
+ * For `validate`. A blackhole route isn't a problem here: AWS keeps those. Nor is a NAT gateway route for a subnet that was deleted later: the docs don't say
+ * what happens to it, so it stays.
+ */
 export function routeProblems(t: AwsTopology): (AwsError | null)[] {
   return t.routeTables.flatMap((rt) => rt.routes.map((r, i): AwsError | null => {
-    if (r.target.type !== "internet-gateway") return null;
+    if (r.target.type === "local") return null;
     const destination = canonicalCidr(r.destination);
     if (!destination) return { code: "InvalidParameterValue", message: `'${r.destination}' in ${rt.id} isn't an IPv4 CIDR block.` };
-    return destinationProblem(destination, routesOf(t, { ...rt, routes: rt.routes.slice(0, i) }));
+    return destinationProblem(destination, routesOf(t, { ...rt, routes: rt.routes.slice(0, i) })) ?? (r.target.type === "internet-gateway" ? insideVpcProblem(t, rt, destination, r.target) : null);
   }));
 }
