@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: none
+Claim: 7.2c by d77d65 at 2026-12-25T22:12Z
 
 ## Claiming a step
 
