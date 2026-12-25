@@ -4,7 +4,7 @@ import { AWS_GALLERY } from "../../../../apps/web/src/aws/gallery";
 import { ACL_LAB, ALB_LAB, AWS_LABS, INSPECT_LAB, NAT_LAB, PEERING_LAB, RESOLVER_LAB, S3_LAB, TGW_LAB, VPN_LAB, type AwsLab } from "../../../../apps/web/src/aws/labs";
 import { httpMark, lookupMark, testMarks } from "../../../../apps/web/src/aws/lastTest";
 import { newSandbox, parseSandbox, parseTopology } from "../../../../apps/web/src/aws/saves";
-import { ACL_LAB_IDS as ACL, aclLab, aclTemplate, ALB_LAB_IDS as ALB, albLab, albTemplate, INSPECT_LAB_IDS as FW, inspectLab, inspectTemplate, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, peeringTemplate, publicPrivateTemplate, RESOLVER_LAB_IDS as RES, resolverLab, resolverTemplate, S3_LAB_IDS as S3, s3Lab, s3Template, TGW_LAB_IDS as TGW, tgwLab, tgwTemplate, VPN_LAB_IDS as VPN, vpnLab, vpnTemplate } from "../../../../apps/web/src/aws/templates";
+import { ACL_LAB_IDS as ACL, aclLab, aclTemplate, DX_IDS as DX, dxTemplate, ALB_LAB_IDS as ALB, albLab, albTemplate, INSPECT_LAB_IDS as FW, inspectLab, inspectTemplate, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, peeringTemplate, publicPrivateTemplate, RESOLVER_LAB_IDS as RES, resolverLab, resolverTemplate, S3_LAB_IDS as S3, s3Lab, s3Template, TGW_LAB_IDS as TGW, tgwLab, tgwTemplate, VPN_LAB_IDS as VPN, vpnLab, vpnTemplate } from "../../../../apps/web/src/aws/templates";
 import { AWS_LAB_ORDER } from "../../../../apps/web/src/shared/labCatalogue";
 import { progress } from "../../../../apps/web/src/shared/labSteps";
 
@@ -677,5 +677,20 @@ describe("lab: the branch can't reach the VPC", () => {
     expect([from(p, VPN.office).ok, from(p, VPN.till).ok]).toEqual([true, true]);
     p.act(aws.setTunnels(p.t, VPN.vpn, [false, false]));
     expect(from(p, VPN.office).ok).toBe(false);
+  });
+});
+
+describe("gallery: Direct Connect with a VPN as backup", () => {
+  it("works both ways over Direct Connect, and over the VPN once the link is down", () => {
+    const t = dxTemplate();
+    const both = (n: aws.AwsTopology) => [
+      aws.walk(n, { source: DX.files, destinationIp: DX.ordersIp, protocol: "tcp", port: 443 }),
+      aws.walk(n, { source: DX.orders, destinationIp: DX.filesIp, protocol: "tcp", port: 445 }),
+    ];
+    const over = (tr: aws.AwsTrace) => [...new Set(tr.steps.map((s) => s.kind).filter((k) => k === "virtual-interface" || k === "vpn-connection"))];
+    for (const tr of both(t)) { expect(tr.ok).toBe(true); expect(over(tr)).toEqual(["virtual-interface"]); }
+    const r = aws.setDxLink(t, DX.line, false);
+    expect(r.error).toBeUndefined();
+    for (const tr of both((r as { topology: aws.AwsTopology }).topology)) { expect(tr.ok).toBe(true); expect(over(tr)).toEqual(["vpn-connection"]); }
   });
 });

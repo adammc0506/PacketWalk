@@ -298,6 +298,7 @@
     "Dev and prod apart, with shared services",
     "Traffic between VPCs through a firewall",
     "A branch over a Site-to-Site VPN",
+    "Direct Connect with a VPN as backup",
     "Private subnet behind a network ACL"
   ],
   "awsMenu": [
@@ -410,6 +411,21 @@
       "label": "Site-to-Site VPN connections",
       "address": "#/aws/vpnconnections",
       "heading": "Site-to-Site VPN connections"
+    },
+    {
+      "label": "Direct Connect connections",
+      "address": "#/aws/directconnect",
+      "heading": "Direct Connect connections"
+    },
+    {
+      "label": "Virtual interfaces",
+      "address": "#/aws/virtualinterfaces",
+      "heading": "Virtual interfaces"
+    },
+    {
+      "label": "Direct Connect gateways",
+      "address": "#/aws/dxgateways",
+      "heading": "Direct Connect gateways"
     },
     {
       "label": "Instances",

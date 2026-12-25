@@ -404,3 +404,30 @@ export const vpnLab = () => branchOverVpn([VPN_LAB_IDS.mainTable], ["192.168.10.
 
 /** The same network, finished: "Select the route table that's associated with the subnet", and "specify each IP prefix for the private network of your VPN connection" (https://docs.aws.amazon.com/vpn/latest/s2svpn/SetUpVPNConnections.html). */
 export const vpnTemplate = () => branchOverVpn([VPN_LAB_IDS.mainTable, VPN_LAB_IDS.privateTable], ["192.168.10.0/24", "192.168.20.0/24"]);
+
+/** Ids and addresses in the gallery network "Direct Connect with a VPN as backup". */
+export const DX_IDS = {
+  vpc: id("vpc", "6a0"), table: id("rtb", "6a0"), vgw: id("vgw", "6a0"), cgw: id("cgw", "6a0"), vpn: id("vpn", "6a0"), line: "dxcon-pwalk001", vif: "dxvif-pwalk001", gateway: "6a000000-0000-4000-8000-000000000001",
+  orders: id("i", "6a1"), files: id("host", "6a1"), ordersIp: "10.140.1.10", filesIp: "192.168.1.20",
+};
+
+/**
+ * A VPC and a data centre with two ways between them. The router advertises the same prefix over both, and the virtual private gateway puts "BGP propagated routes from an Direct Connect connection" before those from a VPN connection:
+ * https://docs.aws.amazon.com/vpn/latest/s2svpn/vpn-route-priority.html
+ */
+export function dxTemplate(): aws.AwsTopology {
+  const L = DX_IDS;
+  const t = smallVpc("6a", "10.140", "orders", "orders-1", 443, [{ id: id("sgr", "6a11"), protocol: "tcp", from: 443, to: 443, peer: { cidr: "192.168.0.0/16" } }]);
+  return {
+    ...t, routeTables: t.routeTables.map((r) => ({ ...r, propagatingVgwIds: [L.vgw] })),
+    vpnGateways: [{ ...named("vgw", "6a0", "orders-vgw"), amazonSideAsn: aws.DEFAULT_AMAZON_ASN, vpcId: L.vpc }],
+    customerGateways: [{ ...named("cgw", "6a0", "data-centre"), ipAddress: "198.51.100.77", bgpAsn: aws.DEFAULT_CUSTOMER_ASN, site: { cidrs: ["192.168.0.0/16"], hosts: [{ id: L.files, name: "files-1", ip: L.filesIp, listening: [{ protocol: "tcp", port: 445 }] }] } }],
+    vpnConnections: [{
+      ...named("vpn", "6a0", "backup"), customerGatewayId: L.cgw, vpnGatewayId: L.vgw, staticRoutesOnly: false, staticRoutes: [], deviceRoutes: [],
+      tunnels: [{ outsideIp: "203.0.113.30", insideCidr: "169.254.10.0/30", up: true }, { outsideIp: "203.0.113.31", insideCidr: "169.254.10.4/30", up: true }],
+    }],
+    dxConnections: [{ id: L.line, tags: [], name: "london-1", location: aws.DX_LOCATION, bandwidth: "1Gbps", linkUp: true }],
+    dxGateways: [{ id: L.gateway, tags: [], name: "to-vpcs", amazonSideAsn: aws.DEFAULT_AMAZON_ASN, associations: [{ vpnGatewayId: L.vgw, allowedPrefixes: ["10.140.0.0/16"] }] }],
+    virtualInterfaces: [{ id: L.vif, tags: [], name: "data-centre", connectionId: L.line, vlan: 101, bgpAsn: aws.DEFAULT_CUSTOMER_ASN, dxGatewayId: L.gateway, amazonAddress: "169.254.100.1/29", customerAddress: "169.254.100.2/29", customerGatewayId: L.cgw, bgpUp: true }],
+  };
+}

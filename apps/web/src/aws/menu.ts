@@ -42,6 +42,12 @@ export const AWS_MENU: MenuGroup[] = [
     link("vpngateways", "Virtual private gateways", "i-vgw"),
     link("vpnconnections", "Site-to-Site VPN connections", "i-vpn"),
   ] },
+  // "In the navigation pane, choose Virtual Interfaces": https://docs.aws.amazon.com/directconnect/latest/UserGuide/create-private-vif.html. The console calls the first page "Connections".
+  { id: "directconnect", label: "Direct Connect", links: [
+    link("directconnect", "Direct Connect connections", "i-dx"),
+    link("virtualinterfaces", "Virtual interfaces", "i-dx"),
+    link("dxgateways", "Direct Connect gateways", "i-dxg"),
+  ] },
   // https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/changing-security-group.html ("In the navigation pane, choose Instances").
   { id: "ec2", label: "EC2", links: [
     link("instances", "Instances", "i-instance"),

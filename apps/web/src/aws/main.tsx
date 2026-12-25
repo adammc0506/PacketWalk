@@ -11,6 +11,7 @@ import { BucketPage, BucketsPage } from "./pages/buckets";
 import { DistributionPage, DistributionsPage } from "./pages/distributions";
 import { EndpointPage, EndpointsPage } from "./pages/endpoints";
 import { DhcpOptionsListPage, DhcpOptionsPage } from "./pages/dhcpOptions";
+import { DxConnectionPage, DxConnectionsPage, DxGatewayPage, DxGatewaysPage, VirtualInterfacePage, VirtualInterfacesPage } from "./pages/directConnect";
 import { ElasticIpPage, ElasticIpsPage } from "./pages/elasticIps";
 import { AwsExportPage } from "./pages/export";
 import { HostedZonePage, HostedZonesPage } from "./pages/hostedZones";
@@ -60,6 +61,9 @@ function AwsPage({ route: [kind, id, tab] }: { route: string[] }) {
   if (kind === "vpngateways") return id ? <VpnGatewayPage key={id} id={id} tab={tab} /> : <VpnGatewaysPage />;
   if (kind === "customergateways") return id ? <CustomerGatewayPage key={id} id={id} tab={tab} /> : <CustomerGatewaysPage />;
   if (kind === "vpnconnections") return id ? <VpnConnectionPage key={id} id={id} tab={tab} /> : <VpnConnectionsPage />;
+  if (kind === "directconnect") return id ? <DxConnectionPage key={id} id={id} tab={tab} /> : <DxConnectionsPage />;
+  if (kind === "virtualinterfaces") return id ? <VirtualInterfacePage key={id} id={id} tab={tab} /> : <VirtualInterfacesPage />;
+  if (kind === "dxgateways") return id ? <DxGatewayPage key={id} id={id} tab={tab} /> : <DxGatewaysPage />;
   if (kind === "elasticips") return id ? <ElasticIpPage key={id} id={id} tab={tab} /> : <ElasticIpsPage />;
   if (kind === "endpoints") return id ? <EndpointPage key={id} id={id} tab={tab} /> : <EndpointsPage />;
   if (kind === "buckets") return id ? <BucketPage key={id} id={id} tab={tab} /> : <BucketsPage />;

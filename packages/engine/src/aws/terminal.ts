@@ -17,7 +17,8 @@ import { otherVpcId, peeringsOf } from "./peering";
 import { vpcOf } from "./routes";
 import { interfaceEndpoints, nameOf, REGION, type AwsTopology, type Instance, type Listener, type Subnet } from "./topology";
 import { shareTransitGateway } from "./transitGateways";
-import { connectionsOfCustomer, siteHosts, vpcsBehind } from "./vpn";
+import { linksOfCustomer, vpcsBehindLink } from "./directConnect";
+import { siteHosts } from "./vpn";
 import { walk, type AwsTrace, type AwsWalkRequest } from "./walk";
 
 export interface AwsCommandResult {
@@ -356,7 +357,7 @@ function traceroute(t: AwsTopology, i: Instance, subnet: Subnet, args: string[],
   return { test: done, lines: [...head, ...lines, ...(notes.length ? ["", ...notes] : []), ...(reached(tr) ? [] : why(tr))] };
 }
 
-/** Commands to try from an instance, aimed at a neighbour in its VPC (one that listens, if any), or else in one that peering or a transit gateway connects, at a host behind a VPN connection of the VPC, and at the internet. */
+/** Commands to try from an instance, aimed at a neighbour in its VPC (one that listens, if any), or else in one that peering or a transit gateway connects, at a host behind a VPN connection or virtual interface of the VPC, and at the internet. */
 export function exampleCommands(t: AwsTopology, i: Instance): string[] {
   const vpcId = subnetOf(t, i)?.vpcId;
   const runningIn = (vpcs: string[]) => t.instances.filter((x) => x.id !== i.id && x.state === "running" && vpcs.includes(subnetOf(t, x)?.vpcId ?? ""));
@@ -375,7 +376,7 @@ export function exampleCommands(t: AwsTopology, i: Instance): string[] {
   const bucket = t.buckets[0]?.id;
   /** An interface endpoint of this VPC, for a service other than S3: by the public name when that leads to it. */
   const endpoint = interfaceEndpoints(t).find((e) => e.vpcId === vpcId && e.service !== "s3");
-  const onPremises = vpcId ? siteHosts(t).find(({ at }) => connectionsOfCustomer(t, at.id).some((c) => vpcsBehind(t, c).includes(vpcId)))?.host : undefined;
+  const onPremises = vpcId ? siteHosts(t).find(({ at }) => linksOfCustomer(t, at.id).some((c) => vpcsBehindLink(t, c).includes(vpcId)))?.host : undefined;
   const sitePort = onPremises?.listening.find((l) => l.protocol === "tcp")?.port;
   /** curl can't use a listener for UDP. */
   const speaks = (l: Listener) => l.protocol !== "UDP";

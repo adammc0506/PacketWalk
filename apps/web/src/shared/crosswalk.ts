@@ -195,7 +195,7 @@ export const CROSSWALK: CrossTopic[] = [
       sources: [`${LEARN}vpn-gateway/vpn-gateway-highlyavailable`, `${AWS}vpn/latest/s2svpn/how_it_works.html`, `${AWS}vpc/latest/tgw/tgw-vpn-attachments.html`],
     },
     {
-      id: "dedicated", azure: { name: "ExpressRoute circuits", page: "ercircuits" }, aws: { name: "Direct Connect connections", page: "directconnect" },
+      id: "dedicated", azure: { name: "ExpressRoute circuits", page: "ercircuits" }, aws: { name: "Direct Connect connections", page: "directconnect", built: true },
       difference: "One ExpressRoute circuit is already two connections, to two Microsoft edge routers. A Direct Connect connection carries virtual interfaces instead: private to VPCs, transit to transit gateways, public to AWS's public services.",
       sources: [`${LEARN}expressroute/expressroute-introduction`, `${AWS}wellarchitected/latest/hybrid-networking-lens/aws-direct-connect.html`],
     },

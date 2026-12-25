@@ -719,6 +719,9 @@ label.check input { width: auto; }
 .i-tgw { background: #7a3e9d; } .i-tgw::before { content: "✳"; font-size: 1.1em; }
 .i-vgw { background: #35557a; } .i-vgw::before { content: "⇋"; font-size: 1.15em; }
 .i-cgw { background: #5a5148; } .i-cgw::before { content: "⌂"; font-size: 1.25em; }
+.i-dx { background: #4b3f8f; } .i-dx::before { content: "━"; font-size: 1.15em; }
+.i-dxg { background: #4b3f8f; } .i-dxg::before { content: "⋈"; font-size: 1.15em; }
+.aws-tick { display: flex; align-items: center; gap: 8px; }
 .i-vpn { background: #2f6b3a; } .i-vpn::before { content: "⇄"; font-size: 1.15em; }
 .i-vpce { background: #00607a; } .i-vpce::before { content: "⇥"; font-size: 1.15em; }
 .i-lb { background: #5b3fa6; } .i-lb::before { content: "⋔"; font-size: 1.2em; }

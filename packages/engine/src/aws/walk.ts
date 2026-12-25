@@ -19,8 +19,9 @@ import { gatewayTableOf, matchRoute, RESERVED_DESTINATION, routeState, routesOf,
 import { CLOUDFRONT, SERVICE_PORTS, serviceAt, serviceOf, type AwsService } from "./services";
 import { portLabel, protocolLabel, type TrafficSample } from "./rules";
 import { securityGroupVerdict } from "./securityGroups";
-import { interfaceEndpoints, labelOf, shownName, type AnyTgwAttachment, type AwsTopology, type Direction, type CustomerGateway, type EndpointService, type InterfaceEndpoint, type OnPremisesHost, type VpnConnection, type VpnGateway, type Instance, type LoadBalancer, type NetworkFirewall, type ResolverEndpoint, type InternetGateway, type NatGateway, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Route, type RouteTarget, type Subnet, type Vpc, type TransitGateway, type TransitGatewayAttachment, type TransitGatewayVpnAttachment, type VpcPeeringConnection, type ZonalNatGateway } from "./topology";
-import { activeTunnel, connectionsOfCustomer, connectionsOfGateway, connectionUp, customerGatewayOf, deviceRoutesOf, matchVpnRoute, remoteCidrs, siteHosts, tunnelAt, vpnAttachmentOf, vpnGatewayRoutes } from "./vpn";
+import { interfaceEndpoints, labelOf, shownName, type AnyTgwAttachment, type AwsTopology, type Direction, type CustomerGateway, type EndpointService, type InterfaceEndpoint, type OnPremisesHost, type VirtualInterface, type VpnConnection, type VpnGateway, type Instance, type LoadBalancer, type NetworkFirewall, type ResolverEndpoint, type InternetGateway, type NatGateway, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Route, type RouteTarget, type Subnet, type Vpc, type TransitGateway, type TransitGatewayAttachment, type TransitGatewayVpnAttachment, type VpcPeeringConnection, type ZonalNatGateway } from "./topology";
+import { advertisedOver, dxConnectionOf, isVif, siteCidrsOf, siteOf, vifsOfCustomer, vifsOfVpnGateway, vifUp, type SiteLink } from "./directConnect";
+import { activeTunnel, connectionsOfCustomer, connectionsOfGateway, connectionUp, customerGatewayOf, deviceRoutesOf, matchVpnRoute, remoteCidrs, siteHosts, tunnelAt, vpnAttachmentOf, vpnGatewayRoutes, type VpnRoute } from "./vpn";
 import { anyAttachment, attachmentBetween, attachmentSubnets, connectionOf, isVpnAttachment, matchTgwRoute, tgwRoutesOf, type TgwRoute } from "./transitGateways";
 
 /** Use as `source` to connect from a simulated client on the internet. */
@@ -41,7 +42,7 @@ export type AwsWalkRequest = {
   web?: WebHello;
 } & ({ protocol: "tcp" | "udp"; port: number } | { protocol: "icmp" });
 
-export type AwsStepKind = "security-group" | "network-acl" | "route-table" | "internet-gateway" | "nat-gateway" | "vpc-peering-connection" | "transit-gateway-attachment" | "transit-gateway-route-table" | "vpn-gateway" | "vpn-connection" | "customer-gateway" | "on-premises" | "vpc-endpoint" | "resolver-endpoint" | "load-balancer" | "network-firewall" | "internet" | "instance" | "service";
+export type AwsStepKind = "security-group" | "network-acl" | "route-table" | "internet-gateway" | "nat-gateway" | "vpc-peering-connection" | "transit-gateway-attachment" | "transit-gateway-route-table" | "vpn-gateway" | "vpn-connection" | "virtual-interface" | "direct-connect-gateway" | "customer-gateway" | "on-premises" | "vpc-endpoint" | "resolver-endpoint" | "load-balancer" | "network-firewall" | "internet" | "instance" | "service";
 export interface AwsTraceStep extends TraceStep<AwsStepKind> {
   /** The resource that decided, when it's one in the account. */
   id?: string;
@@ -66,7 +67,7 @@ export type ExplanationCode =
 /** What a step can say besides its text. */
 interface StepExtra { id?: string; reply?: boolean; code?: ExplanationCode }
 
-/** `hops` are the ids of the NAT gateways, VPC endpoints, firewall endpoints, VPC peering connections, transit gateways, virtual private gateways, VPN connections and internet gateways it went through. */
+/** `hops` are the ids of the NAT gateways, VPC endpoints, firewall endpoints, VPC peering connections, transit gateways, virtual private gateways, VPN connections, virtual interfaces and internet gateways it went through. */
 export interface AwsTrace extends Trace<AwsTraceStep> {
   /** The connection as the instance that got it sees it. Absent when none did. */
   delivered?: { instanceId: string; sourceIp: string };
@@ -153,8 +154,8 @@ export interface Leg { from?: Node; to?: Node; via: "vpc" | "internet" | VpcPeer
   into?: FirewallHop }
 export type FirewallHop = NonNullable<ReturnType<typeof firewallEndpoint>>;
 
-/** Over a VPN connection, between a VPC and what's behind the customer gateway. */
-export interface VpnPath { vpn: VpnConnection; gateway: VpnGateway }
+/** Over a VPN connection or a private virtual interface, between a VPC and what's behind the customer gateway. */
+export interface VpnPath { vpn: SiteLink; gateway: VpnGateway }
 /** Between a VPC and what's behind a customer gateway, through a transit gateway: over the connection `site`. From on premises, `target` and `exit` are where the transit gateway let it into the VPC. */
 export interface HubPath { hub: TransitGateway; site: VpnConnection; target?: TransitGatewayAttachment; exit?: Subnet }
 /** One way through a transit gateway: in through `entry`, a subnet of the sender's VPC, and out through `exit`, one of the VPC that `target` attaches. */
@@ -883,7 +884,7 @@ export class Walk {
   }
 
   /**
-   * To a virtual private gateway, by a route, and over one of its VPN connections. Pages are in https://docs.aws.amazon.com/vpn/latest/s2svpn/.
+   * To a virtual private gateway, by a route, and over one of its VPN connections or a private virtual interface. Pages are in https://docs.aws.amazon.com/vpn/latest/s2svpn/.
    * - "Only IP prefixes that are known to the virtual private gateway, whether through BGP advertisements or a static route entry, can receive traffic from your VPC" (vpn-route-priority.html). So a route in the VPC alone isn't enough.
    * - No address is changed, also for a NAT gateway: "traffic to the destination will come from the private IP address" of the NAT gateway, public or private (https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html).
    */
@@ -895,16 +896,33 @@ export class Walk {
     const route = matchVpnRoute(vpnGatewayRoutes(t, id), dstIp);
     if (!route) this.noVpnRoute(gateway, dstIp);
     const { connection: vpn } = route;
-    this.step("vpn-gateway", short(gateway), `${dstIp} matches ${route.destination}, ${vpn.staticRoutesOnly ? "a static route" : "advertised with BGP"}, over ${short(vpn)}.`, "pass", extra);
+    this.oneSite(gateway, route);
+    this.step("vpn-gateway", short(gateway), `${dstIp} matches ${this.knownBy(gateway, route)}`, "pass", extra);
     this.hops.push(id, vpn.id);
     this.addLeg({ from, via: { vpn, gateway }, srcIp, dstIp, ports });
     this.intoSite(vpn, srcIp, dstIp);
   }
 
-  /** Through the tunnel, to a host behind the customer gateway. */
-  intoSite(vpn: VpnConnection, srcIp: string, dstIp: string): void {
-    const cgw = customerGatewayOf(this.t, vpn)!;
-    this.overTunnel(vpn, cgw, false, true);
+  /** Two sites that advertise the same prefix over Direct Connect: which one AWS would send to depends on the flow (ECMP, see `knownBy`). */
+  oneSite(gateway: VpnGateway, { destination, connection, tied }: VpnRoute & { tied?: VpnRoute }, reply = false): void {
+    if (!tied || !isVif(connection) || siteOf(this.t, tied.connection)?.id === siteOf(this.t, connection)?.id) return;
+    this.stop("vpn-gateway", short(gateway), `Not simulated: ${short(connection)} and ${short(tied.connection)} both advertise ${destination}, so AWS shares the traffic between them (ECMP). In PacketWalk the networks behind two customer gateways are separate ones.`, `Two sites advertise ${destination}, which PacketWalk doesn't simulate.`, { id: gateway.id, reply, code: "not-simulated" });
+  }
+
+  /**
+   * A route of a virtual private gateway, and why it's the one. For the same prefix, "BGP propagated routes from an Direct Connect connection" come before static and BGP routes of VPN connections (vpn-route-priority.html).
+   * "AWS uses equal-cost multi-path (ECMP) routing across multiple transit or private virtual interfaces when prefixes have the same AS_PATH length and BGP attributes": https://docs.aws.amazon.com/directconnect/latest/UserGuide/routing-and-bgp.html
+   */
+  knownBy(gateway: VpnGateway, { destination, connection, tied }: VpnRoute & { tied?: VpnRoute }): string {
+    if (!isVif(connection)) return `${destination}, ${connection.staticRoutesOnly ? "a static route" : "advertised with BGP"}, over ${short(connection)}.`;
+    const spare = vpnGatewayRoutes(this.t, gateway.id).find((r) => r.destination === destination && !isVif(r.connection));
+    return `${destination}, advertised with BGP over Direct Connect, on ${short(connection)}.${spare ? ` ${short(spare.connection)} has the same prefix, but Direct Connect is preferred over VPN.` : ""}${tied ? ` ${short(tied.connection)} has the same route, so AWS shares the traffic between them (ECMP), and this connection could use the other.` : ""}`;
+  }
+
+  /** Over the tunnel or the virtual interface, to a host behind the customer gateway. */
+  intoSite(vpn: SiteLink, srcIp: string, dstIp: string): void {
+    const cgw = siteOf(this.t, vpn)!;
+    this.overLink(vpn, cgw, false, true);
     this.goTo(cgw.id);
     const host = cgw.site.hosts.find((h) => h.ip === dstIp);
     if (!host) this.stop("on-premises", dstIp, cgw.site.cidrs.some((c) => cidrContains(c, dstIp)) ? `Nothing in the network behind ${short(cgw)} has the address ${dstIp}.` : `${dstIp} isn't in the network behind ${short(cgw)}: that has ${cgw.site.cidrs.join(", ") || "no CIDR blocks"}.`, `Nothing answers at ${dstIp}.`, { id: cgw.id, code: "NO_PATH" });
@@ -920,6 +938,25 @@ export class Walk {
     const tunnel = activeTunnel(vpn)!;
     const shared = byAws && !vpn.staticRoutesOnly && vpn.tunnels.every((n) => n.up) && this.t.transitGateways.some((g) => g.id === vpn.transitGatewayId && g.vpnEcmp !== false);
     this.step("vpn-connection", short(vpn), `Goes ${reply ? "back " : ""}through tunnel ${tunnel.n} (AWS's end is ${tunnel.outsideIp}, the customer gateway device's ${cgw.ipAddress}), encrypted.${shared ? " ECMP is on, so AWS spreads its connections over both tunnels, and this one could use the other." : ""}`, "pass", { id: vpn.id, reply });
+  }
+
+  overLink(link: SiteLink, cgw: CustomerGateway, reply = false, byAws = false) {
+    if (isVif(link)) this.overVif(link, reply);
+    else this.overTunnel(link, cgw, reply, byAws);
+  }
+
+  /** Over Direct Connect: a VLAN on the connection, and through the Direct Connect gateway if the virtual interface ends at one. That "supports communication between attached private virtual interfaces and associated virtual private gateways only" (https://docs.aws.amazon.com/directconnect/latest/UserGuide/virtualgateways.html). */
+  overVif(vif: VirtualInterface, reply = false) {
+    const line = dxConnectionOf(this.t, vif)!;
+    const dxg = this.t.dxGateways.find((g) => g.id === vif.dxGatewayId);
+    this.step("virtual-interface", short(vif), `Goes ${reply ? "back " : ""}over the private virtual interface, VLAN ${vif.vlan} on ${short(line)} at ${line.location}${dxg ? `, by way of the Direct Connect gateway ${short(dxg)}` : ""}. It never touches the internet.`, "pass", { id: vif.id, reply });
+  }
+
+  /** Why a virtual interface that would have led there isn't in use. */
+  vifDown(vif: VirtualInterface, reply = false): never {
+    const line = dxConnectionOf(this.t, vif)!;
+    const why = line.linkUp ? "its BGP session is down, because the router on premises isn't configured for it" : `its connection ${short(line)} has no link: the cross connect at ${line.location} isn't there or has failed`;
+    return this.stop("virtual-interface", short(vif), `The virtual interface is down: ${why}. There's no other way to get there.`, reply ? `The request arrives, but the reply is lost: the virtual interface ${short(vif)} is down.` : `The virtual interface ${short(vif)} is down.`, { id: vif.id, reply, code: "NO_PATH" });
   }
 
   /** BAD_STATE_VPN is "This VPN connection is not in a functional state" (https://docs.aws.amazon.com/vpc/latest/reachability/explanation-codes.html). */
@@ -967,7 +1004,7 @@ export class Walk {
     const { hub, site } = via;
     const cgw = customerGatewayOf(t, site)!;
     if (from) {
-      const over = this.deviceRoute(cgw, srcIp, site);
+      const over = this.deviceRoute(cgw, srcIp, { connection: site }).connection as VpnConnection;
       this.overTunnel(over, cgw, true);
       const { target, exit } = this.transitFromSite(over, srcIp, true);
       const home = vpcIdOf(from);
@@ -997,7 +1034,10 @@ export class Walk {
     const summed = (text: string) => (reply ? `The request arrives, but the reply is lost: ${text}` : text[0].toUpperCase() + text.slice(1));
     const down = all.find((c) => !connectionUp(c) && remoteCidrs(t, c).some((r) => cidrContains(r, ip)));
     if (down) this.tunnelsDown(down, reply);
-    const fix = !all.length ? "It has no VPN connection yet." : all.length === 1 ? (all[0].staticRoutesOnly ? `Add the on-premises block to the static routes of ${short(all[0])}.` : `The customer gateway device of ${short(all[0])} doesn't advertise it.`) : "Add the on-premises block to the static routes of the right connection, or advertise it with BGP.";
+    const vifs = vifsOfVpnGateway(t, gateway.id), dark = vifs.find((v) => !vifUp(t, v) && siteCidrsOf(t, v).some((r) => cidrContains(r, ip)));
+    if (dark) this.vifDown(dark, reply);
+    if (vifs.length) this.stop("vpn-gateway", short(gateway), `Neither a VPN connection nor a virtual interface of the gateway has a route for ${ip}, so it's dropped. A virtual private gateway only sends on what's for a prefix it knows, and no router on premises advertises this one.`, summed(`the virtual private gateway ${short(gateway)} knows no route to ${ip}.`), { id: gateway.id, reply, code: "NO_PATH" });
+    const fix = !all.length ? "It has no VPN connection or virtual interface yet." : all.length === 1 ? (all[0].staticRoutesOnly ? `Add the on-premises block to the static routes of ${short(all[0])}.` : `The customer gateway device of ${short(all[0])} doesn't advertise it.`) : "Add the on-premises block to the static routes of the right connection, or advertise it with BGP.";
     return this.stop("vpn-gateway", short(gateway), `No VPN connection of the gateway has a route for ${ip}, neither static nor with BGP, so it's dropped. A virtual private gateway only sends on what's for a prefix it knows. ${fix}`, summed(`the virtual private gateway ${short(gateway)} knows no route to ${ip}.`), { id: gateway.id, reply, code: "NO_PATH" });
   }
 
@@ -1008,33 +1048,54 @@ export class Walk {
     return this.stop("vpn-gateway", short(gateway), `${srcIp} comes from another VPC. A virtual private gateway only takes traffic from network interfaces in its own VPC.`, `The virtual private gateway ${short(gateway)} can't be used from another VPC.`, { id, code: "VGW_PRIVATE_IP_ASSOCIATION_FOR_EGRESS" });
   }
 
-  /** On premises, at the customer gateway device: which connection leads to an address in AWS. `reply`: the one the request came over. */
-  deviceRoute(cgw: CustomerGateway, ip: string, reply?: VpnConnection): VpnConnection {
+  /** On premises, at the customer gateway device: which connection leads to an address in AWS. `reply`: the one the request came over, and the virtual private gateway it came through. */
+  deviceRoute(cgw: CustomerGateway, ip: string, reply?: { connection: SiteLink; gatewayId?: string }): VpnRoute {
     const { t } = this;
     const extra = { id: cgw.id, reply: !!reply };
     const summed = (text: string) => (reply ? `The request arrives, but the reply is lost: ${text}` : text[0].toUpperCase() + text.slice(1));
-    const route = matchVpnRoute(deviceRoutesOf(t, cgw), ip);
+    const routes = deviceRoutesOf(t, cgw), route = matchVpnRoute(routes, ip);
     if (!route) {
+      const vifs = vifsOfCustomer(t, cgw.id).flatMap((vif) => advertisedOver(t, vif).filter((r) => cidrContains(r.destination, ip)).map((r) => ({ vif, ...r })));
+      const kept = vifs.find((r) => r.filtered && vifUp(t, r.vif));
+      // "When the allowed prefixes list is set to 10.0.0.0/24, you do not receive any route because 10.0.0.0/24 is not the same as 10.0.0.0/16": https://docs.aws.amazon.com/directconnect/latest/UserGuide/allowed-to-prefixes.html
+      if (kept) this.stop("direct-connect-gateway", short(t.dxGateways.find((g) => g.id === kept.vif.dxGatewayId)!), `It doesn't advertise ${kept.destination} on premises, so the router there has no route for ${ip}. None of the allowed prefixes for ${kept.vpnGatewayId} is the same as the VPC's block, or wider.`, summed(`the allowed prefixes of the Direct Connect gateway keep ${kept.destination} from being advertised on premises.`), { id: kept.vif.dxGatewayId, reply: !!reply, code: "NO_PATH" });
       const down = !reply && t.vpnConnections.find((c) => c.customerGatewayId === cgw.id && !connectionUp(c));
+      const dark = vifs.find((r) => !r.filtered);
+      if (dark && !connectionsOfCustomer(t, cgw.id).some(connectionUp)) this.vifDown(dark.vif, !!reply);
       if (down) this.tunnelsDown(down);
       const hubs = connectionsOfCustomer(t, cgw.id).some((c) => c.transitGatewayId);
-      this.stop("customer-gateway", short(cgw), `The customer gateway device has no route for ${ip} into a tunnel. With static routing, somebody has to add the VPC's CIDR block on the device. With BGP it learns ${hubs ? "what's in the transit gateway route table that the VPN attachment is associated with" : "the blocks of the VPC that the virtual private gateway is attached to"}.`, summed(`the customer gateway device ${short(cgw)} has no route to ${ip}.`), { ...extra, code: "NO_ROUTE_TO_DESTINATION" });
+      this.stop("customer-gateway", short(cgw), `The customer gateway device has no route for ${ip} into a tunnel. With static routing, somebody has to add the VPC's CIDR block on the device. With BGP it learns ${hubs ? "what's in the transit gateway route table that the VPN attachment is associated with" : "the blocks of the VPC that the virtual private gateway is attached to"}.${vifsOfCustomer(t, cgw.id).length ? " Over Direct Connect it learns the blocks of the VPCs whose virtual private gateways the virtual interface leads to." : ""}`, summed(`the customer gateway device ${short(cgw)} has no route to ${ip}.`), { ...extra, code: "NO_ROUTE_TO_DESTINATION" });
     }
-    /** Two connections to one transit gateway, whose attachments use one route table: it makes no difference which one carries the traffic. */
-    const alike = (a: VpnConnection, b: VpnConnection) => !!a.transitGatewayId && a.transitGatewayId === b.transitGatewayId && vpnAttachmentOf(t, a)?.routeTableId === vpnAttachmentOf(t, b)?.routeTableId;
-    if (route.tied && !reply && alike(route.connection, route.tied)) {
-      this.step("customer-gateway", short(cgw), `The device has equally good routes for ${route.destination} over ${short(route.connection)} and ${short(route.tied)}. Both lead to the same transit gateway route table, so either will do.`, "pass", extra);
-      return route.connection;
+    const hubTable = (c: SiteLink) => (isVif(c) || !c.transitGatewayId ? undefined : `${c.transitGatewayId} ${vpnAttachmentOf(t, c)?.routeTableId}`);
+    /** Two connections to one transit gateway, whose attachments use one route table, or two ways to one virtual private gateway: it makes no difference which one carries the traffic. */
+    const alike = (a: { connection: SiteLink; gatewayId?: string }, b: { connection: SiteLink; gatewayId?: string }) => (!!a.gatewayId && a.gatewayId === b.gatewayId) || (!!hubTable(a.connection) && hubTable(a.connection) === hubTable(b.connection));
+    const over = (c: SiteLink) => (isVif(c) ? `over the virtual interface ${short(c)}` : `into a tunnel of ${short(c)}`);
+    const { tied } = route;
+    if (tied && !reply && alike(route, tied)) {
+      this.step("customer-gateway", short(cgw), `The device has equally good routes for ${route.destination} over ${short(route.connection)} and ${short(tied.connection)}. Both lead to the same ${route.gatewayId ? "virtual private gateway" : "transit gateway route table"}, so either will do.`, "pass", extra);
+      return route;
     }
+    // Two VPCs behind one Direct Connect gateway "cannot have overlapping CIDR blocks" (virtualgateways.html), but a block can be added to one of them later.
+    if (tied && tied.connection.id === route.connection.id) this.stop("customer-gateway", short(cgw), `Not simulated: ${route.destination} is a block of two VPCs behind the same Direct Connect gateway, which AWS says isn't allowed. It doesn't say which one gets the traffic.`, `Two VPCs behind one Direct Connect gateway have the block ${route.destination}.`, { ...extra, code: "not-simulated" });
     // Which one a real device takes depends on its make and settings.
-    if (route.tied && route.connection.id !== reply?.id) {
-      if (!reply || route.tied.id !== reply.id) this.stop("customer-gateway", short(cgw), `Not simulated: the device has equally good routes for ${ip} over ${short(route.connection)} and ${short(route.tied)}. Which one it takes depends on the device.`, `The customer gateway device ${short(cgw)} has two equally good routes to ${ip}.`, { ...extra, code: "not-simulated" });
-      this.step("customer-gateway", short(cgw), `The device sends ${ip} into a tunnel of ${short(reply)}.`, "pass", extra);
-      return reply;
+    if (tied && route.connection.id !== reply?.connection.id) {
+      if (reply && tied.connection.id === reply.connection.id) {
+        this.step("customer-gateway", short(cgw), `The device sends ${ip} ${over(tied.connection)}.`, "pass", extra);
+        return tied;
+      }
+      if (!alike(route, tied)) this.stop("customer-gateway", short(cgw), `Not simulated: the device has equally good routes for ${ip} over ${short(route.connection)} and ${short(tied.connection)}. Which one it takes depends on the device.`, `The customer gateway device ${short(cgw)} has two equally good routes to ${ip}.`, { ...extra, code: "not-simulated" });
     }
-    if (reply && route.connection.id !== reply.id && !alike(route.connection, reply)) this.stop("customer-gateway", short(cgw), `The device sends ${ip} over ${short(route.connection)}, not over ${short(reply)}, where the request came from.`, summed(`the customer gateway device ${short(cgw)} sends it over ${short(route.connection)}.`), { ...extra, code: "NO_PATH" });
-    this.step("customer-gateway", short(cgw), `The device's route for ${route.destination} leads into a tunnel of ${short(route.connection)}.`, "pass", extra);
-    return route.connection;
+    const elsewhere = reply && (route.connection.id !== reply.connection.id || route.gatewayId !== reply.gatewayId) && !alike(route, reply);
+    if (elsewhere && isVif(route.connection) !== isVif(reply.connection) && !(route.gatewayId && reply.gatewayId)) this.stop("customer-gateway", short(cgw), `Not simulated: the request came over ${short(reply.connection)}, and the device sends the reply over ${short(route.connection)}, by way of another kind of gateway.`, "PacketWalk doesn't simulate a request through a transit gateway with its reply over Direct Connect, or the other way round.", { ...extra, code: "not-simulated" });
+    if (elsewhere) this.stop("customer-gateway", short(cgw), `The device sends ${ip} over ${short(route.connection)}, not over ${short(reply.connection)}, where the request came from.`, summed(`the customer gateway device ${short(cgw)} sends it over ${short(route.connection)}.`), { ...extra, code: "NO_PATH" });
+    const spare = isVif(route.connection) ? routes.find((r) => r.destination === route.destination && !isVif(r.connection)) : undefined;
+    this.step("customer-gateway", short(cgw), `The device's route for ${route.destination} leads ${over(route.connection)}.${spare ? ` It knows the same block from ${short(spare.connection)}, and is set to prefer Direct Connect.` : ""}${this.detour(reply?.connection, route.connection)}`, "pass", extra);
+    return route;
+  }
+
+  /** The two directions of a connection over different ways: "AWS strongly recommends using customer gateway devices that support asymmetric routing" (vpn-route-priority.html). */
+  detour(request: SiteLink | undefined, reply: SiteLink): string {
+    return request && request.id !== reply.id && (isVif(request) || isVif(reply)) ? ` The request came over ${short(request)}, so the two directions use different ways (asymmetric routing). AWS allows that, but a stateful firewall on premises might not.` : "";
   }
 
   /**
@@ -1048,16 +1109,16 @@ export class Walk {
     if (cgw.site.cidrs.some((c) => cidrContains(c, dst))) this.stop("on-premises", host.name, `Not simulated: ${dst} is in the on-premises network itself.`, "PacketWalk doesn't simulate traffic that stays on premises.", { id: host.id, code: "not-simulated" });
     this.step("on-premises", host.name, `Sends ${this.traffic} for ${dst} from ${host.ip} to the customer gateway device.`, "pass", { id: host.id });
     this.goTo(cgw.id);
-    const vpn = this.deviceRoute(cgw, dst);
-    this.overTunnel(vpn, cgw);
-    if (vpn.transitGatewayId) {
+    const { connection: vpn, gatewayId } = this.deviceRoute(cgw, dst);
+    this.overLink(vpn, cgw);
+    if (!isVif(vpn) && vpn.transitGatewayId) {
       this.goTo(vpn.transitGatewayId);
       const via = this.transitFromSite(vpn, dst);
       this.checkReserved(via.target.vpcId, dst);
       this.hops.push(vpn.id, vpn.transitGatewayId);
       return this.outOfTransit(undefined, via, dst, host.ip, EPHEMERAL_PORTS.linux);
     }
-    const gateway = t.vpnGateways.find((g) => g.id === vpn.vpnGatewayId)!;
+    const gateway = t.vpnGateways.find((g) => g.id === gatewayId)!;
     const extra = { id: gateway.id };
     this.goTo(gateway.id);
     const vpc = t.vpcs.find((v) => v.id === gateway.vpcId);
@@ -1071,14 +1132,14 @@ export class Walk {
     this.arrive(undefined, dst, host.ip, EPHEMERAL_PORTS.linux, undefined, { vpn, gateway });
   }
 
-  /** The way back over a VPN connection, to the VPC or to the site. The gateway has a route table of its own only with an edge association, which isn't simulated for it: without one, what comes in goes straight to its destination. */
+  /** The way back over a VPN connection or a virtual interface, to the VPC or to the site. The gateway has a route table of its own only with an edge association, which isn't simulated for it: without one, what comes in goes straight to its destination. */
   backOverVpn({ from, to, srcIp, dstIp, ports }: Leg, via: VpnPath): void {
     const { t } = this;
     const { vpn, gateway } = via;
-    const cgw = customerGatewayOf(t, vpn)!;
+    const cgw = siteOf(t, vpn)!;
     if (from) {
-      this.deviceRoute(cgw, srcIp, vpn);
-      this.overTunnel(vpn, cgw, true);
+      const { connection: back } = this.deviceRoute(cgw, srcIp, { connection: vpn, gatewayId: gateway.id });
+      this.overLink(back, cgw, true);
       this.step("vpn-gateway", short(gateway), `Lets it into ${short(t.vpcs.find((v) => v.id === gateway.vpcId)!)}.`, "pass", { id: gateway.id, reply: true });
       if (from.subnet) this.networkAcl(from.subnet, "inbound", dstIp, ports);
       return;
@@ -1088,9 +1149,11 @@ export class Walk {
     const route = matchVpnRoute(vpnGatewayRoutes(t, gateway.id), srcIp);
     if (!route) this.noVpnRoute(gateway, srcIp, true);
     const { connection } = route;
-    if (connection.id !== vpn.id) this.stop("vpn-gateway", short(gateway), `${srcIp} matches ${route.destination} over ${short(connection)}, not ${short(vpn)}, where the request came from.`, `The request arrives, but ${short(gateway)} sends the reply over ${short(connection)}, to another network.`, { id: gateway.id, reply: true, code: "NO_PATH" });
-    this.step("vpn-gateway", short(gateway), `${srcIp} matches ${route.destination}, ${vpn.staticRoutesOnly ? "a static route" : "advertised with BGP"}, over ${short(vpn)}.`, "pass", { id: gateway.id, reply: true });
-    this.overTunnel(vpn, cgw, true);
+    this.oneSite(gateway, route, true);
+    // To the same site another way will do, such as Direct Connect for a request that came over a VPN connection.
+    if (siteOf(t, connection)?.id !== cgw.id) this.stop("vpn-gateway", short(gateway), `${srcIp} matches ${route.destination} over ${short(connection)}, not ${short(vpn)}, where the request came from.`, `The request arrives, but ${short(gateway)} sends the reply over ${short(connection)}, to another network.`, { id: gateway.id, reply: true, code: "NO_PATH" });
+    this.step("vpn-gateway", short(gateway), `${srcIp} matches ${this.knownBy(gateway, route)}${this.detour(vpn, connection)}`, "pass", { id: gateway.id, reply: true });
+    this.overLink(connection, cgw, true);
   }
 
   /** What has a private address in a VPC peered with the sender's. Two peers can have the same block, and then the route decides which one is meant. */

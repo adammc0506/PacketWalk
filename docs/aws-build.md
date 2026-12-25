@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 6.2 by 950b8c17 at 2026-12-25T18:12:44Z
+Claim: none
 
 ## Claiming a step
 
@@ -212,8 +212,10 @@ Vendor docs, for every step:
   route tables, tests both ways.
 - [x] **6.1b VPN on a transit gateway.** A VPN connection as a transit gateway attachment: association, propagation (BGP only; static routes by hand), the walk in both directions between on premises and several VPCs, and ECMP.
 - [x] **6.1c Lab.** "The branch can't reach the VPC" (pairs with the Azure lab `vpn-branch`), with a gallery network.
-- [ ] **6.2 Direct Connect.** Connection, private and transit virtual interfaces, Direct Connect gateway, allowed prefixes, preference over VPN
-  (verify). A gallery template with VPN as backup.
+- [x] **6.2a Direct Connect to virtual private gateways.** (6.2 was split.) Dedicated connections, private virtual interfaces, Direct Connect gateways with allowed prefixes, preference over VPN, and a gallery template with VPN as backup.
+- [ ] **6.2b Direct Connect to transit gateways.** Transit virtual interfaces, a transit gateway associated with a Direct Connect gateway (an attachment of its own kind), allowed prefixes that are advertised as they are, and preference over VPN in the transit gateway's route tables (verify).
+  Done when: tests cover the allowed-prefix examples for transit gateways in allowed-to-prefixes.html, the walk both ways to several VPCs, and VPN as backup. Then update the hints in `pages/directConnect.tsx` that say transit isn't simulated yet.
+- [ ] **6.2c Correctness review.** The review that ends milestone 6 (see "Vendor docs", point 5): load balancing, WAF, CloudFront, Network Firewall, VPN and Direct Connect.
 
 ### Milestone 7: identity and governance
 
@@ -771,3 +773,15 @@ appliance mode scenarios and the propagation rule. The same code handles a firew
 - Whoever adds a lab after this one changes the last lab's block (10.130.0.0/16) and the number of VPCs (1) in `regression.cjs`. A label around a textarea has the textarea's text in its name for Playwright: use `form textarea`.
 - For 6.2: a Direct Connect lab or template belongs in `aws-hybrid`; `branchOverVpn` is a start for the one with VPN as backup.
 - Pages compared (docs.aws.amazon.com): vpn/latest/s2svpn SetUpVPNConnections, vpn-route-priority, vpn-edit-static-routes, vpn-static-dynamic; vpc/latest/userguide subnet-route-tables. Read with WebFetch, from copies up to six weeks old.
+
+**6.2a Direct Connect to virtual private gateways (2026-12-25).** Engine: `directConnect.ts` (actions, `advertisedOver` with the allowed prefixes, `SiteLink` = a VPN connection or a virtual interface, `linksOfGateway`, `linksOfCustomer`). `VpnRoute.connection` in `vpn.ts` can now be either, with `gatewayId` for the virtual private gateway it leads to; `vpnGatewayRoutes` and `deviceRoutesOf` put Direct Connect first.
+In `walk.ts`: `overLink`, `overVif`, `vifDown`, `knownBy`, `oneSite`, and `deviceRoute` returns the route. Web: `pages/directConnect.tsx` (three lists and pages). Three new collections, empty for older saves. Tests: `test/aws/directConnect.test.ts`, "aws direct connect" in `regression.cjs`, `dxTemplate` in the gallery.
+- The site on premises is a customer gateway's, so that one site can have both VPN and Direct Connect. AWS needs no customer gateway for Direct Connect, which the form says. Simulated too: the cross connect (`linkUp`) and the router's BGP session (`bgpUp`).
+- Verified: Direct Connect, then static VPN routes, then BGP ones, for the same prefix only; allowed prefixes only filter with a virtual private gateway, and the VPC's own block is what's advertised; detaching the gateway from its VPC ends the association; a virtual private gateway has one Direct Connect gateway, whose VPCs can't overlap.
+- Pages used (docs.aws.amazon.com): in the Direct Connect guide allowed-to-prefixes, virtualgateways, routing-and-bgp, limits, WorkingWithVirtualInterfaces, create-private-vif, create-private-vif-for-gateway, create-direct-connect-gateway, dedicated_connection, deleteconnection, deletevif; its API's CreateConnection, CreatePrivateVirtualInterface, NewPrivateVirtualInterface,
+  CreateDirectConnectGatewayAssociation, UpdateDirectConnectGatewayAssociation, DeleteDirectConnectGateway; vpn/latest/s2svpn/vpn-route-priority; the CLI's Direct Connect examples; the template reference for the four AWS::DirectConnect types and BgpPeer. Also re:Post direct-connect-asymmetric-routing and AWS's direct-connect-vpc-bgp. Read with WebFetch, from copies up to three months old.
+  For Terraform: Pulumi's pages and copies of the provider's (docs.w3cub.com, docs.tf.k2.cloud). cfn-lint accepts the export (only W3010).
+- The location code EqLD5 comes from Google's list of AWS locations: AWS's public pages have names, not codes. Which port speeds a location has isn't checked.
+- Not settled by the docs, so our choice, each with a comment: allowed prefixes can't be empty (the API lets you leave them out, no page says what happens then); a virtual private gateway with a virtual interface can't be deleted; which /29 AWS assigns; a state "pending or down" for a connection without a link.
+- Not simulated: public and transit virtual interfaces, hosted connections, LAGs, MACsec, SiteLink, IPv6, rate limits, BGP communities and AS paths, two sites advertising the same block (ECMP), a request through a transit gateway with its reply over Direct Connect, Reachability Analyzer to an address on premises.
+- For 6.2b: a virtual interface needs a `type` then (absent: private). A Direct Connect gateway can't have both kinds of gateway (virtualgateways.html). The attachment ranks between VPC and VPN in `tgwRoutesOf`. With a transit gateway the allowed prefixes themselves are advertised, and mustn't overlap between transit gateways.

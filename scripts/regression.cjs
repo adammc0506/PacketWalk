@@ -1392,7 +1392,7 @@ async function awsLabs(browser) {
     ],
   };
   /** Subnets in each lab's network and each gallery template: two, unless it's listed here. */
-  const SUBNETS = { "Every target is unhealthy behind the ALB": 4, "Web servers behind an Application Load Balancer": 4, "Peer two VPCs": 3, "The VPC can't resolve on-premises names": 3, "Names from another network's DNS server": 3, "Three VPCs, two peering connections": 3, "Keep dev apart from prod": 3, "Dev and prod apart, with shared services": 3, "Inspect traffic between VPCs": 6, "Traffic between VPCs through a firewall": 6, "The branch can't reach the VPC": 1, "A branch over a Site-to-Site VPN": 1 };
+  const SUBNETS = { "Every target is unhealthy behind the ALB": 4, "Web servers behind an Application Load Balancer": 4, "Peer two VPCs": 3, "The VPC can't resolve on-premises names": 3, "Names from another network's DNS server": 3, "Three VPCs, two peering connections": 3, "Keep dev apart from prod": 3, "Dev and prod apart, with shared services": 3, "Inspect traffic between VPCs": 6, "Traffic between VPCs through a firewall": 6, "The branch can't reach the VPC": 1, "A branch over a Site-to-Site VPN": 1, "Direct Connect with a VPN as backup": 1 };
   check(JSON.stringify(Object.keys(PLAY)) === JSON.stringify(expected.awsLabs), label("every lab is played"));
   await go(s, "#/aws");
   for (const [n, title] of expected.awsLabs.entries()) {
@@ -2757,6 +2757,116 @@ async function awsInspection(browser) {
   await s.ctx.close();
 }
 
+/** Step 6.2a: Direct Connect made by hand, from a save of before there was any: a connection, a Direct Connect gateway, a private virtual interface, allowed prefixes, a VPN as backup, tests both ways, the map and the exports. */
+async function awsDirectConnect(browser) {
+  const label = (t) => `aws direct connect: ${t}`;
+  const tags = (x) => [{ key: "Name", value: x }];
+  const all = [{ number: 100, protocol: "-1", cidr: "0.0.0.0/0", action: "allow" }];
+  const topology = {
+    region: "eu-west-2",
+    vpcs: [{ id: "vpc-1", tags: tags("app"), cidrs: ["10.1.0.0/16"], mainRouteTableId: "rtb-1", defaultNetworkAclId: "acl-1" }],
+    subnets: [{ id: "subnet-1", tags: tags("app-a"), vpcId: "vpc-1", az: "eu-west-2a", cidr: "10.1.1.0/24" }],
+    routeTables: [{ id: "rtb-1", tags: [], vpcId: "vpc-1", routes: [], propagatingVgwIds: ["vgw-1"] }],
+    securityGroups: [{ id: "sg-1", tags: [], vpcId: "vpc-1", name: "default", description: "default VPC security group", inbound: [{ id: "sgr-1", protocol: "tcp", from: 443, to: 443, peer: { cidr: "192.168.0.0/16" } }], outbound: [{ id: "sgr-2", protocol: "-1", peer: { cidr: "0.0.0.0/0" } }] }],
+    networkAcls: [{ id: "acl-1", tags: [], vpcId: "vpc-1", inbound: all, outbound: all }],
+    instances: [{ id: "i-1", tags: tags("app-1"), subnetId: "subnet-1", state: "running", os: "Ubuntu", listening: [{ protocol: "tcp", port: 443 }], networkInterface: { id: "eni-1", privateIp: "10.1.1.10", securityGroupIds: ["sg-1"], autoAssignPublicIp: false } }],
+    vpnGateways: [{ id: "vgw-1", tags: tags("vgw"), amazonSideAsn: 64512, vpcId: "vpc-1" }],
+    customerGateways: [{ id: "cgw-1", tags: tags("dc"), ipAddress: "198.51.100.77", bgpAsn: 65000, site: { cidrs: ["192.168.0.0/16"], hosts: [{ id: "host-1", name: "files-1", ip: "192.168.1.20", listening: [{ protocol: "tcp", port: 445 }] }] } }],
+    vpnConnections: [{ id: "vpn-1", tags: tags("backup"), customerGatewayId: "cgw-1", vpnGatewayId: "vgw-1", staticRoutesOnly: false, staticRoutes: [], deviceRoutes: [], tunnels: [{ outsideIp: "203.0.113.30", insideCidr: "169.254.10.0/30", up: false }, { outsideIp: "203.0.113.31", insideCidr: "169.254.10.4/30", up: false }] }],
+  };
+  const s = await open(browser, { "packetwalk.aws.sandbox.v1": JSON.stringify({ topology, startId: "empty", visited: [] }) });
+  const main = s.page.locator("main");
+  const button = (name) => main.getByRole("button", { name, exact: true });
+  const submit = (name) => main.locator("form").getByRole("button", { name, exact: true }).click();
+  const field = (name) => main.getByLabel(name, { exact: true });
+  const shows = async (text, what) => check(await until(async () => (await main.innerText()).includes(text)), label(what));
+  const shot = async (name) => { if (process.env.SHOTS) await s.page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true }); };
+  const idOf = async (kind) => { await until(async () => (await s.page.evaluate(() => window.location.hash)).startsWith(`#/aws/${kind}/`)); return (await s.page.evaluate(() => window.location.hash)).split("/")[3]; };
+  const connect = async (text, what) => {
+    await go(s, "#/aws/instances/i-1/terminal");
+    await main.locator(".term-input").fill("nc -zv 192.168.1.20 445");
+    await main.locator(".term-input").press("Enter");
+    const read = async () => (await main.locator('.term [role="log"]').innerText().catch(() => "")).split("nc -zv 192.168.1.20").pop();
+    check(await until(async () => (await read()).includes(text)), `${label(what)}: "${(await read()).slice(0, 300)}"`);
+  };
+  const fromSite = async (text, what) => {
+    await go(s, "#/aws/customergateways/cgw-1/test");
+    await submit("Test connection");
+    await shows(text, what);
+  };
+
+  await go(s, "#/aws/virtualinterfaces");
+  await button("Create virtual interface").first().click();
+  await shows("First create", "it says what comes first");
+  await go(s, "#/aws/directconnect");
+  await button("Create connection").first().click();
+  await field("Connection name").fill("london-1");
+  await submit("Create connection");
+  const line = await idOf("directconnect");
+  await shows("pending or down", "a new connection has no link");
+  await go(s, "#/aws/dxgateways");
+  await button("Create Direct Connect gateway").first().click();
+  await field("Name").fill("to-vpcs");
+  await submit("Create Direct Connect gateway");
+  const dxg = await idOf("dxgateways");
+  await go(s, `#/aws/dxgateways/${dxg}/associations`);
+  check((await field("Allowed prefixes").inputValue()) === "10.1.0.0/16", label("the form suggests the VPC's block"));
+  await field("Allowed prefixes").fill("10.1.0.0/24");
+  await submit("Associate gateway");
+  await shows("isn't advertised on premises", "too narrow a prefix gets a warning");
+  await shot("dx-associations");
+  await go(s, "#/aws/virtualinterfaces");
+  await button("Create virtual interface").first().click();
+  await field("Virtual interface name").fill("dc-vif");
+  await field("BGP ASN").fill("64512");
+  await submit("Create virtual interface");
+  await shows("DirectConnectClientException", "the gateway's own ASN is refused");
+  await field("BGP ASN").fill("65000");
+  await shot("dx-vif-create");
+  await submit("Create virtual interface");
+  const vif = await idOf("virtualinterfaces");
+  await main.getByRole("checkbox").check();
+  await go(s, `#/aws/directconnect/${line}`);
+  await main.getByRole("checkbox").check();
+  await shows("available", "the link comes up");
+  await shot("dx-connection");
+  await fromSite("allowed prefixes of the Direct Connect gateway", "the allowed prefixes keep the VPC's block back");
+  await go(s, `#/aws/dxgateways/${dxg}/associations`);
+  await main.locator("form textarea").fill("10.0.0.0/8");
+  await submit("Save the allowed prefixes of vgw (vgw-1)");
+  await fromSite("Reachable: TCP 443 on app-1", "with a wider prefix files-1 reaches app-1");
+  await shows("private virtual interface, VLAN 101", "over Direct Connect");
+  await shot("dx-test");
+  await go(s, "#/aws/map");
+  check((await main.locator(".vpn-box.on-path.ok").count()) === 2 && (await main.locator(".aws-map .path.ok .path-line").count()) === 1, label("the map draws the path"));
+  await shot("dx-map");
+  await connect("succeeded", "app-1 reaches files-1");
+  await go(s, "#/aws/vpnconnections/vpn-1/tunnels");
+  await button("Configure the device for both tunnels").click();
+  await go(s, "#/aws/vpngateways/vgw-1");
+  check(await until(async () => /BGP, Direct Connect[\s\S]*\bBGP\b/.test(await main.locator("tbody").innerText())), label("the gateway puts Direct Connect before the VPN"));
+  await shot("dx-vgw");
+  await go(s, `#/aws/directconnect/${line}`);
+  await main.getByRole("checkbox").uncheck();
+  await fromSite("through tunnel 1", "without the link the VPN takes over");
+  await connect("succeeded", "in the other direction too");
+  await go(s, `#/aws/virtualinterfaces/${vif}/routes`);
+  await shows("The virtual interface is down", "the routes tab says it's down");
+  await everyTab(s, "aws virtual interface", true);
+  await go(s, `#/aws/dxgateways/${dxg}`);
+  await everyTab(s, "aws Direct Connect gateway", true);
+  await go(s, "#/aws/export");
+  await shows("AWS::DirectConnect::PrivateVirtualInterface", "the export has it");
+  await s.page.reload();
+  await go(s, `#/aws/directconnect/${line}`);
+  await everyTab(s, "aws Direct Connect connection", true);
+  await go(s, `#/aws/directconnect/${line}`);
+  await button("Delete connection").click();
+  await shows("still has virtual interfaces", "it can't go while it has a virtual interface, also after a reload");
+  noErrors(s, "aws direct connect");
+  await s.ctx.close();
+}
+
 /** Step 6.1a: a Site-to-Site VPN made by hand from a save of before there were any: gateways, a static connection, tunnels, propagation, tests both ways, the map and the exports. */
 async function awsVpn(browser) {
   const label = (t) => `aws vpn: ${t}`;
@@ -2967,7 +3077,7 @@ async function awsTransitVpn(browser) {
   const started = Date.now();
   const browser = await chromium.launch();
   // ONLY="aws vpn" runs one part, while working on it. Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "aws gateway route table": awsGatewayRouteTable, "aws domain lists": awsDomainLists, "aws central inspection": awsInspection, "aws vpn": awsVpn, "aws transit vpn": awsTransitVpn, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "aws gateway route table": awsGatewayRouteTable, "aws domain lists": awsDomainLists, "aws central inspection": awsInspection, "aws vpn": awsVpn, "aws direct connect": awsDirectConnect, "aws transit vpn": awsTransitVpn, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).filter(([name]) => !process.env.ONLY || process.env.ONLY === name).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

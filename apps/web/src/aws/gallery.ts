@@ -1,6 +1,6 @@
 // Starting points for the AWS sandbox. "Reset sandbox" goes back to the one it started from.
 import { aws } from "@packetwalk/engine";
-import { aclTemplate, albTemplate, inspectTemplate, peeringTemplate, publicPrivateTemplate, resolverTemplate, s3Template, tgwTemplate, vpnTemplate } from "./templates";
+import { aclTemplate, albTemplate, dxTemplate, inspectTemplate, peeringTemplate, publicPrivateTemplate, resolverTemplate, s3Template, tgwTemplate, vpnTemplate } from "./templates";
 
 export interface AwsGalleryTemplate { id: string; title: string; description: string; build: () => aws.AwsTopology }
 
@@ -37,6 +37,10 @@ export const AWS_GALLERY: AwsGalleryTemplate[] = [
   {
     id: "vpn-branch", title: "A branch over a Site-to-Site VPN", build: vpnTemplate,
     description: "A branch with two networks reaches orders-1 on TCP 443 through a virtual private gateway, with static routing and route propagation. Open the customer gateway's Test from on premises tab, then take one tunnel down, and then the other.",
+  },
+  {
+    id: "direct-connect", title: "Direct Connect with a VPN as backup", build: dxTemplate,
+    description: "A data centre reaches orders-1 on TCP 443 over a private virtual interface and a Direct Connect gateway, with a Site-to-Site VPN beside it. Test from the customer gateway's page, take the connection's link down, and test again: the VPN takes over.",
   },
   {
     id: "network-acl", title: "Private subnet behind a network ACL", build: aclTemplate,

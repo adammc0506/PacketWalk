@@ -2,9 +2,9 @@
 // https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/ (vpc, vpc_ipv4_cidr_block_association, subnet, internet_gateway, eip, nat_gateway,
 // route_table, default_route_table, route, route_table_association, security_group, default_security_group, vpc_security_group_ingress_rule and _egress_rule, network_acl,
 // default_network_acl, ec2_managed_prefix_list, vpc_dhcp_options, vpc_dhcp_options_association, vpc_peering_connection, ec2_transit_gateway, ec2_transit_gateway_vpc_attachment,
-// ec2_transit_gateway_route_table, _route_table_association, _route_table_propagation and _route, route53_zone, route53_record, vpc_endpoint, route53_resolver_endpoint, route53_resolver_rule, route53_resolver_rule_association, lb, lb_target_group, lb_target_group_attachment, lb_listener, lb_listener_rule, wafv2_ip_set, wafv2_web_acl, wafv2_web_acl_association, s3_bucket, s3_bucket_policy, cloudfront_distribution, cloudfront_origin_access_control, networkfirewall_rule_group, networkfirewall_firewall_policy, networkfirewall_firewall, customer_gateway, vpn_gateway, vpn_connection, vpn_connection_route, vpn_gateway_route_propagation, instance and ec2_instance_state), and the data source ec2_managed_prefix_list.
+// ec2_transit_gateway_route_table, _route_table_association, _route_table_propagation and _route, route53_zone, route53_record, vpc_endpoint, route53_resolver_endpoint, route53_resolver_rule, route53_resolver_rule_association, lb, lb_target_group, lb_target_group_attachment, lb_listener, lb_listener_rule, wafv2_ip_set, wafv2_web_acl, wafv2_web_acl_association, s3_bucket, s3_bucket_policy, cloudfront_distribution, cloudfront_origin_access_control, networkfirewall_rule_group, networkfirewall_firewall_policy, networkfirewall_firewall, customer_gateway, vpn_gateway, vpn_connection, vpn_connection_route, vpn_gateway_route_propagation, dx_connection, dx_gateway, dx_gateway_association, dx_private_virtual_interface, instance and ec2_instance_state), and the data source ec2_managed_prefix_list.
 import { cidrCovers } from "./cidr";
-import { SITE_TEXT, EMPTY_GROUP_TEXT, FIREWALL_TEXT, PROTOCOL_NUMBERS, STATELESS_ACTIONS, OBJECTS_TEXT, readersOf, goneReaderText, GONE_ORIGIN_TEXT, DISTRIBUTION_TEXT, CLOUDFRONT_POLICIES, balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, wafMetric, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
+import { SITE_TEXT, DX_TEXT, EMPTY_GROUP_TEXT, FIREWALL_TEXT, PROTOCOL_NUMBERS, STATELESS_ACTIONS, OBJECTS_TEXT, readersOf, goneReaderText, GONE_ORIGIN_TEXT, DISTRIBUTION_TEXT, CLOUDFRONT_POLICIES, balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, wafMetric, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
 import { bucketPolicyFor, originBalancer, originBucket } from "./cloudfront";
 import { allowedMethods } from "./edge";
 import { peeringDns } from "./dns";
@@ -79,7 +79,7 @@ export function toTerraform(topology: AwsTopology): string {
     endpoint = names("aws_vpc_endpoint", "endpoint"), bucket = names("aws_s3_bucket", "bucket"), resolver = names("aws_route53_resolver_endpoint", "resolver"), rule = names("aws_route53_resolver_rule", "rule"),
     balancer = names("aws_lb", "lb"), targetGroup = names("aws_lb_target_group", "targets"), listener = names("aws_lb_listener", "listener"), webAcl = names("aws_wafv2_web_acl", "web_acl"), ipSet = names("aws_wafv2_ip_set", "ip_set"), distribution = names("aws_cloudfront_distribution", "distribution"),
     ruleGroup = names("aws_networkfirewall_rule_group", "rule_group"), firewallPolicy = names("aws_networkfirewall_firewall_policy", "policy"), firewall = names("aws_networkfirewall_firewall", "firewall"),
-    customerGateway = names("aws_customer_gateway", "cgw"), vpnGateway = names("aws_vpn_gateway", "vgw"), vpnConnection = names("aws_vpn_connection", "vpn"),
+    customerGateway = names("aws_customer_gateway", "cgw"), vpnGateway = names("aws_vpn_gateway", "vgw"), vpnConnection = names("aws_vpn_connection", "vpn"), dxConnection = names("aws_dx_connection", "connection"), dxGateway = names("aws_dx_gateway", "dx_gateway"), dxInterface = names("aws_dx_private_virtual_interface", "vif"),
     acl = names("aws_network_acl", "acl"), defaultAcl = names("aws_default_network_acl", "default");
   const vpcOf = (vpcId: string) => vpc(t.vpcs.find((v) => v.id === vpcId)!);
 
@@ -153,6 +153,28 @@ export function toTerraform(topology: AwsTopology): string {
     for (const g of vpnAttachmentOf(t, c)?.tags ?? []) resource(`aws_ec2_tag.${vpnTag(`${vpnConnection(c).split(".")[1]} attachment ${g.key}`)}`, [["resource_id", `${vpnConnection(c)}.transit_gateway_attachment_id`], ["key", str(g.key)], ["value", str(g.value)]]);
     for (const r of c.staticRoutes) resource(`aws_vpn_connection_route.${vpnRoute(`${vpnConnection(c).split(".")[1]} to ${r === "0.0.0.0/0" ? "default" : r}`)}`, [["vpn_connection_id", `${vpnConnection(c)}.id`], ["destination_cidr_block", str(r)]]);
   }
+
+  // -- Direct Connect. The provider's pages: dx_connection, dx_gateway, dx_gateway_association and dx_private_virtual_interface. bgp_asn goes up to 2147483646, and bgp_asn_long is a string.
+  const dxAssociation = uniqueNames(identifier), dxAssociations = new Map<string, string>();
+  for (const c of t.dxConnections) {
+    comment(DX_TEXT(c));
+    resource(dxConnection(c), [["name", str(c.name)], ["location", str(c.location)], ["bandwidth", str(c.bandwidth)], tagsOf(c.tags)]);
+  }
+  for (const g of t.dxGateways) {
+    resource(dxGateway(g), [["name", str(g.name)], ["amazon_side_asn", str(String(g.amazonSideAsn))], tagsOf(g.tags)]);
+    for (const a of g.associations) {
+      const vgw = vpnGateway(t.vpnGateways.find((x) => x.id === a.vpnGatewayId)!), address = `aws_dx_gateway_association.${dxAssociation(`${dxGateway(g).split(".")[1]} ${vgw.split(".")[1]}`)}`;
+      dxAssociations.set(a.vpnGatewayId, address);
+      resource(address, [["dx_gateway_id", `${dxGateway(g)}.id`], ["associated_gateway_id", `${vgw}.id`], ["allowed_prefixes", refs(a.allowedPrefixes.map(str))]]);
+    }
+  }
+  for (const v of t.virtualInterfaces) resource(dxInterface(v), [
+    ["name", str(v.name)], ["connection_id", `${dxConnection(t.dxConnections.find((c) => c.id === v.connectionId)!)}.id`], ["vlan", v.vlan], ["address_family", str("ipv4")], v.bgpAsn > 2147483646 ? ["bgp_asn_long", str(String(v.bgpAsn))] : ["bgp_asn", v.bgpAsn],
+    ["amazon_address", str(v.amazonAddress)], ["customer_address", str(v.customerAddress)],
+    v.dxGatewayId ? ["dx_gateway_id", `${dxGateway(t.dxGateways.find((g) => g.id === v.dxGatewayId)!)}.id`] : ["vpn_gateway_id", `${vpnGateway(t.vpnGateways.find((g) => g.id === v.vpnGatewayId)!)}.id`], tagsOf(v.tags),
+  ]);
+  /** "Do not enable route propagation until after you've associated a virtual gateway with a Direct Connect gateway": https://docs.aws.amazon.com/directconnect/latest/UserGuide/virtualgateways.html */
+  const needsAssociation = (gateways: string[]) => gateways.flatMap((id) => dxAssociations.get(id) ?? []);
 
   for (const s of t.subnets) {
     // Nothing in the subnet's arguments says it needs the secondary block first.
@@ -310,7 +332,7 @@ export function toTerraform(topology: AwsTopology): string {
   // -- Route tables
   const target = (r: Route): Item => { const x = r.target; return x.type === "vpn-gateway" ? ["gateway_id", `${vpnGateway(t.vpnGateways.find((g) => g.id === x.id)!)}.id`] : x.type === "internet-gateway" ? ["gateway_id", `${gateway(t.internetGateways.find((g) => g.id === x.id)!)}.id`] : x.type === "vpc-peering-connection" ? ["vpc_peering_connection_id", `${peering(t.peeringConnections.find((p) => p.id === x.id)!)}.id`] : x.type === "firewall-endpoint" ? ["vpc_endpoint_id", endpointId(x.id)] : x.type === "transit-gateway" ? ["transit_gateway_id", `${tgw(t.transitGateways.find((g) => g.id === x.id)!)}.id`] : ["nat_gateway_id", x.type === "local" || x.type === "vpc-endpoint" ? undefined : `${nat(t.natGateways.find((n) => n.id === x.id)!)}.id`]; };
   /** The provider's own example has none, but AWS refuses the route until the VPC is attached. */
-  const needsAttachment = (rt: { vpcId: string }, list: Route[]) => dependsOn(list.flatMap((r) => (r.target.type === "transit-gateway" ? [tgwAttachment(attachmentBetween(t, r.target.id, rt.vpcId)!)] : [])));
+  const needsAttachment = (rt: { vpcId: string }, list: Route[], also: string[] = []) => dependsOn([...also, ...list.flatMap((r) => (r.target.type === "transit-gateway" ? [tgwAttachment(attachmentBetween(t, r.target.id, rt.vpcId)!)] : []))]);
   for (const rt of t.routeTables) {
     const { active, blackhole } = splitRoutes(t, rt);
     for (const r of blackhole) comment(blackholeText(t, r, ` in ${commentText(rt)}`));
@@ -318,10 +340,10 @@ export function toTerraform(topology: AwsTopology): string {
       // Its page has the routes inline, and says that adopting the table first removes the routes it has: so no separate aws_route resources for this one.
       // Route propagation is an argument here: its own resource "should not be used with a route table that has the `propagating_vgws` argument set" (vpn_gateway_route_propagation page).
       const from = rt.propagatingVgwIds ?? [];
-      if (active.length || rt.tags.length || from.length) resource(mainTable(rt), [["default_route_table_id", `${vpcOf(rt.vpcId)}.default_route_table_id`], ["propagating_vgws", from.length ? refs(from.map((id) => `${vpnGateway(t.vpnGateways.find((g) => g.id === id)!)}.id`)) : undefined], tagsOf(rt.tags), ...active.map((r): Item => ({ block: "route", items: [["cidr_block", str(r.destination)], target(r)] })), needsAttachment(rt, active)]);
+      if (active.length || rt.tags.length || from.length) resource(mainTable(rt), [["default_route_table_id", `${vpcOf(rt.vpcId)}.default_route_table_id`], ["propagating_vgws", from.length ? refs(from.map((id) => `${vpnGateway(t.vpnGateways.find((g) => g.id === id)!)}.id`)) : undefined], tagsOf(rt.tags), ...active.map((r): Item => ({ block: "route", items: [["cidr_block", str(r.destination)], target(r)] })), needsAttachment(rt, active, needsAssociation(from))]);
     } else {
       resource(table(rt), [["vpc_id", `${vpcOf(rt.vpcId)}.id`], tagsOf(rt.tags)]);
-      for (const id of rt.propagatingVgwIds ?? []) { const g = vpnGateway(t.vpnGateways.find((x) => x.id === id)!); resource(`aws_vpn_gateway_route_propagation.${table(rt).split(".")[1]}`, [["vpn_gateway_id", `${g}.id`], ["route_table_id", `${table(rt)}.id`]]); }
+      for (const id of rt.propagatingVgwIds ?? []) { const g = vpnGateway(t.vpnGateways.find((x) => x.id === id)!); resource(`aws_vpn_gateway_route_propagation.${table(rt).split(".")[1]}`, [["vpn_gateway_id", `${g}.id`], ["route_table_id", `${table(rt)}.id`], dependsOn(needsAssociation([id]))]); }
       for (const r of active) resource(`aws_route.${table(rt).split(".")[1]}_${r.destination === "0.0.0.0/0" ? "default" : identifier(`to ${r.destination}`)}`, [["route_table_id", `${table(rt)}.id`], ["destination_cidr_block", str(r.destination)], target(r), needsAttachment(rt, [r])]);
     }
   }

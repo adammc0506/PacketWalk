@@ -75,6 +75,7 @@ export function VpnGatewayPage({ id, tab = "details" }: { id: string; tab?: stri
   const free = t.vpcs.filter((v) => !aws.vpnGatewayOf(t, v.id));
   const chosen = free.some((v) => v.id === vpcId) ? vpcId : free[0]?.id;
   const connections = aws.connectionsOfGateway(t, id);
+  const vifs = aws.vifsOfVpnGateway(t, id), dxg = aws.dxGatewayOfVpnGateway(t, id);
   const known = aws.vpnGatewayRoutes(t, id);
   const into = t.routeTables.filter((r) => r.propagatingVgwIds?.includes(id));
   return (
@@ -92,6 +93,8 @@ export function VpnGatewayPage({ id, tab = "details" }: { id: string; tab?: stri
             ["VPC", vpc ? <ResourceLink page="vpcs" of={vpc} /> : "–"],
             ["Amazon ASN", g.amazonSideAsn],
             ["VPN connections", <Links page="vpnconnections" of={connections} none="None" />],
+            ["Direct Connect gateway", <ResourceLink page="dxgateways" of={dxg} />],
+            ["Virtual interfaces", <Links page="virtualinterfaces" of={vifs} none="None" />],
             ["Propagates routes to", <Links page="routetables" of={into} none="No route table" />],
           ]} />
           {!vpc && (chosen ? (
@@ -102,20 +105,20 @@ export function VpnGatewayPage({ id, tab = "details" }: { id: string; tab?: stri
               <div className="actions"><button className="cmd primary" type="submit">Attach to VPC</button></div>
             </form>
           ) : <Empty>There's no VPC without a virtual private gateway. <a href={awsHref("vpcs")}>Create a VPC</a></Empty>)}
-          {vpc && connections.length === 0 && <p className="aws-after">Attached, but nothing is at the other end yet. <a href={awsHref("vpnconnections")}>Create a VPN connection</a></p>}
-          {vpc && connections.length > 0 && !into.length && !t.routeTables.some((r) => r.routes.some((x) => x.target.type !== "local" && x.target.id === id)) && (
+          {vpc && !connections.length && !vifs.length && <p className="aws-after">Attached, but nothing is at the other end yet. <a href={awsHref("vpnconnections")}>Create a VPN connection</a>, or use it with <a href={awsHref("dxgateways")}>a Direct Connect gateway</a></p>}
+          {vpc && connections.length + vifs.length > 0 && !into.length && !t.routeTables.some((r) => r.routes.some((x) => x.target.type !== "local" && x.target.id === id)) && (
             <div className="banner aws-after">No route table of the VPC leads to this gateway yet. Turn on route propagation in <a href={awsHref("routetables", vpc.mainRouteTableId, "propagation")}>the route tables</a> of the subnets that should use it, or add routes by hand.</div>
           )}
           <h2 className="section-title">Prefixes it knows</h2>
-          {known.length === 0 ? <Empty>None. It learns them from VPN connections that are up: their static routes, or what the other side advertises with BGP.</Empty> : (
+          {known.length === 0 ? <Empty>None. It learns them from VPN connections that are up: their static routes, or what the other side advertises with BGP. The same goes for virtual interfaces of Direct Connect.</Empty> : (
             <div className="grid-wrap">
               <table className="grid">
-                <thead><tr><th>Destination</th><th>VPN connection</th><th>Learned from</th></tr></thead>
-                <tbody>{known.map((r) => <tr key={`${r.destination} ${r.connection.id}`}><td className="mono">{r.destination}</td><td><ResourceLink page="vpnconnections" of={r.connection} /></td><td>{r.connection.staticRoutesOnly ? "Static route" : "BGP"}</td></tr>)}</tbody>
+                <thead><tr><th>Destination</th><th>Over</th><th>Learned from</th></tr></thead>
+                <tbody>{known.map((r) => <tr key={`${r.destination} ${r.connection.id}`}><td className="mono">{r.destination}</td><td><ResourceLink page={aws.isVif(r.connection) ? "virtualinterfaces" : "vpnconnections"} of={r.connection} /></td><td>{aws.isVif(r.connection) ? "BGP, Direct Connect" : r.connection.staticRoutesOnly ? "Static route" : "BGP"}</td></tr>)}</tbody>
               </table>
             </div>
           )}
-          <p className="hint aws-after">The gateway only sends on what's for a prefix it knows, whatever the VPC's route tables say. The most specific one wins, and between equal ones a static route beats BGP. Coming in, it only lets traffic through to the private address of a network interface in its own VPC: not to a peer VPC, not to the internet, and not to the Amazon DNS server.</p>
+          <p className="hint aws-after">The gateway only sends on what's for a prefix it knows, whatever the VPC's route tables say. The most specific one wins, and between equal ones Direct Connect comes first, then a static route, then BGP over a VPN. Coming in, it only lets traffic through to the private address of a network interface in its own VPC: not to a peer VPC, not to the internet, and not to the Amazon DNS server.</p>
         </>
       )}
     </AwsBlade>
@@ -199,6 +202,7 @@ export function CustomerGatewayPage({ id, tab = "details" }: { id: string; tab?:
             ["Type", "ipsec.1"],
             ["Device", g.deviceName ?? "–"],
             ["VPN connections", <Links page="vpnconnections" of={aws.connectionsOfCustomer(t, id)} none="None" />],
+            ["Virtual interfaces to its network", <Links page="virtualinterfaces" of={aws.vifsOfCustomer(t, id)} none="None" />],
             ["On-premises network (simulated)", <a className="mono" href={awsHref("customergateways", id, "site")}>{g.site.cidrs.join(", ") || "No CIDR blocks"}</a>],
           ]} />
           <p className="hint aws-after">A customer gateway is only AWS's record of your device. It can't be changed: to use another address or ASN, create another one.</p>
@@ -248,7 +252,7 @@ function Site({ gateway: g }: { gateway: aws.CustomerGateway }) {
       <form className="panel" onSubmit={(e) => { e.preventDefault(); run((d) => aws.setSiteCidrs(d, g.id, blocks(cidrs))); }}>
         <h2>CIDR blocks</h2>
         <label>One on each line<textarea className="mono" rows={3} value={cidrs} onChange={(e) => setCidrs(e.target.value)} /></label>
-        <p className="hint">With dynamic routing the device advertises these with BGP. With static routing they also have to be in the connection's static routes.</p>
+        <p className="hint">With dynamic routing the device advertises these with BGP. Over Direct Connect too. With static routing they also have to be in the connection's static routes.</p>
         <div className="actions"><button className="cmd primary" type="submit">Save CIDR blocks</button></div>
       </form>
     </>
@@ -261,8 +265,8 @@ function SiteTest({ gateway: g }: { gateway: aws.CustomerGateway }) {
   const { topology: t, recordTest } = useAwsStore();
   const { hosts } = g.site;
   const [picked, setSource] = useState("");
-  // Something in a VPC that a connection of this gateway leads to, if there is anything.
-  const vpcs = aws.connectionsOfCustomer(t, g.id).flatMap((c) => aws.vpcsBehind(t, c));
+  // Something in a VPC that a connection or virtual interface of this gateway leads to, if there is anything.
+  const vpcs = aws.linksOfCustomer(t, g.id).flatMap((c) => aws.vpcsBehindLink(t, c));
   const near = t.instances.find((i) => vpcs.includes(aws.subnetOf(t, i)?.vpcId ?? "")) ?? t.instances[0];
   const [destination, setDestination] = useState(near?.networkInterface.privateIp ?? "");
   const [protocol, setProtocol] = useState<"tcp" | "udp" | "icmp">("tcp");

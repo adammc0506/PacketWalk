@@ -137,7 +137,7 @@ function RouteForm({ table, run }: { table: aws.RouteTable; run: ReturnType<type
   const peer = peering && t.vpcs.find((v) => v.id === aws.otherVpcId(peering, table.vpcId));
   // What the target is usually for, until something is typed: the peer's block, or everything else.
   const inspected = edge && t.subnets.find((s) => s.vpcId === table.vpcId && !table.routes.some((r) => r.destination === s.cidr) && !t.networkFirewalls.some((f) => f.interfaces.some((n) => n.subnetId === s.id)));
-  const destination = typed ?? (edge ? inspected?.cidr ?? "" : vpnTarget ? aws.connectionsOfGateway(t, vpnTarget.id).flatMap((c) => aws.remoteCidrs(t, c))[0] ?? "192.168.0.0/16" : peer?.cidrs[0] ?? "0.0.0.0/0");
+  const destination = typed ?? (edge ? inspected?.cidr ?? "" : vpnTarget ? aws.linksOfGateway(t, vpnTarget.id).flatMap((c) => (aws.isVif(c) ? aws.siteCidrsOf(t, c) : aws.remoteCidrs(t, c)))[0] ?? "192.168.0.0/16" : peer?.cidrs[0] ?? "0.0.0.0/0");
   const there = table.routes.find((r) => r.destination === aws.canonicalCidr(destination));
   const to: aws.TargetInput = nat ? { natGatewayId: nat.id } : peering ? { vpcPeeringConnectionId: peering.id } : tgw ? { transitGatewayId: tgw.id } : endpoint ? { vpcEndpointId: endpoint.id } : { gatewayId: chosen.id };
   const elsewhere = there && !(there.target.type !== "local" && there.target.id === chosen.id);
@@ -155,7 +155,7 @@ function RouteForm({ table, run }: { table: aws.RouteTable; run: ReturnType<type
           {endpoints.map((e) => <option key={e.id} value={e.id}>Firewall endpoint: {e.name}, {e.az} ({e.id})</option>)}
         </select></label>
       </div>
-      <p className="hint">{elsewhere ? "This destination already has a route. Saving changes where it goes." : edge ? "The whole block of a subnet in this VPC. What comes in from the internet for that subnet, new connections and replies alike, then goes to the firewall endpoint first. The subnet's own route table has to send its traffic for the internet to the same endpoint." : vpnTarget ? "A CIDR block of your own network. The gateway also has to know it, from the static routes of a VPN connection or by BGP. With route propagation on, routes like this appear by themselves." : peer ? `The CIDR block of ${aws.nameOf(peer) || peer.id}, or a part of it. The other VPC needs a route back to this one, or replies have nowhere to go.${peering.status === "active" ? "" : " The request isn't accepted yet, so until then the route is a blackhole."}` : `0.0.0.0/0 is every IPv4 address that no more specific route covers. ${endpoint ? "The firewall inspects the traffic, and its own subnet's route table sends it on. Replies have to come back through the same endpoint, so the other side needs a route to it for this subnet's block. The destination can also be the whole block of a subnet in this VPC." : tgw ? "The transit gateway decides what happens next, by the route table this VPC's attachment is associated with. The other VPC needs a route back." : nat && aws.isPrivateNat(nat) ? "A private NAT gateway leads to other VPCs through a transit gateway, not to the internet. Its own subnet needs the route to the transit gateway." : nat ? "A route to a NAT gateway gives the subnets that use this table a way out, and they stay private. The destination can also be the whole block of a subnet in this VPC." : "A route to an internet gateway makes every subnet that uses this table public."}`}</p>
+      <p className="hint">{elsewhere ? "This destination already has a route. Saving changes where it goes." : edge ? "The whole block of a subnet in this VPC. What comes in from the internet for that subnet, new connections and replies alike, then goes to the firewall endpoint first. The subnet's own route table has to send its traffic for the internet to the same endpoint." : vpnTarget ? "A CIDR block of your own network. The gateway also has to know it, from the static routes of a VPN connection or by BGP, over VPN or Direct Connect. With route propagation on, routes like this appear by themselves." : peer ? `The CIDR block of ${aws.nameOf(peer) || peer.id}, or a part of it. The other VPC needs a route back to this one, or replies have nowhere to go.${peering.status === "active" ? "" : " The request isn't accepted yet, so until then the route is a blackhole."}` : `0.0.0.0/0 is every IPv4 address that no more specific route covers. ${endpoint ? "The firewall inspects the traffic, and its own subnet's route table sends it on. Replies have to come back through the same endpoint, so the other side needs a route to it for this subnet's block. The destination can also be the whole block of a subnet in this VPC." : tgw ? "The transit gateway decides what happens next, by the route table this VPC's attachment is associated with. The other VPC needs a route back." : nat && aws.isPrivateNat(nat) ? "A private NAT gateway leads to other VPCs through a transit gateway, not to the internet. Its own subnet needs the route to the transit gateway." : nat ? "A route to a NAT gateway gives the subnets that use this table a way out, and they stay private. The destination can also be the whole block of a subnet in this VPC." : "A route to an internet gateway makes every subnet that uses this table public."}`}</p>
       <div className="actions"><button className="cmd primary" type="submit">{elsewhere ? "Change route" : "Add route"}</button></div>
     </form>
   );
@@ -202,7 +202,7 @@ export function RouteTablePage({ id, tab = "details" }: { id: string; tab?: stri
       )}
       {tab === "propagation" && (
         <>
-          <p>With route propagation on, the routes of the VPC's virtual private gateway appear in this table by themselves, and go when its VPN connection goes down.</p>
+          <p>With route propagation on, the routes of the VPC's virtual private gateway appear in this table by themselves, and go when its VPN connection or virtual interface goes down.</p>
           {!vgw ? <Empty>This VPC has no virtual private gateway attached. <a href={awsHref("vpngateways")}>Go to virtual private gateways</a></Empty> : (
             <div className="grid-wrap">
               <table className="grid">
@@ -211,7 +211,7 @@ export function RouteTablePage({ id, tab = "details" }: { id: string; tab?: stri
                   <tr>
                     <td><input type="checkbox" className="aws-check" aria-label={`Propagate from ${aws.labelOf(vgw)}`} checked={!!rt.propagatingVgwIds?.includes(vgw.id)} onChange={(e) => run((d) => aws.setVgwRoutePropagation(d, id, vgw.id, e.target.checked))} /></td>
                     <td><ResourceLink page="vpngateways" of={vgw} /></td>
-                    <td className="mono">{[...new Set(aws.vpnGatewayRoutes(t, vgw.id).map((r) => r.destination))].join(", ") || "None: no VPN connection that's up"}</td>
+                    <td className="mono">{[...new Set(aws.vpnGatewayRoutes(t, vgw.id).map((r) => r.destination))].join(", ") || "None: no VPN connection or virtual interface that's up"}</td>
                   </tr>
                 </tbody>
               </table>

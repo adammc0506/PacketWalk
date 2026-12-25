@@ -33,8 +33,8 @@ const peeringsIn = (t: aws.AwsTopology, v: aws.Vpc) => aws.peeringsOf(t, v.id).f
 const badgesIn = (t: aws.AwsTopology, v: aws.Vpc) => [...regionalIn(t, v), ...t.vpnGateways.filter((g) => g.vpcId === v.id), ...peeringsIn(t, v), ...aws.attachmentsInVpc(t, v.id), ...aws.zonesOfVpc(t, v.id), ...aws.gatewayEndpoints(t).filter((e) => e.vpcId === v.id)];
 const headHeight = (t: aws.AwsTopology, v: aws.Vpc) => HEAD + Math.ceil(badgesIn(t, v).length / aws.AVAILABILITY_ZONES.length) * BADGE;
 
-/** The sites on premises with a VPN connection to one of these VPCs: a card each, under those of the VPCs. */
-const sitesOf = (t: aws.AwsTopology, vpcs: aws.Vpc[]) => t.customerGateways.filter((g) => aws.connectionsOfCustomer(t, g.id).some((c) => aws.vpcsBehind(t, c).some((id) => vpcs.some((v) => v.id === id))));
+/** The sites on premises with a VPN connection or a virtual interface to one of these VPCs: a card each, under those of the VPCs. */
+const sitesOf = (t: aws.AwsTopology, vpcs: aws.Vpc[]) => t.customerGateways.filter((g) => aws.linksOfCustomer(t, g.id).some((c) => aws.vpcsBehindLink(t, c).some((id) => vpcs.some((v) => v.id === id))));
 const siteHeight = (g: aws.CustomerGateway) => HEAD + BADGE + Math.ceil(g.site.hosts.length / aws.AVAILABILITY_ZONES.length) * ROW + 4;
 
 /** Shorten `text` to `max` characters; the whole of it stays in the tooltip. */
@@ -245,12 +245,12 @@ function NatBadge({ nat, x, y }: { nat: aws.RegionalNatGateway; x: number; y: nu
 
 function VpnBadge({ gateway: g, x, y }: { gateway: aws.VpnGateway; x: number; y: number }) {
   const { topology: t } = useAwsStore();
-  const all = aws.connectionsOfGateway(t, g.id);
-  const down = !all.some(aws.connectionUp);
-  const state = !all.length ? ", no VPN" : down ? ", VPN down" : "";
+  const all = aws.linksOfGateway(t, g.id);
+  const down = !all.some((c) => aws.linkUp(t, c));
+  const state = !all.length ? ", no VPN" : !down ? "" : all.some(aws.isVif) ? ", all down" : ", VPN down";
   return (
     <a href={awsHref("vpngateways", g.id)}>
-      <title>{`Virtual private gateway ${aws.labelOf(g)}: ${all.length ? all.map((c) => `${aws.labelOf(c)} is ${aws.connectionUp(c) ? "up" : "down"}`).join(", ") : "no VPN connection"}`}</title>
+      <title>{`Virtual private gateway ${aws.labelOf(g)}: ${all.length ? all.map((c) => `${aws.labelOf(c)} is ${aws.linkUp(t, c) ? "up" : "down"}`).join(", ") : "no VPN connection or virtual interface"}`}</title>
       <rect x={x} y={y} width={COL} height={36} rx="8" className={`vpn-box${down ? " pending" : ""}${useOnPath(g.id)}`} />
       <text x={x + 10} y={y + 15} className="az-name">⇋ Virtual private gateway</text>
       <text x={x + 10} y={y + 30} className="vm-ip">{shown(g, state ? 14 : 26)}{state}</text>
@@ -441,7 +441,7 @@ export function AwsMapPage() {
     <BladeLayout home={awsHref()} crumbs={[{ label: "Network map" }]} title="Network map" type="Live map of this network: click anything to open it" icon="i-map">
       {t.vpcs.length === 0 ? <Empty>Nothing to draw yet. <a href={awsHref("vpcs")}>Create a VPC</a></Empty> : (
         <>
-          <p className="hint">Each subnet sits in one Availability Zone's column. ⇄ is the route table it uses, ⛨ its network ACL, ⇌ a peering connection to another VPC, ✳ a transit gateway with the zones it's attached in, ⇋ a virtual private gateway and the customer gateway at the other end of its VPN, ◎ a private hosted zone or an address of a Resolver endpoint, ☁ a CloudFront distribution in front of a load balancer, ⋔ a node of a load balancer (+ WAF if it has a web ACL), ▦ a firewall endpoint, and ⇥ an endpoint to an AWS service: a gateway endpoint above the zones, an interface endpoint inside its subnets. A public subnet is one whose route table has a route to an internet gateway. Test a connection in an instance's Terminal tab, or analyze a path in <a href={awsHref("reachability")}>Reachability Analyzer</a>, and its path appears here: green if it works, red with a cross where it stops.</p>
+          <p className="hint">Each subnet sits in one Availability Zone's column. ⇄ is the route table it uses, ⛨ its network ACL, ⇌ a peering connection to another VPC, ✳ a transit gateway with the zones it's attached in, ⇋ a virtual private gateway and the customer gateway at the other end of its VPN or Direct Connect virtual interface, ◎ a private hosted zone or an address of a Resolver endpoint, ☁ a CloudFront distribution in front of a load balancer, ⋔ a node of a load balancer (+ WAF if it has a web ACL), ▦ a firewall endpoint, and ⇥ an endpoint to an AWS service: a gateway endpoint above the zones, an interface endpoint inside its subnets. A public subnet is one whose route table has a route to an internet gateway. Test a connection in an instance's Terminal tab, or analyze a path in <a href={awsHref("reachability")}>Reachability Analyzer</a>, and its path appears here: green if it works, red with a cross where it stops.</p>
           <AwsMap vpcs={t.vpcs} />
         </>
       )}

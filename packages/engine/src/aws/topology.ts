@@ -246,6 +246,40 @@ export interface VpnConnection extends Resource {
   deviceRoutes: Cidr[];
 }
 
+/** A Direct Connect dedicated connection: a port at a Direct Connect location. Rules for this and the next two: directConnect.ts. */
+export interface DxConnection extends Resource {
+  name: string;
+  /** The code of the Direct Connect location. */
+  location: string;
+  bandwidth: "1Gbps" | "10Gbps" | "100Gbps" | "400Gbps";
+  /** The cross connect to the own router is there, and its light is on. Simulated. */
+  linkUp: boolean;
+}
+/** A private virtual interface: a VLAN on a connection with a BGP session, to one virtual private gateway or to a Direct Connect gateway. */
+export interface VirtualInterface extends Resource {
+  name: string;
+  connectionId: string;
+  vlan: number;
+  /** The own router's. */
+  bgpAsn: number;
+  /** Exactly one of these two is there. */
+  vpnGatewayId?: string;
+  dxGatewayId?: string;
+  amazonAddress: string;
+  customerAddress: string;
+  /** Whose simulated network the own router belongs to. AWS needs no customer gateway for Direct Connect. */
+  customerGatewayId: string;
+  /** The own router is configured for the BGP session. Simulated. */
+  bgpUp: boolean;
+}
+/** A Direct Connect gateway, which belongs to no Region, with the virtual private gateways associated with it. */
+export interface DxGateway extends Resource {
+  name: string;
+  /** Never changes. */
+  amazonSideAsn: number;
+  associations: { vpnGatewayId: string; /** Only VPC blocks inside one of these are advertised on premises. */ allowedPrefixes: Cidr[] }[];
+}
+
 /** The services with gateway endpoints. More about them: services.ts. */
 export type GatewayService = "s3" | "dynamodb";
 /** The services PacketWalk has interface endpoints for. AWS has them for many more, DynamoDB among them. */
@@ -584,6 +618,9 @@ export interface AwsTopology {
   customerGateways: CustomerGateway[];
   vpnGateways: VpnGateway[];
   vpnConnections: VpnConnection[];
+  dxConnections: DxConnection[];
+  virtualInterfaces: VirtualInterface[];
+  dxGateways: DxGateway[];
   instances: Instance[];
   elasticIps: ElasticIp[];
   vpcEndpoints: VpcEndpoint[];
@@ -600,7 +637,7 @@ export interface AwsTopology {
   firewallRuleGroups: FirewallRuleGroup[];
 }
 
-export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayVpnAttachments: [], transitGatewayRouteTables: [], customerGateways: [], vpnGateways: [], vpnConnections: [], instances: [], elasticIps: [], vpcEndpoints: [], buckets: [], resolverEndpoints: [], resolverRules: [], loadBalancers: [], targetGroups: [], webAcls: [], ipSets: [], distributions: [], networkFirewalls: [], firewallPolicies: [], firewallRuleGroups: [] });
+export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayVpnAttachments: [], transitGatewayRouteTables: [], customerGateways: [], vpnGateways: [], vpnConnections: [], dxConnections: [], virtualInterfaces: [], dxGateways: [], instances: [], elasticIps: [], vpcEndpoints: [], buckets: [], resolverEndpoints: [], resolverRules: [], loadBalancers: [], targetGroups: [], webAcls: [], ipSets: [], distributions: [], networkFirewalls: [], firewallPolicies: [], firewallRuleGroups: [] });
 
 /**
  * Fill in what a save from an older version lacks. Everything already in it is kept.

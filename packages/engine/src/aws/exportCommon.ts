@@ -59,6 +59,8 @@ export function blackholeText(t: AwsTopology, { destination, target }: Route, wh
 }
 
 export const SITE_TEXT = (g: CustomerGateway): string => `${commentText(g)}: the network behind it is simulated in PacketWalk, so it isn't exported. Configure your own device for the tunnels, with the configuration file AWS offers for the VPN connection.`;
+/** "Billing automatically starts when the port is active or 90 days after the LOA has been issued, whichever comes first": https://docs.aws.amazon.com/directconnect/latest/UserGuide/dedicated_connection.html */
+export const DX_TEXT = (c: Resource): string => `${commentText(c)}: this orders a real port. AWS bills it from when it's active, or 90 days after the LOA-CFA was issued. The cross connect and your router are up to you.`;
 export const TGW_DEFAULTS_TEXT = (g: TransitGateway): string => `${commentText(g)}: AWS's automatic default route table is switched off, and its associations and propagations are written out below. New attachments won't get theirs by themselves.`;
 /** The attachment of a VPN connection in a template. "The following are the available attributes": `VpnConnectionId` only (aws-resource-ec2-vpnconnection.html), so the attachment's own id has to be given. */
 export const VPN_ATTACHMENT_TEXT = (c: Resource, parameter: string): string => `${commentText(c)} is attached to the transit gateway by itself, but a template can't refer to that attachment. Deploy once without ${parameter}, look the ID up, and deploy again with it: then come the association, propagations and routes that need it.`;

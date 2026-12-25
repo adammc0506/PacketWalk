@@ -6,6 +6,7 @@
 import { cidrContains, cidrsOverlap, intToIp, parseCidr, type Cidr } from "../shared/ip";
 import { canonicalCidr } from "./cidr";
 import { nameTag, noTable, noVpc, QUOTAS, replace, tagProblem } from "./common";
+import { advertisedOver, isVif, siteCidrsOf, vifsOfCustomer, vifsOfVpnGateway, vifUp, withoutAssociation, type SiteLink } from "./directConnect";
 import { refuse, type AwsError, type Result } from "./errors";
 import { freePublicIp, publicIpOf } from "./instances";
 import { attachmentsOf, connectionOf, isVpnAttachment, anyAttachment, noTgw, TGW_ASN, tgwRoutesOf, vpnAttachmentsOf, withoutVpnAttachment, withVpnAttachment } from "./transitGateways";
@@ -78,6 +79,9 @@ export function deleteCustomerGateway(t: AwsTopology, id: string): Result {
   if (!t.customerGateways.some((g) => g.id === id)) return noCustomerGateway(id);
   const used = connectionsOfCustomer(t, id);
   if (used.length) return refuse("DependencyViolation", `The customerGateway '${id}' is in use and cannot be deleted. Delete ${used.map(labelOf).join(", ")} first.`);
+  // AWS would allow it: virtual interfaces don't use customer gateways. But the simulated network goes with it, and theirs is that one.
+  const vifs = vifsOfCustomer(t, id);
+  if (vifs.length) return refuse("DependencyViolation", `The simulated network behind '${id}' is at the other end of ${vifs.map(labelOf).join(", ")}. Delete that first.`);
   return { topology: { ...t, customerGateways: t.customerGateways.filter((g) => g.id !== id) } };
 }
 
@@ -119,7 +123,7 @@ export function removeSiteHost(t: AwsTopology, id: string, hostId: string): Resu
 // ---- Virtual private gateways
 
 /** "If you're using a 16-bit ASN, it must be in the 64512 to 65534 range. If you're using a 32-bit ASN, it must be in the 4200000000 to 4294967294 range": https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateVpnGateway.html */
-const amazonAsnProblem = (asn: number): AwsError | null => (Number.isInteger(asn) && ((asn >= 64512 && asn <= 65534) || (asn >= 4200000000 && asn <= 4294967294)) ? null : bad(`${asn} isn't a private ASN. Use 64512 to 65534, or 4200000000 to 4294967294.`).error);
+export const amazonAsnProblem = (asn: number): AwsError | null => (Number.isInteger(asn) && ((asn >= 64512 && asn <= 65534) || (asn >= 4200000000 && asn <= 4294967294)) ? null : bad(`${asn} isn't a private ASN. Use 64512 to 65534, or 4200000000 to 4294967294.`).error);
 
 /** It starts detached: "After you create a virtual private gateway, you must attach it to your VPC" (SetUpVPNConnections.html). Its ASN can't be changed later (how_it_works.html). */
 export function createVpnGateway(t: AwsTopology, input: { name?: string; amazonSideAsn?: number } = {}): Result {
@@ -144,7 +148,7 @@ export function attachVpnGateway(t: AwsTopology, id: string, vpcId: string): Res
 
 /** Without a VPC: also what happens to a gateway whose VPC is deleted. Propagation from it goes, because the gateway "must be attached to the same VPC that the routing tables are associated with" (API_EnableVgwRoutePropagation.html). The guide doesn't say whether it comes back with the gateway: here it doesn't. */
 export function withoutAttachment(t: AwsTopology, id: string): AwsTopology {
-  return { ...t, vpnGateways: t.vpnGateways.map((g) => { if (g.id !== id) return g; const { vpcId: _was, ...rest } = g; return rest; }), routeTables: t.routeTables.map((r) => (r.propagatingVgwIds?.includes(id) ? { ...r, propagatingVgwIds: r.propagatingVgwIds.filter((x) => x !== id) } : r)) };
+  return { ...withoutAssociation(t, id), vpnGateways: t.vpnGateways.map((g) => { if (g.id !== id) return g; const { vpcId: _was, ...rest } = g; return rest; }), routeTables: t.routeTables.map((r) => (r.propagatingVgwIds?.includes(id) ? { ...r, propagatingVgwIds: r.propagatingVgwIds.filter((x) => x !== id) } : r)) };
 }
 
 /** Its connections stay. Routes someone added for it stay too, as blackholes: "the specified gateway isn't attached to the VPC" (https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_Route.html). */
@@ -154,12 +158,12 @@ export function detachVpnGateway(t: AwsTopology, id: string): Result {
   return g.vpcId ? { topology: withoutAttachment(t, id) } : refuse("InvalidVpnGatewayAttachment.NotFound", `${id} is not attached to a VPC.`);
 }
 
-/** "You can't delete a virtual private gateway that's still attached to a VPC" (delete-vgw.html). No page says what happens to one that a connection still uses: here the connection has to go first. */
+/** "You can't delete a virtual private gateway that's still attached to a VPC" (delete-vgw.html). No page says what happens to one that a connection or a virtual interface still uses: here that has to go first. */
 export function deleteVpnGateway(t: AwsTopology, id: string): Result {
   const g = t.vpnGateways.find((x) => x.id === id);
   if (!g) return noVpnGateway(id);
   if (g.vpcId) return refuse("DependencyViolation", `The vpnGateway '${id}' has dependencies and cannot be deleted. Detach it from ${g.vpcId} first.`);
-  const used = connectionsOfGateway(t, id);
+  const used = [...connectionsOfGateway(t, id), ...t.virtualInterfaces.filter((v) => v.vpnGatewayId === id)];
   if (used.length) return refuse("DependencyViolation", `The vpnGateway '${id}' is in use and cannot be deleted. Delete ${used.map(labelOf).join(", ")} first.`);
   return { topology: { ...t, vpnGateways: t.vpnGateways.filter((x) => x.id !== id) } };
 }
@@ -288,21 +292,24 @@ export function setDeviceRoutes(t: AwsTopology, id: string, cidrs: string[]): Re
 /** What a connection tells its virtual private gateway: its static routes, or what the device advertises with BGP. PacketWalk's device advertises every block of its site. */
 export const remoteCidrs = (t: AwsTopology, c: VpnConnection): Cidr[] => (c.staticRoutesOnly ? c.staticRoutes : customerGatewayOf(t, c)?.site.cidrs ?? []);
 
-export interface VpnRoute { destination: Cidr; connection: VpnConnection }
+/** `connection` is a VPN connection or a private virtual interface. `gatewayId`, for the latter: the virtual private gateway the route leads to, because a Direct Connect gateway can have many. */
+export interface VpnRoute<L extends SiteLink = SiteLink> { destination: Cidr; connection: L; gatewayId?: string }
 const longestFirst = <T extends { destination: Cidr }>(routes: T[]): T[] => [...routes].sort((a, b) => parseCidr(b.destination).prefix - parseCidr(a.destination).prefix);
 
 /**
- * The prefixes a virtual private gateway knows, in the order it prefers them: "Longest prefix match applies, if all endpoints are healthy", then "Manually added static routes for a Site-to-Site VPN connection" before "BGP propagated routes from a Site-to-Site VPN connection".
+ * The prefixes a virtual private gateway knows, in the order it prefers them: "Longest prefix match applies, if all endpoints are healthy", then "BGP propagated routes from an Direct Connect connection" before "Manually added static routes for a Site-to-Site VPN connection" before "BGP propagated routes from a Site-to-Site VPN connection".
+ * Two virtual interfaces with the same route share the traffic (ECMP): https://docs.aws.amazon.com/directconnect/latest/UserGuide/routing-and-bgp.html. Local preference communities aren't simulated.
  * "The health of a tunnel endpoint takes precedence over other routing attributes", so a connection that's down has no say (vpn-route-priority.html). The AS paths of two BGP connections are equally long here, and MEDs aren't simulated: then the older connection wins.
  */
 export function vpnGatewayRoutes(t: AwsTopology, gatewayId: string): VpnRoute[] {
   const all = connectionsOfGateway(t, gatewayId).filter(connectionUp).flatMap((connection) => remoteCidrs(t, connection).map((destination) => ({ destination, connection })));
-  return longestFirst([...all.filter((r) => r.connection.staticRoutesOnly), ...all.filter((r) => !r.connection.staticRoutesOnly)]);
+  const direct = vifsOfVpnGateway(t, gatewayId).filter((v) => vifUp(t, v)).flatMap((connection) => siteCidrsOf(t, connection).map((destination) => ({ destination, connection })));
+  return longestFirst<VpnRoute>([...direct, ...all.filter((r) => r.connection.staticRoutesOnly), ...all.filter((r) => !r.connection.staticRoutesOnly)]);
 }
 
 /**
  * What route propagation puts in a route table: "the static IP prefixes that you specify for your VPN configuration are propagated to the route table when the status of the VPN connection is `UP`", and "similarly, for dynamic routing, the BGP-advertised routes from your customer gateway"
- * (SetUpVPNConnections.html).
+ * (SetUpVPNConnections.html). Those of a Direct Connect connection are propagated too (vpn-route-priority.html).
  */
 export function propagatedRoutes(t: AwsTopology, rt: RouteTable): { destination: Cidr; gatewayId: string }[] {
   return (rt.propagatingVgwIds ?? []).filter((id) => t.vpnGateways.some((g) => g.id === id && g.vpcId === rt.vpcId))
@@ -313,6 +320,7 @@ export function propagatedRoutes(t: AwsTopology, rt: RouteTable): { destination:
  * What the customer gateway device sends into its tunnels, most specific first. With static routing its own routes; with BGP the VPC's blocks, which it receives from the virtual private gateway: the BGP section of Juniper_Troubleshooting.html shows it with a VPC's 10.110.0.0/16.
  * On a transit gateway, "the routes in the route table associated with the VPN attachment [...] are advertised to the customer gateway through BGP" (https://docs.aws.amazon.com/vpc/latest/tgw/how-transit-gateways-work.html), other VPN connections' too (vpn-limits.html). Blackholes aren't counted: no page
  * says whether they're advertised, and nothing gets through one. A device ignores routes that have been through its own AS (RFC 4271, section 9.1.2), such as what it advertised itself.
+ * Over a virtual interface it learns what `advertisedOver` says. Which way it prefers when both have the same block is up to whoever configures it: here Direct Connect, as AWS advises (a higher local preference for it: https://repost.aws/knowledge-center/direct-connect-asymmetric-routing).
  */
 export function deviceRoutesOf(t: AwsTopology, cgw: CustomerGateway): VpnRoute[] {
   const advertised = (connection: VpnConnection): Cidr[] => {
@@ -322,17 +330,18 @@ export function deviceRoutesOf(t: AwsTopology, cgw: CustomerGateway): VpnRoute[]
       return r.state === "active" && !(other && (other.customerGatewayId === cgw.id || customerGatewayOf(t, other)?.bgpAsn === cgw.bgpAsn));
     }).map((r) => r.destination);
   };
-  return longestFirst(connectionsOfCustomer(t, cgw.id).filter(connectionUp).flatMap((connection) => {
+  const direct = vifsOfCustomer(t, cgw.id).filter((v) => vifUp(t, v)).flatMap((connection) => advertisedOver(t, connection).filter((r) => !r.filtered).map((r): VpnRoute => ({ destination: r.destination, connection, gatewayId: r.vpnGatewayId })));
+  return longestFirst<VpnRoute>([...direct, ...connectionsOfCustomer(t, cgw.id).filter(connectionUp).flatMap((connection): VpnRoute[] => {
     if (connection.transitGatewayId && !connection.staticRoutesOnly) return advertised(connection).map((destination) => ({ destination, connection }));
     const vpcId = t.vpnGateways.find((g) => g.id === connection.vpnGatewayId)?.vpcId;
-    return (connection.staticRoutesOnly ? connection.deviceRoutes : t.vpcs.find((v) => v.id === vpcId)?.cidrs ?? []).map((destination) => ({ destination, connection }));
-  }));
+    return (connection.staticRoutesOnly ? connection.deviceRoutes : t.vpcs.find((v) => v.id === vpcId)?.cidrs ?? []).map((destination) => ({ destination, connection, ...(connection.vpnGatewayId ? { gatewayId: connection.vpnGatewayId } : {}) }));
+  })]);
 }
 
-/** What `routes` says about an address. `tied`: another connection has a route that's just as good. */
-export function matchVpnRoute(routes: VpnRoute[], ip: string): (VpnRoute & { tied?: VpnConnection }) | undefined {
+/** What `routes` says about an address. `tied`: another route that's just as good. One over Direct Connect is never tied with one over a VPN connection: it's preferred on both sides. */
+export function matchVpnRoute(routes: VpnRoute[], ip: string): (VpnRoute & { tied?: VpnRoute }) | undefined {
   const [best, ...rest] = routes.filter((r) => cidrContains(r.destination, ip));
-  const tied = best && rest.find((r) => r.destination === best.destination && r.connection.id !== best.connection.id)?.connection;
+  const tied = best && rest.find((r) => r.destination === best.destination && isVif(r.connection) === isVif(best.connection) && (r.connection.id !== best.connection.id || r.gatewayId !== best.gatewayId));
   return best && { ...best, ...(tied ? { tied } : {}) };
 }
 
