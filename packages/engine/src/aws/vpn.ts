@@ -4,12 +4,13 @@
 // PacketWalk has no real on-premises network, so each customer gateway carries a small simulated one, `site`: its CIDR blocks and a few hosts. AWS knows nothing of it. The same goes for what a customer gateway device
 // does with a connection: whether each of its tunnels is configured (`up`), and what it sends into them (`deviceRoutes`, for static routing). Nothing is encrypted: it's data plus checks.
 import { cidrContains, cidrsOverlap, intToIp, parseCidr, type Cidr } from "../shared/ip";
+import { wholeOf } from "./accounts";
 import { canonicalCidr } from "./cidr";
 import { nameTag, noTable, noVpc, QUOTAS, replace, tagProblem } from "./common";
 import { advertisedOver, isVif, siteCidrsOf, vifsOfCustomer, vifsOfDxGateway, vifsOfVpnGateway, vifUp, withoutAssociation, type SiteLink } from "./directConnect";
 import { refuse, type AwsError, type Result } from "./errors";
 import { freePublicIp, publicIpOf } from "./instances";
-import { attachmentsOf, connectionOf, isVpnAttachment, anyAttachment, isDxAttachment, noTgw, TGW_ASN, tgwRoutesOf, vpnAttachmentsOf, withoutVpnAttachment, withVpnAttachment } from "./transitGateways";
+import { liveAttachmentsOf, connectionOf, isVpnAttachment, anyAttachment, isDxAttachment, notYours, TGW_ASN, tgwRoutesOf, vpnAttachmentsOf, withoutVpnAttachment, withVpnAttachment } from "./transitGateways";
 import { labelOf, newId, type AwsTopology, type CustomerGateway, type ListeningPort, type OnPremisesHost, type RouteTable, type TransitGatewayVpnAttachment, type VpnConnection, type VpnGateway } from "./topology";
 
 export const noVpnGateway = (id: string) => refuse("InvalidVpnGatewayID.NotFound", `The vpnGateway ID '${id}' does not exist`);
@@ -24,7 +25,7 @@ export const customerGatewayOf = (t: AwsTopology, c: VpnConnection): CustomerGat
 /** The attachment of a connection on a transit gateway. */
 export const vpnAttachmentOf = (t: AwsTopology, c: VpnConnection): TransitGatewayVpnAttachment | undefined => t.transitGatewayVpnAttachments.find((a) => a.vpnConnectionId === c.id);
 /** The VPCs at AWS's end: the one of the virtual private gateway, or all that the transit gateway attaches. Whether routes lead there is another matter. */
-export const vpcsBehind = (t: AwsTopology, c: VpnConnection): string[] => (c.transitGatewayId ? attachmentsOf(t, c.transitGatewayId).map((a) => a.vpcId) : [t.vpnGateways.find((g) => g.id === c.vpnGatewayId)?.vpcId ?? []].flat());
+export const vpcsBehind = (t: AwsTopology, c: VpnConnection): string[] => (c.transitGatewayId ? liveAttachmentsOf(t, c.transitGatewayId).map((a) => a.vpcId) : [t.vpnGateways.find((g) => g.id === c.vpnGatewayId)?.vpcId ?? []].flat());
 export const siteHosts = (t: AwsTopology): { host: OnPremisesHost; at: CustomerGateway }[] => t.customerGateways.flatMap((at) => at.site.hosts.map((host) => ({ host, at })));
 
 /** "AWS selects one of the two redundant tunnels as the primary egress path", and "the health of a tunnel endpoint takes precedence over other routing attributes" (vpn-route-priority.html). So one that's up is enough. */
@@ -227,7 +228,7 @@ export function createVpnConnection(t: AwsTopology, input: VpnConnectionInput): 
   if (input.vpnGatewayId && input.transitGatewayId) return refuse("InvalidParameterCombination", "Specify a virtual private gateway or a transit gateway, not both.");
   if (!input.vpnGatewayId && !input.transitGatewayId) return refuse("MissingParameter", "Choose a virtual private gateway or a transit gateway. AWS also has connections that aren't associated with a gateway yet, which PacketWalk doesn't simulate.");
   const tgw = t.transitGateways.find((g) => g.id === input.transitGatewayId);
-  if (input.transitGatewayId && !tgw) return noTgw(input.transitGatewayId);
+  if (input.transitGatewayId && !tgw) return notYours(t, input.transitGatewayId);
   const vgw = t.vpnGateways.find((g) => g.id === input.vpnGatewayId);
   if (!tgw && !vgw) return noVpnGateway(input.vpnGatewayId!);
   const routes = input.staticRoutes ?? [], fixed = !!input.staticRoutesOnly;
@@ -251,7 +252,7 @@ export function createVpnConnection(t: AwsTopology, input: VpnConnectionInput): 
     // The sample configuration can't know the VPC's blocks either, but whoever sets up the device does.
     deviceRoutes: [],
   };
-  if (fixed) c.deviceRoutes = [...new Set(t.vpcs.filter((v) => vpcsBehind(t, c).includes(v.id)).flatMap((v) => v.cidrs))].slice(0, QUOTAS.routesPerVpnConnection);
+  if (fixed) c.deviceRoutes = [...new Set(wholeOf(t).vpcs.filter((v) => vpcsBehind(t, c).includes(v.id)).flatMap((v) => v.cidrs))].slice(0, QUOTAS.routesPerVpnConnection);
   const made = { ...t, vpnConnections: [...t.vpnConnections, c] };
   return { topology: tgw ? withVpnAttachment(made, tgw, c.id) : made, id: c.id };
 }

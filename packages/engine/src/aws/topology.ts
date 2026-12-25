@@ -192,6 +192,16 @@ export interface TransitGateway extends Resource {
   propagationDefaultRouteTableId?: string;
   /** "VPN ECMP support" turned off. Absent: on, the default. */
   vpnEcmp?: false;
+  /** "Auto accept shared attachments". Absent: off, the default. */
+  autoAccept?: true;
+}
+
+/** AWS Resource Access Manager: resources of its owner that other accounts of the organization may use. Rules: resourceShares.ts. Only transit gateways can be in one here. */
+export interface ResourceShare extends Resource {
+  name: string;
+  transitGatewayIds: string[];
+  /** Accounts by number, and OUs and the organization by id. */
+  principals: string[];
 }
 
 /** Between a transit gateway and a VPC. VPN connections and Direct Connect gateways have attachments of their own, the next two; other kinds (peering, Connect) aren't here. The states it passes through (pending, modifying, deleting) are skipped. */
@@ -203,6 +213,12 @@ export interface TransitGatewayAttachment extends Resource {
   applianceMode: boolean;
   /** The association: the transit gateway route table for what comes from this VPC. */
   routeTableId?: string;
+  /** The transit gateway's account, only when it's another one than the VPC's. `ownerId` is the VPC's. */
+  accepterOwnerId?: string;
+  /** The tags in that account: `tags` are the VPC owner's. See `accountView`. */
+  accepterTags?: Tag[];
+  /** Waiting for the transit gateway's owner. Absent: available. */
+  status?: "pending-acceptance";
 }
 
 /** Between a transit gateway and a VPN connection. It comes and goes with the connection. */
@@ -674,6 +690,8 @@ export interface Organization {
   policies: ServiceControlPolicy[];
   /** Which policy is attached to which root, OU or account, in the order it was done. */
   attachments: { policyId: string; targetId: string }[];
+  /** "Enable sharing with AWS Organizations" in AWS RAM. */
+  ramSharing?: true;
 }
 
 /** Everything in the simulated AWS account, or in all accounts of its organization. */
@@ -695,6 +713,7 @@ export interface AwsTopology {
   transitGatewayVpnAttachments: TransitGatewayVpnAttachment[];
   transitGatewayDxAttachments: TransitGatewayDxAttachment[];
   transitGatewayRouteTables: TransitGatewayRouteTable[];
+  resourceShares: ResourceShare[];
   customerGateways: CustomerGateway[];
   vpnGateways: VpnGateway[];
   vpnConnections: VpnConnection[];
@@ -727,7 +746,7 @@ export interface AwsTopology {
   whole?: AwsTopology;
 }
 
-export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayVpnAttachments: [], transitGatewayDxAttachments: [], transitGatewayRouteTables: [], customerGateways: [], vpnGateways: [], vpnConnections: [], dxConnections: [], virtualInterfaces: [], dxGateways: [], instances: [], elasticIps: [], vpcEndpoints: [], buckets: [], resolverEndpoints: [], resolverRules: [], loadBalancers: [], targetGroups: [], webAcls: [], ipSets: [], distributions: [], networkFirewalls: [], firewallPolicies: [], firewallRuleGroups: [], iamUsers: [], iamPolicies: [], iamRoles: [] });
+export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayVpnAttachments: [], transitGatewayDxAttachments: [], transitGatewayRouteTables: [], resourceShares: [], customerGateways: [], vpnGateways: [], vpnConnections: [], dxConnections: [], virtualInterfaces: [], dxGateways: [], instances: [], elasticIps: [], vpcEndpoints: [], buckets: [], resolverEndpoints: [], resolverRules: [], loadBalancers: [], targetGroups: [], webAcls: [], ipSets: [], distributions: [], networkFirewalls: [], firewallPolicies: [], firewallRuleGroups: [], iamUsers: [], iamPolicies: [], iamRoles: [] });
 
 /**
  * Fill in what a save from an older version lacks. Everything already in it is kept.

@@ -20,6 +20,7 @@ export function AwsExportPage() {
   const [copied, setCopied] = useState(false);
   /** Only in the management account's export. */
   const organization = !!aws.exportedOrganization(t);
+  const across = t.transitGatewayAttachments.some(aws.attachedAcross);
   const abroad = t.peeringConnections.some((p) => p.status !== "failed" && aws.betweenAccounts(p));
   const { file, write } = FORMATS[format];
   const code = write(t);
@@ -67,6 +68,7 @@ export function AwsExportPage() {
         {t.iamUsers.length + t.iamRoles.length + t.iamPolicies.length > 0 && format !== "edge" && <p className="hint">Users have no password or access key in the template, so nobody can sign in with them yet. {format === "cloudformation" ? <>Because the template names IAM users, roles or policies, you have to say that you know with <code>--capabilities CAPABILITY_NAMED_IAM</code>.</> : <>ARNs in your policies get the number of the account you deploy to.</>}</p>}
         {t.organization && <p className="hint">This is what's in the account {aws.accountLabel(t, aws.currentAccountId(t))}. Switch to another account to export that one. {organization ? "The organization is in it too: its organizational units, accounts and service control policies. Deploying it makes real AWS accounts." : "The organization itself is in the management account's export."}</p>}
         {abroad && format !== "edge" && <p className="hint">A peering connection with another account takes both exports. What the other one has, such as its VPC's ID, is a {format === "terraform" ? "variable" : "parameter"}. Deploy the accepter's first, then the requester's, and then the accepter's again with the connection's ID.</p>}
+        {(across || t.resourceShares.length > 0) && format !== "edge" && <p className="hint">A transit gateway that's shared between accounts takes each account's export, more than once. First the owner's, with the resource share. Then the other account's, which attaches its VPC. Then the owner's again with the attachment's ID, {format === "terraform" ? "which accepts it" : "after you accept it in the console"}. And then the other account's again, for its routes. The comments in the file say which {format === "terraform" ? "variable" : "parameter"} is for which step.</p>}
         <p className="hint">It hasn't been tested on a real AWS account. Deploying it costs money, above all NAT gateways, instances and public addresses, so delete the {format === "terraform" ? "resources" : "stack"} afterwards.</p>
         <pre className="code" tabIndex={0} aria-label={`${file} contents`}><code>{code}</code></pre>
       </>}

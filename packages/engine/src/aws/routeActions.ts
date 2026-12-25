@@ -4,6 +4,7 @@ import { canonicalCidr, cidrCovers } from "./cidr";
 import { noEndpoint, noGateway, noNatGateway, noPeering, noTable, QUOTAS, replace } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
 import { noVpnGateway } from "./vpn";
+import { usableTgws } from "./transitGateways";
 import { edgeGatewayOf, RESERVED_DESTINATION, routesOf, targetLabel } from "./routes";
 import type { AwsTopology, Route, RouteTable, RouteTarget } from "./topology";
 
@@ -32,8 +33,11 @@ function targetProblem(t: AwsTopology, rt: RouteTable, { type, id }: Exclude<Rou
   if (type === "transit-gateway") {
     // "The route table cannot use the transit gateway until it has successfully attached to the VPC":
     // https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-route.html
-    if (!t.transitGateways.some((g) => g.id === id)) return refuse("InvalidParameterValue", `The transit gateway '${id}' does not exist.`).error;
-    return t.transitGatewayAttachments.some((a) => a.transitGatewayId === id && a.vpcId === rt.vpcId) ? null : refuse("InvalidParameterValue", `${id} has no attachment to ${rt.vpcId}. Attach the VPC first.`).error;
+    const attachment = t.transitGatewayAttachments.find((a) => a.transitGatewayId === id && a.vpcId === rt.vpcId);
+    if (!attachment && !usableTgws(t).some((g) => g.id === id)) return refuse("InvalidParameterValue", `The transit gateway '${id}' does not exist.`).error;
+    // No page says whether AWS takes a route to one that isn't accepted yet: refused here, as without an attachment.
+    if (attachment?.status) return refuse("InvalidParameterValue", `The attachment of ${rt.vpcId} to ${id} is pending acceptance. The owner of ${id} has to accept it first.`).error;
+    return attachment ? null : refuse("InvalidParameterValue", `${id} has no attachment to ${rt.vpcId}. Attach the VPC first.`).error;
   }
   if (type === "vpn-gateway") {
     const vgw = t.vpnGateways.find((g) => g.id === id);

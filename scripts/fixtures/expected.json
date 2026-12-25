@@ -509,6 +509,11 @@
       "heading": "Service control policies"
     },
     {
+      "label": "Resource shares",
+      "address": "#/aws/resourceshares",
+      "heading": "Resource shares"
+    },
+    {
       "label": "Reachability Analyzer",
       "address": "#/aws/reachability",
       "heading": "Reachability Analyzer"

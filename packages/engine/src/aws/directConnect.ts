@@ -8,7 +8,7 @@ import { canonicalCidr, cidrCovers } from "./cidr";
 import { newUuid, QUOTAS, replace, tagProblem } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
 import { labelOf, type AwsTopology, type CustomerGateway, type DxConnection, type DxGateway, type Tag, type TransitGateway, type VirtualInterface, type VpnConnection, type VpnGateway } from "./topology";
-import { attachmentsOf, dxAttachmentBetween, TGW_ASN, withDxAttachment, withoutTgwAttachment } from "./transitGateways";
+import { liveAttachmentsOf, dxAttachmentBetween, TGW_ASN, withDxAttachment, withoutTgwAttachment } from "./transitGateways";
 import { amazonAsnProblem, connectionsOfCustomer, connectionsOfGateway, connectionUp, customerGatewayOf, DEFAULT_AMAZON_ASN, vpcsBehind } from "./vpn";
 
 /** The one code its actions have for a bad request, "One or more parameters are not valid": https://docs.aws.amazon.com/directconnect/latest/APIReference/API_CreatePrivateVirtualInterface.html */
@@ -48,7 +48,7 @@ export const dxAssociationsOf = (t: AwsTopology, dxGatewayId: string | undefined
 /** The transit gateways at AWS's end of a transit virtual interface. */
 export const hubsOfVif = (t: AwsTopology, v: VirtualInterface): TransitGateway[] => (v.type === "transit" ? dxAssociationsOf(t, v.dxGatewayId).flatMap((a) => t.transitGateways.filter((g) => g.id === a.transitGatewayId)) : []);
 /** For a transit gateway: every VPC it attaches, as with `vpcsBehind`. */
-export const vpcsBehindLink = (t: AwsTopology, x: SiteLink): string[] => (isVif(x) ? [...gatewaysOfVif(t, x).flatMap((g) => g.vpcId ?? []), ...hubsOfVif(t, x).flatMap((g) => attachmentsOf(t, g.id).map((a) => a.vpcId))] : vpcsBehind(t, x));
+export const vpcsBehindLink = (t: AwsTopology, x: SiteLink): string[] => (isVif(x) ? [...gatewaysOfVif(t, x).flatMap((g) => g.vpcId ?? []), ...hubsOfVif(t, x).flatMap((g) => liveAttachmentsOf(t, g.id).map((a) => a.vpcId))] : vpcsBehind(t, x));
 
 /** "available: The network link is up and the connection is ready for use", and "pending: The connection has been approved and is being initialized": https://docs.aws.amazon.com/directconnect/latest/APIReference/API_CreateConnection.html. One whose link has failed would be "down"; PacketWalk doesn't keep the two apart. */
 export const dxConnectionState = (c: DxConnection): "available" | "pending or down" => (c.linkUp ? "available" : "pending or down");

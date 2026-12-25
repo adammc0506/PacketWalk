@@ -191,7 +191,7 @@ function testPath(t: aws.AwsTopology, cards: Card[], sites: { g: aws.CustomerGat
   // Over a peering connection or a transit gateway the line goes from its badge in one VPC to its badge in the other.
   const stops: string[] = [];
   ids.forEach((id, k) => {
-    if (t.transitGateways.some((g) => g.id === id)) {
+    if (t.transitGateways.some((g) => g.id === id) || t.transitGatewayAttachments.some((a) => a.transitGatewayId === id)) {
       const [from, to] = [spots.get(stops[stops.length - 1])?.vpcId, spots.get(ids[k + 1])?.vpcId];
       // It has no badge in a card of a site on premises: over a VPN connection there's only the one in the VPC.
       stops.push(...[from, to].flatMap((v) => (v && !sites.some((s) => s.g.id === v) ? [sideOf(id, v)] : [])));
@@ -313,14 +313,14 @@ function TransitBadge({ attachment: a, x, y }: { attachment: aws.TransitGatewayA
   const sender = lastTest && aws.sourceSubnet(t, lastTest.request.source)?.vpcId;
   const onPath = useOnPath(a.transitGatewayId);
   const used = a.vpcId === sender || lastTest?.trace.steps.some((s) => s.id === a.id);
-  const tgw = t.transitGateways.find((g) => g.id === a.transitGatewayId);
+  const tgw = t.transitGateways.find((g) => g.id === a.transitGatewayId), far = tgw ? "" : `account ${aws.accountName(t, aws.gatewayOwner(a))}`;
   const zones = aws.attachmentSubnets(t, a).map((s) => s.az.slice(-1)).join(", ");
   return (
     <a href={awsHref("tgwattachments", a.id)}>
-      <title>{`Transit gateway ${tgw ? aws.labelOf(tgw) : a.transitGatewayId}, attached in ${aws.attachmentSubnets(t, a).map((s) => s.az).join(", ")}`}</title>
+      <title>{`Transit gateway ${tgw ? aws.labelOf(tgw) : `${a.transitGatewayId} in ${far}`}, ${a.status ? "pending acceptance" : "attached"} in ${aws.attachmentSubnets(t, a).map((s) => s.az).join(", ")}`}</title>
       <rect x={x} y={y} width={COL} height={36} rx="8" className={`tgw-box${used ? onPath : ""}`} />
-      <text x={x + 10} y={y + 15} className="az-name">✳ Transit gateway ({zones})</text>
-      <text x={x + 10} y={y + 30} className="vm-ip">{tgw ? shown(tgw, 26) : ""}</text>
+      <text x={x + 10} y={y + 15} className="az-name">✳ Transit gateway ({a.status ? "pending" : zones})</text>
+      <text x={x + 10} y={y + 30} className="vm-ip">{tgw ? shown(tgw, 26) : fit(far, 26)}</text>
     </a>
   );
 }

@@ -12,10 +12,10 @@
 import { domainListsOf, firewallPortEdges, type FirewallOutcome } from "./firewallInspection";
 import { publicIpOf } from "./instances";
 import { activePeering, betweenAccounts } from "./peering";
-import { shareTransitGateway } from "./transitGateways";
+import { anyAttachment, attachedAcross, attachmentBetween, shareTransitGateway } from "./transitGateways";
 import { reservedAddresses } from "./cidr";
 import { cidrContains } from "../shared/ip";
-import type { AwsTopology, Direction, Instance, InternetGateway, NatGateway, NetworkAcl, TransitGateway, TransitGatewayDxAttachment, TransitGatewayVpnAttachment } from "./topology";
+import type { AwsTopology, Direction, Instance, InternetGateway, NatGateway, NetworkAcl, Subnet, TransitGateway, TransitGatewayDxAttachment, TransitGatewayVpnAttachment } from "./topology";
 import { networkAclVerdict } from "./networkAcls";
 import {
   groupIdsOf, hostServiceAt, inAny, INTERNET_CLIENT_IP, isAddress, nodeOf, NOT_HOSTS, isTransit, portEdges, PRIVATE_BLOCKS, privateHolder, publicHolder, short, Stop, vpcIdOf, Walk,
@@ -213,6 +213,15 @@ class AnalysisWalk extends Walk {
     const p = this.t.peeringConnections.find((x) => x.id === id);
     if (p && betweenAccounts(p)) this.unsimulated(`The path goes over ${short(p)} into another account. Reachability Analyzer needs trusted access in the organization for that, which isn't simulated. Test it from the instance's terminal instead.`);
     super.throughPeering(from, dstIp, srcIp, ports, id, groups);
+  }
+
+  /** The same for a transit gateway of another account, or one that leads to another account's VPC. */
+  override intoTransit(subnet: Subnet, tgwId: string, srcIp: string, dstIp: string, reply?: Ports): ReturnType<Walk["intoTransit"]> {
+    const across = (id: string | undefined) => { const a = anyAttachment(this.t, id); return !!a && attachedAcross(a); };
+    const stop = () => this.unsimulated(`The path goes over the transit gateway ${tgwId} into another account. Reachability Analyzer needs trusted access in the organization for that, which isn't simulated. Test it from the instance's terminal instead.`);
+    if (across(attachmentBetween(this.t, tgwId, subnet.vpcId)?.id)) stop();
+    const inside = super.intoTransit(subnet, tgwId, srcIp, dstIp, reply);
+    return across(inside.target.id) ? stop() : inside;
   }
 
   override transitToSite(_from: Node, { tgw }: { tgw: TransitGateway }, _target: TransitGatewayVpnAttachment | TransitGatewayDxAttachment, dstIp: string): void {

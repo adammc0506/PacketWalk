@@ -21,8 +21,8 @@ import { POLICY_VERSIONS_TEXT, POLICY_TAGS_TEXT, POLICY_IDS_TEXT, defaultDocumen
 import { bucketPolicyFor, originBalancer, originBucket } from "./cloudfront";
 import { allowedMethods } from "./edge";
 import { peeringDns } from "./dns";
-import { ACCEPTER_DNS_TEXT, asksPeering, exportedOrganization, FAILED_PEERING_TEXT, foreignGroups, isAbroad, memberAccounts, memberRoleName, named, organizationNotes, otherAccount, otherVpc, scpTargets } from "./exportCommon";
-import { ACCOUNT_ID } from "./accounts";
+import { acceptsItself, attachedAbroad, attachedFromAbroad, attachedFromAbroadText, attachesAbroadText, exportedShares, goneText, inAccountName, principalText, ACCEPTER_DNS_TEXT, asksPeering, exportedOrganization, FAILED_PEERING_TEXT, foreignGroups, isAbroad, memberAccounts, memberRoleName, named, organizationNotes, otherAccount, otherVpc, scpTargets } from "./exportCommon";
+import { ACCOUNT_ID, accountLabel, accountName, ownerOf } from "./accounts";
 import { vpcsOfZone } from "./hostedZones";
 import { vpcsOfRule } from "./resolver";
 import { firewallEndpoint } from "./networkFirewall";
@@ -35,7 +35,7 @@ import { gatewayTableOf, isMain, routeTableFor } from "./routes";
 import { isDefaultGroup } from "./securityGroups";
 import { isAwsManagedList, serviceOf } from "./services";
 import { policyDocument } from "./vpcEndpoints";
-import { anyAttachment, attachmentBetween, everyAttachment } from "./transitGateways";
+import { anyAttachment, attachmentBetween, everyAttachment, gatewayOwner } from "./transitGateways";
 import { vpnAttachmentOf } from "./vpn";
 import { CLOUDFRONT_WAF_REGION, scopeOf } from "./waf";
 import { gatewayEndpoints, interfaceEndpoints, REGION, shownName, type AwsTopology, type CacheBehavior, type Direction, type Distribution, type DistributionOrigin, type ListenerAction, type LoadBalancer, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Resource, type RulePeer, type SecurityGroup, type SecurityGroupRule, type Tag, type TargetGroup, type TrafficMatch, type WafAction, type WafScope, type WafStatement } from "./topology";
@@ -152,13 +152,19 @@ export function toCloudFormation(topology: AwsTopology): string {
   /** The web ACLs that distributions have, by id: they're in the other template. */
   const aclParameters = new Map(t.webAcls.filter((a) => t.distributions.some((d) => d.webAclId === a.id)).map((a) => [a.id, { name: unique(`${webAcl(a)} Arn`), acl: a }]));
 
-  /** The ids of transit gateway attachments that no resource returns, by attachment: see VPN_ATTACHMENT_TEXT and DX_ATTACHMENT_TEXT. */
+  /** The ids of transit gateway attachments that no resource returns, by attachment: see VPN_ATTACHMENT_TEXT and DX_ATTACHMENT_TEXT. And those of other accounts' VPCs. */
   const attachmentParameter = (a: Resource, of: string, r: Resource, what: string, type: string) => [a.id, { name: unique(`${of} AttachmentId`), condition: unique(`Has ${of} Attachment`), of, resource: r, what, type }] as const;
   const givenAttachments = new Map([
     ...t.transitGatewayVpnAttachments.map((a) => { const c = t.vpnConnections.find((x) => x.id === a.vpnConnectionId)!; return attachmentParameter(a, vpnConnection(c), c, "the VPN connection", "vpn"); }),
     // A Direct Connect gateway can have several transit gateways.
     ...t.transitGatewayDxAttachments.map((a) => { const g = t.dxGateways.find((x) => x.id === a.dxGatewayId)!; return attachmentParameter(a, `${dxGateway(g)} ${tgw(t.transitGateways.find((x) => x.id === a.transitGatewayId)!)}`, g, "the Direct Connect gateway", "direct-connect-gateway"); }),
+    ...attachedFromAbroad(t).map((a) => { const r = inAccountName(t, "VPC of", ownerOf(a), a.id); return attachmentParameter(a, unique(`Vpc ${accountName(t, ownerOf(a))}`), r, "the VPC", "vpc"); }),
   ]);
+  /** Transit gateways of other accounts, by id: a parameter. */
+  const gatewaysAbroad = new Map([...new Set(attachedAbroad(t).map((a) => a.transitGatewayId))].map((id) => [id, unique("Shared TransitGatewayId")]));
+  const tgwRef = (id: string): Yaml => ref(gatewaysAbroad.get(id) ?? tgw(t.transitGateways.find((g) => g.id === id)!));
+  /** What routes to them wait for, by attachment, unless their owner accepts attachments automatically. */
+  const acceptance = new Map(attachedAbroad(t).filter((a) => !acceptsItself(t, a.transitGatewayId)).map((a) => [a.id, { name: unique(`${tgwAttachment(a)} Accepted`), condition: unique(`${tgwAttachment(a)} Is Accepted`) }]));
 
   /**
    * Peering connections with another account, by id. The requester's template makes the connection, and accepts it with a role of the accepter's account. The accepter's has that role, and gets the connection's ID once it's there:
@@ -303,10 +309,15 @@ export function toCloudFormation(topology: AwsTopology): string {
   // association and propagation is written out.
   for (const g of t.transitGateways) {
     if (g.associationDefaultRouteTableId || g.propagationDefaultRouteTableId) comment(TGW_DEFAULTS_TEXT(g));
-    resource(tgw(g), "TransitGateway", { Description: g.description, DefaultRouteTableAssociation: "disable", DefaultRouteTablePropagation: "disable", VpnEcmpSupport: g.vpnEcmp === false ? "disable" : undefined, Tags: tagList(g.tags) });
+    resource(tgw(g), "TransitGateway", { Description: g.description, DefaultRouteTableAssociation: "disable", DefaultRouteTablePropagation: "disable", VpnEcmpSupport: g.vpnEcmp === false ? "disable" : undefined, AutoAcceptSharedAttachments: g.autoAccept ? "enable" : undefined, Tags: tagList(g.tags) });
   }
-  for (const a of t.transitGatewayAttachments) resource(tgwAttachment(a), "TransitGatewayVpcAttachment", {
-    TransitGatewayId: ref(tgw(t.transitGateways.find((g) => g.id === a.transitGatewayId)!)), VpcId: vpcRef(a.vpcId), SubnetIds: a.interfaces.map((n) => ref(subnet(t.subnets.find((s) => s.id === n.subnetId)!))),
+  for (const a of attachedAbroad(t)) {
+    comment(attachesAbroadText(t, a, gatewaysAbroad.get(a.transitGatewayId)!, acceptance.get(a.id)?.name));
+    outputs[unique(`${tgwAttachment(a)} Id`)] = { Description: `The attachment, for the template of ${accountLabel(t, gatewayOwner(a))}`, Value: ref(tgwAttachment(a)) };
+  }
+  for (const a of attachedFromAbroad(t)) comment(`${attachedFromAbroadText(t, a, givenAttachments.get(a.id)!.name)}${acceptsItself(t, a.transitGatewayId) ? "" : " This template doesn't accept it: do that first, on the Transit gateway attachments page of the console."}`);
+  for (const a of t.transitGatewayAttachments) if (!givenAttachments.has(a.id)) resource(tgwAttachment(a), "TransitGatewayVpcAttachment", {
+    TransitGatewayId: tgwRef(a.transitGatewayId), VpcId: vpcRef(a.vpcId), SubnetIds: a.interfaces.map((n) => ref(subnet(t.subnets.find((s) => s.id === n.subnetId)!))),
     Options: { ApplianceModeSupport: a.applianceMode ? "enable" : "disable" }, Tags: tagList(a.tags),
   });
   const attachmentRef = (a: Resource): Yaml => ref(givenAttachments.get(a.id)?.name ?? tgwAttachment(a));
@@ -463,10 +474,10 @@ export function toCloudFormation(topology: AwsTopology): string {
     for (const r of active) {
       if (r.target.type === "local" || r.target.type === "vpc-endpoint") continue;
       const { type, id } = r.target;
-      const target = type === "vpn-gateway" ? { GatewayId: ref(vpnGateway(t.vpnGateways.find((g) => g.id === id)!)) } : type === "internet-gateway" ? { GatewayId: ref(gateway(t.internetGateways.find((g) => g.id === id)!)) } : type === "vpc-peering-connection" ? { VpcPeeringConnectionId: ref(abroad.get(id)?.connection || peering(t.peeringConnections.find((p) => p.id === id)!)) } : type === "firewall-endpoint" ? { VpcEndpointId: endpointRef(id) } : type === "transit-gateway" ? { TransitGatewayId: ref(tgw(t.transitGateways.find((g) => g.id === id)!)) } : { NatGatewayId: ref(nat(t.natGateways.find((n) => n.id === id)!)) };
+      const target = type === "vpn-gateway" ? { GatewayId: ref(vpnGateway(t.vpnGateways.find((g) => g.id === id)!)) } : type === "internet-gateway" ? { GatewayId: ref(gateway(t.internetGateways.find((g) => g.id === id)!)) } : type === "vpc-peering-connection" ? { VpcPeeringConnectionId: ref(abroad.get(id)?.connection || peering(t.peeringConnections.find((p) => p.id === id)!)) } : type === "firewall-endpoint" ? { VpcEndpointId: endpointRef(id) } : type === "transit-gateway" ? { TransitGatewayId: tgwRef(id) } : { NatGatewayId: ref(nat(t.natGateways.find((n) => n.id === id)!)) };
       // "You must declare a dependency on the transit gateway attachment" (-route.html).
       const waitsFor = type === "internet-gateway" || type === "vpn-gateway" ? attachments.get(id) : type === "transit-gateway" ? tgwAttachment(attachmentBetween(t, id, rt.vpcId)!) : undefined;
-      resource(unique(`${table(rt)} Route ${r.destination === "0.0.0.0/0" ? "Default" : r.destination}`), "Route", { RouteTableId: ref(table(rt)), DestinationCidrBlock: r.destination, ...target }, waitsFor, abroad.get(id)?.condition || undefined);
+      resource(unique(`${table(rt)} Route ${r.destination === "0.0.0.0/0" ? "Default" : r.destination}`), "Route", { RouteTableId: ref(table(rt)), DestinationCidrBlock: r.destination, ...target }, waitsFor, abroad.get(id)?.condition || (type === "transit-gateway" ? acceptance.get(attachmentBetween(t, id, rt.vpcId)!.id)?.condition : undefined));
     }
     for (const r of blackhole) comment(blackholeText(t, r));
   }
@@ -582,9 +593,10 @@ export function toCloudFormation(topology: AwsTopology): string {
   const [unit, account, scp] = ["Ou", "Account", "Scp"].map(names);
   const numbers: [id: string, logicalId: string][] = [[currentAccountId(t), "AWS::AccountId"], ...members.map((a): [string, string] => [a.id, account(named(a))])];
   const own = (document: unknown) => mapTexts(document, (s) => (numbers.some(([id]) => s.includes(id)) ? { "Fn::Sub": numbers.reduce((text, [id, name]) => text.replaceAll(id, `\${${name}}`), s.replaceAll("${", "${!")) } : s)) as Yaml;
+  let organizationRoot = "";
   if (organization) {
     // The organization has `RootId`, and Ref gives the ID of an OU, account or policy: the pages of AWS::Organizations::Organization, ::OrganizationalUnit, ::Account and ::Policy under https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/
-    const root = unique("Organization");
+    const root = organizationRoot = unique("Organization");
     const target = (id: string): Yaml => { const u = organization.units.find((x) => x.id === id), a = organization.accounts.find((x) => x.id === id); return u ? ref(unit(named(u))) : !a ? getAtt(root, "RootId") : a.id === ACCOUNT_ID ? ref("AWS::AccountId") : ref(account(named(a))); };
     organizationNotes(organization).forEach(comment);
     // An OU that still has accounts in it can't be deleted, and accounts are retained by default ("The default DeletionPolicy for resource AWS::Organizations::Account is Retain").
@@ -593,6 +605,19 @@ export function toCloudFormation(topology: AwsTopology): string {
     // "If you include multiple accounts in a single template, you must use the DependsOn attribute on each account resource type so that the accounts are created sequentially."
     members.forEach((a, i) => resource(account(named(a)), "AWS::Organizations::Account", { AccountName: a.name, Email: a.email, ParentIds: [target(a.parentId)], RoleName: memberRoleName(t, a) }, i ? account(named(members[i - 1])) : undefined, undefined, "Retain"));
     for (const p of organization.policies) resource(scp(named(p)), "AWS::Organizations::Policy", { Name: p.name, Description: p.description, Type: "SERVICE_CONTROL_POLICY", Content: own(JSON.parse(p.document)), TargetIds: scpTargets(organization, p.id).map(target) }, root);
+  }
+  // -- Resource shares. A template can't enable sharing with the organization ("You must enable sharing with AWS Organizations by using the AWS RAM console or the enable-sharing-with-aws-organization AWS CLI command": getting-started-sharing.html), so they wait for a word that it's done.
+  const shareName = names("ResourceShare"), shares = exportedShares(t), sharing = shares.length ? { name: unique("OrganizationSharingEnabled"), condition: unique("Has Organization Sharing") } : undefined;
+  const sharedWith = new Map(organization ? [] : shares.flatMap((s) => s.principals).map((p) => [p.id, { p, name: "" }]));
+  for (const x of sharedWith.values()) x.name = unique(`Share With ${x.p.name}`);
+  if (sharing) comment(`Resource shares: enable sharing with AWS Organizations first, in the management account (aws ram enable-sharing-with-aws-organization). Then deploy with ${sharing.name}=yes.`);
+  for (const id of new Set(shares.flatMap((s) => s.share.transitGatewayIds))) { const g = tgw(t.transitGateways.find((x) => x.id === id)!); outputs[unique(`${g} Id`)] = { Description: "The transit gateway, for the templates of the accounts it's shared with", Value: ref(g) }; }
+  for (const { share, principals, gone } of shares) {
+    if (gone.length) comment(goneText(share, gone));
+    resource(shareName(share), "AWS::RAM::ResourceShare", {
+      Name: share.name, AllowExternalPrincipals: false, ResourceArns: share.transitGatewayIds.map((id) => ({ "Fn::Sub": `arn:aws:ec2:\${AWS::Region}:\${AWS::AccountId}:transit-gateway/\${${tgw(t.transitGateways.find((g) => g.id === id)!)}}` })),
+      Principals: principals.map((p): Yaml => (sharedWith.has(p.id) ? ref(sharedWith.get(p.id)!.name) : p.kind === "account" ? ref(account(named(p))) : getAtt(p.kind === "ou" ? unit(named(p)) : organizationRoot, "Arn"))), Tags: tagList(share.tags),
+    }, undefined, sharing!.condition);
   }
   const [iamPolicy, iamUser, iamRole] = ["Policy", "User", "Role"].map(names);
   if (policiesNameIds(t)) comment(POLICY_IDS_TEXT);
@@ -628,8 +653,12 @@ export function toCloudFormation(topology: AwsTopology): string {
     } else parameters[connection] = { Type: "String", Default: "", Description: "The ID of the peering connection, once it's there, from the outputs of the stack in that account" };
   }
   for (const f of groupsAbroad.values()) parameters[f.name] = { Type: "String", Default: "", Description: `The ID of the security group ${shownName(f.group)} in ${otherAccount(t, f.peering)}, once it and the peering connection are there` };
-  const conditions: { [key: string]: Yaml } = Object.fromEntries([...givenAttachments.values(), ...[...abroad.values()].filter((x) => x.connection).map((x) => ({ name: x.connection, condition: x.condition })), ...groupsAbroad.values()].map(({ name, condition: has }) => [has, { "Fn::Not": [{ "Fn::Equals": [ref(name), ""] }] }]));
-  const given = [...[...listParameters.values()].map((p) => `${p.name}=<pl-...>`), ...[...aclParameters.values()].map((p) => `${p.name}=<arn:aws:wafv2:...>`), ...[...abroad.values()].flatMap((x) => [`${x.account}=<account number>`, ...(x.asks ? [`${x.vpc}=<vpc-...>`, `${x.role}=<arn:aws:iam::...>`] : [])])];
+  for (const [id, name] of gatewaysAbroad) parameters[name] = { Type: "String", Description: `The ID of the transit gateway that the other account shares (${id} in PacketWalk)` };
+  for (const { name } of acceptance.values()) parameters[name] = { Type: "String", Default: "", Description: "yes, once the owner of the transit gateway has accepted the attachment" };
+  if (sharing) parameters[sharing.name] = { Type: "String", Default: "", Description: "yes, once sharing with AWS Organizations is enabled in AWS RAM" };
+  for (const { p, name } of sharedWith.values()) parameters[name] = { Type: "String", Description: principalText(p) };
+  const conditions: { [key: string]: Yaml } = Object.fromEntries([...givenAttachments.values(), ...acceptance.values(), ...(sharing ? [sharing] : []), ...[...abroad.values()].filter((x) => x.connection).map((x) => ({ name: x.connection, condition: x.condition })), ...groupsAbroad.values()].map(({ name, condition: has }) => [has, { "Fn::Not": [{ "Fn::Equals": [ref(name), ""] }] }]));
+  const given = [...[...gatewaysAbroad.values()].map((name) => `${name}=<tgw-...>`), ...[...sharedWith.values()].map(({ p, name }) => `${name}=<${p.kind === "account" ? "account number" : "arn:aws:organizations::..."}>`), ...[...listParameters.values()].map((p) => `${p.name}=<pl-...>`), ...[...aclParameters.values()].map((p) => `${p.name}=<arn:aws:wafv2:...>`), ...[...abroad.values()].flatMap((x) => [`${x.account}=<account number>`, ...(x.asks ? [`${x.vpc}=<vpc-...>`, `${x.role}=<arn:aws:iam::...>`] : [])])];
   const hasResources = lines.some((l) => !l.startsWith("  #"));
   return [
     "# Generated by PacketWalk. Deploy with:",

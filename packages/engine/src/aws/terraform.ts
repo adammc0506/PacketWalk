@@ -3,19 +3,19 @@
 // route_table, default_route_table, route, route_table_association, security_group, default_security_group, vpc_security_group_ingress_rule and _egress_rule, network_acl,
 // default_network_acl, ec2_managed_prefix_list, vpc_dhcp_options, vpc_dhcp_options_association, vpc_peering_connection, ec2_transit_gateway, ec2_transit_gateway_vpc_attachment,
 // ec2_transit_gateway_route_table, _route_table_association, _route_table_propagation and _route, route53_zone, route53_record, vpc_endpoint, route53_resolver_endpoint, route53_resolver_rule, route53_resolver_rule_association, lb, lb_target_group, lb_target_group_attachment, lb_listener, lb_listener_rule, wafv2_ip_set, wafv2_web_acl, wafv2_web_acl_association, s3_bucket, s3_bucket_policy, cloudfront_distribution, cloudfront_origin_access_control, networkfirewall_rule_group, networkfirewall_firewall_policy, networkfirewall_firewall, customer_gateway, vpn_gateway, vpn_connection, vpn_connection_route, vpn_gateway_route_propagation, dx_connection, dx_gateway, dx_gateway_association, dx_private_virtual_interface, instance and ec2_instance_state), and the data source ec2_managed_prefix_list.
-// And vpc_peering_connection_accepter, organizations_organization, _organizational_unit, _account, _policy and _policy_attachment.
+// And ec2_transit_gateway_vpc_attachment_accepter, ram_resource_share, ram_resource_association, ram_principal_association and ram_sharing_with_organization, and vpc_peering_connection_accepter, organizations_organization, _organizational_unit, _account, _policy and _policy_attachment.
 // And iam_policy, iam_user, iam_role, iam_user_policy_attachment and iam_role_policy_attachment, with the data source caller_identity.
 import { cidrCovers } from "./cidr";
 import { POLICY_VERSIONS_TEXT, POLICY_IDS_TEXT, defaultDocument, policiesNameIds, mapTexts, inThisAccount, exportedTrust, SITE_TEXT, DX_TEXT, EMPTY_GROUP_TEXT, FIREWALL_TEXT, PROTOCOL_NUMBERS, STATELESS_ACTIONS, OBJECTS_TEXT, readersOf, goneReaderText, GONE_ORIGIN_TEXT, DISTRIBUTION_TEXT, CLOUDFRONT_POLICIES, balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, wafMetric, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
 import { bucketPolicyFor, originBalancer, originBucket } from "./cloudfront";
 import { allowedMethods } from "./edge";
 import { peeringDns } from "./dns";
-import { asksPeering, exportedOrganization, FAILED_PEERING_TEXT, foreignGroups, isAbroad, memberAccounts, memberRoleName, named, organizationNotes, otherAccount, otherVpc, scpTargets } from "./exportCommon";
+import { acceptsItself, attachedAbroad, attachedFromAbroad, attachedFromAbroadText, attachesAbroadText, exportedShares, goneText, inAccountName, principalText, asksPeering, exportedOrganization, FAILED_PEERING_TEXT, foreignGroups, isAbroad, memberAccounts, memberRoleName, named, organizationNotes, otherAccount, otherVpc, scpTargets } from "./exportCommon";
 import { vpcsOfZone } from "./hostedZones";
 import { vpcsOfRule } from "./resolver";
 import { firewallEndpoint } from "./networkFirewall";
 import { portBounds } from "./firewallInspection";
-import { ACCOUNT_ID, currentAccountId } from "./accounts";
+import { ACCOUNT_ID, accountLabel, currentAccountId, ownerOf } from "./accounts";
 import { arnOfPolicy, isRole } from "./iam";
 import { gatewayOf } from "./internetGateways";
 import { gatewayTableOf, isMain } from "./routes";
@@ -105,6 +105,17 @@ export function toTerraform(topology: AwsTopology): string {
   }
   const groupsAbroad = new Map(foreignGroups(t).map((f) => [f.key, { ...f, name: `${groupAbroad(f.group).split(".")[1]}_group_id`, account: abroad.get(f.peering.id)!.account }]));
   for (const f of groupsAbroad.values()) variable(f.name, `The ID of the security group ${nameWords(f.group)} in ${otherAccount(t, f.peering)}, once it and the peering connection are there. Leave it empty until then`, true);
+  // Transit gateways between accounts.
+  const abroadNames = uniqueNames(identifier), tgwAccepter = names("aws_ec2_transit_gateway_vpc_attachment_accepter", "attachment");
+  const gatewaysAbroad = new Map([...new Set(attachedAbroad(t).map((a) => a.transitGatewayId))].map((id) => [id, abroadNames("shared_transit_gateway_id")]));
+  for (const [id, name] of gatewaysAbroad) variable(name, `The ID of the transit gateway that the other account shares (${id} in PacketWalk)`);
+  const tgwId = (id: string): string => (gatewaysAbroad.has(id) ? `var.${gatewaysAbroad.get(id)}` : `${tgw(t.transitGateways.find((g) => g.id === id)!)}.id`);
+  /** What routes to them wait for, by attachment, unless their owner accepts attachments automatically. */
+  const acceptance = new Map(attachedAbroad(t).filter((a) => !acceptsItself(t, a.transitGatewayId)).map((a) => [a.id, abroadNames(`${tgwAttachment(a).split(".")[1]} accepted`)]));
+  for (const name of acceptance.values()) variable(name, "yes, once the owner of the transit gateway has accepted the attachment. Leave it empty until then", true);
+  /** Attachments of other accounts' VPCs, by id. Their owner "can use the aws_ec2_transit_gateway_vpc_attachment resource", and "the accepter can use the aws_ec2_transit_gateway_vpc_attachment_accepter resource to adopt its side of the connection into management" (the accepter's page). */
+  const fromAbroad = new Map(attachedFromAbroad(t).map((a) => { const r = inAccountName(t, "vpc of", ownerOf(a), a.id); return [a.id, { a, given: abroadNames(`${nameWords(r)} attachment id`), address: acceptsItself(t, a.transitGatewayId) ? "" : tgwAccepter(r) }] as const; }));
+  for (const { a, given } of fromAbroad.values()) variable(given, `The ID of the attachment of the VPC in ${accountLabel(t, ownerOf(a))}, once it's there. Leave it empty until then`, true);
   /** Something that can only be there once a variable has a value. */
   const once = (name: string): string => `var.${name} == "" ? 0 : 1`;
   const blockOnce = (block: string, name: string, items: Item[]): Item => ({ block: `dynamic "${block}"`, items: [["for_each", `var.${name} == "" ? [] : [1]`], { block: "content", items }] });
@@ -226,19 +237,28 @@ export function toTerraform(topology: AwsTopology): string {
   // propagation in two places, so its two `transit_gateway_default_...` arguments are false.
   for (const g of t.transitGateways) {
     if (g.associationDefaultRouteTableId || g.propagationDefaultRouteTableId) comment(TGW_DEFAULTS_TEXT(g));
-    resource(tgw(g), [["description", g.description && str(g.description)], ["default_route_table_association", str("disable")], ["default_route_table_propagation", str("disable")], ["vpn_ecmp_support", g.vpnEcmp === false ? str("disable") : undefined], tagsOf(g.tags)]);
+    resource(tgw(g), [["description", g.description && str(g.description)], ["default_route_table_association", str("disable")], ["default_route_table_propagation", str("disable")], ["vpn_ecmp_support", g.vpnEcmp === false ? str("disable") : undefined], ["auto_accept_shared_attachments", g.autoAccept ? str("enable") : undefined], tagsOf(g.tags)]);
   }
-  for (const a of t.transitGatewayAttachments) resource(tgwAttachment(a), [
-    ["transit_gateway_id", `${tgw(t.transitGateways.find((g) => g.id === a.transitGatewayId)!)}.id`], ["vpc_id", `${vpcOf(a.vpcId)}.id`], ["subnet_ids", refs(a.interfaces.map((n) => `${subnet(t.subnets.find((s) => s.id === n.subnetId)!)}.id`))],
-    ["appliance_mode_support", str(a.applianceMode ? "enable" : "disable")], ["transit_gateway_default_route_table_association", false], ["transit_gateway_default_route_table_propagation", false], tagsOf(a.tags),
+  for (const a of attachedAbroad(t)) comment(attachesAbroadText(t, a, gatewaysAbroad.get(a.transitGatewayId)!, acceptance.get(a.id)));
+  for (const { a, given, address } of fromAbroad.values()) {
+    comment(`${attachedFromAbroadText(t, a, given)}${address && a.status ? " Applying this accepts it." : ""}`);
+    if (address) resource(address, [["count", once(given)], ["transit_gateway_attachment_id", `var.${given}`], ["transit_gateway_default_route_table_association", false], ["transit_gateway_default_route_table_propagation", false], tagsOf(a.tags)]);
+  }
+  for (const a of t.transitGatewayAttachments) if (!fromAbroad.has(a.id)) resource(tgwAttachment(a), [
+    ["transit_gateway_id", tgwId(a.transitGatewayId)], ["vpc_id", `${vpcOf(a.vpcId)}.id`], ["subnet_ids", refs(a.interfaces.map((n) => `${subnet(t.subnets.find((s) => s.id === n.subnetId)!)}.id`))],
+    ["appliance_mode_support", str(a.applianceMode ? "enable" : "disable")], // "This cannot be configured or perform drift detection with Resource Access Manager shared EC2 Transit Gateways" (the attachment's page).
+    ...(gatewaysAbroad.has(a.transitGatewayId) ? [] : [["transit_gateway_default_route_table_association", false], ["transit_gateway_default_route_table_propagation", false]] as Item[]), tagsOf(a.tags),
   ]);
   // The names of VPC attachments first: they're unique already.
   const taken = uniqueNames(identifier), byAttachment = new Map<string, string>();
   const attachmentNames = (wish: string, id: string) => { if (!byAttachment.has(id)) byAttachment.set(id, taken(wish)); return byAttachment.get(id)!; };
-  for (const a of t.transitGatewayAttachments) attachmentNames(tgwAttachment(a).split(".")[1], a.id);
+  for (const a of t.transitGatewayAttachments) if (!fromAbroad.has(a.id)) attachmentNames(tgwAttachment(a).split(".")[1], a.id);
+  const waitsFor = (a: AnyTgwAttachment | undefined): Item => { const far = a && fromAbroad.get(a.id); return ["count", far && once(far.given)]; };
   /** Its name, and an expression for its id. A VPN connection's comes with the connection. */
   const attachmentIn = (a: AnyTgwAttachment): { name: string; id: string } => {
     if (isDxAttachment(a)) return { name: attachmentNames(`dx ${dxHubs.get(a.id)}`, a.id), id: `aws_dx_gateway_association.${dxHubs.get(a.id)}.transit_gateway_attachment_id` };
+    const far = fromAbroad.get(a.id);
+    if (far) return { name: attachmentNames(nameWords(inAccountName(t, "vpc of", ownerOf(a), a.id)), a.id), id: far.address ? `${far.address}[0].id` : `var.${far.given}` };
     const address = isVpnAttachment(a) ? vpnConnection(connectionOf(t, a)!) : tgwAttachment(a);
     return isVpnAttachment(a) ? { name: attachmentNames(`vpn ${address.split(".")[1]}`, a.id), id: `${address}.transit_gateway_attachment_id` } : { name: attachmentNames(address.split(".")[1], a.id), id: `${address}.id` };
   };
@@ -247,14 +267,14 @@ export function toTerraform(topology: AwsTopology): string {
     const name = tgwTable(r).split(".")[1];
     for (const a of everyAttachment(t)) {
       const at = attachmentIn(a);
-      const both: Item[] = [["transit_gateway_attachment_id", at.id], ["transit_gateway_route_table_id", `${tgwTable(r)}.id`]];
+      const both: Item[] = [waitsFor(a), ["transit_gateway_attachment_id", at.id], ["transit_gateway_route_table_id", `${tgwTable(r)}.id`]];
       if (a.routeTableId === r.id) resource(`aws_ec2_transit_gateway_route_table_association.${at.name}`, both);
       if (r.propagatingIds.includes(a.id)) resource(tgwPart("propagation", `${name} from ${at.name}`), both);
     }
     for (const x of r.routes) {
       const a = anyAttachment(t, x.attachmentId);
       if (x.attachmentId && !a) comment(goneAttachmentText(r, x.destination));
-      resource(tgwPart("route", `${name} to ${x.destination === "0.0.0.0/0" ? "default" : x.destination}`), [["destination_cidr_block", str(x.destination)], ["blackhole", a ? undefined : true], ["transit_gateway_attachment_id", a && attachmentIn(a).id], ["transit_gateway_route_table_id", `${tgwTable(r)}.id`]]);
+      resource(tgwPart("route", `${name} to ${x.destination === "0.0.0.0/0" ? "default" : x.destination}`), [waitsFor(a), ["destination_cidr_block", str(x.destination)], ["blackhole", a ? undefined : true], ["transit_gateway_attachment_id", a && attachmentIn(a).id], ["transit_gateway_route_table_id", `${tgwTable(r)}.id`]]);
     }
   }
 
@@ -377,7 +397,9 @@ export function toTerraform(topology: AwsTopology): string {
   // -- Route tables
   /** The connection a route leads to, when another account asked for it. */
   const acceptedAt = ({ target: x }: Route) => { const far = x.type === "local" ? undefined : abroad.get(x.id); return far && !far.asks ? far : undefined; };
-  const target = (r: Route): Item => { const x = r.target; return x.type === "vpn-gateway" ? ["gateway_id", `${vpnGateway(t.vpnGateways.find((g) => g.id === x.id)!)}.id`] : x.type === "internet-gateway" ? ["gateway_id", `${gateway(t.internetGateways.find((g) => g.id === x.id)!)}.id`] : x.type === "vpc-peering-connection" ? ["vpc_peering_connection_id", acceptedAt(r) ? `var.${acceptedAt(r)!.connection}` : `${peering(t.peeringConnections.find((p) => p.id === x.id)!)}.id`] : x.type === "firewall-endpoint" ? ["vpc_endpoint_id", endpointId(x.id)] : x.type === "transit-gateway" ? ["transit_gateway_id", `${tgw(t.transitGateways.find((g) => g.id === x.id)!)}.id`] : ["nat_gateway_id", x.type === "local" || x.type === "vpc-endpoint" ? undefined : `${nat(t.natGateways.find((n) => n.id === x.id)!)}.id`]; };
+  const target = (r: Route): Item => { const x = r.target; return x.type === "vpn-gateway" ? ["gateway_id", `${vpnGateway(t.vpnGateways.find((g) => g.id === x.id)!)}.id`] : x.type === "internet-gateway" ? ["gateway_id", `${gateway(t.internetGateways.find((g) => g.id === x.id)!)}.id`] : x.type === "vpc-peering-connection" ? ["vpc_peering_connection_id", acceptedAt(r) ? `var.${acceptedAt(r)!.connection}` : `${peering(t.peeringConnections.find((p) => p.id === x.id)!)}.id`] : x.type === "firewall-endpoint" ? ["vpc_endpoint_id", endpointId(x.id)] : x.type === "transit-gateway" ? ["transit_gateway_id", tgwId(x.id)] : ["nat_gateway_id", x.type === "local" || x.type === "vpc-endpoint" ? undefined : `${nat(t.natGateways.find((n) => n.id === x.id)!)}.id`]; };
+  /** The variable that has to have a value before a route can be there. */
+  const laterThan = (rt: { vpcId: string }, r: Route): string | undefined => acceptedAt(r)?.connection ?? (r.target.type === "transit-gateway" ? acceptance.get(attachmentBetween(t, r.target.id, rt.vpcId)!.id) : undefined);
   /** The provider's own example has none, but AWS refuses the route until the VPC is attached. */
   const needsAttachment = (rt: { vpcId: string }, list: Route[], also: string[] = []) => dependsOn([...also, ...list.flatMap((r) => (r.target.type === "transit-gateway" ? [tgwAttachment(attachmentBetween(t, r.target.id, rt.vpcId)!)] : acceptedAt(r) ? [accepter(acceptedAt(r)!.p)] : []))]);
   for (const rt of t.routeTables) {
@@ -387,11 +409,11 @@ export function toTerraform(topology: AwsTopology): string {
       // Its page has the routes inline, and says that adopting the table first removes the routes it has: so no separate aws_route resources for this one.
       // Route propagation is an argument here: its own resource "should not be used with a route table that has the `propagating_vgws` argument set" (vpn_gateway_route_propagation page).
       const from = rt.propagatingVgwIds ?? [];
-      if (active.length || rt.tags.length || from.length) resource(mainTable(rt), [["default_route_table_id", `${vpcOf(rt.vpcId)}.default_route_table_id`], ["propagating_vgws", from.length ? refs(from.map((id) => `${vpnGateway(t.vpnGateways.find((g) => g.id === id)!)}.id`)) : undefined], tagsOf(rt.tags), ...active.map((r): Item => { const items: Item[] = [["cidr_block", str(r.destination)], target(r)], far = acceptedAt(r); return far ? blockOnce("route", far.connection, items) : { block: "route", items }; }), needsAttachment(rt, active, needsAssociation(from))]);
+      if (active.length || rt.tags.length || from.length) resource(mainTable(rt), [["default_route_table_id", `${vpcOf(rt.vpcId)}.default_route_table_id`], ["propagating_vgws", from.length ? refs(from.map((id) => `${vpnGateway(t.vpnGateways.find((g) => g.id === id)!)}.id`)) : undefined], tagsOf(rt.tags), ...active.map((r): Item => { const items: Item[] = [["cidr_block", str(r.destination)], target(r)], later = laterThan(rt, r); return later ? blockOnce("route", later, items) : { block: "route", items }; }), needsAttachment(rt, active, needsAssociation(from))]);
     } else {
       resource(table(rt), [["vpc_id", `${vpcOf(rt.vpcId)}.id`], tagsOf(rt.tags)]);
       for (const id of rt.propagatingVgwIds ?? []) { const g = vpnGateway(t.vpnGateways.find((x) => x.id === id)!); resource(`aws_vpn_gateway_route_propagation.${table(rt).split(".")[1]}`, [["vpn_gateway_id", `${g}.id`], ["route_table_id", `${table(rt)}.id`], dependsOn(needsAssociation([id]))]); }
-      for (const r of active) resource(`aws_route.${table(rt).split(".")[1]}_${r.destination === "0.0.0.0/0" ? "default" : identifier(`to ${r.destination}`)}`, [["count", acceptedAt(r) && once(acceptedAt(r)!.connection)], ["route_table_id", `${table(rt)}.id`], ["destination_cidr_block", str(r.destination)], target(r), needsAttachment(rt, [r])]);
+      for (const r of active) resource(`aws_route.${table(rt).split(".")[1]}_${r.destination === "0.0.0.0/0" ? "default" : identifier(`to ${r.destination}`)}`, [["count", laterThan(rt, r) && once(laterThan(rt, r)!)], ["route_table_id", `${table(rt)}.id`], ["destination_cidr_block", str(r.destination)], target(r), needsAttachment(rt, [r])]);
     }
   }
   for (const s of t.subnets) {
@@ -563,6 +585,22 @@ export function toTerraform(topology: AwsTopology): string {
       resource(scp(named(p)), [["name", str(p.name)], ["description", p.description && str(p.description)], ["type", str("SERVICE_CONTROL_POLICY")], ["content", json(JSON.parse(p.document))], dependsOn(org)]);
       for (const id of scpTargets(organization, p.id)) resource(`aws_organizations_policy_attachment.${attachment(`${p.name} ${named({ id, name: organization.units.find((x) => x.id === id)?.name ?? organization.accounts.find((x) => x.id === id)?.name ?? "root" }).tags[0].value}`)}`, [["policy_id", `${scp(named(p))}.id`], ["target_id", target(id)]]);
     }
+  }
+  // -- Resource shares. "Use this resource to manage resource sharing within your organization, not the aws_organizations_organization resource with ram.amazonaws.com configured" (ram_sharing_with_organization page).
+  const share = names("aws_ram_resource_share", "share"), shares = exportedShares(t), inShare = uniqueNames(identifier), sharedTo = uniqueNames(identifier), sharing = organization?.ramSharing ? "aws_ram_sharing_with_organization.sharing" : undefined;
+  const sharedWith = new Map(organization ? [] : shares.flatMap((s) => s.principals).map((p) => [p.id, { p, name: "" }]));
+  for (const x of sharedWith.values()) { x.name = abroadNames(`share with ${x.p.name}`); variable(x.name, principalText(x.p)); }
+  if (sharing) resource(sharing, [dependsOn("aws_organizations_organization.organization")]);
+  else if (shares.length) comment("Resource shares: sharing with AWS Organizations has to be enabled first, in the management account.");
+  for (const { share: s, principals, gone } of shares) {
+    const address = share(s), name = address.split(".")[1];
+    if (gone.length) comment(goneText(s, gone));
+    resource(address, [["name", str(s.name)], ["allow_external_principals", false], tagsOf(s.tags)]);
+    for (const id of s.transitGatewayIds) { const g = tgw(t.transitGateways.find((x) => x.id === id)!); resource(`aws_ram_resource_association.${inShare(`${name} ${g.split(".")[1]}`)}`, [["resource_arn", `${g}.arn`], ["resource_share_arn", `${address}.arn`]]); }
+    for (const p of principals) resource(`aws_ram_principal_association.${sharedTo(`${name} ${p.name}`)}`, [
+      ["principal", sharedWith.has(p.id) ? `var.${sharedWith.get(p.id)!.name}` : p.kind === "account" ? (p.id === ACCOUNT_ID ? "aws_organizations_organization.organization.master_account_id" : `${member.get(p.id)}.id`) : p.kind === "ou" ? `${unit(named(p))}.arn` : "aws_organizations_organization.organization.arn"],
+      ["resource_share_arn", `${address}.arn`], dependsOn(sharing),
+    ]);
   }
   if (policiesNameIds(t)) comment(POLICY_IDS_TEXT);
   for (const p of t.iamPolicies) {

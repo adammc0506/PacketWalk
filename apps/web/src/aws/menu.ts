@@ -97,6 +97,10 @@ export const AWS_MENU: MenuGroup[] = [
     link("accounts", "AWS accounts", "i-org"),
     link("scps", "Service control policies", "i-scp"),
   ] },
+  // "Shared by me: Resource shares" and "Shared with me" in the console, which share one page here: https://docs.aws.amazon.com/ram/latest/userguide/getting-started-sharing.html and https://docs.aws.amazon.com/vpc/latest/tgw/share-accept-tgw.html
+  { id: "ram", label: "Resource Access Manager", links: [
+    link("resourceshares", "Resource shares", "i-org"),
+  ] },
   // "Open the Network Manager console", then "In the navigation pane, choose Reachability Analyzer": https://docs.aws.amazon.com/vpc/latest/reachability/getting-started.html
   { id: "networkmanager", label: "Network Manager", links: [
     link("reachability", "Reachability Analyzer", "i-watch"),

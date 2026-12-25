@@ -3578,11 +3578,132 @@ async function awsAccountPeering(browser) {
   await s.ctx.close();
 }
 
+/** Step 7.2c: a transit gateway that the management account shares with dev, which attaches its VPC. The owner accepts, and each side has its own pages. */
+async function awsSharedTransit(browser) {
+  const s = await open(browser, "#/aws"), main = s.page.locator("main");
+  const label = (t) => `aws shared transit gateway: ${t}`;
+  const button = (name) => main.getByRole("button", { name, exact: true });
+  const submit = (name) => main.locator("form").getByRole("button", { name, exact: true }).click();
+  const field = (name) => main.getByLabel(name, { exact: true });
+  const who = s.page.locator("header .account select");
+  const shot = async (name) => { if (process.env.SHOTS) await s.page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true }); };
+  const shows = async (text, what) => check(await until(async () => (await main.innerText()).includes(text)), label(what));
+  const here = () => s.page.evaluate(() => window.location.hash.split("/").pop());
+  const inDev = async () => { await who.selectOption({ label: "OrganizationAccountAccessRole · dev" }); await until(async () => (await s.page.locator("header .region").innerText()).includes("dev ·")); };
+  const inHome = async () => { await who.selectOption({ label: "sam" }); await until(async () => !(await s.page.locator("header .region").innerText()).includes("dev ·")); };
+  const network = async (name, net) => {
+    await go(s, "#/aws/vpcs"); await button("Create VPC").click(); await field("Name tag (optional)").fill(name); await field("IPv4 CIDR block").fill(`${net}.0.0/16`); await submit("Create VPC");
+    await until(async () => (await here()).startsWith("vpc-"));
+    await go(s, "#/aws/subnets"); await button("Create subnet").click(); await field("Subnet name (optional)").fill(name); await field("IPv4 subnet CIDR block").fill(`${net}.1.0/24`); await submit("Create subnet"); await until(async () => (await here()).startsWith("subnet-"));
+  };
+  const attach = async (name) => { await go(s, "#/aws/tgwattachments"); await button("Create transit gateway attachment").click(); await field("Name tag (optional)").fill(name); await shot(`ram-attach-${name}`); await submit("Create transit gateway attachment"); await until(async () => (await here()).startsWith("tgw-attach-")); return here(); };
+
+  await go(s, "#/aws/resourceshares");
+  await shows("there's nobody to share with", "with one account there's nobody to share with");
+  await go(s, "#/aws/accounts");
+  await button("Create an organization").click();
+  await button("Add an AWS account").click();
+  await field("AWS account name").fill("dev"); await field("Email address of the account's owner").fill("dev@example.com");
+  await submit("Create AWS account");
+  await main.locator("tbody tr", { hasText: "dev" }).waitFor();
+  await go(s, "#/aws/iamusers"); await button("Create user").click(); await field("User name").fill("sam"); await main.getByLabel("AdministratorAccess", { exact: true }).check(); await submit("Create user");
+  await headingIs(s, label("sam opens"), (h) => h === "sam | Permissions", false);
+  await who.selectOption({ label: "sam" });
+  await network("hub", "10.1");
+  await go(s, "#/aws/transitgateways"); await button("Create transit gateway").first().click(); await field("Name tag (optional)").fill("core"); await submit("Create transit gateway"); await until(async () => (await here()).startsWith("tgw-"));
+  const tgw = await here();
+  await attach("hub");
+
+  await go(s, "#/aws/resourceshares");
+  await button("Create resource share").first().click();
+  await field("Name of the share").fill("core-network");
+  await main.getByRole("checkbox", { name: /^core \(tgw-/ }).check(); await main.getByRole("checkbox", { name: /^Account dev/ }).check();
+  await submit("Create resource share");
+  await shows("OperationNotPermittedException", "before sharing with the organization is enabled it's refused");
+  await button("Enable sharing with AWS Organizations").click();
+  await until(async () => (await button("Enable sharing with AWS Organizations").count()) === 0);
+  await shot("ram-create");
+  await submit("Create resource share");
+  await headingIs(s, label("the share opens"), (h) => h === "core-network | Details", false);
+  await shows("Accounts that have access now", "with who has access");
+  await everyTab(s, "aws resource share", true);
+  await shot("ram-share");
+
+  await inDev();
+  await go(s, "#/aws/resourceshares");
+  await shows("core-network", "dev has it under Shared with me");
+  await go(s, `#/aws/transitgateways/${tgw}`);
+  await shows("Its route tables are the owner's", "dev sees the transit gateway, not its route tables");
+  check((await button("Delete transit gateway").count()) === 0, label("and can't delete it"));
+  await shot("ram-gateway-dev");
+  await network("app", "10.2");
+  const id = await attach("app");
+  await shows("Pending acceptance", "dev's attachment waits");
+  check((await button("Accept transit gateway attachment").count()) === 0, label("and dev can't accept it"));
+  await shot("ram-pending-dev");
+  await go(s, "#/aws/map");
+  await shows("(pending)", "the map says so too");
+
+  await inHome();
+  await go(s, `#/aws/transitgateways/${tgw}`);
+  await shows("An attachment waits for you", "the owner is told");
+  await go(s, `#/aws/tgwattachments/${id}`);
+  await shows("Not visible from this account", "without the VPC's block");
+  await shot("ram-pending-home");
+  await button("Accept transit gateway attachment").click();
+  await shows("Available", "the owner accepts it");
+  await everyTab(s, "aws shared attachment owner", true);
+  await go(s, "#/aws/tgwroutetables");
+  const table = (await main.locator('tbody a[href^="#/aws/tgwroutetables/"]').first().getAttribute("href")).split("/").pop();
+  await go(s, `#/aws/tgwroutetables/${table}/routes`);
+  await shows("10.2.0.0/16", "and has a route to dev's VPC");
+  await shot("ram-routes");
+  await go(s, "#/aws/export");
+  await shows("AWS::RAM::ResourceShare", "the export has the share");
+  await button("Terraform").click();
+  await shows("aws_ec2_transit_gateway_vpc_attachment_accepter", "Terraform accepts the attachment");
+  await shot("ram-export");
+
+  await inDev();
+  await go(s, "#/aws/routetables");
+  const rtb = (await main.locator('tbody a[href^="#/aws/routetables/rtb-"]').first().getAttribute("href")).split("/").pop();
+  await go(s, `#/aws/routetables/${rtb}/routes`);
+  await field("Destination").fill("10.1.0.0/16"); await submit("Add route");
+  await main.locator("tbody tr", { hasText: "10.1.0.0/16" }).waitFor();
+  check((await main.locator("tbody tr", { hasText: "10.1.0.0/16" }).innerText()).includes(tgw), label("dev's route leads to it"));
+  await go(s, `#/aws/tgwattachments/${id}`);
+  await everyTab(s, "aws shared attachment participant", true);
+  await shot("ram-available-dev");
+  await go(s, "#/aws/export");
+  await shows("SharedTransitGatewayId", "dev's export asks for the transit gateway's ID");
+
+  await inHome();
+  await go(s, "#/aws/resourceshares");
+  await main.locator('tbody a[href^="#/aws/resourceshares/"]').first().click();
+  await button("Delete resource share").click();
+  await headingIs(s, label("the share is deleted"), (h) => h === "Resource shares", false);
+  await inDev();
+  await go(s, "#/aws/tgwattachments");
+  await shows("Available", "and dev's attachment stays");
+  await s.page.reload();
+  await shows(id, "also after a reload");
+  await go(s, `#/aws/transitgateways/${tgw}`);
+  await shows("Not found", "but the transit gateway isn't there for dev any more");
+  await inHome();
+  await s.page.setViewportSize({ width: 375, height: 667 });
+  await go(s, "#/aws/resourceshares");
+  await button("Create resource share").first().click();
+  check(await s.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), label("the form fits a phone"));
+  await shot("ram-phone");
+  noErrors(s, "aws shared transit gateway");
+  await s.ctx.close();
+}
+
 (async () => {
   const started = Date.now();
   const browser = await chromium.launch();
   // ONLY="aws vpn" runs one part, while working on it. Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "aws gateway route table": awsGatewayRouteTable, "aws domain lists": awsDomainLists, "aws central inspection": awsInspection, "aws vpn": awsVpn, "aws direct connect": awsDirectConnect, "aws transit direct connect": awsTransitDirectConnect, "aws transit vpn": awsTransitVpn, "aws iam": awsIam, "aws organization": awsOrganization, "aws account peering": awsAccountPeering, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "aws gateway route table": awsGatewayRouteTable, "aws domain lists": awsDomainLists, "aws central inspection": awsInspection, "aws vpn": awsVpn, "aws direct connect": awsDirectConnect, "aws transit direct connect": awsTransitDirectConnect, "aws transit vpn": awsTransitVpn, "aws iam": awsIam, "aws organization": awsOrganization, "aws account peering": awsAccountPeering, "aws shared transit gateway": awsSharedTransit, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).filter(([name]) => !process.env.ONLY || process.env.ONLY === name).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

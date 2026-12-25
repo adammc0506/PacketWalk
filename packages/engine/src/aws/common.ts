@@ -47,6 +47,8 @@ export const QUOTAS = {
   prefixListsPerRegion: 100, entriesPerPrefixList: 1000,
   /** https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_iam-quotas.html. The versions are a fixed quota (API_CreatePolicyVersion.html). The number of users has no figure on that page, so it isn't checked. */
   customerManagedPoliciesPerAccount: 1500, managedPoliciesPerUser: 10, versionsPerManagedPolicy: 5, charactersPerManagedPolicy: 6144, rolesPerAccount: 1000, managedPoliciesPerRole: 20, charactersPerTrustPolicy: 2048,
+  /** https://docs.aws.amazon.com/ram/latest/userguide/service-quotas.html. Its quotas for what's in a share (5,000 resources, 5,000 principals) are out of reach here. */
+  resourceSharesPerRegion: 25_000,
   /** https://docs.aws.amazon.com/organizations/latest/userguide/orgs_reference_limits.html. The accounts include the management account, and closed ones until they're gone. All but the number of accounts are fixed quotas. */
   accountsPerOrganization: 10, unitsPerOrganization: 2000, unitLevels: 5, scpsPerOrganization: 10_000, scpsPerTarget: 10, charactersPerScp: 10_240,
 } as const;

@@ -5,14 +5,15 @@ import { isDefaultGroup, isStaleRule } from "./securityGroups";
 import { gatewayOf } from "./internetGateways";
 import { newDefaultNetworkAcl } from "./defaults";
 import { isNetwork, targetZone } from "./loadBalancers";
-import { ACCOUNT_ID, accountLabel, currentAccountId, ownerOf, wholeOf } from "./accounts";
+import { ACCOUNT_ID, accountLabel, accountName, currentAccountId, ownerOf, wholeOf } from "./accounts";
 import { FULL_AWS_ACCESS, MEMBER_ROLE, targetName } from "./organizations";
 import { arnOfIdentity } from "./iam";
 import { accountTrustPolicy, trustStatements } from "./iamRoles";
 import { listOf, type IamDocument, type IamStatement } from "./iamPolicies";
 import { routeState } from "./routes";
 import { AWS_SERVICES, CLOUDFRONT_LIST } from "./services";
-import { labelOf, shownName, type AwsTopology, type CustomerGateway, type Bucket, type Distribution, type ElasticIp, type HostedZone, type IamPolicy, type IamRole, type IamUser, type Instance, type InterfaceEndpoint, type LoadBalancer, type NetworkAcl, type OperatingSystem, type Organization, type OrganizationAccount, type PrefixList, type ResolverRule, type Resource, type Route, type RouteTable, type TargetGroup, type SecurityGroup, type SecurityGroupRule, type TrafficMatch, type TransitGateway, type TransitGatewayRouteTable, type Vpc, type VpcPeeringConnection } from "./topology";
+import { attachedAcross, gatewayOwner } from "./transitGateways";
+import { labelOf, shownName, type AwsTopology, type CustomerGateway, type Bucket, type Distribution, type ElasticIp, type HostedZone, type IamPolicy, type IamRole, type IamUser, type Instance, type InterfaceEndpoint, type LoadBalancer, type NetworkAcl, type OperatingSystem, type Organization, type OrganizationAccount, type PrefixList, type ResolverRule, type Resource, type ResourceShare, type Route, type RouteTable, type TargetGroup, type SecurityGroup, type SecurityGroupRule, type TrafficMatch, type TransitGateway, type TransitGatewayAttachment, type TransitGatewayRouteTable, type Vpc, type VpcPeeringConnection } from "./topology";
 
 /**
  * Systems Manager public parameters that always hold the newest image's id. PacketWalk's instances have no image, and an exported one needs one.
@@ -104,6 +105,33 @@ export function foreignGroups(t: AwsTopology): { key: string; group: Resource; p
   }
   return [...found.values()];
 }
+
+// ---- A transit gateway that's shared between accounts. The owner's template shares it, the other account's attaches its VPC, the owner accepts, and only then the other account's routes can lead there.
+/** Attachments of this account's VPCs to another account's transit gateway. */
+export const attachedAbroad = (t: AwsTopology): TransitGatewayAttachment[] => t.transitGatewayAttachments.filter((a) => attachedAcross(a) && ownerOf(a) === currentAccountId(t));
+/** Attachments of other accounts' VPCs to transit gateways here. */
+export const attachedFromAbroad = (t: AwsTopology): TransitGatewayAttachment[] => t.transitGatewayAttachments.filter((a) => attachedAcross(a) && ownerOf(a) !== currentAccountId(t));
+/** Whether routes to it have to wait for somebody in the other account. */
+export const acceptsItself = (t: AwsTopology, tgwId: string): boolean => !!wholeOf(t).transitGateways.find((g) => g.id === tgwId)?.autoAccept;
+/** A name for something in another account, whose own tags aren't visible here. */
+export const inAccountName = (t: AwsTopology, what: string, account: string, id: string): Resource => named({ id, name: `${what} ${accountName(t, account)}` });
+export const attachesAbroadText = (t: AwsTopology, a: TransitGatewayAttachment, tgwParameter: string, accepted?: string): string =>
+  `${commentText(a)} goes to the transit gateway ${a.transitGatewayId} of the account ${accountLabel(t, gatewayOwner(a))}, given as ${tgwParameter}. It has to be shared with this account first.${accepted ? ` Its owner has to accept the attachment. Deploy once without ${accepted}, and again with it as "yes" once that's done: then come the routes to it.` : ""}${a.status ? " In PacketWalk it isn't accepted yet." : ""}`;
+export const attachedFromAbroadText = (t: AwsTopology, a: TransitGatewayAttachment, parameter: string): string =>
+  `${a.id} attaches ${a.vpcId} of the account ${accountLabel(t, ownerOf(a))}, whose own export makes it. Deploy this once without ${parameter}, and again with it once the attachment is there.${a.status ? " In PacketWalk it isn't accepted yet." : ""}`;
+
+export interface SharedWith { id: string; kind: "account" | "ou" | "organization"; name: string }
+/** The resource shares, with the principals that are still there. */
+export const exportedShares = (t: AwsTopology): { share: ResourceShare; principals: SharedWith[]; gone: string[] }[] => t.resourceShares.map((share) => {
+  const o = t.organization, found = share.principals.map((id): SharedWith | string => {
+    if (o && id === o.id) return { id, kind: "organization", name: "organization" };
+    const u = o?.units.find((x) => x.id === id), a = o?.accounts.find((x) => x.id === id && !x.closed);
+    return u ? { id, kind: "ou", name: u.name } : a ? { id, kind: "account", name: a.name } : id;
+  });
+  return { share, principals: found.filter((p) => typeof p !== "string"), gone: found.filter((p) => typeof p === "string") };
+});
+export const goneText = (share: ResourceShare, gone: string[]): string => `Left out: ${gone.join(", ")}, which the resource share ${commentText(share)} names and which isn't in the organization any more.`;
+export const principalText = (p: SharedWith): string => (p.kind === "account" ? `The number of the account that is ${p.name} in PacketWalk` : p.kind === "ou" ? `The ARN of the organizational unit ${p.name}` : "The ARN of the organization");
 
 // ---- The organization, in the export of its management account only: "This operation can be called only from the organization's management account" (the page of AWS::Organizations::Account).
 export const exportedOrganization = (t: AwsTopology): Organization | undefined => (currentAccountId(t) === ACCOUNT_ID ? t.organization : undefined);

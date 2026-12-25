@@ -212,6 +212,11 @@ export const CROSSWALK: CrossTopic[] = [
       sources: [`${LEARN}architecture/aws-professional/accounts`, `${AWS}organizations/latest/userguide/orgs_manage_policies_scps.html`],
     },
     {
+      id: "resource-shares", azure: { name: "No direct match" }, aws: { name: "Resource shares (AWS RAM)", page: "resourceshares", built: true },
+      difference: "To connect a virtual network of somebody else to your Azure virtual hub, you're given a role in its subscription and connect it yourself. In AWS it's the other way round: you share your transit gateway with an account, an organizational unit or the organization, its owner attaches the VPC, and you accept.",
+      sources: [`${LEARN}virtual-wan/cross-tenant-vnet`, `${AWS}vpc/latest/tgw/working-with-transit-gateways.html`],
+    },
+    {
       id: "policy", azure: { name: "Policy", page: "policy" }, aws: { name: "Service control policies", page: "scps", built: true },
       difference: "Azure Policy looks at a resource's properties, whoever made the change. A service control policy limits what users and roles may do, and never grants anything.",
       sources: [`${LEARN}governance/policy/overview`, `${AWS}organizations/latest/userguide/orgs_manage_policies_scps.html`],

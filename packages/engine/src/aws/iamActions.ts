@@ -1,15 +1,15 @@
 // Which API actions an edit takes, and on which resources, so that a policy can allow or deny it. The two networks are compared, before and after: every page's edits are covered that way, also ones that take several calls.
 // The actions, the resource types each is checked on, and the ARN formats are in the Service Authorization Reference, one page per service:
 //   EC2 https://docs.aws.amazon.com/IAM/latest/UserGuide/list_amazonec2.html
-//   and under https://docs.aws.amazon.com/service-authorization/latest/reference/: list_elasticloadbalancingv2.html, list_wafv2.html, list_network-firewall.html, list_route53resolver.html, list_amazonroute53.html, list_directconnect.html, list_cloudfront.html, list_s3.html, list_iam.html, list_awsorganizations.html
+//   and under https://docs.aws.amazon.com/service-authorization/latest/reference/: list_elasticloadbalancingv2.html, list_wafv2.html, list_network-firewall.html, list_route53resolver.html, list_amazonroute53.html, list_directconnect.html, list_cloudfront.html, list_s3.html, list_iam.html, list_awsorganizations.html, list_awsresourceaccessmanager.html
 // A resource type marked with * there is always checked; of the others, only what the request names.
-import { ACCOUNT_ID, currentAccountId, inAccount, ownerOf } from "./accounts";
+import { ACCOUNT_ID, currentAccountId, inAccount, ownerOf, wholeOf } from "./accounts";
 import { REGION, type AwsTopology, type DxGateway, type FirewallRuleGroup, type Listener, type LoadBalancer, type Organization, type Resource, type Tag } from "./topology";
 
 export { ACCOUNT_ID };
 const US_EAST_1 = "us-east-1";
 
-export interface ActionTarget { arn: string; tags?: Tag[]; requestTags?: Tag[] }
+export interface ActionTarget { /** It's another account's, so its number is right already. */ abroad?: true; arn: string; tags?: Tag[]; requestTags?: Tag[] }
 /** `resources` is empty for an action that isn't about one resource. */
 export interface RequiredAction { action: string; resources: ActionTarget[]; region: string; createAction?: string }
 
@@ -34,7 +34,7 @@ const other = <T extends Resource>(service: string, make: (r: T) => string, add 
 const KINDS: Record<keyof Lists, Kind> = {
   vpcs: ec2("vpc"), subnets: ec2("subnet"), routeTables: ec2("route-table"), securityGroups: ec2("security-group"), networkAcls: ec2("network-acl"), prefixLists: ec2("prefix-list"), dhcpOptions: ec2("dhcp-options"),
   internetGateways: ec2("internet-gateway"), natGateways: ec2("natgateway"), peeringConnections: ec2("vpc-peering-connection"), transitGateways: ec2("transit-gateway"), transitGatewayAttachments: ec2("transit-gateway-attachment"),
-  transitGatewayVpnAttachments: ec2("transit-gateway-attachment"), transitGatewayDxAttachments: ec2("transit-gateway-attachment"), transitGatewayRouteTables: ec2("transit-gateway-route-table"), customerGateways: ec2("customer-gateway"),
+  transitGatewayVpnAttachments: ec2("transit-gateway-attachment"), transitGatewayDxAttachments: ec2("transit-gateway-attachment"), transitGatewayRouteTables: ec2("transit-gateway-route-table"), resourceShares: other("ram", (r) => arn("ram", `resource-share/${r.id}`)), customerGateways: ec2("customer-gateway"),
   vpnGateways: ec2("vpn-gateway"), vpnConnections: ec2("vpn-connection"), instances: ec2("instance"), elasticIps: ec2("elastic-ip"), vpcEndpoints: ec2("vpc-endpoint"),
   dxConnections: other("directconnect", (r) => arn("directconnect", `dxcon/${r.id}`)), virtualInterfaces: other("directconnect", (r) => arn("directconnect", `dxvif/${r.id}`)), dxGateways: other("directconnect", (r) => arn("directconnect", `dx-gateway/${r.id}`, "")),
   hostedZones: other("route53", (r) => `arn:aws:route53:::hostedzone/${r.id}`, "ChangeTagsForResource", "ChangeTagsForResource"),
@@ -73,7 +73,11 @@ export function requiredActions(before: AwsTopology, after: AwsTopology, apiActi
   for (const t of [after, before]) for (const key of Object.keys(KINDS) as (keyof Lists)[]) for (const r of t[key]) everything.set(r.id, { r, kind: KINDS[key] });
   const need = (action: string, ...resources: ActionTarget[]) => { out.push({ action, resources, region: regionOf(action, resources[0]?.arn) }); };
   /** Something that exists, with its tags. */
-  const it = (id: string): ActionTarget => { const x = everything.get(id); return x ? { arn: (x.kind.arn as (r: Resource) => string)(x.r), tags: x.r.tags } : { arn: "*" }; };
+  const it = (id: string): ActionTarget => { const x = everything.get(id); if (x) return { arn: (x.kind.arn as (r: Resource) => string)(x.r), tags: x.r.tags };
+    // A transit gateway that's shared with this account. The policies in the consuming account "must grant Allow access to [...] the ARN of a resource in the sharing account" (https://docs.aws.amazon.com/ram/latest/userguide/getting-started-terms-and-concepts.html), and its owner's tags aren't visible here (see `sharedTransitGateways`).
+    const far = wholeOf(before).transitGateways.find((g) => g.id === id);
+    return far ? { arn: inAccount(ec2Arn("transit-gateway", id), ownerOf(far)), tags: [], abroad: true } : { arn: "*" };
+  };
   const all = (ids: (string | undefined)[]) => [...new Set(ids)].filter((id): id is string => !!id).map(it);
   /** Something that's being made. AWS hasn't given it an id yet, so its ARN ends in a star. The request's tags count as its own too: aws:ResourceTag is there "in requests that create a resource with an attached tag". */
   const fresh = (type: string, r: Resource): ActionTarget => ({ arn: ec2Arn(type, "*"), tags: r.tags, requestTags: r.tags });
@@ -185,6 +189,10 @@ export function requiredActions(before: AwsTopology, after: AwsTopology, apiActi
   }
 
   // ---- Transit gateways. The default route table comes and goes with its gateway, and default association and propagation with the attachment.
+  const attachments = list("transitGatewayAttachments");
+  /** Accepting one applies the transit gateway's defaults, as making one does. */
+  const accepted = new Set(attachments.changed.filter(({ was, now }) => was.status && !now.status).map(({ now }) => now.id));
+  for (const id of accepted) need("ec2:AcceptTransitGatewayVpcAttachment", it(id));
   const hubs = list("transitGateways"), hubTables = list("transitGatewayRouteTables");
   for (const g of hubs.added) make("CreateTransitGateway", "transit-gateway", g);
   for (const g of hubs.removed) need("ec2:DeleteTransitGateway", it(g.id));
@@ -192,7 +200,7 @@ export function requiredActions(before: AwsTopology, after: AwsTopology, apiActi
   for (const r of hubTables.added) if (!hubs.added.some((g) => g.id === r.transitGatewayId)) make("CreateTransitGatewayRouteTable", "transit-gateway-route-table", r, it(r.transitGatewayId));
   for (const r of hubTables.removed) if (!hubs.removed.some((g) => g.id === r.transitGatewayId)) need("ec2:DeleteTransitGatewayRouteTable", it(r.id));
   for (const { was, now } of hubTables.changed) {
-    for (const a of without(now.propagatingIds, was.propagatingIds)) if (!isNew(a)) need("ec2:EnableTransitGatewayRouteTablePropagation", it(now.id), it(a));
+    for (const a of without(now.propagatingIds, was.propagatingIds)) if (!isNew(a) && !accepted.has(a)) need("ec2:EnableTransitGatewayRouteTablePropagation", it(now.id), it(a));
     for (const a of without(was.propagatingIds, now.propagatingIds)) if (!gone(a)) need("ec2:DisableTransitGatewayRouteTablePropagation", it(now.id), it(a));
     for (const r of now.routes) {
       const old = was.routes.find((x) => x.destination === r.destination);
@@ -201,11 +209,10 @@ export function requiredActions(before: AwsTopology, after: AwsTopology, apiActi
     }
     for (const r of was.routes) if (!now.routes.some((x) => x.destination === r.destination) && !gone(r.attachmentId)) need("ec2:DeleteTransitGatewayRoute", it(now.id));
   }
-  const attachments = list("transitGatewayAttachments");
   for (const a of attachments.added) make("CreateTransitGatewayVpcAttachment", "transit-gateway-attachment", a, ...all([a.transitGatewayId, a.vpcId, ...a.interfaces.map((n) => n.subnetId)]));
-  for (const a of attachments.removed) need("ec2:DeleteTransitGatewayVpcAttachment", it(a.id));
+  for (const a of attachments.removed) need(apiAction ?? "ec2:DeleteTransitGatewayVpcAttachment", it(a.id));
   for (const { was, now } of attachments.changed) if (was.applianceMode !== now.applianceMode || !same(was.interfaces, now.interfaces)) need("ec2:ModifyTransitGatewayVpcAttachment", it(now.id), ...all(without(now.interfaces.map((n) => n.subnetId), was.interfaces.map((n) => n.subnetId))));
-  for (const { was, now } of [...attachments.changed, ...list("transitGatewayVpnAttachments").changed, ...list("transitGatewayDxAttachments").changed]) if (was.routeTableId !== now.routeTableId) {
+  for (const { was, now } of [...attachments.changed, ...list("transitGatewayVpnAttachments").changed, ...list("transitGatewayDxAttachments").changed]) if (was.routeTableId !== now.routeTableId && !accepted.has(now.id)) {
     if (was.routeTableId) need("ec2:DisassociateTransitGatewayRouteTable", it(now.id), it(was.routeTableId));
     if (now.routeTableId) need("ec2:AssociateTransitGatewayRouteTable", it(now.id), it(now.routeTableId));
   }
@@ -395,6 +402,17 @@ export function requiredActions(before: AwsTopology, after: AwsTopology, apiActi
     else if (was.defaultVersion !== now.defaultVersion) need("iam:SetDefaultPolicyVersion", it(now.id));
   }
 
+  // ---- Resource shares. One that goes takes its associations along, and so does a transit gateway that's deleted.
+  const shares = list("resourceShares");
+  for (const s of shares.added) need("ram:CreateResourceShare", { arn: arn("ram", "resource-share/*"), tags: s.tags, requestTags: s.tags });
+  for (const s of shares.removed) need("ram:DeleteResourceShare", it(s.id));
+  for (const { was, now } of shares.changed) {
+    const both = (s: typeof now) => [...s.transitGatewayIds, ...s.principals];
+    if (was.name !== now.name) need("ram:UpdateResourceShare", it(now.id));
+    if (without(both(now), both(was)).length) need("ram:AssociateResourceShare", it(now.id));
+    if (without(both(was), both(now)).some((x) => !gone(x))) need("ram:DisassociateResourceShare", it(now.id));
+  }
+
   // ---- Tags, of anything that was there already
   for (const key of Object.keys(KINDS) as (keyof Lists)[]) for (const { was, now } of compare(before[key] as Resource[], after[key] as Resource[]).changed) {
     const changed = now.tags.filter((g) => !was.tags.some((x) => x.key === g.key && x.value === g.value)), removed = was.tags.filter((g) => !now.tags.some((x) => x.key === g.key));
@@ -403,7 +421,7 @@ export function requiredActions(before: AwsTopology, after: AwsTopology, apiActi
   }
   organizationActions(before.organization, after.organization, need);
   // Everything above writes the first account's number.
-  const here = (x: ActionTarget): ActionTarget => ({ ...x, arn: inAccount(x.arn, account) });
+  const here = (x: ActionTarget): ActionTarget => (x.abroad ? x : { ...x, arn: inAccount(x.arn, account) });
   return account === ACCOUNT_ID ? out : out.map((a) => ({ ...a, resources: a.resources.map(here) }));
 }
 
@@ -413,6 +431,8 @@ function organizationActions(was: Organization | undefined, now: Organization | 
   // It comes with its root, and with FullAWSAccess attached.
   if (!was) return need("organizations:CreateOrganization");
   if (!now) return need("organizations:DeleteOrganization");
+  // The permissions it takes: https://docs.aws.amazon.com/ram/latest/userguide/getting-started-sharing.html. The one for its service-linked role isn't checked, as nowhere here.
+  if (!was.ramSharing && now.ramSharing) { need("ram:EnableSharingWithAwsOrganization"); need("organizations:EnableAWSServiceAccess"); }
   const target = (id: string): ActionTarget => ({ arn: organizationArn(now, id) });
   const units = compare(was.units, now.units), accounts = compare(was.accounts, now.accounts), policies = compare(was.policies, now.policies);
   for (const u of units.added) need("organizations:CreateOrganizationalUnit", target(u.parentId));

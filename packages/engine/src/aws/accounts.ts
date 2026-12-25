@@ -29,6 +29,7 @@ const LISTS = Object.entries(emptyTopology()).filter(([, v]) => Array.isArray(v)
 const eachList = (change: (key: keyof Lists) => Resource[]) => Object.fromEntries(LISTS.map((k) => [k, change(k)])) as unknown as Lists;
 
 /**
+ * An attachment between a VPC and another account's transit gateway is in both accounts too: "A user from either account can delete the attachment at any time" (https://docs.aws.amazon.com/vpc/latest/tgw/tgw-transit-gateways.html).
  * A peering connection between two accounts is in both: the owner of either VPC can see it and delete it. A failed request isn't: it "remains visible to the requester for 2 hours"
  * (https://docs.aws.amazon.com/vpc/latest/peering/vpc-peering-basics.html, "VPC peering connection lifecycle").
  */
@@ -54,12 +55,19 @@ export function accountView(t: AwsTopology, account = currentAccountId(t)): AwsT
 
 /** Puts what an action made of one account's part back into the whole network. What's new belongs to that account, and what was in an account that's closed goes. */
 export function mergeAccount(whole: AwsTopology, after: AwsTopology, account = currentAccountId(whole)): AwsTopology {
-  const { whole: view, ...rest } = after;
-  const merged: AwsTopology = !view ? after : {
+  // An action that changes something of another account, such as the route tables of the transit gateway it attaches a VPC to, does that in `whole`.
+  const { whole: base, ...rest } = after;
+  const merged: AwsTopology = !base ? after : {
     ...rest,
-    ...eachList((k) => [...whole[k].filter((r) => !isIn(r, account)), ...after[k].map((r) => asStored(r, account, whole[k]))]),
+    // Everything keeps its place: which of two VPCs was attached first matters, whoever makes the next change.
+    ...eachList((k) => {
+      const mine = new Map(after[k].map((r) => [r.id, asStored(r, account, base[k])])), old = new Set(base[k].map((r) => r.id));
+      return [...base[k].flatMap((r) => (isIn(r, account) ? mine.get(r.id) ?? [] : r)), ...[...mine.values()].filter((r) => !old.has(r.id))];
+    }),
   };
   const open = merged.organization?.accounts.filter((a) => !a.closed).map((a) => a.id);
   const left = (r: Resource) => [r.ownerId, (r as Partial<VpcPeeringConnection>).accepterOwnerId].some((id) => !!id && id !== ACCOUNT_ID && !open?.includes(id));
-  return LISTS.some((k) => merged[k].some(left)) ? { ...merged, ...eachList((k) => merged[k].filter((r) => !left(r))) } : merged;
+  if (!LISTS.some((k) => merged[k].some(left))) return merged;
+  const kept = { ...merged, ...eachList((k) => merged[k].filter((r) => !left(r))) }, gone = new Set(merged.transitGatewayAttachments.filter(left).map((a) => a.id));
+  return { ...kept, transitGatewayRouteTables: kept.transitGatewayRouteTables.map((r) => (r.propagatingIds.some((id) => gone.has(id)) ? { ...r, propagatingIds: r.propagatingIds.filter((id) => !gone.has(id)) } : r)) };
 }

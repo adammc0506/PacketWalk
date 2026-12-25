@@ -98,7 +98,7 @@ function RouteTargetLink({ route }: { route: aws.Route }) {
   if (nat) return <ResourceLink page="natgateways" of={nat} />;
   const peering = target.type === "vpc-peering-connection" ? t.peeringConnections.find((p) => p.id === target.id) : undefined;
   if (peering) return <ResourceLink page="peerings" of={peering} />;
-  const tgw = target.type === "transit-gateway" ? t.transitGateways.find((g) => g.id === target.id) : undefined;
+  const tgw = target.type === "transit-gateway" ? [...aws.usableTgws(t), ...t.transitGatewayAttachments.filter((a) => aws.attachedAcross(a)).map((a) => ({ id: a.transitGatewayId, tags: [] }))].find((g) => g.id === target.id) : undefined;
   if (tgw) return <ResourceLink page="transitgateways" of={tgw} />;
   const endpoint = target.type === "vpc-endpoint" ? t.vpcEndpoints.find((e) => e.id === target.id) : undefined;
   if (endpoint) return <ResourceLink page="endpoints" of={endpoint} />;
@@ -120,7 +120,7 @@ function RouteForm({ table, run }: { table: aws.RouteTable; run: ReturnType<type
   const igw = edge ? undefined : aws.gatewayOf(t, table.vpcId);
   const nats = edge ? [] : aws.natGatewaysInVpc(t, table.vpcId);
   const peerings = edge ? [] : aws.peeringsOf(t, table.vpcId).filter((p) => p.status !== "failed");
-  const tgws = edge ? [] : aws.attachmentsInVpc(t, table.vpcId).flatMap((a) => t.transitGateways.filter((g) => g.id === a.transitGatewayId));
+  const tgws = edge ? [] : aws.attachmentsInVpc(t, table.vpcId).filter((a) => !a.status).map((a): aws.Resource => t.transitGateways.find((g) => g.id === a.transitGatewayId) ?? { id: a.transitGatewayId, tags: [] });
   const endpoints = t.networkFirewalls.filter((f) => f.vpcId === table.vpcId).flatMap((f) => f.interfaces.map((n) => ({ id: n.endpointId, tags: [], name: f.name, az: t.subnets.find((s) => s.id === n.subnetId)?.az })));
   if (edge && !endpoints.length) return <div className="panel"><p>This is the route table of {aws.labelOf(edge)}. The only target it can have here, besides local, is a firewall endpoint, and this VPC has none: <a href={awsHref("firewalls")}>create a firewall</a> first.</p></div>;
   const vgw = edge ? undefined : aws.vpnGatewayOf(t, table.vpcId);

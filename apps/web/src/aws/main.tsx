@@ -28,6 +28,7 @@ import { NetworkAclPage, NetworkAclsPage } from "./pages/networkAcls";
 import { AccountsPage, OrganizationTargetPage, ScpPage, ScpsPage } from "./pages/organization";
 import { PeeringPage, PeeringsPage } from "./pages/peerings";
 import { PrefixListPage, PrefixListsPage } from "./pages/prefixLists";
+import { ResourceSharePage, ResourceSharesPage } from "./pages/resourceShares";
 import { ReachabilityPage } from "./pages/reachability";
 import { ResolverEndpointPage, ResolverEndpointsPage, ResolverRulePage, ResolverRulesPage } from "./pages/resolver";
 import { RouteTablePage, RouteTablesPage } from "./pages/routeTables";
@@ -95,6 +96,7 @@ function AwsPage({ route: [kind, id, tab] }: { route: string[] }) {
   if (kind === "iamroles") return id ? <IamRolePage key={id} id={id} tab={tab} /> : <IamRolesPage />;
   if (kind === "iampolicies") return id ? <IamPolicyPage key={id} id={id} tab={tab} /> : <IamPoliciesPage />;
   if (kind === "accounts") return id ? <OrganizationTargetPage key={id} id={id} tab={tab} /> : <AccountsPage />;
+  if (kind === "resourceshares") return id ? <ResourceSharePage key={id} id={id} tab={tab} /> : <ResourceSharesPage />;
   if (kind === "scps") return id ? <ScpPage key={id} id={id} tab={tab} /> : <ScpsPage />;
   if (kind === "reachability") return <ReachabilityPage />;
   if (kind === "export") return <AwsExportPage />;
