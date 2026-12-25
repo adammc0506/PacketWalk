@@ -131,7 +131,7 @@ export const CROSSWALK: CrossTopic[] = [
       sources: [`${LEARN}virtual-network/virtual-networks-name-resolution-for-vms-and-role-instances`, `${AWS}vpc/latest/userguide/DHCPOptionSet.html`],
     },
     {
-      id: "private-dns", azure: { name: "Private DNS zones", page: "dnszones" }, aws: { name: "Route 53 private hosted zones", page: "hostedzones" },
+      id: "private-dns", azure: { name: "Private DNS zones", page: "dnszones" }, aws: { name: "Route 53 private hosted zones", page: "hostedzones", built: true },
       difference: "Azure links a zone to a virtual network and can register its VMs for you. A private hosted zone only answers in a VPC with both enableDnsHostnames and enableDnsSupport turned on.",
       sources: [`${LEARN}dns/private-dns-virtual-network-links`, `${AWS}Route53/latest/DeveloperGuide/hosted-zone-private-considerations.html`],
     },

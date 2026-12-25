@@ -10,6 +10,7 @@ import { useAwsStore } from "./store";
 import { DhcpOptionsListPage, DhcpOptionsPage } from "./pages/dhcpOptions";
 import { ElasticIpPage, ElasticIpsPage } from "./pages/elasticIps";
 import { AwsExportPage } from "./pages/export";
+import { HostedZonePage, HostedZonesPage } from "./pages/hostedZones";
 import { InstancePage, InstancesPage } from "./pages/instances";
 import { InternetGatewayPage, InternetGatewaysPage } from "./pages/internetGateways";
 import { AwsMapPage } from "./pages/map";
@@ -53,6 +54,7 @@ function AwsPage({ route: [kind, id, tab] }: { route: string[] }) {
   if (kind === "networkacls") return id ? <NetworkAclPage key={id} id={id} tab={tab} /> : <NetworkAclsPage />;
   if (kind === "prefixlists") return id ? <PrefixListPage key={id} id={id} tab={tab} /> : <PrefixListsPage />;
   if (kind === "dhcpoptions") return id ? <DhcpOptionsPage key={id} id={id} tab={tab} /> : <DhcpOptionsListPage />;
+  if (kind === "hostedzones") return id ? <HostedZonePage key={id} id={id} tab={tab} /> : <HostedZonesPage />;
   if (kind === "reachability") return <ReachabilityPage />;
   if (kind === "export") return <AwsExportPage />;
   return <AwsNotFoundPage />;

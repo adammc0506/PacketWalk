@@ -38,6 +38,10 @@ export const AWS_MENU: MenuGroup[] = [
   { id: "ec2", label: "EC2", links: [
     link("instances", "Instances", "i-instance"),
   ] },
+  // "If you're already using Route 53, choose Hosted zones in the navigation pane": https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/hosted-zone-private-creating.html
+  { id: "route53", label: "Route 53", links: [
+    link("hostedzones", "Hosted zones", "i-dns"),
+  ] },
   // create-network-acl.html and creating-security-groups.html, in the same guide.
   { id: "security", label: "Security", links: [
     link("securitygroups", "Security groups", "i-sg"),

@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 4.1b by 4318afa6 at 2026-12-25T07:12:38Z
+Claim: none
 
 ## Claiming a step
 
@@ -172,7 +172,7 @@ Vendor docs, for every step:
 
 - [x] **4.1a VPC DNS.** (4.1 was split.) `enableDnsSupport` and `enableDnsHostnames`, private and public instance names, the base + 2 resolver, DHCP option
   sets, DNS resolution over peering. nslookup and every other command use them.
-- [ ] **4.1b Private hosted zones.** Route 53 private hosted zones associated with VPCs, with A and CNAME records at least, answered by the Amazon DNS server.
+- [x] **4.1b Private hosted zones.** Route 53 private hosted zones associated with VPCs, with A and CNAME records at least, answered by the Amazon DNS server.
   Done when: tests cover both DNS attributes being needed, the most specific of overlapping zones, and a name the zone doesn't have (NXDOMAIN, not the public answer).
 - [ ] **4.2 Endpoints.** Gateway endpoints for S3 and DynamoDB; interface endpoints with ENIs, security groups and private DNS; simulated S3
   buckets; endpoint policies kept to allow or deny a bucket. Lab "S3 traffic still goes through the NAT".
@@ -479,3 +479,20 @@ and `queryDns`, which every terminal command uses. `setPeeringDnsResolution` in 
 - `shell.test.ts` expects the new empty list, as in earlier steps. `export.test.ts`'s network has the new settings, so its peering connection now has two more properties.
 - Fixed in `regression.cjs`: the "aws transit gateway" part failed in 2 of the first 4 live runs after this deploy, on the same build that passed otherwise. It waited for a zone's name, which the form shows as well, so it could go on before the new page was drawn. It now waits for that page. After any `submit` that opens a page, wait
   for something only that page has.
+
+**4.1b Private hosted zones (2026-12-25).** Engine: `aws/hostedZones.ts`: `createHostedZone`, `associateVpcWithZone`, `disassociateVpcFromZone`, `deleteHostedZone`, `saveRecord` (create, or change with `instead`), `deleteRecord`, `zoneForName`, `lookInZone`. In `dns.ts`, `privateAnswer` comes before
+the rest of `answer()` and follows CNAME records; `unusedZone` says why a zone with the name wasn't used. `DnsAnswer` can now hold several `addresses`, `cnames`, a `note`, and `noData`. Tests: `test/aws/hostedZones.test.ts`. Web: `pages/hostedZones.tsx`, menu group "Route 53", a badge in each of its VPCs on the map.
+`regression.cjs` has a new part, "aws hosted zones", which starts from a 4.1a save.
+- For 4.2: private DNS of an interface endpoint works through a hosted zone that AWS manages (verify): `privateAnswer` is the place for its names, where the most specific domain wins. Alias records (to an endpoint, later to a load balancer in 5.1) aren't simulated: `DnsRecord` has only A and CNAME.
+- For 4.3: a forward rule beats a private hosted zone of the same domain name ("the VPC Resolver rule takes precedence", hosted-zone-private-considerations), and otherwise the most specific domain counts: compare in `privateAnswer`. Amazon's own domains there (`AMAZON_DOMAINS`) are its autodefined rules.
+- A VPC can be deleted while a zone uses it, and the zone keeps its id: show "The VPC was deleted", and never export a zone without a VPC, because that would make a public one.
+- Pages used (docs.aws.amazon.com): Route53/latest/DeveloperGuide hosted-zones-private, hosted-zone-private-creating, -considerations, -associate-vpcs, -disassociate-vpcs, -deleting, -public-dns-fallback; hosted-zone-tiers, ResourceRecordTypes, DomainNameFormat, DNSLimitations, DNSBehavior, routing-policy-simple, resource-record-sets-values-basic and
+  -shared, resolver-overview-forward-vpc-to-network-autodefined-rules, -domain-name-matches, -using-rules and -where-to-forward-queries; Route53/latest/APIReference API_CreateHostedZone, API_AssociateVPCWithHostedZone, API_DisassociateVPCFromHostedZone, API_DeleteHostedZone, API_ChangeResourceRecordSets, API_ResourceRecordSet,
+  API_ChangeTagsForResource, API_HostedZoneConfig, API_VPC; vpc/userguide AmazonDNS-concepts; CloudFormation Route53 HostedZone (and HostedZoneTag) and RecordSet. Terraform's pages in `@pulumi/aws` 7.58. cfn-lint accepts the export (only W3010).
+- The docs disagree on a wildcard's own parent: DomainNameFormat says that with only *.example.com, example.com is NXDOMAIN, the fallback page says that a zone's own name always exists. We follow the second for the zone's name (no data) and the first for names below it.
+- Not settled by the docs, so the terminal says that they don't say: a wildcard when a name in between has a record (the DNS standard leaves the wildcard out), CNAME records in a circle, a zone called eu-west-2.compute.internal or eu-west-2.compute.amazonaws.com. Also: deleting a VPC with a zone, associating the same VPC twice (ConflictingDomainExists),
+  a value given twice (kept once), and the zone's tag rules other than "a maximum of 10".
+- Simplified, and mostly said on screen: only private zones, A and CNAME records and simple routing; several addresses always come in the same order, where Route 53 shuffles them; no caching, so the TTL is only kept and exported; no public DNS fallback (off by default, and a paid tier); NS and SOA records can't be edited; names with escape codes are refused;
+  of the top-level domains only two-letter ones and the oldest others are known.
+- `shell.test.ts` expects the new empty list, as in earlier steps.
+- In `regression.cjs`, find a select or textarea inside its label with `getByRole("combobox" or "textbox", { name, exact: true })`: `getByLabel` with `exact` also counts the options' text, and finds nothing.

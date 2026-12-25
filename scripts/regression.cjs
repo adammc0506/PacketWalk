@@ -1443,11 +1443,100 @@ async function awsDns(browser) {
   await s.ctx.close();
 }
 
+/** Step 4.1b: a private hosted zone with its records and VPCs, starting from a 4.1a save (no list of zones). */
+async function awsZones(browser) {
+  const label = (t) => `aws hosted zones: ${t}`;
+  const all = [{ number: 100, protocol: "-1", cidr: "0.0.0.0/0", action: "allow" }];
+  const any = (id) => [{ id, protocol: "-1", peer: { cidr: "0.0.0.0/0" } }];
+  const tags = (x) => [{ key: "Name", value: x }];
+  const make = (n, name, net) => ({
+    vpcs: [{ id: `vpc-${n}`, tags: tags(name), cidrs: [`${net}.0.0/16`], mainRouteTableId: `rtb-${n}`, defaultNetworkAclId: `acl-${n}` }],
+    subnets: [{ id: `subnet-${n}`, tags: tags(`${name}-a`), vpcId: `vpc-${n}`, az: "eu-west-2a", cidr: `${net}.1.0/24` }],
+    routeTables: [{ id: `rtb-${n}`, tags: [], vpcId: `vpc-${n}`, routes: [] }],
+    securityGroups: [{ id: `sg-${n}`, tags: [], vpcId: `vpc-${n}`, name: "default", description: "default VPC security group", inbound: any(`sgr-${n}1`), outbound: any(`sgr-${n}2`) }],
+    networkAcls: [{ id: `acl-${n}`, tags: [], vpcId: `vpc-${n}`, inbound: all, outbound: all }],
+    instances: [10, 11].map((h) => ({ id: `i-${n}${h}`, tags: tags(`${name}-${h}`), subnetId: `subnet-${n}`, state: "running", os: "Ubuntu", listening: [{ protocol: "tcp", port: 80 }], networkInterface: { id: `eni-${n}${h}`, privateIp: `${net}.1.${h}`, securityGroupIds: [`sg-${n}`], autoAssignPublicIp: false } })),
+  });
+  const parts = [make(1, "shop", "10.1"), make(2, "stock", "10.2")];
+  const topology = { region: "eu-west-2", prefixLists: [], dhcpOptions: [], internetGateways: [], natGateways: [], elasticIps: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayRouteTables: [], peeringConnections: [], ...Object.fromEntries(Object.keys(parts[0]).map((k) => [k, parts.flatMap((p) => p[k])])) };
+  const s = await open(browser, { "packetwalk.aws.sandbox.v1": JSON.stringify({ topology, startId: "empty", visited: [] }) });
+  const main = s.page.locator("main");
+  const submit = (name) => main.locator("form").getByRole("button", { name, exact: true }).click();
+  const field = (name) => main.getByLabel(name, { exact: true });
+  const shows = async (text, what) => check(await until(async () => (await main.innerText()).includes(text)), label(what));
+  const last = () => main.locator('.term [role="log"] > div').last().innerText({ timeout: 1000 }).catch(() => "");
+  const says = async (line, text, what) => { await main.locator(".term-input").fill(line); await main.locator(".term-input").press("Enter"); check(await until(async () => (await last()).includes(line) && (await last()).includes(text)), label(what)); };
+  const formGone = () => until(async () => (await main.locator("form").count()) === 0);
+
+  await go(s, "#/aws/hostedzones");
+  await main.getByRole("button", { name: "Create hosted zone", exact: true }).first().click();
+  await field("Domain name").fill("com");
+  await submit("Create hosted zone");
+  await shows("InvalidDomainName", "a top-level domain is refused");
+  await field("Domain name").fill("corp.example");
+  await submit("Create hosted zone");
+  await headingIs(s, label("the zone has a page"), (h) => h === "corp.example | Records", false);
+  const id = (await s.page.evaluate(() => window.location.hash)).split("/")[3];
+  await shows("can't use this zone yet", "it says that the VPC's DNS settings are off");
+  const record = async (name, type, value) => {
+    await main.getByRole("button", { name: "Create record", exact: true }).first().click();
+    await field("Record name").fill(name);
+    await main.getByRole("combobox", { name: "Record type", exact: true }).selectOption(type);
+    await main.getByRole("textbox", { name: "Value", exact: true }).fill(value);
+    await submit("Create record");
+  };
+  await record("web", "A", "10.1.1.300");
+  await shows("InvalidChangeBatch", "a wrong address is refused");
+  await main.getByRole("textbox", { name: "Value", exact: true }).fill("10.1.1.11");
+  await submit("Create record");
+  check(await formGone(), label("an A record is created"));
+  await record("app", "CNAME", "web.corp.example");
+  check(await formGone(), label("a CNAME record is created"));
+  await go(s, "#/aws/instances/i-110/terminal");
+  await says("nslookup web.corp.example", "needs both DNS resolution", "the zone needs DNS hostnames");
+  await go(s, "#/aws/vpcs/vpc-1/dns");
+  await main.locator("label.toggle", { hasText: "DNS hostnames" }).click();
+  await submit("Save");
+  check(await until(async () => main.locator("form").getByRole("button", { name: "Save", exact: true }).isDisabled()), label("DNS hostnames are saved"));
+  await go(s, "#/aws/instances/i-110/terminal");
+  await says("nslookup app.corp.example", "canonical name = web.corp.example.", "the CNAME record leads to the A record");
+  await says("curl http://app.corp.example/", "Hello from shop-11", "a name works in curl");
+  await says("nslookup no.corp.example", "NXDOMAIN", "a name without a record doesn't exist");
+  await go(s, "#/aws/instances/i-210/terminal");
+  await says("nslookup web.corp.example", "isn't associated with stock", "another VPC doesn't see the zone");
+  await go(s, `#/aws/hostedzones/${id}/vpcs`);
+  await main.getByRole("button", { name: "Remove VPC shop (vpc-1)", exact: true }).click();
+  await shows("LastVPCAssociation", "the last VPC can't be removed");
+  await submit("Add VPC");
+  await shows("No, its DNS settings are off", "a second VPC is added, with its settings off");
+  await everyTab(s, "aws hosted zone", true);
+  await go(s, `#/aws/hostedzones/${id}`);
+  await main.getByRole("button", { name: "Edit web.corp.example A", exact: true }).click();
+  await main.getByRole("textbox", { name: "Value", exact: true }).fill("10.1.1.10");
+  await submit("Save");
+  check(await formGone() && (await main.innerText()).includes("10.1.1.10"), label("a record is edited"));
+  await go(s, "#/aws/map");
+  check(await until(async () => (await main.locator(".aws-map .zone-box").count()) === 2 && (await main.locator(".aws-map .zone-box.pending").count()) === 1), label("the map shows the zone in both VPCs"));
+  await go(s, "#/aws/export");
+  for (const type of ["AWS::Route53::HostedZone", "AWS::Route53::RecordSet"]) await shows(type, `the export has ${type}`);
+  await s.page.reload();
+  await go(s, `#/aws/hostedzones/${id}`);
+  await main.getByRole("button", { name: "Delete zone", exact: true }).click();
+  await shows("HostedZoneNotEmpty", "a zone with records can't be deleted");
+  for (const r of ["app.corp.example CNAME", "web.corp.example A"]) await main.getByRole("button", { name: `Delete ${r}`, exact: true }).click();
+  check(await until(async () => (await main.locator("tbody tr").count()) === 2), label("only NS and SOA are left"));
+  await main.getByRole("button", { name: "Delete zone", exact: true }).click();
+  await headingIs(s, label("back to the list after deleting"), (h) => h === "Hosted zones", false);
+  await shows("No hosted zones yet", "the zone is gone");
+  noErrors(s, "aws hosted zones");
+  await s.ctx.close();
+}
+
 (async () => {
   const started = Date.now();
   const browser = await chromium.launch();
   // Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

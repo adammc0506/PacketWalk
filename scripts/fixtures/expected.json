@@ -341,6 +341,11 @@
       "heading": "DHCP option sets"
     },
     {
+      "label": "Hosted zones",
+      "address": "#/aws/hostedzones",
+      "heading": "Hosted zones"
+    },
+    {
       "label": "Managed prefix lists",
       "address": "#/aws/prefixlists",
       "heading": "Managed prefix lists"

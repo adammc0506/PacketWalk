@@ -43,6 +43,28 @@ export interface DhcpOptions extends Resource {
   netbiosNodeType?: number;
 }
 
+/** An A or a CNAME record of a hosted zone, with simple routing. */
+export interface DnsRecord {
+  /** In full, in lower case, without a final dot. A first part of `*` is a wildcard. */
+  name: string;
+  type: "A" | "CNAME";
+  /** Seconds. */
+  ttl: number;
+  /** IPv4 addresses, or a CNAME record's one name. */
+  values: string[];
+}
+
+/** A Route 53 private hosted zone. Route 53 is a global service, so the zone belongs to no Region. Rules: hostedZones.ts. */
+export interface HostedZone extends Resource {
+  /** The domain, in lower case, without a final dot. */
+  name: string;
+  comment?: string;
+  /** The VPCs whose Amazon DNS server uses it: at least one. */
+  vpcIds: string[];
+  /** Without the NS and SOA records that every zone has. */
+  records: DnsRecord[];
+}
+
 export interface Subnet extends Resource {
   vpcId: string;
   /** One Availability Zone, for the subnet's whole life. */
@@ -221,6 +243,7 @@ export interface AwsTopology {
   networkAcls: NetworkAcl[];
   prefixLists: PrefixList[];
   dhcpOptions: DhcpOptions[];
+  hostedZones: HostedZone[];
   internetGateways: InternetGateway[];
   natGateways: NatGateway[];
   peeringConnections: VpcPeeringConnection[];
@@ -231,7 +254,7 @@ export interface AwsTopology {
   elasticIps: ElasticIp[];
 }
 
-export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayRouteTables: [], instances: [], elasticIps: [] });
+export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayRouteTables: [], instances: [], elasticIps: [] });
 
 /**
  * Fill in what a save from an older version lacks. Everything already in it is kept.

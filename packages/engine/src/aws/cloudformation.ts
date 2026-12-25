@@ -3,10 +3,12 @@
 // -internetgateway, -vpcgatewayattachment, -eip, -natgateway, -securitygroup, -securitygroupingress, -securitygroupegress, -networkacl, -networkaclentry,
 // -subnetnetworkaclassociation, -subnetroutetableassociation, -prefixlist, -dhcpoptions, -vpcdhcpoptionsassociation, -vpcpeeringconnection (with aws-properties-ec2-vpcpeeringconnection-vpcpeeringconnectionoptions.html), -transitgateway,
 // -transitgatewayvpcattachment, -transitgatewayroutetable, -transitgatewayroutetableassociation, -transitgatewayroutetablepropagation, -transitgatewayroute and -instance.html.
+// Outside EC2: aws-resource-route53-hostedzone.html (with aws-properties-route53-hostedzone-vpc.html and -hostedzonetag.html) and aws-resource-route53-recordset.html.
 // Functions are written in full (`Ref:`, `Fn::GetAtt:`), not as `!Ref`, because our YAML reader has no tags.
 import { cidrCovers } from "./cidr";
-import { blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
+import { blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
 import { peeringDns } from "./dns";
+import { vpcsOfZone } from "./hostedZones";
 import { gatewayOf } from "./internetGateways";
 import { networkAclFor } from "./networkAcls";
 import { isMain, routeTableFor } from "./routes";
@@ -52,12 +54,12 @@ export function toCloudFormation(topology: AwsTopology): string {
   for (const os of Object.keys(IMAGE_PARAMETERS) as OperatingSystem[]) unique(imageParameter(os));
   unique("InstanceType");
   const names = (kind: string) => namesById(unique, (r: Resource) => `${kind} ${nameWords(r)}`);
-  const [vpc, subnet, table, gateway, eip, nat, group, acl, list, instance, peering, tgw, tgwAttachment, tgwTable, dhcp] = ["Vpc", "Subnet", "RouteTable", "InternetGateway", "ElasticIp", "NatGateway", "SecurityGroup", "NetworkAcl", "PrefixList", "Instance", "Peering", "TransitGateway", "TgwAttachment", "TgwRouteTable", "DhcpOptions"].map(names);
+  const [vpc, subnet, table, gateway, eip, nat, group, acl, list, instance, peering, tgw, tgwAttachment, tgwTable, dhcp, zone] = ["Vpc", "Subnet", "RouteTable", "InternetGateway", "ElasticIp", "NatGateway", "SecurityGroup", "NetworkAcl", "PrefixList", "Instance", "Peering", "TransitGateway", "TgwAttachment", "TgwRouteTable", "DhcpOptions", "HostedZone"].map(names);
 
   const lines: string[] = [];
   const comment = (text: string) => lines.push(`  # ${text}`);
   const resource = (id: string, type: string, properties: { [key: string]: Yaml | undefined }, dependsOn?: string | string[]) =>
-    lines.push(...toYaml({ [id]: { Type: `AWS::EC2::${type}`, DependsOn: dependsOn, ...(Object.values(properties).some((p) => p !== undefined && !(Array.isArray(p) && !p.length)) ? { Properties: properties } : {}) } }, 2));
+    lines.push(...toYaml({ [id]: { Type: type.includes("::") ? type : `AWS::EC2::${type}`, DependsOn: dependsOn, ...(Object.values(properties).some((p) => p !== undefined && !(Array.isArray(p) && !p.length)) ? { Properties: properties } : {}) } }, 2));
   const vpcRef = (vpcId: string) => ref(vpc(t.vpcs.find((v) => v.id === vpcId)!));
 
   // An unchanged default group or ACL is the one AWS makes with the VPC. A changed one is exported as a new resource, because a template can add
@@ -92,6 +94,13 @@ export function toCloudFormation(topology: AwsTopology): string {
     const set = t.dhcpOptions.find((d) => d.id === v.dhcpOptionsId);
     // "or `default` to associate no DHCP options with the VPC" (-vpcdhcpoptionsassociation.html).
     resource(unique(`${vpc(v)} DhcpOptions`), "VPCDHCPOptionsAssociation", { VpcId: ref(vpc(v)), DhcpOptionsId: set ? ref(dhcp(set)) : "default" });
+  }
+
+  for (const z of t.hostedZones) {
+    const vpcs = vpcsOfZone(t, z);
+    if (!vpcs.length) { comment(LONE_ZONE_TEXT(z)); continue; }
+    resource(zone(z), "AWS::Route53::HostedZone", { Name: z.name, HostedZoneConfig: z.comment ? { Comment: z.comment } : undefined, VPCs: vpcs.map((v) => ({ VPCId: ref(vpc(v)), VPCRegion: REGION.code })), HostedZoneTags: tagList(z.tags) });
+    for (const r of z.records) resource(unique(`${zone(z)} ${r.type} ${r.name.replace("*", "wildcard")}`), "AWS::Route53::RecordSet", { HostedZoneId: ref(zone(z)), Name: r.name, Type: r.type, TTL: String(r.ttl), ResourceRecords: r.values });
   }
 
   const dnsOption = (on: boolean | undefined) => (on ? { AllowDnsResolutionFromRemoteVpc: true } : undefined);

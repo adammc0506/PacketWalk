@@ -89,6 +89,7 @@ export function VpcPage({ id, tab = "details" }: { id: string; tab?: string }) {
           ["Route tables", tables.length],
           ["DNS resolution", <a href={awsHref("vpcs", id, "dns")}>{vpc.enableDnsSupport === false ? "Disabled" : "Enabled"}</a>],
           ["DNS hostnames", <a href={awsHref("vpcs", id, "dns")}>{vpc.enableDnsHostnames ? "Enabled" : "Disabled"}</a>],
+          ["Private hosted zones", aws.zonesOfVpc(t, id).length ? aws.zonesOfVpc(t, id).map((z, i) => <span key={z.id}>{i > 0 && ", "}<a href={awsHref("hostedzones", z.id)}>{z.name}</a></span>) : "None"],
           ["DHCP option set", <DhcpSetName vpc={vpc} />],
           ["Amazon DNS server", <><span className="mono">{aws.dnsServerIp(vpc)}</span>{vpc.enableDnsSupport === false && " (not answering)"}</>],
         ]} />
@@ -127,7 +128,7 @@ function Settings({ vpc }: { vpc: aws.Vpc }) {
       <Toggle checked={dnsSupport} onChange={setSupport} label="DNS resolution" />
       <p className="hint">The attribute <code>enableDnsSupport</code>: the Amazon DNS server answers this VPC, at <span className="mono">{aws.dnsServerIp(vpc)}</span> and 169.254.169.253. On unless you turn it off.</p>
       <Toggle checked={dnsHostnames} onChange={setHostnames} label="DNS hostnames" />
-      <p className="hint">The attribute <code>enableDnsHostnames</code>: with both on, instances with a public address get a public DNS name, and the Amazon DNS server resolves their private names. Off in a VPC you create, and it needs DNS resolution.</p>
+      <p className="hint">The attribute <code>enableDnsHostnames</code>: with both on, instances with a public address get a public DNS name, the Amazon DNS server resolves their private names, and it uses the VPC's <a href={awsHref("hostedzones")}>private hosted zones</a>. Off in a VPC you create, and it needs DNS resolution.</p>
       <p className="hint">Instances pick up another DHCP option set within a few hours, when they renew their lease. Here they have it at once. <a href={awsHref("dhcpoptions")}>DHCP option sets</a></p>
       <div className="actions"><button className="cmd primary" type="submit" disabled={unchanged}>Save</button></div>
     </form>

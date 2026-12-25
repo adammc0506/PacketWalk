@@ -1,6 +1,7 @@
 // The terminal on a simulated instance: familiar commands, answered by the packet walk. Nothing is sent.
 import { broadcastOf, flag, gatewayOf, maskOf, parseCurl, tokens } from "../shared/shell";
 import { CHECK_IP, dnsSettings, INTERNET_HOSTS, privateDnsName, publicDnsName, queryDns } from "./dns";
+import { zonesOfVpc } from "./hostedZones";
 import { publicIpOf, subnetOf } from "./instances";
 import { networkAclFor, networkAclVerdict } from "./networkAcls";
 import { otherVpcId, peeringsOf } from "./peering";
@@ -76,7 +77,7 @@ export function runAwsCommand(t: AwsTopology, instanceId: string, line: string):
   switch (cmdRaw.toLowerCase()) {
     case "help":
       return { lines: ["Commands on this simulated instance:", ...AWS_COMMANDS.filter((c) => !c.os || c.os === (win ? "Windows" : "Linux")).map((c) => `  ${c.usage}`),
-        `Hosts are IPv4 addresses, or one of the simulated names on the internet: ${Object.keys(INTERNET_HOSTS).join(", ")}.`, "Instances have DNS names too, once their VPC has DNS hostnames on: see an instance's Details tab.", `curl${win ? ".exe" : ""} https://${CHECK_IP} shows the public address your internet traffic leaves from.`] };
+        `Hosts are IPv4 addresses, or one of the simulated names on the internet: ${Object.keys(INTERNET_HOSTS).join(", ")}.`, "Instances have DNS names too, once their VPC has DNS hostnames on: see an instance's Details tab. So have the records of a private hosted zone associated with the VPC.", `curl${win ? ".exe" : ""} https://${CHECK_IP} shows the public address your internet traffic leaves from.`] };
     case "clear":
     case "cls":
       return { lines: [], clear: true };
@@ -191,8 +192,15 @@ function nslookup(t: AwsTopology, i: Instance, args: string[], win: boolean): Aw
   if ("unknown" in answer) return { ...test, lines: [note(answer.unknown)] };
   const asked = name.toLowerCase().replace(/\.$/, "");
   const head = [`Server:  ${win ? "UnKnown" : server}`, `Address:  ${server}${win ? "" : "#53"}`, ""];
+  // The name is there, without an address (NODATA). Linux says so; Windows only repeats the name.
+  if ("missing" in answer && answer.noData) return { ...test, lookup: { name: asked, addresses: [] }, lines: [...head, win ? `Name:    ${full}` : `*** Can't find ${asked}: No answer`, "", note(answer.missing)] };
   if ("missing" in answer) return { ...test, lookup: { name: asked, addresses: [] }, lines: [...head, win ? `*** UnKnown can't find ${asked}: Non-existent domain` : `** server can't find ${asked}: NXDOMAIN`, "", note(answer.missing)] };
-  return { ...test, lookup: { name: asked, addresses: [answer.address] }, lines: [...head, "Non-authoritative answer:", `Name:    ${full}`, `Address: ${answer.address}`] };
+  const addresses = answer.addresses ?? [answer.address];
+  const cnames = answer.cnames ?? [];
+  const final = cnames.length ? cnames[cnames.length - 1][1] : full;
+  const more = answer.note ? ["", note(answer.note)] : [];
+  if (win) return { ...test, lookup: { name: asked, addresses }, lines: [...head, "Non-authoritative answer:", `Name:    ${final}`, addresses.length > 1 ? `Addresses:  ${addresses.join("\n          ")}` : `Address: ${addresses[0]}`, ...(cnames.length ? [`Aliases:  ${cnames.map(([from]) => from).join("\n          ")}`] : []), ...more] };
+  return { ...test, lookup: { name: asked, addresses }, lines: [...head, "Non-authoritative answer:", ...cnames.map(([from, to]) => `${from}\tcanonical name = ${to}.`), ...addresses.flatMap((ip) => [`Name:    ${final}`, `Address: ${ip}`]), ...more] };
 }
 
 /**
@@ -244,6 +252,8 @@ export function exampleCommands(t: AwsTopology, i: Instance): string[] {
   const others = near.length || !vpcId ? near : runningIn([...peeringsOf(t, vpcId).filter((p) => p.status === "active").map((p) => otherVpcId(p, vpcId)), ...t.vpcs.filter((v) => v.id !== vpcId && shareTransitGateway(t, vpcId, v.id)).map((v) => v.id)]);
   const tcpPort = (x: Instance) => x.listening.find((l) => l.protocol === "tcp")?.port;
   const peer = others.find(tcpPort) ?? others[0];
+  /** A record this instance can look up, from the first private hosted zone that has one. */
+  const zoneName = vpcId ? zonesOfVpc(t, vpcId).flatMap((z) => z.records).find((r) => !r.name.startsWith("*"))?.name : undefined;
   const win = i.os === "Windows";
   const curl = win ? "curl.exe" : "curl";
   const ip = peer?.networkInterface.privateIp;
@@ -253,7 +263,7 @@ export function exampleCommands(t: AwsTopology, i: Instance): string[] {
     win ? "ipconfig /all" : "ip addr",
     ...(ip ? [`ping ${ip}`] : []),
     ...(port ? [win ? `Test-NetConnection ${ip} -Port ${port}` : `nc -zv ${ip} ${port}`, ...(port === 22 || port === 3389 ? [] : [`${curl} -v ${url}`])] : []),
-    ...(peer ? [privateDnsName(peer), publicDnsName(t, peer)] : []).flatMap((name) => { const found = name && queryDns(t, i, name).answer; return found && "address" in found ? [`nslookup ${name}`] : []; }),
+    ...[...(peer ? [privateDnsName(peer), publicDnsName(t, peer)] : []), zoneName].flatMap((name) => { const found = name && queryDns(t, i, name).answer; return found && "address" in found ? [`nslookup ${name}`] : []; }),
     `nslookup ${CHECK_IP}`,
     `${curl} https://${CHECK_IP}`,
     win ? `tracert ${CHECK_IP}` : `sudo traceroute -T -p 443 ${CHECK_IP}`,

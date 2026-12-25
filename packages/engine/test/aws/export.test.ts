@@ -65,6 +65,11 @@ function everything() {
   const dopt = go((t) => aws.createDhcpOptions(t, { name: "corp", domainNameServers: ["10.0.1.53", "AmazonProvidedDNS"], domainName: "corp.example", ntpServers: ["169.254.169.123"], netbiosNameServers: ["10.0.1.54"], netbiosNodeType: 2 }));
   go((t) => aws.associateDhcpOptions(t, vpc, dopt));
   go((t) => aws.associateDhcpOptions(t, data, aws.NO_DHCP_OPTIONS));
+  const zone = go((t) => aws.createHostedZone(t, { name: "corp.example", vpcId: vpc, comment: "Internal: names" }));
+  go((t) => aws.associateVpcWithZone(t, zone, data));
+  go((t) => aws.setTags(t, zone, [{ key: "team", value: "net" }]));
+  go((t) => aws.saveRecord(t, zone, { name: "db.corp.example", type: "A", ttl: 300, values: ["10.1.2.10", "10.1.2.11"] }));
+  go((t) => aws.saveRecord(t, zone, { name: "*.corp.example", type: "CNAME", ttl: 60, values: ["db.corp.example"] }));
   const dark = go((t) => aws.createVpc(t, { name: "dark", cidr: "10.8.0.0/16" }));
   go((t) => aws.modifyVpcAttribute(t, dark, "enableDnsHostnames", true));
   go((t) => aws.modifyVpcAttribute(t, dark, "enableDnsSupport", false));
@@ -104,6 +109,8 @@ const REFERENCE: Record<string, string> = {
   SubnetNetworkAclAssociation: "NetworkAclId! SubnetId!",
   PrefixList: "AddressFamily! Entries MaxEntries PrefixListName! Tags",
   Instance: "ImageId InstanceType NetworkInterfaces Tags",
+  "AWS::Route53::HostedZone": "HostedZoneConfig HostedZoneFeatures HostedZoneTags Name QueryLoggingConfig VPCs",
+  "AWS::Route53::RecordSet": "AliasTarget Comment HostedZoneId HostedZoneName Name! ResourceRecords SetIdentifier TTL Type!",
 };
 
 type Resource = { Type: string; DependsOn?: string | string[]; Properties?: Record<string, any> };
@@ -273,6 +280,8 @@ const ARGUMENTS: Record<string, string> = {
   aws_ec2_managed_prefix_list: "address_family entry.cidr entry.description max_entries name tags",
   aws_instance: "ami associate_public_ip_address instance_type private_ip subnet_id tags vpc_security_group_ids",
   aws_ec2_instance_state: "instance_id state",
+  aws_route53_zone: "comment name tags vpc.vpc_id",
+  aws_route53_record: "name records ttl type zone_id",
 };
 const META = ["depends_on", "lifecycle.ignore_changes"];
 const argumentsOf = (b: HclBody, prefix = ""): string[] => [...[...b.attrs.keys()].map((k) => prefix + k), ...b.blocks.flatMap((x) => argumentsOf(x.body, `${prefix}${x.type}.`))];
@@ -350,6 +359,25 @@ describe("Terraform export", () => {
     expect(of("aws_vpc").map((v) => [v.get("enable_dns_support"), v.get("enable_dns_hostnames")])).toEqual([[undefined, "true"], [undefined, "true"], ["false", undefined]]);
     expect(of("aws_vpc_dhcp_options_association").map((a) => a.get("dhcp_options_id"))).toEqual(["aws_vpc_dhcp_options.corp.id", '"default"']);
     for (const text of [aws.toCloudFormation(t), aws.toTerraform(t)]) expect(text).toContain("DNS hostnames are on in PacketWalk, but can't be deployed");
+  });
+
+  it("writes private hosted zones with their VPCs, and never one that would become public", () => {
+    const { t, vpc, data } = everything();
+    const { Resources: r } = template(t);
+    const [id, zone] = Object.entries(r).find(([, x]) => x.Type === "AWS::Route53::HostedZone")!;
+    expect(zone.Properties).toMatchObject({ Name: "corp.example", HostedZoneConfig: { Comment: "Internal: names" }, VPCs: [{ VPCId: { Ref: ofType(r, "VPC")[0].id }, VPCRegion: "eu-west-2" }, { VPCId: { Ref: "VpcData" }, VPCRegion: "eu-west-2" }], HostedZoneTags: [{ Key: "team", Value: "net" }] });
+    expect(Object.values(r).filter((x) => x.Type === "AWS::Route53::RecordSet").map((x) => x.Properties)).toEqual([
+      { HostedZoneId: { Ref: id }, Name: "db.corp.example", Type: "A", TTL: "300", ResourceRecords: ["10.1.2.10", "10.1.2.11"] },
+      { HostedZoneId: { Ref: id }, Name: "*.corp.example", Type: "CNAME", TTL: "60", ResourceRecords: ["db.corp.example"] },
+    ]);
+    const { of } = config(t);
+    expect(of("aws_route53_zone")[0].body.blocks.map((b) => [b.type, show(b.body.attrs.get("vpc_id")!)])).toEqual([["vpc", expect.stringMatching(/^aws_vpc\.\w+\.id$/)], ["vpc", "aws_vpc.data.id"]]);
+    expect(of("aws_route53_record").map((x) => [x.name, x.get("zone_id"), x.get("records")])).toEqual([["corp_example_a_db_corp_example", "aws_route53_zone.corp_example.zone_id", '["10.1.2.10", "10.1.2.11"]'], ["corp_example_cname_wildcard_corp_example", "aws_route53_zone.corp_example.zone_id", '["db.corp.example"]']]);
+    const lone = { ...t, vpcs: t.vpcs.filter((v) => v.id !== vpc && v.id !== data), hostedZones: t.hostedZones };
+    for (const text of [aws.toCloudFormation({ ...aws.emptyTopology(), vpcs: lone.vpcs, hostedZones: lone.hostedZones, networkAcls: [], securityGroups: [] }), aws.toTerraform({ ...aws.emptyTopology(), hostedZones: lone.hostedZones })]) {
+      expect(text).toContain("Left out: the private hosted zone corp.example");
+      expect(text).not.toMatch(/Route53::|aws_route53/);
+    }
   });
 
   it("changes nothing in the network", () => {

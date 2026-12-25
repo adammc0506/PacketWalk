@@ -2,6 +2,7 @@
 import { dnsServerIp } from "./cidr";
 import { nameTag, noDhcpOptions, noVpc, replace, tagProblem } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
+import { inDomain, lookInZone, vpcsOfZone, zoneForName, zonesOfVpc } from "./hostedZones";
 import { publicIpOf, subnetOf } from "./instances";
 import { activePeering } from "./peering";
 import { labelOf, nameOf, newId, REGION, type AwsTopology, type DhcpOptions, type Instance, type Vpc, type VpcPeeringConnection } from "./topology";
@@ -161,16 +162,68 @@ function seesPrivate(t: AwsTopology, asker: Vpc, home: Vpc): boolean {
 
 // -- Answers
 
-/** `missing`: there's no such name. `unknown`: PacketWalk can't tell. */
-export type DnsAnswer = { address: string } | { missing: string } | { unknown: string };
+/**
+ * `missing`: no address, because there's no such name, or (`noData`) a name without an address record. `unknown`: PacketWalk can't tell.
+ * `addresses` is there when a record has several, `cnames` when CNAME records led on: each name, and the one it's an alias of. `note` is worth telling although the answer is fine.
+ */
+export type DnsAnswer = { address: string; addresses?: string[]; cnames?: [string, string][]; note?: string } | { missing: string; noData?: true } | { unknown: string };
 
 const PRIVATE_NAME = new RegExp(`^ip-(\\d{1,3}-\\d{1,3}-\\d{1,3}-\\d{1,3})\\.${INTERNAL_DOMAIN.replace(/\./g, "\\.")}$`);
 const RESOURCE_NAME = new RegExp(`^i-[0-9a-f]+\\.${INTERNAL_DOMAIN.replace(/\./g, "\\.")}$`);
 const PUBLIC_NAME = new RegExp(`^ec2-(\\d{1,3}-\\d{1,3}-\\d{1,3}-\\d{1,3})\\.${REGION.code}\\.compute\\.amazonaws\\.com$`);
 const undash = (s: string) => s.replace(/-/g, ".");
 
+/**
+ * With DNS hostnames on, the Amazon DNS server has rules of its own for these domains, beside one for each private hosted zone of the VPC:
+ * https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-overview-forward-vpc-to-network-autodefined-rules.html
+ * Of the rules that match a name, "the rule that contains the most specific domain name" counts: resolver-overview-forward-vpc-to-network-domain-name-matches.html, in the same guide.
+ */
+const AMAZON_DOMAINS = [INTERNAL_DOMAIN, `${REGION.code}.compute.amazonaws.com`];
+
+/**
+ * What the VPC's private hosted zones say about a name, or undefined when none is about it: then it's "resolved as a regular DNS query". `path` holds the CNAME records followed so far.
+ * https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/hosted-zone-private-considerations.html, also for both DNS attributes being needed.
+ */
+function privateAnswer(t: AwsTopology, name: string, asker: Vpc, path: string[]): DnsAnswer | undefined {
+  const zone = dnsNamesOn(asker) ? zoneForName(zonesOfVpc(t, asker.id), name) : undefined;
+  const amazon = AMAZON_DOMAINS.find((d) => inDomain(name, d));
+  if (!zone || (amazon && amazon.length > zone.name.length)) return undefined;
+  if (amazon === zone.name) return { unknown: `AWS's documentation doesn't say whether the private hosted zone ${zone.name} or Amazon's own names in that domain come first.` };
+  const found = lookInZone(zone, name);
+  // "VPC Resolver returns NXDOMAIN (non-existent domain) to the client and doesn't retry the query against public DNS." The option that changes that, public DNS fallback, is off by default and isn't simulated.
+  if (found === "no-name") return { missing: `The private hosted zone ${zone.name} has no record for ${name}. It answers for the whole domain in this VPC, so public DNS isn't asked.` };
+  if (found === "no-data") return { missing: `${name} is the private hosted zone itself, which has no A record of its own: only NS and SOA records.`, noData: true };
+  if (found === "unsettled") return { unknown: `A wildcard record of the private hosted zone ${zone.name} covers ${name}, but the zone also has a record at or below a name in between. AWS's documentation doesn't say what happens then.` };
+  if (found.type === "A") return { address: found.values[0], ...(found.values.length > 1 ? { addresses: found.values } : {}) };
+  // The server follows the alias like any other question, also into another zone (hosted-zone-private-public-dns-fallback.html, "Considerations") or to public DNS.
+  const [to] = found.values;
+  if (to === name || path.includes(to)) return { unknown: `The CNAME records lead round in a circle: ${[...path, name, to].join(", ")}. AWS's documentation doesn't say what comes back then.` };
+  const next = answer(t, to, asker, [...path, name]);
+  const lead = `${name} is a CNAME record for ${to}. `;
+  return "address" in next ? { ...next, cnames: [[name, to], ...(next.cnames ?? [])] } : "missing" in next ? { ...next, missing: lead + next.missing } : { unknown: lead + next.unknown };
+}
+
+/** Why a private hosted zone that has the name wasn't used, if there's one. */
+function unusedZone(t: AwsTopology, name: string, asker: Vpc | undefined): string | undefined {
+  const own = asker && zoneForName(zonesOfVpc(t, asker.id), name);
+  if (own) return dnsNamesOn(asker) ? undefined : `The private hosted zone ${own.name} isn't used, because ${labelOf(asker)} needs both DNS resolution (enableDnsSupport) and DNS hostnames (enableDnsHostnames) on for that. Turn them on under Edit VPC settings.`;
+  const other = zoneForName(t.hostedZones, name);
+  if (!other) return undefined;
+  if (!asker) return `A DNS server outside AWS doesn't see the private hosted zone ${other.name}. Only the Amazon DNS server of an associated VPC does.`;
+  return `The private hosted zone ${other.name} isn't associated with ${labelOf(asker)}${vpcsOfZone(t, other).length ? `, only with ${vpcsOfZone(t, other).map(labelOf).join(", ")}` : ""}.`;
+}
+
 /** What a full name (lower case, no final dot) gives. `asker` is the VPC whose Amazon DNS server is asked, or undefined for a DNS server outside AWS. */
-function answer(t: AwsTopology, name: string, asker: Vpc | undefined): DnsAnswer {
+function answer(t: AwsTopology, name: string, asker: Vpc | undefined, path: string[] = []): DnsAnswer {
+  const own = asker && privateAnswer(t, name, asker, path);
+  if (own) return own;
+  const note = unusedZone(t, name, asker);
+  const found = regularAnswer(t, name, asker);
+  return !note ? found : "address" in found ? { ...found, note } : "unknown" in found ? { unknown: `${note} ${found.unknown}` } : found;
+}
+
+/** Without private hosted zones: instances' names, and public DNS. */
+function regularAnswer(t: AwsTopology, name: string, asker: Vpc | undefined): DnsAnswer {
   if (Object.hasOwn(INTERNET_HOSTS, name)) return { address: INTERNET_HOSTS[name] };
   const publicIp = PUBLIC_NAME.exec(name)?.[1];
   if (publicIp) {

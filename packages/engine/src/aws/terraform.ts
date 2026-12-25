@@ -2,10 +2,11 @@
 // https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/ (vpc, vpc_ipv4_cidr_block_association, subnet, internet_gateway, eip, nat_gateway,
 // route_table, default_route_table, route, route_table_association, security_group, default_security_group, vpc_security_group_ingress_rule and _egress_rule, network_acl,
 // default_network_acl, ec2_managed_prefix_list, vpc_dhcp_options, vpc_dhcp_options_association, vpc_peering_connection, ec2_transit_gateway, ec2_transit_gateway_vpc_attachment,
-// ec2_transit_gateway_route_table, _route_table_association, _route_table_propagation and _route, instance and ec2_instance_state).
+// ec2_transit_gateway_route_table, _route_table_association, _route_table_propagation and _route, route53_zone, route53_record, instance and ec2_instance_state).
 import { cidrCovers } from "./cidr";
-import { blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
+import { blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
 import { peeringDns } from "./dns";
+import { vpcsOfZone } from "./hostedZones";
 import { gatewayOf } from "./internetGateways";
 import { isMain } from "./routes";
 import { isDefaultGroup } from "./securityGroups";
@@ -46,7 +47,7 @@ export function toTerraform(topology: AwsTopology): string {
   // An identifier has to be unique for its resource type only.
   const names = (type: string, fallback: string) => { const name = namesById(uniqueNames(identifier), (r: Resource) => nameWords(r).replace(/[^A-Za-z0-9]+/g, " ").trim() || fallback); return (r: Resource) => `${type}.${name(r)}`; };
   const vpc = names("aws_vpc", "vpc"), subnet = names("aws_subnet", "subnet"), gateway = names("aws_internet_gateway", "igw"), eip = names("aws_eip", "eip"), nat = names("aws_nat_gateway", "nat"),
-    list = names("aws_ec2_managed_prefix_list", "list"), dhcp = names("aws_vpc_dhcp_options", "dhcp"), instance = names("aws_instance", "instance"), peering = names("aws_vpc_peering_connection", "peering"),
+    list = names("aws_ec2_managed_prefix_list", "list"), dhcp = names("aws_vpc_dhcp_options", "dhcp"), zone = names("aws_route53_zone", "zone"), instance = names("aws_instance", "instance"), peering = names("aws_vpc_peering_connection", "peering"),
     tgw = names("aws_ec2_transit_gateway", "tgw"), tgwAttachment = names("aws_ec2_transit_gateway_vpc_attachment", "attachment"), tgwTable = names("aws_ec2_transit_gateway_route_table", "tgw_rtb"),
     table = names("aws_route_table", "rtb"), mainTable = names("aws_default_route_table", "main"), group = names("aws_security_group", "group"), defaultGroup = names("aws_default_security_group", "default"),
     acl = names("aws_network_acl", "acl"), defaultAcl = names("aws_default_network_acl", "default");
@@ -87,6 +88,15 @@ export function toTerraform(topology: AwsTopology): string {
     const set = t.dhcpOptions.find((d) => d.id === v.dhcpOptionsId);
     // "or `default` to associate no DHCP options with the VPC": https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_AssociateDhcpOptions.html
     resource(`aws_vpc_dhcp_options_association.${vpc(v).split(".")[1]}`, [["vpc_id", `${vpc(v)}.id`], ["dhcp_options_id", set ? `${dhcp(set)}.id` : str("default")]]);
+  }
+
+  const recordName = uniqueNames(identifier);
+  for (const z of t.hostedZones) {
+    const vpcs = vpcsOfZone(t, z);
+    if (!vpcs.length) { comment(LONE_ZONE_TEXT(z)); continue; }
+    // Without a comment the provider writes one of its own.
+    resource(zone(z), [["name", str(z.name)], ["comment", str(z.comment ?? "")], tagsOf(z.tags), ...vpcs.map((v): Item => ({ block: "vpc", items: [["vpc_id", `${vpc(v)}.id`]] }))]);
+    for (const r of z.records) resource(`aws_route53_record.${recordName(`${zone(z).split(".")[1]} ${r.type} ${r.name.replace("*", "wildcard")}`)}`, [["zone_id", `${zone(z)}.zone_id`], ["name", str(r.name)], ["type", str(r.type)], ["ttl", r.ttl], ["records", refs(r.values.map(str))]]);
   }
 
   const dnsBlock = (block: string, on: boolean): Item[] => (on ? [{ block, items: [["allow_remote_vpc_dns_resolution", true]] }] : []);

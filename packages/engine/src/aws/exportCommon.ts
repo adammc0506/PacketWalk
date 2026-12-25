@@ -5,7 +5,7 @@ import { isDefaultGroup, isStaleRule } from "./securityGroups";
 import { gatewayOf } from "./internetGateways";
 import { newDefaultNetworkAcl } from "./defaults";
 import { routeState } from "./routes";
-import { labelOf, shownName, type AwsTopology, type Instance, type NetworkAcl, type OperatingSystem, type Resource, type Route, type RouteTable, type SecurityGroup, type SecurityGroupRule, type TrafficMatch, type TransitGateway, type TransitGatewayRouteTable, type Vpc, type VpcPeeringConnection } from "./topology";
+import { labelOf, shownName, type AwsTopology, type HostedZone, type Instance, type NetworkAcl, type OperatingSystem, type Resource, type Route, type RouteTable, type SecurityGroup, type SecurityGroupRule, type TrafficMatch, type TransitGateway, type TransitGatewayRouteTable, type Vpc, type VpcPeeringConnection } from "./topology";
 
 /**
  * Systems Manager public parameters that always hold the newest image's id. PacketWalk's instances have no image, and an exported one needs one.
@@ -83,6 +83,9 @@ export const staleText = (g: SecurityGroup, n: number): string => `Left out: ${n
  */
 export const dnsAttributes = (v: Vpc) => ({ support: v.enableDnsSupport === false ? false : undefined, hostnames: dnsNamesOn(v) ? true : undefined, dropped: v.enableDnsSupport === false && !!v.enableDnsHostnames });
 export const HOSTNAMES_TEXT = (v: Vpc): string => `${commentText(v)}: DNS hostnames are on in PacketWalk, but can't be deployed while DNS resolution is off.`;
+
+/** A hosted zone needs a VPC to be private. "VPCs" left out would make a public zone (aws-resource-route53-hostedzone.html), so one whose VPCs are all gone isn't exported. */
+export const LONE_ZONE_TEXT = (z: HostedZone): string => `Left out: the private hosted zone ${commentText(z)}. Its VPCs were deleted, and without one it would be public.`;
 
 const traffic = ({ protocol, from, to }: TrafficMatch) => [protocol, from, to];
 
