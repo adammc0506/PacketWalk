@@ -1,7 +1,7 @@
 // Which route table a subnet uses, what's in it, and which route a packet takes.
 import { cidrContains, parseCidr, type Cidr } from "../shared/ip";
 import { serviceOf } from "./services";
-import { gatewayEndpoints, type AwsTopology, type Route, type RouteTable, type Subnet, type Vpc } from "./topology";
+import { gatewayEndpoints, type AwsTopology, type InternetGateway, type Route, type RouteTable, type Subnet, type Vpc } from "./topology";
 
 /**
  * All routes in a table, most specific first. Every table has a local route for each of the VPC's CIDR blocks, so adding a block adds
@@ -41,6 +41,14 @@ export function associationsOf(t: AwsTopology, rt: RouteTable): { explicit: Subn
     implicit: isMain(t, rt) ? t.subnets.filter((s) => s.vpcId === rt.vpcId && !s.routeTableId) : [],
   };
 }
+
+/**
+ * The route table associated with an internet gateway, which AWS then calls a gateway route table, and the association an edge association:
+ * https://docs.aws.amazon.com/vpc/latest/userguide/gateway-route-tables.html
+ */
+export const gatewayTableOf = (t: AwsTopology, igw: InternetGateway): RouteTable | undefined => t.routeTables.find((r) => r.id === igw.routeTableId);
+/** The internet gateway a table is associated with. */
+export const edgeGatewayOf = (t: AwsTopology, rt: RouteTable): InternetGateway | undefined => t.internetGateways.find((g) => g.routeTableId === rt.id);
 
 /** The routes that apply to a subnet, and why. */
 export function effectiveRoutes(t: AwsTopology, subnet: Subnet): { table: RouteTable; explicit: boolean; routes: Route[] } | undefined {
@@ -88,6 +96,17 @@ export function routeState(t: AwsTopology, rt: RouteTable, { target }: Route): "
 export function isPublicSubnet(t: AwsTopology, subnet: Subnet): boolean {
   const table = routeTableFor(t, subnet)?.table;
   return !!table?.routes.some((r) => r.target.type === "internet-gateway" && routeState(t, table, r) === "active");
+}
+
+/** Whether what leaves the subnet can get to an internet gateway: directly, or through a firewall endpoint whose own subnet leads there (https://docs.aws.amazon.com/network-firewall/latest/developerguide/arch-single-zone-igw.html). Such a subnet isn't public in the sense above. */
+export function leadsToInternetGateway(t: AwsTopology, subnet: Subnet): boolean {
+  if (isPublicSubnet(t, subnet)) return true;
+  const table = routeTableFor(t, subnet)?.table;
+  return !!table?.routes.some(({ target }) => {
+    const at = target.type === "firewall-endpoint" ? t.networkFirewalls.flatMap((f) => f.interfaces).find((n) => n.endpointId === target.id) : undefined;
+    const next = at && t.subnets.find((s) => s.id === at.subnetId);
+    return !!next && isPublicSubnet(t, next);
+  });
 }
 
 export const targetLabel = (r: Route): string => (r.target.type === "local" ? "local" : r.target.id);

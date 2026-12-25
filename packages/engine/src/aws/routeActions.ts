@@ -3,7 +3,7 @@ import type { Cidr } from "../shared/ip";
 import { canonicalCidr, cidrCovers } from "./cidr";
 import { noEndpoint, noGateway, noNatGateway, noPeering, noTable, QUOTAS, replace } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
-import { RESERVED_DESTINATION, routesOf, targetLabel } from "./routes";
+import { edgeGatewayOf, RESERVED_DESTINATION, routesOf, targetLabel } from "./routes";
 import type { AwsTopology, Route, RouteTable, RouteTarget } from "./topology";
 
 /** The API has a parameter per kind of target, and a route has one target: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateRoute.html */
@@ -69,6 +69,20 @@ function insideVpcProblem(t: AwsTopology, rt: RouteTable, cidr: Cidr, target: Ro
   return t.subnets.some((s) => s.vpcId === rt.vpcId && s.cidr === cidr) ? null : bad("Its destination must be the whole CIDR block of one of the VPC's subnets.");
 }
 
+/**
+ * What a gateway route table can't have. "You can only specify `local`, a Gateway Load Balancer endpoint, or a network interface as a target", "You cannot specify a prefix list as a destination" and "You cannot add routes to any CIDR blocks outside of the
+ * ranges in your VPC, including ranges larger than the individual VPC CIDR blocks": https://docs.aws.amazon.com/vpc/latest/userguide/gateway-route-tables.html. A firewall's endpoint is of the first kind (see `targetProblem`), and the page gives no error codes.
+ * Inside the VPC the destination has to be a whole subnet's block, as in any table: see `insideVpcProblem`.
+ */
+export function gatewayRouteProblem(t: AwsTopology, rt: RouteTable, { destination, target, prefixListId }: Route): AwsError | null {
+  const bad = (message: string) => refuse("InvalidParameterValue", message).error;
+  if (target.type === "local") return null;
+  if (prefixListId) return bad(`${rt.id} can't have the route to ${prefixListId}: a gateway route table can't have a prefix list as a destination.`);
+  if (target.type !== "firewall-endpoint") return bad(`${rt.id} can't have the route for ${destination} to ${target.id}: in a gateway route table a route can only go to a Gateway Load Balancer endpoint, such as a firewall's, or a network interface.`);
+  const blocks = t.vpcs.find((v) => v.id === rt.vpcId)?.cidrs ?? [];
+  return blocks.some((b) => cidrCovers(b, destination)) ? null : bad(`${rt.id} can't have the route for ${destination}: in a gateway route table every destination has to be inside the VPC, ${blocks.join(" or ")}.`);
+}
+
 /** The destination is stored in canonical form: 100.68.0.18/18 becomes 100.68.0.0/18 (API_CreateRoute.html). */
 export function createRoute(t: AwsTopology, routeTableId: string, input: { destination: string } & TargetInput): Result {
   const rt = t.routeTables.find((r) => r.id === routeTableId);
@@ -76,7 +90,7 @@ export function createRoute(t: AwsTopology, routeTableId: string, input: { desti
   const destination = canonicalCidr(input.destination);
   if (!destination) return refuse("InvalidParameterValue", `Value (${input.destination.trim()}) for parameter destinationCidrBlock is invalid. This is not a valid IPv4 CIDR block, such as 0.0.0.0/0. A single address needs /32.`);
   const target = targetOf(input);
-  const problem = destinationProblem(destination, routesOf(t, rt)) ?? insideVpcProblem(t, rt, destination, target) ?? targetProblem(t, rt, target);
+  const problem = destinationProblem(destination, routesOf(t, rt)) ?? (edgeGatewayOf(t, rt) ? gatewayRouteProblem(t, rt, { destination, target }) : null) ?? insideVpcProblem(t, rt, destination, target) ?? targetProblem(t, rt, target);
   if (problem) return { error: problem };
   if (routesOf(t, rt).length >= QUOTAS.routesPerRouteTable) return refuse("RouteLimitExceeded", `${routeTableId} has reached the default quota of ${QUOTAS.routesPerRouteTable} routes. Local routes count too.`);
   const route: Route = { destination, target };
@@ -100,7 +114,7 @@ export function replaceRoute(t: AwsTopology, routeTableId: string, destination: 
   const found = addedRoute(t, routeTableId, destination);
   if (found.error) return { error: found.error };
   const target = targetOf(typeof to === "string" ? { gatewayId: to } : to);
-  const problem = insideVpcProblem(t, found.rt, destination, target) ?? targetProblem(t, found.rt, target);
+  const problem = (edgeGatewayOf(t, found.rt) ? gatewayRouteProblem(t, found.rt, { destination, target }) : null) ?? insideVpcProblem(t, found.rt, destination, target) ?? targetProblem(t, found.rt, target);
   if (problem) return { error: problem };
   return { topology: { ...t, routeTables: replace(t.routeTables, routeTableId, { routes: found.rt.routes.map((r) => (r.destination === destination ? { destination, target } : r)) }) } };
 }

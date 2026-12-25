@@ -6,7 +6,7 @@ import { nameTag, noInstance, noLoadBalancer, noSubnet, noTargetGroup, noVpc, QU
 import { refuse, type AwsError, type Result } from "./errors";
 import { availableAddresses, freePublicIp, groupsProblem, privateIpProblem, subnetOf, usedIps } from "./instances";
 import { gatewayOf } from "./internetGateways";
-import { isPublicSubnet } from "./routes";
+import { leadsToInternetGateway } from "./routes";
 import { labelOf, REGION, type AwsTopology, type HealthCheck, type Listener, type ListenerAction, type ListenerRule, type LoadBalancer, type NetworkProtocol, type Subnet, type TargetGroup } from "./topology";
 
 export const isNetwork = (l: LoadBalancer): boolean => l.type === "network";
@@ -213,7 +213,7 @@ export const crossesZones = (l: LoadBalancer, g: TargetGroup): boolean => g.cros
 export function loadBalancerWarnings(t: AwsTopology, l: LoadBalancer): string[] {
   const subnets = loadBalancerSubnets(t, l);
   // "You must specify public subnets for your load balancer" (load-balancer-troubleshooting.html, "Clients cannot connect to an internet-facing load balancer").
-  const hidden = l.scheme === "internet-facing" ? subnets.filter((s) => !isPublicSubnet(t, s)) : [];
+  const hidden = l.scheme === "internet-facing" ? subnets.filter((s) => !leadsToInternetGateway(t, s)) : [];
   // "at least a `/27` bitmask [...] and at least eight free IP addresses per subnet" (application-load-balancers.html).
   // The page is about Application Load Balancers: the guide for the other kind has no such rule.
   const small = isNetwork(l) ? [] : subnets.filter((s) => Number(s.cidr.split("/")[1]) > 27);

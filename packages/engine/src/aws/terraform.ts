@@ -13,7 +13,7 @@ import { vpcsOfRule } from "./resolver";
 import { firewallEndpoint } from "./networkFirewall";
 import { portBounds } from "./firewallInspection";
 import { gatewayOf } from "./internetGateways";
-import { isMain } from "./routes";
+import { gatewayTableOf, isMain } from "./routes";
 import { isDefaultGroup } from "./securityGroups";
 import { isAwsManagedList, serviceOf } from "./services";
 import { policyDocument } from "./vpcEndpoints";
@@ -298,6 +298,11 @@ export function toTerraform(topology: AwsTopology): string {
     if (!rt) continue;
     const id = !isMain(t, rt) ? `${table(rt)}.id` : `${vpcOf(rt.vpcId)}.default_route_table_id`;
     resource(`aws_route_table_association.${subnet(s).split(".")[1]}`, [["subnet_id", `${subnet(s)}.id`], ["route_table_id", id]]);
+  }
+  // An edge association is the same resource, with `gateway_id` instead of `subnet_id`. The gateway's own `vpc_id` attaches it first.
+  for (const g of t.internetGateways) {
+    const rt = gatewayTableOf(t, g);
+    if (rt) resource(`aws_route_table_association.${gateway(g).split(".")[1]}`, [["gateway_id", `${gateway(g)}.id`], ["route_table_id", `${table(rt)}.id`]]);
   }
 
   // -- Endpoints and buckets. AWS adds the endpoint's routes itself.

@@ -150,7 +150,7 @@ export function InstancePage({ id, tab = "details" }: { id: string; tab?: string
             ["Availability Zone", subnet?.az ?? "–"],
             ["Subnet type", subnet && aws.isPublicSubnet(t, subnet) ? "Public" : "Private"],
           ]} />
-          {publicIp && subnet && !aws.isPublicSubnet(t, subnet) && <div className="banner aws-after">This instance has a public address, but its subnet has no route to an attached internet gateway. The internet can't be reached until it has one.</div>}
+          {publicIp && subnet && !aws.leadsToInternetGateway(t, subnet) && <div className="banner aws-after">This instance has a public address, but its subnet has no route to an attached internet gateway. The internet can't be reached until it has one.</div>}
           <p className="hint aws-after">This is the instance's primary network interface. It lives as long as the instance. Secondary interfaces and addresses aren't simulated.</p>
         </>
       )}

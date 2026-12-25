@@ -2437,6 +2437,75 @@ async function awsFirewall(browser) {
   await s.ctx.close();
 }
 
+/** A gateway route table: an edge association that sends what comes in from the internet for a public subnet to a firewall endpoint. Starts from a save of step 5.3a, whose internet gateway has no association. */
+async function awsGatewayRouteTable(browser) {
+  const label = (t) => `aws gateway route table: ${t}`;
+  const topology = balancerSave();
+  const tags = (x) => [{ key: "Name", value: x }];
+  topology.subnets.push({ id: "subnet-fw", tags: tags("firewall-a"), vpcId: "vpc-1", az: "eu-west-2a", cidr: "10.1.100.0/28", routeTableId: "rtb-2" });
+  topology.subnets.find((x) => x.id === "subnet-wa").routeTableId = "rtb-wa";
+  topology.routeTables.push({ id: "rtb-wa", tags: tags("table-wa"), vpcId: "vpc-1", routes: [{ destination: "0.0.0.0/0", target: { type: "firewall-endpoint", id: "vpce-fw" } }] });
+  Object.assign(topology, {
+    elasticIps: [{ id: "eipalloc-1", tags: [], publicIp: "203.0.113.50", instanceId: "i-1" }], firewallRuleGroups: [],
+    firewallPolicies: [{ id: "policy-1", tags: [], name: "open", ruleOrder: "DEFAULT_ACTION_ORDER", statelessDefaultAction: "forward", statelessGroups: [], statefulGroups: [] }],
+    networkFirewalls: [{ id: "firewall-1", tags: [], name: "guard", vpcId: "vpc-1", policyId: "policy-1", interfaces: [{ subnetId: "subnet-fw", id: "eni-fw", privateIp: "10.1.100.4", endpointId: "vpce-fw" }], deleteProtection: true, subnetChangeProtection: true, policyChangeProtection: true }],
+  });
+  const s = await open(browser, { "packetwalk.aws.sandbox.v1": JSON.stringify({ topology, startId: "empty", visited: [] }) });
+  const main = s.page.locator("main");
+  const shows = async (text, what) => check(await until(async () => (await main.innerText()).includes(text)), label(what));
+  const connect = async (text, what) => {
+    await go(s, "#/aws/instances/i-1/terminal");
+    await main.locator(".term-input").fill("nc -zv 198.51.100.200 443");
+    await main.locator(".term-input").press("Enter");
+    const read = async () => (await main.locator('.term [role="log"]').innerText().catch(() => "")).split("nc -zv").pop();
+    check(await until(async () => (await read()).includes(text)), `${label(what)}: "${(await read()).slice(0, 300)}"`);
+  };
+  const edge = () => main.getByRole("checkbox", { name: /Associate igw/ });
+
+  await connect("the reply goes around it", "without an edge association the reply goes past the firewall");
+  await go(s, "#/aws/routetables/rtb-2/edge");
+  await edge().click();
+  await shows("InvalidParameterValue", "a table with a route to the internet gateway is refused");
+  await go(s, "#/aws/routetables");
+  await main.getByRole("button", { name: "Create route table", exact: true }).first().click();
+  await main.getByRole("textbox", { name: /^Name/ }).fill("ingress");
+  await main.locator("form").getByRole("button", { name: "Create route table", exact: true }).click();
+  await headingIs(s, label("the new table has a page"), (h) => h === "ingress | Subnet associations", false);
+  const id = (await s.page.evaluate(() => window.location.hash)).split("/")[3];
+  await go(s, `#/aws/routetables/${id}/edge`);
+  await shows("None: straight to the destination", "it says where traffic goes without one");
+  await edge().click();
+  await shows("This one", "the table can be associated with the gateway");
+  await connect("the reply goes around it", "without a route in it nothing changes");
+  await go(s, `#/aws/routetables/${id}/routes`);
+  const targets = main.getByRole("combobox", { name: "Target", exact: true });
+  check((await targets.locator("option").allInnerTexts()).every((x) => x.startsWith("Firewall endpoint")), label("its routes can only go to a firewall endpoint"));
+  await main.getByRole("textbox", { name: "Destination", exact: true }).fill("0.0.0.0/0");
+  await main.locator("form").getByRole("button", { name: "Add route", exact: true }).click();
+  await shows("has to be inside the VPC", "and only be for the VPC's subnets");
+  await main.getByRole("textbox", { name: "Destination", exact: true }).fill("10.1.11.0/24");
+  await main.locator("form").getByRole("button", { name: "Add route", exact: true }).click();
+  check(await until(async () => (await main.locator("tbody tr", { hasText: "10.1.11.0/24" }).innerText({ timeout: 1000 }).catch(() => "")).includes("guard")), label("the subnet's block goes to the endpoint"));
+  await connect("succeeded", "now both ways go through the firewall");
+  await go(s, "#/aws/map");
+  check((await main.locator(".firewall-box.on-path.ok").count()) === 1, label("the map shows the path through the endpoint"));
+  await go(s, "#/aws/internetgateways/igw-1");
+  await shows(id, "the gateway's page names the table");
+  await go(s, "#/aws/export");
+  await shows("AWS::EC2::GatewayRouteTableAssociation", "the export has the association");
+  await s.page.reload();
+  await go(s, `#/aws/routetables/${id}`);
+  await everyTab(s, "aws gateway route table", true);
+  await go(s, `#/aws/routetables/${id}`);
+  await main.getByRole("button", { name: "Delete route table", exact: true }).first().click();
+  await shows("edge association", "it can't be deleted while associated, also after a reload");
+  await go(s, `#/aws/routetables/${id}/edge`);
+  await edge().click();
+  await shows("None: straight to the destination", "the association can be removed");
+  noErrors(s, "aws gateway route table");
+  await s.ctx.close();
+}
+
 /** A Network Load Balancer from nothing: a TCP target group, an Elastic IP address, a zone each and both, client IP preservation, what a UDP listener is offered, and the map. */
 async function awsNetworkLoadBalancers(browser) {
   const label = (t) => `aws network load balancer: ${t}`;
@@ -2532,7 +2601,7 @@ async function awsNetworkLoadBalancers(browser) {
   const started = Date.now();
   const browser = await chromium.launch();
   // Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "aws gateway route table": awsGatewayRouteTable, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

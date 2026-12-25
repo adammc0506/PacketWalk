@@ -136,10 +136,10 @@ function Endpoints({ firewall: f, run }: { firewall: aws.NetworkFirewall; run: R
       <h2 className="section-title">How to route traffic through it</h2>
       <ol className="aws-steps">
         <li>In the route table of the subnet you want to protect, send 0.0.0.0/0, or the whole block of another subnet, to the endpoint.</li>
-        <li>In the firewall subnet's own route table, send it on: 0.0.0.0/0 to a NAT gateway, for example.</li>
-        <li>Bring the replies back the same way: in the NAT gateway's subnet, or in the other subnet, send the protected subnet's block to the same endpoint.</li>
+        <li>In the firewall subnet's own route table, send it on: 0.0.0.0/0 to a NAT gateway or, for a subnet whose instances have public addresses, to the internet gateway.</li>
+        <li>Bring the replies back the same way: in the NAT gateway's subnet, or in the other subnet, send the protected subnet's block to the same endpoint. When it goes straight to the internet gateway, do that in a route table with an edge association to that gateway.</li>
       </ol>
-      <p className="hint">Both directions have to go through the same endpoint. AWS doesn't support asymmetric routing: a reply that goes around the firewall breaks the connection. An endpoint also works for subnets in other zones. Not simulated yet: a route table for the internet gateway, which a firewall needs to inspect traffic of subnets with public addresses, and a firewall behind a transit gateway. AWS doesn't support inspecting traffic over VPC peering.</p>
+      <p className="hint">Both directions have to go through the same endpoint. AWS doesn't support asymmetric routing: a reply that goes around the firewall breaks the connection. An endpoint also works for subnets in other zones. Not simulated yet: a firewall behind a transit gateway. AWS doesn't support inspecting traffic over VPC peering.</p>
       <form className="panel aws-after" onSubmit={(e) => { e.preventDefault(); run((d) => aws.setFirewallSubnets(d, f.id, picked(t, f.vpcId, zones))); }}>
         <h2>Edit firewall subnets</h2>
         <ZonePicker vpcId={f.vpcId} value={zones} onChange={setZones} />

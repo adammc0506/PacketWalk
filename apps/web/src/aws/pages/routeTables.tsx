@@ -17,13 +17,14 @@ export function RouteTablesPage() {
       {t.routeTables.length === 0 ? <Empty>No route tables yet. Each VPC you create comes with a main one.</Empty> : (
         <div className="grid-wrap">
           <table className="grid">
-            <thead><tr><th>Name</th><th>Route table ID</th><th>Explicit subnet associations</th><th>Main</th><th>VPC</th></tr></thead>
+            <thead><tr><th>Name</th><th>Route table ID</th><th>Explicit subnet associations</th><th>Edge associations</th><th>Main</th><th>VPC</th></tr></thead>
             <tbody>
               {t.routeTables.map((r) => (
                 <tr key={r.id}>
                   <td><Name of={r} /></td>
                   <td className="mono"><a href={awsHref("routetables", r.id)}>{r.id}</a></td>
                   <td>{aws.associationsOf(t, r).explicit.map(aws.labelOf).join(", ") || "–"}</td>
+                  <td><ResourceLink page="internetgateways" of={aws.edgeGatewayOf(t, r)} /></td>
                   <td>{aws.isMain(t, r) ? "Yes" : "No"}</td>
                   <td><ResourceLink page="vpcs" of={aws.vpcOf(t, r)} /></td>
                 </tr>
@@ -111,11 +112,14 @@ function RouteForm({ table, run }: { table: aws.RouteTable; run: ReturnType<type
   const { topology: t } = useAwsStore();
   const [typed, setDestination] = useState<string>();
   const [picked, setPicked] = useState("");
-  const igw = aws.gatewayOf(t, table.vpcId);
-  const nats = aws.natGatewaysInVpc(t, table.vpcId);
-  const peerings = aws.peeringsOf(t, table.vpcId).filter((p) => p.status !== "failed");
-  const tgws = aws.attachmentsInVpc(t, table.vpcId).flatMap((a) => t.transitGateways.filter((g) => g.id === a.transitGatewayId));
+  // A gateway route table only takes routes to a firewall endpoint.
+  const edge = aws.edgeGatewayOf(t, table);
+  const igw = edge ? undefined : aws.gatewayOf(t, table.vpcId);
+  const nats = edge ? [] : aws.natGatewaysInVpc(t, table.vpcId);
+  const peerings = edge ? [] : aws.peeringsOf(t, table.vpcId).filter((p) => p.status !== "failed");
+  const tgws = edge ? [] : aws.attachmentsInVpc(t, table.vpcId).flatMap((a) => t.transitGateways.filter((g) => g.id === a.transitGatewayId));
   const endpoints = t.networkFirewalls.filter((f) => f.vpcId === table.vpcId).flatMap((f) => f.interfaces.map((n) => ({ id: n.endpointId, tags: [], name: f.name, az: t.subnets.find((s) => s.id === n.subnetId)?.az })));
+  if (edge && !endpoints.length) return <div className="panel"><p>This is the route table of {aws.labelOf(edge)}. The only target it can have here, besides local, is a firewall endpoint, and this VPC has none: <a href={awsHref("firewalls")}>create a firewall</a> first.</p></div>;
   if (!igw && !nats.length && !peerings.length && !tgws.length && !endpoints.length) return <div className="panel"><p>To send traffic out of the VPC, <a href={awsHref("internetgateways")}>create an internet gateway</a> and attach it to this VPC. Then you can add a route to it here. To reach another VPC, <a href={awsHref("peerings")}>create a peering connection</a> or <a href={awsHref("tgwattachments")}>attach this VPC to a transit gateway</a>.</p></div>;
   const nat = nats.find((n) => n.id === picked) ?? (igw || peerings.length || tgws.length || endpoints.some((e) => e.id === picked) ? undefined : nats[0]);
   const pickedTgw = tgws.find((g) => g.id === picked);
@@ -126,7 +130,8 @@ function RouteForm({ table, run }: { table: aws.RouteTable; run: ReturnType<type
   const chosen: aws.Resource = nat ?? peering ?? tgw ?? endpoint ?? igw!;
   const peer = peering && t.vpcs.find((v) => v.id === aws.otherVpcId(peering, table.vpcId));
   // What the target is usually for, until something is typed: the peer's block, or everything else.
-  const destination = typed ?? peer?.cidrs[0] ?? "0.0.0.0/0";
+  const inspected = edge && t.subnets.find((s) => s.vpcId === table.vpcId && !table.routes.some((r) => r.destination === s.cidr) && !t.networkFirewalls.some((f) => f.interfaces.some((n) => n.subnetId === s.id)));
+  const destination = typed ?? (edge ? inspected?.cidr ?? "" : peer?.cidrs[0] ?? "0.0.0.0/0");
   const there = table.routes.find((r) => r.destination === aws.canonicalCidr(destination));
   const to: aws.TargetInput = nat ? { natGatewayId: nat.id } : peering ? { vpcPeeringConnectionId: peering.id } : tgw ? { transitGatewayId: tgw.id } : endpoint ? { vpcEndpointId: endpoint.id } : { gatewayId: chosen.id };
   const elsewhere = there && !(there.target.type !== "local" && there.target.id === chosen.id);
@@ -143,13 +148,13 @@ function RouteForm({ table, run }: { table: aws.RouteTable; run: ReturnType<type
           {endpoints.map((e) => <option key={e.id} value={e.id}>Firewall endpoint: {e.name}, {e.az} ({e.id})</option>)}
         </select></label>
       </div>
-      <p className="hint">{elsewhere ? "This destination already has a route. Saving changes where it goes." : peer ? `The CIDR block of ${aws.nameOf(peer) || peer.id}, or a part of it. The other VPC needs a route back to this one, or replies have nowhere to go.${peering.status === "active" ? "" : " The request isn't accepted yet, so until then the route is a blackhole."}` : `0.0.0.0/0 is every IPv4 address that no more specific route covers. ${endpoint ? "The firewall inspects the traffic, and its own subnet's route table sends it on. Replies have to come back through the same endpoint, so the other side needs a route to it for this subnet's block. The destination can also be the whole block of a subnet in this VPC." : tgw ? "The transit gateway decides what happens next, by the route table this VPC's attachment is associated with. The other VPC needs a route back." : nat && aws.isPrivateNat(nat) ? "A private NAT gateway leads to other VPCs through a transit gateway, not to the internet. Its own subnet needs the route to the transit gateway." : nat ? "A route to a NAT gateway gives the subnets that use this table a way out, and they stay private. The destination can also be the whole block of a subnet in this VPC." : "A route to an internet gateway makes every subnet that uses this table public."}`}</p>
+      <p className="hint">{elsewhere ? "This destination already has a route. Saving changes where it goes." : edge ? "The whole block of a subnet in this VPC. What comes in from the internet for that subnet, new connections and replies alike, then goes to the firewall endpoint first. The subnet's own route table has to send its traffic for the internet to the same endpoint." : peer ? `The CIDR block of ${aws.nameOf(peer) || peer.id}, or a part of it. The other VPC needs a route back to this one, or replies have nowhere to go.${peering.status === "active" ? "" : " The request isn't accepted yet, so until then the route is a blackhole."}` : `0.0.0.0/0 is every IPv4 address that no more specific route covers. ${endpoint ? "The firewall inspects the traffic, and its own subnet's route table sends it on. Replies have to come back through the same endpoint, so the other side needs a route to it for this subnet's block. The destination can also be the whole block of a subnet in this VPC." : tgw ? "The transit gateway decides what happens next, by the route table this VPC's attachment is associated with. The other VPC needs a route back." : nat && aws.isPrivateNat(nat) ? "A private NAT gateway leads to other VPCs through a transit gateway, not to the internet. Its own subnet needs the route to the transit gateway." : nat ? "A route to a NAT gateway gives the subnets that use this table a way out, and they stay private. The destination can also be the whole block of a subnet in this VPC." : "A route to an internet gateway makes every subnet that uses this table public."}`}</p>
       <div className="actions"><button className="cmd primary" type="submit">{elsewhere ? "Change route" : "Add route"}</button></div>
     </form>
   );
 }
 
-const TABS = [{ key: "details", label: "Details" }, { key: "routes", label: "Routes" }, { key: "associations", label: "Subnet associations" }];
+const TABS = [{ key: "details", label: "Details" }, { key: "routes", label: "Routes" }, { key: "associations", label: "Subnet associations" }, { key: "edge", label: "Edge associations" }];
 
 export function RouteTablePage({ id, tab = "details" }: { id: string; tab?: string }) {
   const { topology: t } = useAwsStore();
@@ -158,6 +163,8 @@ export function RouteTablePage({ id, tab = "details" }: { id: string; tab?: stri
   if (!rt) return <AwsNotFound what="route table" page="routetables" list="Route tables" />;
   const main = aws.isMain(t, rt);
   const { explicit, implicit } = aws.associationsOf(t, rt);
+  const edge = aws.edgeGatewayOf(t, rt);
+  const igw = aws.gatewayOf(t, rt.vpcId);
   const routes = aws.routesOf(t, rt);
   const inVpc = t.subnets.filter((s) => s.vpcId === rt.vpcId);
   return (
@@ -175,6 +182,7 @@ export function RouteTablePage({ id, tab = "details" }: { id: string; tab?: stri
           ["Routes", <a href={awsHref("routetables", id, "routes")}>{routes.length}</a>],
           ["Explicit subnet associations", <a href={awsHref("routetables", id, "associations")}>{explicit.length}</a>],
           ["Subnets without explicit associations", implicit.length],
+          ["Edge associations", edge ? <ResourceLink page="internetgateways" of={edge} /> : <a href={awsHref("routetables", id, "edge")}>None</a>],
         ]} />
       )}
       {tab === "routes" && (
@@ -182,6 +190,26 @@ export function RouteTablePage({ id, tab = "details" }: { id: string; tab?: stri
           <RoutesView table={rt} onRemove={(destination) => run((d) => aws.deleteRoute(d, id, destination))} />
           <RouteForm table={rt} run={run} />
           <p className="hint">The local routes keep the VPC connected inside and follow its CIDR blocks. A blackhole route is one whose target is gone or detached. A route to an AWS service's prefix list (pl-...) comes from a gateway endpoint: change it on the endpoint's page. Network interfaces as targets, your own prefix lists as destinations, and replacing a local route's target aren't simulated.</p>
+        </>
+      )}
+      {tab === "edge" && (
+        <>
+          <p>Associate this table with the VPC's internet gateway to decide where traffic goes that comes in from the internet. AWS then calls it a gateway route table.</p>
+          {!igw ? <Empty>This VPC has no internet gateway attached. <a href={awsHref("internetgateways")}>Go to internet gateways</a></Empty> : (
+            <div className="grid-wrap">
+              <table className="grid">
+                <thead><tr><th>Associated here</th><th>Internet gateway</th><th>Route table in use</th></tr></thead>
+                <tbody>
+                  <tr>
+                    <td><input type="checkbox" className="aws-check" aria-label={`Associate ${aws.labelOf(igw)}`} checked={igw.routeTableId === id} onChange={(e) => run((d) => aws.associateGatewayRouteTable(d, igw.id, e.target.checked ? id : undefined))} /></td>
+                    <td><ResourceLink page="internetgateways" of={igw} /></td>
+                    <td>{igw.routeTableId === id ? "This one" : igw.routeTableId ? <ResourceLink page="routetables" of={aws.gatewayTableOf(t, igw)} /> : "None: straight to the destination"}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          )}
+          <p className="hint">Its routes can only be for whole subnets of this VPC, and lead to a firewall endpoint. The main route table can't be a gateway route table. To inspect a subnet with public addresses, both ways have to go through the same endpoint: this table sends the subnet's block to it, and the subnet's own table sends 0.0.0.0/0 to it.</p>
         </>
       )}
       {tab === "associations" && (

@@ -36,8 +36,8 @@ export const CROSSWALK: CrossTopic[] = [
     },
     {
       id: "route-tables", azure: { name: "Route tables", page: "routetables" }, aws: { name: "Route tables", page: "routetables", built: true },
-      difference: "Azure gives every subnet system routes, including one to the internet, and your route table overrides them. In AWS every subnet always uses a route table: the VPC's main one until you associate another.",
-      sources: [`${LEARN}virtual-network/virtual-networks-udr-overview`, `${AWS}vpc/latest/userguide/configure-subnets.html`],
+      difference: "Azure gives every subnet system routes, including one to the internet, and your route table overrides them. In AWS every subnet always uses a route table: the VPC's main one until you associate another. A table can also be associated with the internet gateway, to send what comes in from the internet through a firewall first. In Azure a public IP address on the firewall does that, with DNAT rules.",
+      sources: [`${LEARN}virtual-network/virtual-networks-udr-overview`, `${AWS}vpc/latest/userguide/configure-subnets.html`, `${AWS}vpc/latest/userguide/gateway-route-tables.html`, `${LEARN}firewall/tutorial-firewall-dnat`],
     },
     {
       id: "peering", azure: { name: "VNet peering", page: "vnets" }, aws: { name: "VPC peering connections", page: "peerings", built: true },

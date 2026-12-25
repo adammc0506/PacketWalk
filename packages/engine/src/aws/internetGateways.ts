@@ -1,8 +1,10 @@
 // Internet gateways: created on their own, then attached to one VPC. They do nothing until a route points at them.
-import { nameTag, noGateway, noVpc, QUOTAS, replace, tagProblem } from "./common";
+import { nameTag, noGateway, noTable, noVpc, QUOTAS, replace, tagProblem } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
 import { isPrivateNat } from "./natGateways";
 import { instancesInVpc, publicIpOf } from "./instances";
+import { gatewayRouteProblem } from "./routeActions";
+import { isMain, routesOf } from "./routes";
 import { labelOf, newId, type AwsTopology, type InternetGateway } from "./topology";
 
 export const gatewayOf = (t: AwsTopology, vpcId: string): InternetGateway | undefined => t.internetGateways.find((g) => g.vpcId === vpcId);
@@ -36,7 +38,7 @@ export function attachInternetGateway(t: AwsTopology, id: string, vpcId: string)
  * https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DetachInternetGateway.html
  * Nor other "resources with associated public IP addresses or Elastic IP addresses", which every public NAT gateway is, and every internet-facing load balancer:
  * https://docs.aws.amazon.com/vpc/latest/userguide/delete-igw.html
- * Routes to it stay, as blackhole routes (see `routeState`).
+ * Routes to it stay, as blackhole routes (see `routeState`). Its edge association goes: only a gateway "attached to your VPC" can have one (API_AssociateRouteTable.html). The docs don't say what happens to it when the gateway is detached.
  */
 export function detachInternetGateway(t: AwsTopology, id: string): Result {
   const igw = t.internetGateways.find((g) => g.id === id);
@@ -48,7 +50,7 @@ export function detachInternetGateway(t: AwsTopology, id: string): Result {
   if (nats.length) return refuse("DependencyViolation", `${igw.vpcId} has NAT gateways, which use public addresses: ${nats.map(labelOf).join(", ")}. Delete them before detaching the gateway.`);
   const facing = t.loadBalancers.filter((l) => l.vpcId === igw.vpcId && l.scheme === "internet-facing");
   if (facing.length) return refuse("DependencyViolation", `${igw.vpcId} has internet-facing load balancers, which use public addresses: ${facing.map(labelOf).join(", ")}. Delete them before detaching the gateway.`);
-  return { topology: { ...t, internetGateways: t.internetGateways.map((g) => { if (g.id !== id) return g; const { vpcId: _was, ...rest } = g; return rest; }) } };
+  return { topology: { ...t, internetGateways: t.internetGateways.map((g) => { if (g.id !== id) return g; const { vpcId: _was, routeTableId: _table, ...rest } = g; return rest; }) } };
 }
 
 /** "You must detach the internet gateway from the VPC before you can delete it": https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DeleteInternetGateway.html */
@@ -59,11 +61,32 @@ export function deleteInternetGateway(t: AwsTopology, id: string): Result {
   return { topology: { ...t, internetGateways: t.internetGateways.filter((g) => g.id !== id) } };
 }
 
+/**
+ * An edge association: "associates [...] an internet gateway [...] attached to your VPC with a route table in your VPC" (https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_AssociateRouteTable.html), or with none (`undefined`).
+ * Refused when the table has a route that a gateway route table can't have: https://docs.aws.amazon.com/vpc/latest/userguide/gateway-route-tables.html ("Rules and considerations").
+ * "You can't set a gateway route table as the main route table" (subnet-route-tables.html, same guide), so the main one can't become a gateway route table either.
+ * A gateway follows one table here, as a subnet does, so this replaces the association it has. Neither page says whether a subnet can use the same table: it can here.
+ */
+export function associateGatewayRouteTable(t: AwsTopology, id: string, routeTableId: string | undefined): Result {
+  const igw = t.internetGateways.find((g) => g.id === id);
+  if (!igw) return noGateway(id);
+  if (routeTableId) {
+    const rt = t.routeTables.find((r) => r.id === routeTableId);
+    if (!rt) return noTable(routeTableId);
+    if (!igw.vpcId) return refuse("Gateway.NotAttached", `${id} is not attached to a VPC. Attach it to ${rt.vpcId} first.`);
+    if (igw.vpcId !== rt.vpcId) return refuse("InvalidParameterValue", `Route table ${rt.id} and internet gateway ${id} belong to different VPCs.`);
+    if (isMain(t, rt)) return refuse("InvalidParameterValue", `${rt.id} is the main route table of its VPC, which can't be a gateway route table. Create a route table for the gateway.`);
+    for (const r of routesOf(t, rt)) { const problem = gatewayRouteProblem(t, rt, r); if (problem) return { error: problem }; }
+  }
+  const { routeTableId: _old, ...rest } = igw;
+  return { topology: { ...t, internetGateways: t.internetGateways.map((g) => (g.id === id ? { ...rest, ...(routeTableId ? { routeTableId } : {}) } : g)) } };
+}
+
 /** For `validate`: what the actions above would have refused. */
 export function internetGatewayProblems(t: AwsTopology): (AwsError | null)[] {
   return t.internetGateways.map((g, i) => {
     if (!g.vpcId) return null;
     const { vpcId, ...detached } = g;
-    return attachInternetGateway({ ...t, internetGateways: [...t.internetGateways.slice(0, i), detached] }, g.id, vpcId).error ?? null;
+    return attachInternetGateway({ ...t, internetGateways: [...t.internetGateways.slice(0, i), detached] }, g.id, vpcId).error ?? associateGatewayRouteTable(t, g.id, g.routeTableId).error ?? null;
   });
 }

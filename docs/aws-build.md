@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 5.3b by 8288435d at 2026-12-25T14:42:56Z
+Claim: none
 
 ## Claiming a step
 
@@ -198,9 +198,10 @@ Vendor docs, for every step:
 - [x] **5.2c CloudFront: web ACL and secret header.** A web ACL for CloudFront (its own scope, in us-east-1; IP sets have a scope too), and the other half of keeping people from going round it: a custom origin header (`CustomHeaders`) that a listener rule with an HTTP header condition or a web ACL checks.
   Done when: tests cover a request blocked at the edge, and an ALB that answers only requests with the header. Then update the text of `KeepOut` in `pages/distributions.tsx` and the hint on the Web ACLs page, which say this isn't simulated yet.
 - [x] **5.3a Network Firewall in one VPC.** (5.3 was split.) Firewalls with an endpoint per zone, firewall policies, stateless and standard stateful rule groups, firewall endpoints as route targets, and symmetric routing: to the internet through a NAT gateway, and between subnets.
-- [ ] **5.3b Gateway route tables and domain lists.** A route table associated with an internet gateway (edge association: gateway-route-tables.html in the VPC user guide has its rules), so that a firewall can inspect subnets with public addresses. Domain list rule groups
-  (allow and deny, HTTP host and TLS SNI) for curl, with `HOME_NET`, which is the CIDR of the firewall's own VPC unless the policy overrides it.
-  Done when: tests cover a public subnet behind a firewall with and without the edge association, and a domain that's on the list and one that isn't.
+- [x] **5.3b Gateway route tables.** (Split again.) A route table associated with an internet gateway (edge association: gateway-route-tables.html in the VPC user guide has its rules), so that a firewall can inspect subnets with public addresses.
+  Done when: tests cover a public subnet behind a firewall with and without the edge association.
+- [ ] **5.3b2 Domain lists.** Domain list rule groups (allow and deny, HTTP host and TLS SNI) for curl, with `HOME_NET`, which is the CIDR of the firewall's own VPC unless the policy overrides it.
+  Done when: tests cover a domain that's on the list and one that isn't. Then update the hint on the rule groups page, which says "Not simulated yet: domain lists".
 - [ ] **5.3c Central inspection.** Traffic from a transit gateway through a firewall in an inspection VPC and back (`outOfTransit`), to another VPC and to the internet, with appliance mode and symmetric routing.
   Done when: tests cover appliance mode on and off for VPCs in different zones.
 - [ ] **5.3d Lab.** "Inspect traffic between VPCs", in the lab group `aws-many-vpcs`, with a gallery network.
@@ -698,3 +699,14 @@ policies where the walk and the analyzer must agree. Web: `pages/networkFirewall
 - Simplified, and mostly said on screen: Drop established lets a TCP connection open and then drops it, which counts as a failed test; a reset always gets back to the sender; one address or range per stateful rule; signature ids are numbered for you. Not simulated: Next Generation policies, NAT/Proxy and transit gateway-attached firewalls, endpoint
   associations in other VPCs, Suricata rules, managed rule groups, application protocols, TCP flags, custom actions, TLS inspection, logs, other stream exception policies, the application-layer default actions, fragments, IPv6.
 - `shell.test.ts` expects the three new empty lists, as in earlier steps.
+
+**5.3b Gateway route tables (2026-12-25).** The association is `InternetGateway.routeTableId`, absent in older saves (`associateGatewayRouteTable` in `internetGateways.ts`, `gatewayTableOf` and `edgeGatewayOf` in `routes.ts`, `gatewayRouteProblem` in `routeActions.ts`). In `walk.ts`: `redirectedBy` (the gateway's own route lookup, on the private address), `intoFirewall`, `backOverInternet`
+(every reply over the internet, from both ends), `aroundFirewall`, and `Leg.into`, the endpoint a connection went through after the gateway let it in; `Leg.firewall` stays the one on the way out. `leadsToInternetGateway` is for hints: a subnet behind a firewall is still "private", as AWS defines it. Tests: `test/aws/gatewayRouteTables.test.ts`. Web: "Edge associations" on a route table, a row on the
+internet gateway. `regression.cjs`: "aws gateway route table", from a save without an association.
+- For 5.3b2: `AwsWalkRequest` has no host yet. The pages found for it: network-firewall/latest/developerguide stateful-rule-groups-domain-names, suricata-examples, rule-action; its APIReference API_RulesSourceList.
+- For 6.1: a virtual private gateway can have a gateway route table too, by the same rules, but not with route propagation on.
+- Pages used (docs.aws.amazon.com): vpc/latest/userguide gateway-route-tables, associate-route-table-gateway, internet-gateway-subnet, route-table-options, RouteTables, subnet-route-tables, replace-local-route-target; EC2 API AssociateRouteTable, DisassociateRouteTable, DeleteRouteTable, ReplaceRoute; network-firewall/latest/developerguide arch-single-zone-igw, arch-two-zone-igw, vpc-config-route-tables, asymmetric-routing;
+  vpc/latest/reachability explanation-codes; CloudFormation EC2 GatewayRouteTableAssociation; Learn, firewall/tutorial-firewall-dnat. Terraform's arguments in `@pulumi/aws` 7.58. cfn-lint accepts the export (only W3010). Read with WebFetch, from copies up to eleven weeks old. arch-igw-ngw has its routes only in a picture, which couldn't be read.
+- Not settled by the docs: what happens to an edge association when the gateway is detached (it goes here); whether the main table can be associated with a gateway (refused, because a gateway route table can't be made the main one); whether a subnet can use a gateway route table (allowed); a second association for one gateway (it replaces the first); the error codes; a firewall subnet that sends incoming traffic on
+  to something else than local ("not simulated"); on which of the two ways the analyzer reports INGRESS_RTB_TRAFFIC_REDIRECTION (the return path here); a route in the table for a CIDR block that's removed from the VPC afterwards (it stays, and `validate` reports it).
+- Not simulated: replacing the target of the local route, network interfaces as targets, and the middlebox routing wizard.

@@ -65,7 +65,7 @@ export function InternetGatewayPage({ id, tab = "details" }: { id: string; tab?:
   return (
     <AwsBlade page="internetgateways" list="Internet gateways" resource={g} type="Internet gateway" icon="i-igw" tabs={[{ key: "details", label: "Details" }]} tab={tab}
       actions={<>
-        {vpc && <Cmd onClick={() => { if (confirm(`Detach ${aws.labelOf(g)} from ${aws.labelOf(vpc)}? Routes to it stay, but become blackholes.`)) run((d) => aws.detachInternetGateway(d, id)); }}>Detach from VPC</Cmd>}
+        {vpc && <Cmd onClick={() => { if (confirm(`Detach ${aws.labelOf(g)} from ${aws.labelOf(vpc)}? Routes to it stay, but become blackholes.${g.routeTableId ? " Its edge association with a route table goes." : ""}`)) run((d) => aws.detachInternetGateway(d, id)); }}>Detach from VPC</Cmd>}
         <DeleteButton label="Delete internet gateway" back={awsHref("internetgateways")} run={run} action={(d) => aws.deleteInternetGateway(d, id)} confirmText={`Delete ${aws.labelOf(g)}?`} />
       </>}>
       <Refusal error={error} onDismiss={clear} />
@@ -76,6 +76,7 @@ export function InternetGatewayPage({ id, tab = "details" }: { id: string; tab?:
             ["State", attachment(g)],
             ["VPC", vpc ? <ResourceLink page="vpcs" of={vpc} /> : "–"],
             ["Routes to it in", tables.length ? tables.map((r, i) => <span key={r.id}>{i > 0 && ", "}<ResourceLink page="routetables" of={r} /></span>) : "No route table"],
+            ["Edge association", g.routeTableId ? <ResourceLink page="routetables" of={aws.gatewayTableOf(t, g)} /> : "None"],
           ]} />
           {!vpc && (chosen ? (
             <form className="panel aws-after" onSubmit={(e) => { e.preventDefault(); run((d) => aws.attachInternetGateway(d, id, chosen)); }}>
@@ -86,7 +87,7 @@ export function InternetGatewayPage({ id, tab = "details" }: { id: string; tab?:
             </form>
           ) : <Empty>There's no VPC without an internet gateway. <a href={awsHref("vpcs")}>Create a VPC</a></Empty>)}
           {vpc && tables.length === 0 && <p>Attached, but no route uses it yet. Add a route for 0.0.0.0/0 to it in <ResourceLink page="routetables" of={t.routeTables.find((r) => r.id === vpc.mainRouteTableId)} />, or in a route table of the subnets that should be public.</p>}
-          <p className="hint aws-after">Instances only know their private address. The gateway swaps it for the public one on the way out, and back on the way in, so an instance without a public address can't use it.</p>
+          <p className="hint aws-after">Instances only know their private address. The gateway swaps it for the public one on the way out, and back on the way in, so an instance without a public address can't use it. What comes in goes straight to its destination, unless a route table with an edge association to this gateway sends it to a firewall endpoint first: see Edge associations on a route table's page.</p>
         </>
       )}
     </AwsBlade>

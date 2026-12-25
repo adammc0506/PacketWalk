@@ -94,7 +94,7 @@ function CreateNatGateway({ onClose }: { onClose: () => void }) {
           <label>VPC<select value={vpcId} onChange={(e) => setVpc(e.target.value)}>{t.vpcs.map((v) => <option key={v.id} value={v.id}>{aws.labelOf(v)}</option>)}</select></label>
         )}
       </div>
-      {mode === "zonal" && !isPrivate && subnet && !aws.isPublicSubnet(t, subnet) && <div className="banner">That subnet is private: its route table has no route to an internet gateway. AWS lets you create the NAT gateway there, but it can't reach the internet.</div>}
+      {mode === "zonal" && !isPrivate && subnet && !aws.leadsToInternetGateway(t, subnet) && <div className="banner">That subnet is private: its route table has no route to an internet gateway. AWS lets you create the NAT gateway there, but it can't reach the internet.</div>}
       <p className="hint">{mode === "zonal" && isPrivate
         ? "A private NAT gateway has no Elastic IP address and doesn't lead to the internet. It hides a subnet's addresses behind its own on the way to other VPCs, through a transit gateway. That's how networks whose addresses overlap can still talk."
         : mode === "zonal"

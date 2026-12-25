@@ -22,7 +22,7 @@ import { interfaceEndpointProblems } from "./interfaceEndpoints";
 import { vpcEndpointProblems } from "./vpcEndpoints";
 import { prefixListProblems } from "./prefixLists";
 import { routeProblems } from "./routeActions";
-import { routesOf } from "./routes";
+import { edgeGatewayOf, routesOf } from "./routes";
 import { securityGroupProblems } from "./securityGroups";
 import { attachmentsInVpc, transitGatewayProblems } from "./transitGateways";
 import { AVAILABILITY_ZONES, interfaceEndpoints, labelOf, newId, type AwsTopology, type Instance, type Resource, type RouteTable, type Subnet, type Tag, type Vpc, type VpcEndpoint } from "./topology";
@@ -149,12 +149,14 @@ export function createRouteTable(t: AwsTopology, input: { vpcId: string; name?: 
   return { topology: { ...t, routeTables: [...t.routeTables, rt] }, id: rt.id };
 }
 
-/** Not the main one, and not while subnets are associated: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DeleteRouteTable.html. That page doesn't mention gateway endpoints: here the table leaves theirs. */
+/** Not the main one, and not while subnets are associated: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DeleteRouteTable.html. Nor while a gateway is: "only if it has no associations" (subnet-route-tables.html, VPC user guide). That page doesn't mention gateway endpoints: here the table leaves theirs. */
 export function deleteRouteTable(t: AwsTopology, id: string): Result {
   if (!t.routeTables.some((r) => r.id === id)) return noTable(id);
   if (t.vpcs.some((v) => v.mainRouteTableId === id)) return refuse("DependencyViolation", `${id} is the main route table of its VPC, which can't be deleted. Make another table the main one first.`);
   const used = t.subnets.filter((s) => s.routeTableId === id);
   if (used.length) return refuse("DependencyViolation", `The routeTable '${id}' has dependencies and cannot be deleted. Disassociate ${used.map(labelOf).join(", ")} first.`);
+  const edge = t.internetGateways.find((g) => g.routeTableId === id);
+  if (edge) return refuse("DependencyViolation", `The routeTable '${id}' has dependencies and cannot be deleted. Remove its edge association with ${labelOf(edge)} first.`);
   return { topology: { ...t, routeTables: t.routeTables.filter((r) => r.id !== id), vpcEndpoints: t.vpcEndpoints.map((e): VpcEndpoint => (e.routeTableIds.includes(id) ? { ...e, routeTableIds: e.routeTableIds.filter((x) => x !== id) } : e)) } };
 }
 
@@ -180,6 +182,9 @@ export function associateRouteTable(t: AwsTopology, subnetId: string, routeTable
 export function setMainRouteTable(t: AwsTopology, routeTableId: string): Result {
   const rt = t.routeTables.find((r) => r.id === routeTableId);
   if (!rt) return noTable(routeTableId);
+  // "You can't set a gateway route table as the main route table": https://docs.aws.amazon.com/vpc/latest/userguide/subnet-route-tables.html
+  const edge = edgeGatewayOf(t, rt);
+  if (edge) return refuse("InvalidParameterValue", `${routeTableId} is the gateway route table of ${labelOf(edge)}, which can't be the main route table.`);
   return { topology: { ...t, vpcs: replace(t.vpcs, rt.vpcId, { mainRouteTableId: rt.id }) } };
 }
 

@@ -5,7 +5,7 @@ import { nameTag, noNatGateway, noSubnet, noVpc, QUOTAS, tagProblem } from "./co
 import { refuse, type AwsError, type Result } from "./errors";
 import { freePublicIp, instancesInVpc, privateIpProblem, subnetOf, usedIps } from "./instances";
 import { gatewayOf } from "./internetGateways";
-import { isPublicSubnet } from "./routes";
+import { leadsToInternetGateway } from "./routes";
 import { interfaceEndpoints, AVAILABILITY_ZONES, newId, type AwsTopology, type ElasticIp, type InternetGateway, type NatGateway, type RegionalNatGateway, type ZonalNatGateway } from "./topology";
 
 export const natSubnetOf = (t: AwsTopology, nat: ZonalNatGateway) => t.subnets.find((s) => s.id === nat.subnetId);
@@ -127,7 +127,7 @@ export function coveredZones(t: AwsTopology, nat: RegionalNatGateway): { az: str
 export function natWayOut(t: AwsTopology, nat: NatGateway): InternetGateway | undefined {
   if (isPrivateNat(nat)) return undefined;
   const subnet = zonal(nat) ? natSubnetOf(t, nat) : undefined;
-  return !zonal(nat) || (subnet && isPublicSubnet(t, subnet)) ? gatewayOf(t, nat.vpcId) : undefined;
+  return !zonal(nat) || (subnet && leadsToInternetGateway(t, subnet)) ? gatewayOf(t, nat.vpcId) : undefined;
 }
 
 /** For `validate`: what creating them would have refused. */

@@ -1,7 +1,7 @@
 // The network as a CloudFormation template (YAML). Property names, types and what's required come from each type's own page in the template reference:
 // https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-vpc.html, and in the same place -vpccidrblock, -subnet, -routetable, -route,
 // -internetgateway, -vpcgatewayattachment, -eip, -natgateway, -securitygroup, -securitygroupingress, -securitygroupegress, -networkacl, -networkaclentry,
-// -subnetnetworkaclassociation, -subnetroutetableassociation, -prefixlist, -dhcpoptions, -vpcdhcpoptionsassociation, -vpcpeeringconnection (with aws-properties-ec2-vpcpeeringconnection-vpcpeeringconnectionoptions.html), -transitgateway,
+// -subnetnetworkaclassociation, -subnetroutetableassociation, -gatewayroutetableassociation, -prefixlist, -dhcpoptions, -vpcdhcpoptionsassociation, -vpcpeeringconnection (with aws-properties-ec2-vpcpeeringconnection-vpcpeeringconnectionoptions.html), -transitgateway,
 // -transitgatewayvpcattachment, -transitgatewayroutetable, -transitgatewayroutetableassociation, -transitgatewayroutetablepropagation, -transitgatewayroute and -instance.html.
 // Outside EC2: aws-resource-route53-hostedzone.html (with aws-properties-route53-hostedzone-vpc.html and -hostedzonetag.html) and aws-resource-route53-recordset.html.
 // Also aws-resource-ec2-vpcendpoint.html (with aws-properties-ec2-vpcendpoint-dnsoptionsspecification.html) and aws-resource-s3-bucket.html.
@@ -24,7 +24,7 @@ import { firewallEndpoint } from "./networkFirewall";
 import { portBounds } from "./firewallInspection";
 import { gatewayOf } from "./internetGateways";
 import { networkAclFor } from "./networkAcls";
-import { isMain, routeTableFor } from "./routes";
+import { gatewayTableOf, isMain, routeTableFor } from "./routes";
 import { isDefaultGroup } from "./securityGroups";
 import { isAwsManagedList, serviceOf } from "./services";
 import { policyDocument } from "./vpcEndpoints";
@@ -379,6 +379,11 @@ export function toCloudFormation(topology: AwsTopology): string {
   for (const s of t.subnets) {
     const used = routeTableFor(t, s)?.table;
     if (used && exportedTables.includes(used)) resource(unique(`${subnet(s)} RouteTable`), "SubnetRouteTableAssociation", { SubnetId: ref(subnet(s)), RouteTableId: ref(table(used)) });
+  }
+  // Only a gateway "attached to your VPC" can have one (API_AssociateRouteTable.html), so it waits for the attachment.
+  for (const g of t.internetGateways) {
+    const used = gatewayTableOf(t, g);
+    if (used) resource(unique(`${gateway(g)} RouteTable`), "GatewayRouteTableAssociation", { GatewayId: ref(gateway(g)), RouteTableId: ref(table(used)) }, attachments.get(g.id));
   }
 
   // -- Endpoints and buckets. AWS adds the endpoint's routes itself.

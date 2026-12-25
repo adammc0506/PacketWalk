@@ -75,6 +75,7 @@ export const EXPLANATIONS: Record<Explanation["code"], string> = {
   IGW_NAT_REFLECTION: "The path goes through an internet gateway and back in, which Reachability Analyzer doesn't support. Analyze the path to the gateway, then the path from it.",
   IGW_PRIVATE_IP_ASSOCIATION_FOR_INGRESS: "An internet gateway only lets traffic in to the public address of a network interface in its VPC.",
   IGW_PUBLIC_IP_ASSOCIATION_FOR_EGRESS: "Traffic can only leave through an internet gateway from a network interface that has a public address.",
+  INGRESS_RTB_TRAFFIC_REDIRECTION: "The internet gateway's route table redirects this subnet's traffic, so the subnet can't use a direct route to the gateway.",
   MORE_SPECIFIC_ROUTE: "The route that would work isn't used, because a more specific one matches.",
   NGW_REQUIRES_SOURCE_IN_VPC: "A NAT gateway only passes on traffic that starts in its own VPC.",
   NO_PATH: "There's no path from the source to the destination, for example because nothing has the address.",
@@ -151,7 +152,7 @@ class AnalysisWalk extends Walk {
 
   override back(leg: Leg): void {
     // The client uses one port for the whole stretch, so a port has to get past both network ACLs.
-    this.open = [...new Set(this.t.networkAcls.flatMap((a) => [...portEdges(a.inbound, leg.ports), ...portEdges(a.outbound, leg.ports)]).concat(this.t.firewallPolicies.filter((p) => p.id === leg.firewall?.firewall.policyId).flatMap((p) => firewallPortEdges(this.t, p, leg.ports))))];
+    this.open = [...new Set(this.t.networkAcls.flatMap((a) => [...portEdges(a.inbound, leg.ports), ...portEdges(a.outbound, leg.ports)]).concat(this.t.firewallPolicies.filter((p) => p.id === leg.firewall?.firewall.policyId || p.id === leg.into?.firewall.policyId).flatMap((p) => firewallPortEdges(this.t, p, leg.ports))))];
     super.back(leg);
   }
 

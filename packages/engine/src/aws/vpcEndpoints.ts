@@ -3,7 +3,7 @@
 import { bucketNameProblem } from "./buckets";
 import { nameTag, noEndpoint, noTable, noVpc, QUOTAS, replace, tagProblem } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
-import { routesOf } from "./routes";
+import { edgeGatewayOf, routesOf } from "./routes";
 import { AWS_SERVICES, serviceOf } from "./services";
 import { gatewayEndpoints, interfaceEndpoints, labelOf, newId, type AwsTopology, type EndpointPolicy, type EndpointService, type GatewayEndpoint, type GatewayService, type VpcEndpoint } from "./topology";
 
@@ -17,6 +17,9 @@ function tablesProblem(t: AwsTopology, e: Shape, others: VpcEndpoint[]): AwsErro
     const rt = t.routeTables.find((r) => r.id === id);
     if (!rt) return noTable(id).error;
     if (rt.vpcId !== e.vpcId) return refuse("InvalidParameterValue", `Route table ${id} and the endpoint belong to different VPCs.`).error;
+    // An endpoint route's destination is a prefix list, which a gateway route table can't have: https://docs.aws.amazon.com/vpc/latest/userguide/gateway-route-tables.html
+    const edge = edgeGatewayOf(t, rt);
+    if (edge) return refuse("InvalidParameterValue", `Route table ${id} is the gateway route table of ${labelOf(edge)}, which can't have an endpoint route.`).error;
     // "You can't have multiple endpoint routes to the same service (Amazon S3 or DynamoDB) in a single route table." One to each is fine, and so are several endpoints with tables of their own.
     const taken = others.find((o) => o.service === e.service && o.routeTableIds.includes(id));
     if (taken) return refuse("RouteAlreadyExists", `Route table ${id} already has a route to ${serviceOf(e.service).label}, through ${labelOf(taken)}. A route table can have one endpoint route for each service.`).error;

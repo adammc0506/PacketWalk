@@ -15,7 +15,7 @@ import { addressOf, targetsFor, targetText } from "./loadBalancing";
 import { coveredZones, isPrivateNat, natElasticIp, natSubnetOf } from "./natGateways";
 import { entryLabel, networkAclFor, networkAclVerdict } from "./networkAcls";
 import { otherVpcId, peeringsOf } from "./peering";
-import { matchRoute, RESERVED_DESTINATION, routeState, routesOf, routeTableFor, targetLabel } from "./routes";
+import { gatewayTableOf, matchRoute, RESERVED_DESTINATION, routeState, routesOf, routeTableFor, targetLabel } from "./routes";
 import { CLOUDFRONT, SERVICE_PORTS, serviceAt, serviceOf, type AwsService } from "./services";
 import { portLabel, protocolLabel, type TrafficSample } from "./rules";
 import { securityGroupVerdict } from "./securityGroups";
@@ -54,7 +54,7 @@ export interface AwsTraceStep extends TraceStep<AwsStepKind> {
  */
 export type ExplanationCode =
   | "BAD_STATE_ROUTE" | "DISCONNECTED_VPCS" | "ENI_SG_RULES_MISMATCH" | "FIREWALL_RULES_RESTRICTION" | "IGW_DESTINATION_ADDRESS_NOT_IN_RFC1918_EGRESS" | "IGW_DESTINATION_ADDRESS_NOT_IN_RFC6598_EGRESS"
-  | "IGW_EXPECTS_PUBLIC_ADDRESS" | "IGW_NAT_REFLECTION" | "IGW_PRIVATE_IP_ASSOCIATION_FOR_INGRESS" | "IGW_PUBLIC_IP_ASSOCIATION_FOR_EGRESS" | "MORE_SPECIFIC_ROUTE"
+  | "IGW_EXPECTS_PUBLIC_ADDRESS" | "IGW_NAT_REFLECTION" | "IGW_PRIVATE_IP_ASSOCIATION_FOR_INGRESS" | "IGW_PUBLIC_IP_ASSOCIATION_FOR_EGRESS" | "INGRESS_RTB_TRAFFIC_REDIRECTION" | "MORE_SPECIFIC_ROUTE"
   | "NGW_REQUIRES_SOURCE_IN_VPC" | "NO_PATH" | "NO_ROUTE_TO_DESTINATION" | "PCX_REQUIRES_ADDRESS_IN_VPC_CIDR" | "REGIONAL_NGW_ROUTE_AZ_RESTRICTION" | "SUBNET_ACL_RESTRICTION"
   | "TGW_ATTACH_MISSING_TGW_RTB_ASSOCIATION" | "TGW_ROUTE_AZ_RESTRICTION" | "TGW_RTB_BAD_STATE_ROUTE" | "TGW_RTB_NO_ROUTE_TO_TGW_ATTACHMENT" | "UNASSOCIATED_COMPONENT"
   | "VPCE_GATEWAY_PROTOCOL_RESTRICTION"
@@ -141,7 +141,9 @@ export interface Leg { from?: Node; to?: Node; via: "vpc" | "internet" | VpcPeer
   /** Set when a Network Load Balancer kept the client's address, `srcIp`: its own node's address, where the reply goes back through all the same. */
   replyTo?: string;
   /** The firewall endpoint the request went through on this stretch. The reply has to go through the same one. */
-  firewall?: FirewallHop }
+  firewall?: FirewallHop;
+  /** The one it went through after the internet gateway let it in, by the gateway's route table. */
+  into?: FirewallHop }
 export type FirewallHop = NonNullable<ReturnType<typeof firewallEndpoint>>;
 
 /** One way through a transit gateway: in through `entry`, a subnet of the sender's VPC, and out through `exit`, one of the VPC that `target` attaches. */
@@ -457,11 +459,10 @@ export class Walk {
    * The way back over a stretch whose request went through a firewall. "Network Firewall doesn't support asymmetric routing": "the traffic must be routed to the Network Firewall endpoint in both directions"
    * (https://docs.aws.amazon.com/network-firewall/latest/developerguide/asymmetric-routing.html). With a NAT gateway that means a route in the NAT gateway's subnet to the endpoint (same page).
    */
-  backThroughFirewall({ from, to, via, srcIp, dstIp, ports }: Leg, hop: FirewallHop): void {
+  backThroughFirewall({ from, to, srcIp, dstIp, ports }: Leg, hop: FirewallHop): void {
     const { firewall, subnet, endpointId } = hop;
-    const past = (how: string, fix: string): never => this.stop("network-firewall", short(firewall), `${how}, past the firewall endpoint that the request went through. Network Firewall has to see both directions of a connection, and AWS doesn't support routing them differently. ${fix}`, `The request goes through the firewall ${short(firewall)}, but the reply goes around it. AWS doesn't support that.`, { id: firewall.id, reply: true, code: "not-simulated" });
+    const past = (how: string, fix: string): never => this.aroundFirewall(hop, how, fix);
     const sender = from!;
-    if (via === "internet") return past(`The internet gateway hands the reply straight to ${short(sender.at)}`, "On AWS a route table associated with the internet gateway fixes this. PacketWalk doesn't have those yet: put a NAT gateway behind the firewall.");
     const far = to!.subnet!;
     if (far.id === sender.subnet?.id) return past(`${short(to!.at)} and ${short(sender.at)} are in the same subnet, so the reply goes straight there`, "Put them in different subnets.");
     this.networkAcl(far, "outbound", srcIp, ports);
@@ -479,6 +480,83 @@ export class Walk {
     this.networkAcl(subnet, "outbound", srcIp, ports);
     this.routeBack(subnet, srcIp, "vpc");
     this.networkAcl(sender.subnet!, "inbound", dstIp, ports);
+  }
+
+  /** A reply that doesn't come back to the firewall endpoint the request went through. */
+  aroundFirewall({ firewall }: FirewallHop, how: string, fix: string, code: ExplanationCode = "not-simulated"): never {
+    return this.stop("network-firewall", short(firewall), `${how}, past the firewall endpoint that the request went through. Network Firewall has to see both directions of a connection, and AWS doesn't support routing them differently. ${fix}`, `The request goes through the firewall ${short(firewall)}, but the reply goes around it. AWS doesn't support that.`, { id: firewall.id, reply: true, code });
+  }
+
+  /**
+   * Where an internet gateway sends what it lets in for `ip`, a private address of its VPC: by its own route table (an edge association) to a firewall endpoint, or straight there. "You can intercept the traffic that enters your VPC through an internet gateway by redirecting
+   * that traffic": https://docs.aws.amazon.com/vpc/latest/userguide/gateway-route-tables.html. The gateway has changed the public address into the private one by then: the routes in AWS's example are for the subnets' private blocks
+   * (https://docs.aws.amazon.com/network-firewall/latest/developerguide/arch-single-zone-igw.html).
+   */
+  redirectedBy(igw: InternetGateway, ip: string, reply = false): FirewallHop | undefined {
+    const table = gatewayTableOf(this.t, igw);
+    const route = table && matchRoute(routesOf(this.t, table), ip);
+    if (!route) return undefined;
+    if (routeState(this.t, table, route) === "blackhole") this.stop("route-table", short(table), `${ip} matches ${route.destination} in the route table of the internet gateway, whose target ${targetLabel(route)} is gone (blackhole), so it's dropped.`, `The route for ${ip} in the internet gateway's route table is a blackhole.`, { id: table.id, reply, code: "BAD_STATE_ROUTE" });
+    this.routed({ table, route }, ip, reply);
+    return route.target.type === "firewall-endpoint" ? firewallEndpoint(this.t, route.target.id) : undefined;
+  }
+
+  /** From the internet gateway through a firewall endpoint, and on by the route table of the endpoint's subnet, which "directs traffic that's bound for any destination inside the VPC to the destination specification `local`" (vpc-config-route-tables.html). */
+  intoFirewall(hop: FirewallHop, to: Node, srcIp: string, ports: Ports): void {
+    const { firewall, subnet, endpointId } = hop;
+    const ip = to.ip!;
+    this.goTo(endpointId);
+    // The same rule as in `throughFirewall`.
+    if (to.subnet!.id === subnet.id) this.stop("network-firewall", short(firewall), `${short(to.at)} is in ${short(subnet)}, the subnet of the firewall endpoint. An endpoint can't filter traffic into or out of its own subnet, so nothing else belongs in there.`, `The firewall ${short(firewall)} can't filter traffic of its own subnet, ${short(subnet)}.`, { id: firewall.id, code: "NO_PATH" });
+    this.networkAcl(subnet, "inbound", srcIp);
+    this.firewallAnswer(hop, "request", srcIp, ip, ports);
+    this.hops.push(endpointId);
+    const found = this.lookup(subnet, ip);
+    this.networkAcl(subnet, "outbound", ip);
+    const { target } = this.route(found, subnet, ip);
+    if (target.type !== "local") {
+      const again = target.type === "firewall-endpoint" && target.id === endpointId;
+      this.stop("route-table", short(found.table!), again ? `The route table of the firewall subnet ${short(subnet)} sends ${ip} to the firewall endpoint again, so it never gets anywhere.` : `Not simulated: the route table of the firewall subnet ${short(subnet)} sends ${ip} on to ${target.id} instead of straight to it.`, again ? `The firewall subnet ${short(subnet)} sends ${ip} back to its own firewall endpoint.` : `The firewall subnet ${short(subnet)} sends ${ip} on to ${target.id}, which PacketWalk doesn't simulate.`, { id: found.table!.id, code: again ? "NO_PATH" : "not-simulated" });
+    }
+    this.routed(found, ip);
+  }
+
+  /**
+   * The way back over the internet, first from the end that was reached and then to the one that asked, as far as they're in the account. Each goes through its VPC's internet gateway, and that one's route table counts for what comes in.
+   * "The return traffic from the destination subnet must be routed through the same appliance. Asymmetric routing is not supported" (gateway-route-tables.html), and "subnets whose traffic is redirected to a middlebox appliance can't use a direct route to the internet gateway even when the
+   * subnet route table provides one": INGRESS_RTB_TRAFFIC_REDIRECTION, https://docs.aws.amazon.com/vpc/latest/reachability/explanation-codes.html.
+   */
+  backOverInternet({ from, to, srcIp, dstIp, ports, firewall: out, into }: Leg): void {
+    if (to?.subnet) {
+      this.networkAcl(to.subnet, "outbound", srcIp, ports);
+      if (!into) this.routeBack(to.subnet, srcIp, "internet");
+      else {
+        const found = this.lookup(to.subnet, srcIp);
+        const { target } = this.route(found, to.subnet, srcIp, true);
+        const fix = `Its route for ${srcIp} has to go to ${into.endpointId}.`;
+        if (target.type === "internet-gateway") this.aroundFirewall(into, `The route table of ${short(to.subnet)} sends the reply straight to the internet gateway`, fix, "INGRESS_RTB_TRAFFIC_REDIRECTION");
+        if (target.type !== "firewall-endpoint" || target.id !== into.endpointId) this.aroundFirewall(into, `The route table of ${short(to.subnet)} sends the reply to ${target.type === "local" ? "the VPC itself" : target.id}`, fix);
+        this.routed(found, srcIp, true);
+        this.networkAcl(into.subnet, "inbound", to.ip!, ports);
+        this.firewallAnswer(into, "reply", srcIp, to.ip!, ports);
+        this.networkAcl(into.subnet, "outbound", srcIp, ports);
+        this.routeBack(into.subnet, srcIp, "internet");
+      }
+    }
+    // A regional NAT gateway is in no subnet, so no route in the table can be for it.
+    if (!from?.subnet) return;
+    const ip = from.ip!;
+    const hop = this.redirectedBy(gatewayOf(this.t, vpcIdOf(from))!, ip, true);
+    if (out && !hop) this.aroundFirewall(out, `The internet gateway hands the reply straight to ${short(from.at)}`, `Associate a route table with the internet gateway, and add a route for ${from.subnet.cidr}, the subnet of ${short(from.at)}, to ${out.endpointId}.`);
+    if (hop && !out) this.stop("network-firewall", short(hop.firewall), `The internet gateway's route table sends the reply to this firewall, which never saw the request: ${short(from.subnet)} has a route straight to the internet gateway. Network Firewall has to see both directions of a connection, and AWS doesn't support routing them differently. Send the subnet's traffic for the internet to ${hop.endpointId}.`, `The reply to ${short(from.at)} goes through the firewall ${short(hop.firewall)}, but the request went around it. AWS doesn't support that.`, { id: hop.firewall.id, reply: true, code: "INGRESS_RTB_TRAFFIC_REDIRECTION" });
+    if (hop && out) {
+      if (hop.endpointId !== out.endpointId) this.aroundFirewall(out, `The internet gateway's route table sends the reply to another endpoint, ${hop.endpointId}`, `Send ${from.subnet.cidr} to ${out.endpointId} there.`);
+      this.networkAcl(out.subnet, "inbound", dstIp, ports);
+      this.firewallAnswer(out, "reply", ip, dstIp, ports);
+      this.networkAcl(out.subnet, "outbound", ip, ports);
+      this.routeBack(out.subnet, ip, "vpc");
+    }
+    this.networkAcl(from.subnet, "inbound", dstIp, ports);
   }
 
   /**
@@ -724,11 +802,14 @@ export class Walk {
     if (!igw) this.stop("internet-gateway", vpcIdOf(to), `${dstIp} belongs to ${short(to.at)}, but its VPC has no internet gateway attached.`, `${short(to.at)} can't be reached from the internet: its VPC has no internet gateway.`);
     if (!this.hops.includes(igw.id)) this.hops.push(igw.id);
     this.goTo(igw.id);
-    this.goTo(to.type === "load-balancer" ? to.eni : to.at.id);
-    if (to.type !== "instance" && to.type !== "load-balancer") this.refuseAtNat(to.at as NatGateway, dstIp);
+    const reached = () => this.goTo(to.type === "load-balancer" ? to.eni : to.at.id);
+    if (to.type !== "instance" && to.type !== "load-balancer") { reached(); this.refuseAtNat(to.at as NatGateway, dstIp); }
     this.step("internet-gateway", short(igw), `Changes the destination from ${dstIp} to ${short(to.at)}'s private address, ${to.ip}.`, "pass", { id: igw.id });
+    const into = this.redirectedBy(igw, to.ip);
+    if (into) this.intoFirewall(into, to, srcIp, ports);
+    reached();
     this.networkAcl(to.subnet, "inbound", srcIp);
-    this.addLeg({ from, to, via: "internet", srcIp, dstIp, ports });
+    this.addLeg({ from, to, via: "internet", srcIp, dstIp, ports, ...(into ? { into } : {}) });
     this.deliver(to, srcIp);
   }
 
@@ -842,11 +923,12 @@ export class Walk {
   /** The way back over one leg, from its `to` to its `from`. */
   back(leg: Leg): void {
     const { from, to, via, srcIp, dstIp, ports, replyTo } = leg;
+    if (via === "internet") return this.backOverInternet(leg);
     if (leg.firewall) return this.backThroughFirewall(leg, leg.firewall);
     const peering = isPeering(via) ? via : undefined;
     /** Where a transit gateway let the reply out. */
     let exit: Subnet | undefined;
-    if (to?.subnet && to.subnet.id !== from?.subnet?.id || to?.subnet && via === "internet") {
+    if (to?.subnet && to.subnet.id !== from?.subnet?.id) {
       const { subnet } = to;
       // From a NAT gateway in the middle this is the reply on its last stretch, from the original destination's address.
       this.networkAcl(subnet, "outbound", srcIp, ports);
@@ -860,7 +942,7 @@ export class Walk {
       else this.routeBack(subnet, srcIp, via);
     }
     if (from?.subnet && exit?.id === from.subnet.id) this.step("network-acl", short(exit), `${srcIp} is in the attachment's own subnet, so no network ACL is checked on the way out of the transit gateway.`, "info", { id: networkAclFor(this.t, exit)?.id, reply: true });
-    else if (from?.subnet && (via === "internet" || from.subnet.id !== to?.subnet?.id)) this.networkAcl(from.subnet, "inbound", dstIp, ports);
+    else if (from?.subnet && from.subnet.id !== to?.subnet?.id) this.networkAcl(from.subnet, "inbound", dstIp, ports);
   }
 
   /**

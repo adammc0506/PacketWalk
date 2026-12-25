@@ -137,6 +137,8 @@ export interface PrefixList extends Resource {
 export interface InternetGateway extends Resource {
   /** The VPC it's attached to. One gateway has at most one VPC, and one VPC at most one gateway. */
   vpcId?: string;
+  /** Its gateway route table, by an edge association: where traffic that comes in through it goes. Without one, straight to its destination. */
+  routeTableId?: string;
 }
 
 interface NatGatewayBase extends Resource { vpcId: string }
