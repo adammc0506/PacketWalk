@@ -276,12 +276,17 @@
   "awsLabs": [
     "Give a private subnet internet access",
     "Peer two VPCs",
-    "The network ACL forgot the return traffic"
+    "The network ACL forgot the return traffic",
+    "Keep dev apart from prod"
+  ],
+  "awsLabsWithoutPair": [
+    "Keep dev apart from prod"
   ],
   "awsGallery": [
     "Empty account",
     "Public and private subnets",
     "Three VPCs, two peering connections",
+    "Dev and prod apart, with shared services",
     "Private subnet behind a network ACL"
   ],
   "awsMenu": [

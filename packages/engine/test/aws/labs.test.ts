@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { aws } from "../../src";
 import { AWS_GALLERY } from "../../../../apps/web/src/aws/gallery";
-import { ACL_LAB, AWS_LABS, NAT_LAB, PEERING_LAB, type AwsLab } from "../../../../apps/web/src/aws/labs";
+import { ACL_LAB, AWS_LABS, NAT_LAB, PEERING_LAB, TGW_LAB, type AwsLab } from "../../../../apps/web/src/aws/labs";
 import { testMarks } from "../../../../apps/web/src/aws/lastTest";
 import { newSandbox, parseSandbox, parseTopology } from "../../../../apps/web/src/aws/saves";
-import { ACL_LAB_IDS as ACL, aclLab, aclTemplate, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, peeringTemplate, publicPrivateTemplate } from "../../../../apps/web/src/aws/templates";
+import { ACL_LAB_IDS as ACL, aclLab, aclTemplate, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, peeringTemplate, publicPrivateTemplate, TGW_LAB_IDS as TGW, tgwLab, tgwTemplate } from "../../../../apps/web/src/aws/templates";
 import { AWS_LAB_ORDER } from "../../../../apps/web/src/shared/labCatalogue";
 import { progress } from "../../../../apps/web/src/shared/labSteps";
 
@@ -36,11 +36,11 @@ describe("AWS networks to start from", () => {
     const t = build();
     expect(aws.validate(t)).toEqual([]);
     expect(parseTopology(JSON.stringify(t))).toEqual(t);
-    const ids = [...t.vpcs, ...t.subnets, ...t.routeTables, ...t.securityGroups, ...t.networkAcls, ...t.internetGateways, ...t.natGateways, ...t.peeringConnections, ...t.instances, ...t.elasticIps].map((r) => r.id);
-    ids.push(...t.instances.map((i) => i.networkInterface.id), ...t.natGateways.flatMap((n) => ("networkInterfaceId" in n ? [n.networkInterfaceId] : [])), ...t.securityGroups.flatMap((g) => [...g.inbound, ...g.outbound].map((r) => r.id)));
+    const ids = [...t.vpcs, ...t.subnets, ...t.routeTables, ...t.securityGroups, ...t.networkAcls, ...t.internetGateways, ...t.natGateways, ...t.peeringConnections, ...t.instances, ...t.elasticIps, ...t.transitGateways, ...t.transitGatewayAttachments, ...t.transitGatewayRouteTables].map((r) => r.id);
+    ids.push(...t.instances.map((i) => i.networkInterface.id), ...t.transitGatewayAttachments.flatMap((a) => a.interfaces.map((n) => n.id)), ...t.natGateways.flatMap((n) => ("networkInterfaceId" in n ? [n.networkInterfaceId] : [])), ...t.securityGroups.flatMap((g) => [...g.inbound, ...g.outbound].map((r) => r.id)));
     expect(new Set(ids).size).toBe(ids.length);
     // The form of a real id: a prefix and 17 hexadecimal digits, as newId makes them.
-    for (const id of ids) expect(id).toMatch(/^[a-z]+-[0-9a-f]{17}$/);
+    for (const id of ids) expect(id).toMatch(/^[a-z]+(-attach|-rtb)?-[0-9a-f]{17}$/);
   });
   it("each build is a new copy, and the VPC's defaults are the ones a new VPC gets", () => {
     expect(natLab()).not.toBe(natLab());
@@ -216,5 +216,71 @@ describe("lab: peer two VPCs", () => {
     expect(aws.runAwsCommand(t, PCX.app, "ping 10.30.1.10").test?.trace.ok).toBe(false);
     // The terminal's own examples aim at the peer, when there's nobody closer.
     expect(aws.exampleCommands(t, t.instances.find((i) => i.id === PCX.app)!)).toContain(NC);
+  });
+});
+
+describe("lab: keep dev apart from prod", () => {
+  const PROD = "nc -zv 10.50.1.10 443", REPO = "nc -zv 10.60.1.10 443", DEV = "nc -zv 10.40.1.10 8080";
+  const attachment = (vpcId: string) => aws.attachmentBetween(tgwLab(), TGW.hub, vpcId)!.id;
+  const [dev, prod, shared] = [TGW.devVpc, TGW.prodVpc, TGW.sharedVpc].map(attachment);
+  const ok = (t: aws.AwsTopology, from: string, command: string) => aws.runAwsCommand(t, from, command).test!.trace.ok;
+  const move = (p: Player, a: string, table: string) => { p.act(aws.disassociateTgwRouteTable(p.t, TGW.hubTable, a)); p.act(aws.associateTgwRouteTable(p.t, table, a)); };
+
+  it("starts as the transit gateway's defaults leave it: everyone reaches everyone", () => {
+    const t = tgwLab();
+    for (const [from, command] of [[TGW.dev, PROD], [TGW.dev, REPO], [TGW.prod, REPO], [TGW.prod, DEV], [TGW.repo, DEV], [TGW.repo, PROD]]) expect(ok(t, from, command), `${from} ${command}`).toBe(true);
+    // The same as attaching the VPCs by hand, one after the other.
+    let made: aws.AwsTopology = { ...t, transitGatewayAttachments: [], transitGatewayRouteTables: t.transitGatewayRouteTables.map((r) => ({ ...r, propagatingIds: [] })) };
+    for (const s of t.subnets) { const r = aws.createVpcAttachment(made, { transitGatewayId: TGW.hub, vpcId: s.vpcId, subnetIds: [s.id] }); if (r.error) throw new Error(r.error.code); made = r.topology; }
+    const shape = (x: aws.AwsTopology) => [x.transitGatewayAttachments.map((a) => [a.vpcId, a.routeTableId, a.applianceMode]), aws.tgwRoutesOf(x, x.transitGatewayRouteTables[0]).map((r) => [r.destination, r.type, r.state])];
+    expect(shape(made)).toEqual(shape(t));
+  });
+
+  it("can be played to the end, one step at a time", () => {
+    const p = new Player(TGW_LAB);
+    const ids = TGW_LAB.steps.map((s) => s.id);
+    const done = (n: number) => expect(p.ticked).toEqual(ids.slice(0, n));
+    expect(p.run(TGW.dev, PROD).test!.trace.ok).toBe(true); done(1);
+    p.open(`tgwroutetables/${TGW.hubTable}/routes`); done(2);
+    const table = p.act(aws.createTgwRouteTable(p.t, { name: "isolated", transitGatewayId: TGW.hub })); done(3);
+    p.act(aws.setTgwPropagation(p.t, table, shared, true)); done(4);
+    // Between the two halves of the move dev is cut off, as the step says.
+    p.act(aws.disassociateTgwRouteTable(p.t, TGW.hubTable, dev)); done(4);
+    expect(aws.runAwsCommand(p.t, TGW.dev, REPO).test!.trace.steps.at(-1)).toMatchObject({ code: "TGW_ATTACH_MISSING_TGW_RTB_ASSOCIATION" });
+    p.act(aws.associateTgwRouteTable(p.t, table, dev)); done(5);
+    // With only dev moved, prod's request arrives and the reply is lost.
+    expect(aws.runAwsCommand(p.t, TGW.prod, DEV).test!.trace.steps.at(-1)).toMatchObject({ kind: "transit-gateway-route-table", reply: true, id: table });
+    move(p, prod, table); done(6);
+    expect(p.run(TGW.dev, PROD).test!.trace.steps.at(-1)).toMatchObject({ kind: "transit-gateway-route-table", id: table, code: "TGW_RTB_NO_ROUTE_TO_TGW_ATTACHMENT" }); done(7);
+    expect(p.run(TGW.dev, REPO).test!.trace.ok).toBe(true); done(7);
+    expect(p.run(TGW.prod, REPO).test!.trace.ok).toBe(true); done(8);
+    // And now prod's request doesn't arrive either.
+    const toDev = aws.runAwsCommand(p.t, TGW.prod, DEV).test!.trace.steps.at(-1)!;
+    expect(toDev).toMatchObject({ kind: "transit-gateway-route-table", id: table });
+    expect(toDev.reply).toBeFalsy();
+    expect(progress(TGW_LAB, p).complete).toBe(true);
+  });
+
+  it("propagating everyone to the new table, or cutting shared's way back, isn't the fix; a table each is", () => {
+    const wide = new Player(TGW_LAB);
+    const table = wide.act(aws.createTgwRouteTable(wide.t, { transitGatewayId: TGW.hub }));
+    for (const a of [dev, prod, shared]) wide.act(aws.setTgwPropagation(wide.t, table, a, true));
+    move(wide, dev, table);
+    expect(wide.ticked).toEqual(["create-table"]);
+
+    const cut = new Player(TGW_LAB);
+    for (const a of [dev, prod]) cut.act(aws.setTgwPropagation(cut.t, TGW.hubTable, a, false));
+    expect(cut.run(TGW.dev, REPO).test!.trace.ok).toBe(false);
+    expect(cut.ticked).toEqual([]);
+
+    const each = new Player(TGW_LAB);
+    for (const a of [dev, prod]) { const own = each.act(aws.createTgwRouteTable(each.t, { transitGatewayId: TGW.hub })); each.act(aws.setTgwPropagation(each.t, own, shared, true)); move(each, a, own); }
+    for (const [from, command] of [[TGW.dev, PROD], [TGW.dev, REPO], [TGW.prod, REPO]]) each.run(from, command);
+    expect(each.ticked).toEqual(TGW_LAB.steps.map((s) => s.id).filter((s) => s !== "see-problem" && s !== "read-table"));
+  });
+
+  it("is what the gallery's network does", () => {
+    const t = tgwTemplate();
+    for (const [from, command, want] of [[TGW.dev, REPO, true], [TGW.prod, REPO, true], [TGW.repo, DEV, true], [TGW.repo, PROD, true], [TGW.dev, PROD, false], [TGW.prod, DEV, false]] as const) expect(ok(t, from, command), `${from} ${command}`).toBe(want);
   });
 });

@@ -2,7 +2,7 @@
 import { aws } from "@packetwalk/engine";
 import type { LabStepText, LabText } from "../shared/labSteps";
 import { awsHref } from "../shared/nav";
-import { ACL_LAB_IDS as ACL, aclLab, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab } from "./templates";
+import { ACL_LAB_IDS as ACL, aclLab, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, TGW_LAB_IDS as TGW, tgwLab } from "./templates";
 
 export interface AwsLabContext {
   t: aws.AwsTopology;
@@ -247,6 +247,90 @@ export const PEERING_LAB: AwsLab = {
   ],
 };
 
-export const AWS_LABS: AwsLab[] = [NAT_LAB, PEERING_LAB, ACL_LAB];
+const DEV_IP = "10.40.1.10", PROD_IP = "10.50.1.10", REPO_IP = "10.60.1.10";
+/** The VPC a transit gateway route table sends an address to, if any. */
+function leadsTo(t: aws.AwsTopology, table: aws.TransitGatewayRouteTable | undefined, ip: string): string | undefined {
+  const route = table && aws.matchTgwRoute(aws.tgwRoutesOf(t, table), ip);
+  return route?.state === "active" ? t.transitGatewayAttachments.find((a) => a.id === route.attachmentId)?.vpcId : undefined;
+}
+/** A route table that reaches shared, and neither dev nor prod. */
+const onlyShared = (t: aws.AwsTopology, table: aws.TransitGatewayRouteTable | undefined) => leadsTo(t, table, REPO_IP) === TGW.sharedVpc && !leadsTo(t, table, DEV_IP) && !leadsTo(t, table, PROD_IP);
+const newTables = (t: aws.AwsTopology) => t.transitGatewayRouteTables.filter((r) => r.transitGatewayId === TGW.hub && r.id !== TGW.hubTable);
+/** The VPC's attachment is associated with a new table like that. */
+const isolated = (t: aws.AwsTopology, vpcId: string) => newTables(t).some((r) => r.id === aws.attachmentBetween(t, TGW.hub, vpcId)?.routeTableId && onlyShared(t, r));
+
+/*
+ * From https://docs.aws.amazon.com/vpc/latest/tgw/how-transit-gateways-work.html: its example of isolated VPCs with a shared service (which VPC is associated with
+ * and propagates to which table), its centralized router (the start), and "Route table association" ("a single route table"). Moving an association means deleting the old one first:
+ * https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-transitgatewayroutetableassociation.html
+ */
+export const TGW_LAB: AwsLab = {
+  id: "aws-tgw-isolate-dev",
+  title: "Keep dev apart from prod",
+  goal: `The VPCs dev, prod and shared are attached to the transit gateway hub, and today all three can talk. Keep dev and prod apart in both directions, while dev-1 (${DEV_IP}) and prod-1 (${PROD_IP}) can still use repo-1 (${REPO_IP}, TCP 443), the package repository in shared.`,
+  hint: "A transit gateway route table answers two separate questions. Associations: whose traffic does it route? Propagations: which VPCs does it know a way to? Leave the VPCs' own route tables and security groups alone.",
+  doneText: "dev and prod both reach shared, and not each other. No security group or VPC route table changed: two transit gateway route tables did it. A VPC you attach later still joins hub-routes, the default table, so move it on purpose.",
+  template: tgwLab,
+  steps: [
+    {
+      id: "see-problem", title: "See dev reach prod",
+      todo: `Open dev-1's Terminal and run nc -zv ${PROD_IP} 443.`,
+      why: "It succeeds. prod-1's security group allows all of 10.0.0.0/8, but the transit gateway didn't have to bring the traffic there in the first place.",
+      link: awsHref("instances", TGW.dev, "terminal"), linkLabel: "Open dev-1's terminal",
+      done: (c) => c.visited.includes(`pass:${TGW.dev}:${PROD_IP}:tcp-443`),
+    },
+    {
+      id: "read-table", title: "Find out why",
+      todo: "Open the Routes tab of hub-routes, the transit gateway's default route table.",
+      why: "It has a route to each VPC. A new transit gateway associates every attachment with its default table and lets each one propagate its CIDR block to it, so everyone gets a way to everyone.",
+      link: awsHref("tgwroutetables", TGW.hubTable, "routes"), linkLabel: "Open hub-routes",
+      done: (c) => c.visited.includes(`tgwroutetables/${TGW.hubTable}/routes`),
+    },
+    {
+      id: "create-table", title: "Create a second route table",
+      todo: "Create a transit gateway route table on hub and name it isolated.",
+      why: "It starts empty: no associations, no propagations, no routes. hub-routes stays as it is, and will serve shared only.",
+      link: awsHref("tgwroutetables"), linkLabel: "Open Transit gateway route tables",
+      done: (c) => newTables(c.t).length > 0,
+    },
+    {
+      id: "propagate-shared", title: "Give it a route to shared, and nothing else",
+      todo: "Open the new table's Propagations tab and create a propagation for shared.",
+      why: "This adds 10.60.0.0/16. Do it before you move anyone here, or they lose shared for a while. An attachment can propagate to several tables, so shared stays in hub-routes too.",
+      link: awsHref("tgwroutetables"), linkLabel: "Open Transit gateway route tables",
+      done: (c) => newTables(c.t).some((r) => onlyShared(c.t, r)),
+    },
+    {
+      id: "move-dev", title: "Move dev to it",
+      todo: "In hub-routes, on the Associations tab, delete the association of dev. Then create one for dev on the new table's Associations tab.",
+      why: "An attachment has one association at a time, so the old one goes first. In between, the transit gateway drops what dev sends: do this in a quiet hour on a real network. Leave dev's propagation to hub-routes: shared needs that route to answer.",
+      link: awsHref("tgwroutetables", TGW.hubTable, "associations"), linkLabel: "Open hub-routes' associations",
+      done: (c) => isolated(c.t, TGW.devVpc),
+    },
+    {
+      id: "move-prod", title: "Move prod too",
+      todo: "Do the same for prod.",
+      why: "With only dev moved, connections between them already fail, but prod still has a route to dev, so its packets arrive and only the replies are lost. Apart means neither one has a route to the other.",
+      link: awsHref("tgwroutetables", TGW.hubTable, "associations"), linkLabel: "Open hub-routes' associations",
+      done: (c) => isolated(c.t, TGW.prodVpc),
+    },
+    {
+      id: "prove-apart", title: "Prove dev can't reach prod",
+      todo: `Run nc -zv ${PROD_IP} 443 on dev-1 again.`,
+      why: "dev's own route table still sends all of 10.0.0.0/8 to the transit gateway. The packet gets that far and is dropped there: the table isolated has no route to prod.",
+      link: awsHref("instances", TGW.dev, "terminal"), linkLabel: "Open dev-1's terminal",
+      done: (c) => c.visited.includes(`fail-at:transit-gateway-route-table:${TGW.dev}:${PROD_IP}:tcp-443`),
+    },
+    {
+      id: "prove-shared", title: "Prove both still reach shared",
+      todo: `Run nc -zv ${REPO_IP} 443 on dev-1, then on prod-1.`,
+      why: "Out by the table isolated, back by hub-routes. The reply is routed by the table shared is associated with, which knows both dev and prod.",
+      link: awsHref("instances", TGW.dev, "terminal"), linkLabel: "Open dev-1's terminal",
+      done: (c) => isolated(c.t, TGW.devVpc) && isolated(c.t, TGW.prodVpc) && [TGW.dev, TGW.prod].every((i) => c.visited.includes(`pass:${i}:${REPO_IP}:tcp-443`)),
+    },
+  ],
+};
+
+export const AWS_LABS: AwsLab[] = [NAT_LAB, PEERING_LAB, ACL_LAB, TGW_LAB];
 /** The first lab stands in for one that doesn't exist, such as one in a damaged save. */
 export const awsLabById = (id: string | undefined): AwsLab => AWS_LABS.find((l) => l.id === id) ?? AWS_LABS[0];

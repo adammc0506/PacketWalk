@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 3.3 by 8f3f50b0 at 2026-12-25T06:12:56Z
+Claim: none
 
 ## Claiming a step
 
@@ -166,7 +166,7 @@ Vendor docs, for every step:
 - [x] **3.2 Transit Gateway.** Attachments with one subnet per AZ, default association and propagation, several TGW route tables, static and
   blackhole routes, the AZ rule, appliance mode (verify). Walk goes through it. Private NAT gateways,
   left out of 1.3b, belong here: they only lead to a transit gateway or virtual private gateway.
-- [ ] **3.3 Lab.** "Keep dev apart from prod" with two TGW route tables and shared services both can reach.
+- [x] **3.3 Lab.** "Keep dev apart from prod" with two TGW route tables and shared services both can reach.
 
 ### Milestone 4: DNS and endpoints
 
@@ -450,3 +450,11 @@ group of their own, a badge per attached VPC on the map. `regression.cjs` has a 
   tables or options afterwards, a regional NAT gateway behind a transit gateway (its own route table would need the route back), the transit gateway's interfaces as a destination. A transit gateway or attachment can't be an end of an analysis, though AWS allows it.
 - `shell.test.ts` expects the three new empty lists, as in earlier steps.
 - WebFetch refused docs pages that only this file names ("PROVENANCE_REQUIRED"): run a WebSearch for the page first, then fetch the link it returns. Some pages (delete-vpc) also have a `.md` version that comes back whole.
+
+**3.3 Lab: keep dev apart from prod (2026-12-25).** `TGW_LAB` in `aws/labs.ts`, `tgwLab` and `tgwTemplate` in `aws/templates.ts`, a gallery network, and a new lab group "Connecting many VPCs" (`aws-many-vpcs`), where 5.3's lab fits too. Played in `labs.test.ts` and in the "aws labs" part of `regression.cjs`. No new engine rules.
+- It starts as the gateway's defaults leave it (all three associated with and propagating to one table) and ends as AWS's example of isolated VPCs with a shared service: dev and prod associated with `isolated`, shared with `hub-routes`; shared propagates to both. A table each for dev and prod counts as well.
+- It has no Azure pair: no Azure lab keeps spokes apart. `awsLabsWithoutPair` in expected.json lists such labs, and `regression.cjs` checks that they name none and every other one does.
+- Fixed on the map: a transit gateway's badge lit up in every attached VPC, also in those the test never entered. Now only the sender's and those whose attachment the test used.
+- `regression.cjs` checked the last lab's network by the name "shop"; it now looks for the new last lab's three VPCs. Whoever adds a lab after this one changes that line.
+- Pages compared (docs.aws.amazon.com): vpc/latest/tgw how-transit-gateways-work; CloudFormation TransitGatewayRouteTableAssociation. Not on either page, but following from "a single route table": that an attachment between two associations is cut off (the engine's rule from 3.2).
+- Fixed in `regression.cjs`: `everyTab` could run before a page just created was drawn, find no tabs and pass without checking any (seen on the 3.2 pages). `everyTab(s, label, true)` waits for them and fails without: use that. The number of checks is now the same in every run.

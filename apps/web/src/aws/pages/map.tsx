@@ -222,13 +222,17 @@ function PeeringBadge({ peering: p, vpc, x, y }: { peering: aws.VpcPeeringConnec
 }
 
 function TransitBadge({ attachment: a, x, y }: { attachment: aws.TransitGatewayAttachment; x: number; y: number }) {
-  const { topology: t } = useAwsStore();
+  const { topology: t, lastTest } = useAwsStore();
+  // The gateway has a badge in every attached VPC. Mark the sender's, and those whose attachment the test used.
+  const sender = t.subnets.find((s) => s.id === t.instances.find((i) => i.id === lastTest?.request.source)?.subnetId)?.vpcId;
+  const onPath = useOnPath(a.transitGatewayId);
+  const used = a.vpcId === sender || lastTest?.trace.steps.some((s) => s.id === a.id);
   const tgw = t.transitGateways.find((g) => g.id === a.transitGatewayId);
   const zones = aws.attachmentSubnets(t, a).map((s) => s.az.slice(-1)).join(", ");
   return (
     <a href={awsHref("tgwattachments", a.id)}>
       <title>{`Transit gateway ${tgw ? aws.labelOf(tgw) : a.transitGatewayId}, attached in ${aws.attachmentSubnets(t, a).map((s) => s.az).join(", ")}`}</title>
-      <rect x={x} y={y} width={COL} height={36} rx="8" className={`tgw-box${useOnPath(a.transitGatewayId)}`} />
+      <rect x={x} y={y} width={COL} height={36} rx="8" className={`tgw-box${used ? onPath : ""}`} />
       <text x={x + 10} y={y + 15} className="az-name">✳ Transit gateway ({zones})</text>
       <text x={x + 10} y={y + 30} className="vm-ip">{tgw ? shown(tgw, 26) : ""}</text>
     </a>

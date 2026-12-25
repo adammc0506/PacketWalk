@@ -139,3 +139,49 @@ export function peeringTemplate(): aws.AwsTopology {
     securityGroups: t.securityGroups.map((g) => (g.id === L.dbGroup ? { ...g, inbound: [...g.inbound, { id: id("sgr", "d13"), protocol: "tcp", from: 5432, to: 5432, peer: { groupId: L.appGroup, vpcId: L.appVpc } }] } : g)),
   };
 }
+
+/** Ids in the lab "Keep dev apart from prod". */
+export const TGW_LAB_IDS = {
+  hub: id("tgw", "a0"), hubTable: id("tgw-rtb", "a0"), devVpc: id("vpc", "1a0"), prodVpc: id("vpc", "1b0"), sharedVpc: id("vpc", "1c0"),
+  dev: id("i", "1a1"), prod: id("i", "1b1"), repo: id("i", "1c1"),
+};
+
+/**
+ * dev, prod and shared on one transit gateway that still has its defaults: every attachment is associated with the default route table and propagates to it, so
+ * "all attachments can route packets to each other" (its centralized router): https://docs.aws.amazon.com/vpc/latest/tgw/how-transit-gateways-work.html
+ */
+export function tgwLab(): aws.AwsTopology {
+  const L = TGW_LAB_IDS;
+  const fromVpcs = (end: string, port: number): aws.SecurityGroupRule[] => [{ id: id("sgr", end), protocol: "tcp", from: port, to: port, peer: { cidr: "10.0.0.0/8" } }];
+  const parts = [
+    smallVpc("1a", "10.40", "dev", "dev-1", 8080, fromVpcs("1a11", 8080)),
+    smallVpc("1b", "10.50", "prod", "prod-1", 443, fromVpcs("1b11", 443)),
+    smallVpc("1c", "10.60", "shared", "repo-1", 443, fromVpcs("1c11", 443)),
+  ];
+  const attachments = parts.map(({ vpcs: [vpc], subnets: [subnet] }, i): aws.TransitGatewayAttachment => ({
+    ...named("tgw-attach", ["1a0", "1b0", "1c0"][i], `${aws.nameOf(vpc)}-attachment`), transitGatewayId: L.hub, vpcId: vpc.id, applianceMode: false, routeTableId: L.hubTable,
+    interfaces: [{ subnetId: subnet.id, id: id("eni", ["1a2", "1b2", "1c2"][i]), privateIp: subnet.cidr.replace(/0\/24$/, "20") }],
+  }));
+  return {
+    ...aws.emptyTopology(), vpcs: parts.flatMap((t) => t.vpcs), subnets: parts.flatMap((t) => t.subnets), securityGroups: parts.flatMap((t) => t.securityGroups),
+    networkAcls: parts.flatMap((t) => t.networkAcls), instances: parts.flatMap((t) => t.instances),
+    routeTables: parts.flatMap((t) => t.routeTables).map((r) => ({ ...r, routes: [{ destination: "10.0.0.0/8", target: { type: "transit-gateway", id: L.hub } }] })),
+    transitGateways: [{ ...named("tgw", "a0", "hub"), associationDefaultRouteTableId: L.hubTable, propagationDefaultRouteTableId: L.hubTable }],
+    transitGatewayAttachments: attachments,
+    transitGatewayRouteTables: [{ ...named("tgw-rtb", "a0", "hub-routes"), transitGatewayId: L.hub, propagatingIds: attachments.map((a) => a.id), routes: [] }],
+  };
+}
+
+/**
+ * The same network, finished. "Each isolated VPC is associated with the isolated route table and propagated to the shared route table. Each shared services VPC is
+ * associated with the shared route table and propagated to both route tables" (its example of isolated VPCs with a shared service, same page).
+ */
+export function tgwTemplate(): aws.AwsTopology {
+  const t = tgwLab(), L = TGW_LAB_IDS;
+  const isolated = id("tgw-rtb", "a1");
+  return {
+    ...t,
+    transitGatewayAttachments: t.transitGatewayAttachments.map((a) => (a.vpcId === L.sharedVpc ? a : { ...a, routeTableId: isolated })),
+    transitGatewayRouteTables: [...t.transitGatewayRouteTables, { ...named("tgw-rtb", "a1", "isolated"), transitGatewayId: L.hub, propagatingIds: t.transitGatewayAttachments.filter((a) => a.vpcId === L.sharedVpc).map((a) => a.id), routes: [] }],
+  };
+}

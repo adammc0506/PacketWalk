@@ -80,7 +80,9 @@ async function openGroups(page) {
 }
 
 /** Open every tab in the page's own left menu. The heading of each says which tab it is. */
-async function everyTab(s, label) {
+/** With `must`, the page has a menu of its own: wait for it, because a page that was only just opened may not be drawn yet, and fail without one. */
+async function everyTab(s, label, must = false) {
+  if (must) check(await until(async () => (await s.page.locator("nav.res-menu a").count()) > 0), `${label}: has its own menu`, true);
   const tabs = await s.page.locator("nav.res-menu a").evaluateAll((as) => as.map((a) => ({ to: a.getAttribute("href"), name: a.textContent.trim() })));
   for (const t of tabs) {
     // Faults the site already had when this check was written: reported, not failed. Remove the entry when one is fixed.
@@ -367,7 +369,7 @@ async function awsNetwork(browser) {
   await fill("IPv4 CIDR block", "10.3.0.0/16");
   await submit("Add CIDR");
   check(await rows(2), "aws network: secondary CIDR added");
-  await everyTab(s, "aws VPC");
+  await everyTab(s, "aws VPC", true);
   // A route table of its own for one subnet.
   await go(s, "#/aws/routetables");
   await button("Create route table").click();
@@ -378,7 +380,7 @@ async function awsNetwork(browser) {
   await main.getByRole("checkbox", { name: /web-a/ }).check();
   check(await until(async () => (await main.locator("tbody tr", { hasText: "web-a" }).innerText()).includes("This one, explicit")), "aws network: web-a is explicitly associated");
   check((await main.locator("tbody tr", { hasText: "web-b" }).innerText()).includes("as the main table"), "aws network: web-b still follows the main table");
-  await everyTab(s, "aws route table");
+  await everyTab(s, "aws route table", true);
   await go(s, own.replace("/associations", "/routes"));
   check(await rows(2), "aws network: a local route for each CIDR");
   await main.getByLabel("Which route would an address take?").fill("10.3.4.5");
@@ -388,7 +390,7 @@ async function awsNetwork(browser) {
   await go(s, "#/aws/subnets");
   await main.locator("tbody tr", { hasText: "web-a" }).locator("a[href^='#/aws/subnets/']").click();
   await headingIs(s, "aws network: a subnet opens", (h) => h === "web-a | Details");
-  await everyTab(s, "aws subnet");
+  await everyTab(s, "aws subnet", true);
   // The map, and the search box.
   await go(s, "#/aws/map");
   check(await until(async () => (await main.locator(".aws-map .subnet-box").count()) === 2 && (await main.locator(".aws-map .az-box").count()) === 3), "aws network: the map shows both subnets and three zones");
@@ -470,9 +472,9 @@ async function awsSecurity(browser) {
   await says("Allowed by rule 2 ", "SSH is allowed from the prefix list");
   await field("Source address").fill("198.51.100.1");
   await says("Blocked", "SSH is blocked from elsewhere");
-  await everyTab(s, "aws security group");
+  await everyTab(s, "aws security group", true);
   await go(s, list);
-  await everyTab(s, "aws prefix list");
+  await everyTab(s, "aws prefix list", true);
   await button("Delete prefix list").click();
   await refused("DependencyViolation", "deleting a prefix list in use");
   await go(s, group);
@@ -509,7 +511,7 @@ async function awsSecurity(browser) {
   await go(s, acl.replace("/inbound", "/associations"));
   await main.getByRole("checkbox", { name: /web-a/ }).check();
   check(await until(async () => (await main.locator("tbody tr", { hasText: "web-a" }).innerText()).includes("This one")), label("the subnet is associated"));
-  await everyTab(s, "aws network ACL");
+  await everyTab(s, "aws network ACL", true);
   await button("Delete network ACL").click();
   await refused("DependencyViolation", "deleting a network ACL in use");
   await go(s, "#/aws/subnets/subnet-1/networkacl");
@@ -616,7 +618,7 @@ async function awsInternet(browser) {
   await shows("Detached", "a new gateway is detached");
   await submit("Attach internet gateway");
   await shows("Attached, but no route uses it yet", "it attaches to the VPC");
-  await everyTab(s, "aws internet gateway");
+  await everyTab(s, "aws internet gateway", true);
   // A route table with a route to it makes a subnet public.
   await go(s, "#/aws/routetables/rtb-web/associations");
   await main.getByRole("checkbox", { name: /web/ }).first().check();
@@ -645,7 +647,7 @@ async function awsInternet(browser) {
   const instance = await here();
   await shows("10.2.0.4", "it has the first free private address");
   const first = await publicIp();
-  await everyTab(s, "aws instance");
+  await everyTab(s, "aws instance", true);
   await go(s, gateway);
   await button("Detach from VPC").click();
   await refused("DependencyViolation", "detaching the gateway from under a public instance");
@@ -672,7 +674,7 @@ async function awsInternet(browser) {
   const address = await here();
   await submit("Associate");
   await shows("10.2.0.4", "it's associated with the instance");
-  await everyTab(s, "aws elastic ip");
+  await everyTab(s, "aws elastic ip", true);
   await go(s, address);
   await button("Release Elastic IP address").click();
   await refused("InvalidIPAddress.InUse", "releasing an address in use");
@@ -741,7 +743,7 @@ async function awsNat(browser) {
   await headingIs(s, label("the new zonal one opens"), (h) => h === "nat-a | Details", false);
   const zonal = await here();
   await shows("10.2.0.4", "it has a private address in the public subnet");
-  await everyTab(s, "aws nat gateway");
+  await everyTab(s, "aws nat gateway", true);
   // The private subnet's route.
   await go(s, "#/aws/routetables/rtb-main/routes");
   await pick("Target").selectOption({ label: await pick("Target").locator("option", { hasText: "nat-a" }).innerText() });
@@ -1030,7 +1032,7 @@ async function awsPeering(browser) {
   await go(s, `#/aws/peerings/${id}`);
   await button("Accept request").click();
   await shows("Active, but no route leads to it yet", "accepted, and it says what's missing");
-  await everyTab(s, "aws peering connection");
+  await everyTab(s, "aws peering connection", true);
   for (const [table, cidr] of [["rtb-1", "10.2.0.0/16"], ["rtb-2", "10.1.0.0/16"]]) {
     await go(s, `#/aws/routetables/${table}/routes`);
     check((await field("Destination").inputValue()) === cidr, label(`${table}: the form suggests ${cidr}`));
@@ -1117,7 +1119,7 @@ async function awsTransit(browser) {
   await submit("Create transit gateway");
   await shows("Nothing is attached yet", "created, and it says what's next");
   const tgw = await idHere();
-  await everyTab(s, "aws transit gateway");
+  await everyTab(s, "aws transit gateway", true);
   const attachments = [];
   for (const n of [1, 2, 3]) {
     await go(s, "#/aws/tgwattachments");
@@ -1128,7 +1130,7 @@ async function awsTransit(browser) {
     await shows(n === 1 ? "eu-west-2a" : "eu-west-2a, eu-west-2b", `VPC ${n} is attached`);
     attachments.push(await idHere());
   }
-  await everyTab(s, "aws transit gateway attachment");
+  await everyTab(s, "aws transit gateway attachment", true);
   for (const n of [1, 2, 3]) {
     await go(s, `#/aws/routetables/rtb-${n}/routes`);
     await field("Destination").fill("10.0.0.0/8");
@@ -1145,7 +1147,7 @@ async function awsTransit(browser) {
   await main.locator("tbody a[href^='#/aws/tgwroutetables/']").first().click();
   await until(async () => (await idHere())?.startsWith("tgw-rtb-"));
   const shared = await idHere();
-  await everyTab(s, "aws transit gateway route table");
+  await everyTab(s, "aws transit gateway route table", true);
   await go(s, `#/aws/tgwroutetables/${shared}/routes`);
   await shows("Propagated", "its routes came by propagation");
   await go(s, `#/aws/tgwroutetables/${shared}/associations`);
@@ -1216,6 +1218,17 @@ async function awsLabs(browser) {
   const pick = async (name, option) => { const f = main.getByRole("combobox", { name, exact: true }); await f.selectOption({ label: await f.locator("option", { hasText: option }).first().innerText() }); };
   const azureLab = () => s.page.evaluate(() => localStorage.getItem("packetwalk.topology.v1"));
   const azureBefore = await azureLab();
+  const isolatedTab = async (tab) => {
+    await go(s, "#/aws/tgwroutetables");
+    await go(s, `${await main.locator("tbody tr", { hasText: "isolated" }).locator("a[href^='#/aws/tgwroutetables/']").first().getAttribute("href")}/${tab.toLowerCase()}`);
+  };
+  /** Starts on hub-routes' associations, where the step's link leads. */
+  const moveToIsolated = async (vpc) => {
+    await button(`Delete the association of ${vpc}`).click();
+    await isolatedTab("Associations");
+    await pick("Choose attachment", vpc);
+    await submit("Create association");
+  };
   const PLAY = {
     "Give a private subnet internet access": [
       () => type("curl https://checkip.amazonaws.com"),
@@ -1262,15 +1275,25 @@ async function awsLabs(browser) {
       () => type("nc -zv 10.1.1.10 8080"),
       () => type("ping 10.1.1.10"),
     ],
+    "Keep dev apart from prod": [
+      () => type("nc -zv 10.50.1.10 443"),
+      () => {},
+      async () => { await button("Create transit gateway route table").click(); await field("Name tag (optional)").fill("isolated"); await submit("Create transit gateway route table"); },
+      async () => { await isolatedTab("Propagations"); await pick("Choose attachment", "shared"); await submit("Create propagation"); },
+      () => moveToIsolated("dev, 10.40.0.0/16"),
+      () => moveToIsolated("prod, 10.50.0.0/16"),
+      () => type("nc -zv 10.50.1.10 443"),
+      async () => { await type("nc -zv 10.60.1.10 443"); await go(s, "#/aws/instances/i-000000000000001b1/terminal"); await type("nc -zv 10.60.1.10 443"); },
+    ],
   };
   /** Subnets in each lab's network and each gallery template: two, unless it's listed here. */
-  const SUBNETS = { "Peer two VPCs": 3, "Three VPCs, two peering connections": 3 };
+  const SUBNETS = { "Peer two VPCs": 3, "Three VPCs, two peering connections": 3, "Keep dev apart from prod": 3, "Dev and prod apart, with shared services": 3 };
   check(JSON.stringify(Object.keys(PLAY)) === JSON.stringify(expected.awsLabs), label("every lab is played"));
   await go(s, "#/aws");
   for (const [n, title] of expected.awsLabs.entries()) {
     await go(s, "#/labs");
     if (!check((await card(title).count()) === 1, label(`"${title}" is listed`), true)) continue;
-    check((await main.locator("li").filter({ has: s.page.getByText(title, { exact: true }) }).getByText("Same idea in Azure").count()) === 1, label(`"${title}" names its Azure lab`), true);
+    check((await main.locator("li").filter({ has: s.page.getByText(title, { exact: true }) }).getByText("Same idea in Azure").count()) === (expected.awsLabsWithoutPair.includes(title) ? 0 : 1), label(`"${title}" names its Azure lab, if it has one`), true);
     s.dialogs.length = 0;
     await card(title).click();
     check(await until(async () => (await main.locator("h2").allTextContents()).includes(`Lab: ${title}`)), label(`"${title}" starts`));
@@ -1290,6 +1313,8 @@ async function awsLabs(browser) {
     }
     await go(s, "#/aws/map");
     check((await main.locator(".aws-map .subnet-box").count()) === (SUBNETS[title] ?? 2) && (await main.locator(".path-caption").count()) === 1, label(`"${title}": the map draws the network and the last test`), true);
+    // prod-1 to repo-1 was the last test: dev is attached to the same transit gateway, but wasn't part of it.
+    if (title === "Keep dev apart from prod") check((await main.locator(".aws-map .tgw-box").count()) === 3 && (await main.locator(".aws-map .tgw-box.on-path.ok").count()) === 2, label("the map marks only the attachments the test used"));
     await go(s, "#/aws");
     check(await until(async () => (await main.locator(".banner.ok", { hasText: "Lab complete." }).count()) === 1), label(`"${title}" completes`));
   }
@@ -1317,7 +1342,8 @@ async function awsLabs(browser) {
   }
   await button("Labs").click();
   await go(s, "#/aws/vpcs");
-  check((await main.locator("tbody tr", { hasText: "shop" }).count()) === 1, label("the lab's network is kept while the sandbox changes"));
+  // The last lab's own VPCs.
+  check((await main.locator("tbody tr").count()) === 3 && (await main.locator("tbody tr", { hasText: "10.50.0.0/16" }).count()) === 1, label("the lab's network is kept while the sandbox changes"));
   check((await azureLab()) === azureBefore, label("the Azure lab is untouched"));
   // The welcome page starts the first AWS lab.
   await go(s, "#/welcome");

@@ -111,6 +111,13 @@ export const AWS_LAB_GROUPS: LabGroup[] = [
       { id: "aws-nacl-return-traffic", level: "Starter", skill: "Network ACLs are stateless, security groups aren't", pair: "nsg-troubleshoot" },
     ],
   },
+  {
+    id: "aws-many-vpcs", title: "Connecting many VPCs", icon: "i-tgw",
+    blurb: "One transit gateway for all of them, and a say in who can talk to whom.",
+    labs: [
+      { id: "aws-tgw-isolate-dev", level: "Intermediate", skill: "Transit gateway route tables: associations and propagations" },
+    ],
+  },
 ];
 
 /** The lab in the other cloud that teaches the same idea, whichever side is asked. */
