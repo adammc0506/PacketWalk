@@ -361,7 +361,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 .i-rs { background: #5c2e91; } .i-rs::before { content: "⇄"; font-size: 1.05em; }
 .i-vgw { background: #8a3a62; } .i-vgw::before { content: "⇌"; font-size: 1.05em; }
 .i-lgw { background: #5a5a5a; } .i-lgw::before { content: "⌂"; font-size: 1.05em; }
-.i-cn { background: #8a3a62; } .i-cn::before { content: "⚿"; font-size: 1em; }
+.i-cn { background: #8a3a62; } .i-cn::before { content: "⇋"; font-size: 1em; }
 .i-erc { background: #6b3fa0; } .i-erc::before { content: "⟿"; font-size: 1em; }
 .i-afd { background: #0f6cbd; } .i-afd::before { content: "⇶"; font-size: 1em; }
 .i-nat { background: #5c2d91; } .i-nat::before { content: "⇱"; font-size: 1.05em; }
@@ -717,15 +717,18 @@ label.check input { width: auto; }
 .i-instance { background: #b1460e; } .i-instance::before { content: "▣"; font-size: 1.15em; }
 .i-peer { background: #1f6f5c; } .i-peer::before { content: "⇌"; font-size: 1.15em; }
 .i-tgw { background: #7a3e9d; } .i-tgw::before { content: "✳"; font-size: 1.1em; }
+.i-vgw { background: #35557a; } .i-vgw::before { content: "⇋"; font-size: 1.15em; }
+.i-cgw { background: #5a5148; } .i-cgw::before { content: "⌂"; font-size: 1.25em; }
+.i-vpn { background: #2f6b3a; } .i-vpn::before { content: "⇄"; font-size: 1.15em; }
 .i-vpce { background: #00607a; } .i-vpce::before { content: "⇥"; font-size: 1.15em; }
 .i-lb { background: #5b3fa6; } .i-lb::before { content: "⋔"; font-size: 1.2em; }
 .i-tg { background: #2b6a4d; } .i-tg::before { content: "◉"; font-size: 1.15em; }
 .i-s3 { background: #4b6b1f; } .i-s3::before { content: "S3"; }
 .i-cdn { background: #8a4b00; } .i-cdn::before { content: "☁"; font-size: 1.1em; }
 .i-eip { background: #6d5a00; } .i-eip::before { content: "IP"; }
-.igw-box, .nat-box, .peering-box, .tgw-box, .zone-box, .endpoint-box, .resolver-box, .balancer-box, .cdn-box, .firewall-box, .instance-box { fill: var(--surface); stroke: var(--line-strong); }
+.igw-box, .nat-box, .peering-box, .tgw-box, .vpn-box, .zone-box, .endpoint-box, .resolver-box, .balancer-box, .cdn-box, .firewall-box, .instance-box { fill: var(--surface); stroke: var(--line-strong); }
 .aws-map .on-path { stroke-width: 2; } .aws-map .on-path.ok { stroke: var(--good); } .aws-map .on-path.bad { stroke: var(--bad); }
-.instance-box.stopped, .peering-box.pending, .zone-box.pending, .endpoint-box.pending, .cdn-box.pending, .firewall-box.pending { stroke-dasharray: 3 3; }
+.instance-box.stopped, .peering-box.pending, .vpn-box.pending, .aws-site .vnet-box, .zone-box.pending, .endpoint-box.pending, .cdn-box.pending, .firewall-box.pending { stroke-dasharray: 3 3; }
 .aws-ips { font-size: 10.5px; fill: var(--text-2); font-family: var(--mono); }
 .subnet-kind.public { fill: var(--text); font-weight: 600; }
 .aws-groups { border: 0; padding: 0; margin: 12px 0; }

@@ -1,16 +1,17 @@
-// Adding, changing and deleting routes to internet gateways, NAT gateways, VPC peering connections, transit gateways and firewall endpoints.
+// Adding, changing and deleting routes to internet gateways, NAT gateways, VPC peering connections, transit gateways, virtual private gateways and firewall endpoints.
 import type { Cidr } from "../shared/ip";
 import { canonicalCidr, cidrCovers } from "./cidr";
 import { noEndpoint, noGateway, noNatGateway, noPeering, noTable, QUOTAS, replace } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
+import { noVpnGateway } from "./vpn";
 import { edgeGatewayOf, RESERVED_DESTINATION, routesOf, targetLabel } from "./routes";
 import type { AwsTopology, Route, RouteTable, RouteTarget } from "./topology";
 
-/** The API has a parameter per kind of target, and a route has one target: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateRoute.html */
+/** The API has a parameter per kind of target, and a route has one target: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateRoute.html. `gatewayId` is "the ID of an internet gateway or virtual private gateway". */
 type TargetKey = "gatewayId" | "natGatewayId" | "vpcPeeringConnectionId" | "transitGatewayId" | "vpcEndpointId";
 export type TargetInput = { [K in TargetKey]: { [P in K]: string } & { [P in Exclude<TargetKey, K>]?: undefined } }[TargetKey];
 const targetOf = (x: TargetInput): Exclude<RouteTarget, { type: "local" }> => (x.natGatewayId !== undefined ? { type: "nat-gateway", id: x.natGatewayId } : x.vpcEndpointId !== undefined ? { type: "firewall-endpoint", id: x.vpcEndpointId }
-  : x.vpcPeeringConnectionId !== undefined ? { type: "vpc-peering-connection", id: x.vpcPeeringConnectionId } : x.transitGatewayId !== undefined ? { type: "transit-gateway", id: x.transitGatewayId } : { type: "internet-gateway", id: x.gatewayId! });
+  : x.vpcPeeringConnectionId !== undefined ? { type: "vpc-peering-connection", id: x.vpcPeeringConnectionId } : x.transitGatewayId !== undefined ? { type: "transit-gateway", id: x.transitGatewayId } : { type: x.gatewayId!.startsWith("vgw-") ? "vpn-gateway" : "internet-gateway", id: x.gatewayId! });
 
 /** The gateway must be "attached to your VPC": https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateRoute.html */
 function targetProblem(t: AwsTopology, rt: RouteTable, { type, id }: Exclude<RouteTarget, { type: "local" }>): AwsError | null {
@@ -34,6 +35,12 @@ function targetProblem(t: AwsTopology, rt: RouteTable, { type, id }: Exclude<Rou
     if (!t.transitGateways.some((g) => g.id === id)) return refuse("InvalidParameterValue", `The transit gateway '${id}' does not exist.`).error;
     return t.transitGatewayAttachments.some((a) => a.transitGatewayId === id && a.vpcId === rt.vpcId) ? null : refuse("InvalidParameterValue", `${id} has no attachment to ${rt.vpcId}. Attach the VPC first.`).error;
   }
+  if (type === "vpn-gateway") {
+    const vgw = t.vpnGateways.find((g) => g.id === id);
+    if (!vgw) return noVpnGateway(id).error;
+    if (!vgw.vpcId) return refuse("Gateway.NotAttached", `${id} is not attached to a VPC. Attach it to ${rt.vpcId} first.`).error;
+    return vgw.vpcId === rt.vpcId ? null : refuse("InvalidParameterValue", `Route table ${rt.id} and virtual private gateway ${id} belong to different VPCs.`).error;
+  }
   if (type === "firewall-endpoint") {
     // VpcEndpointId is "Supported for Gateway Load Balancer endpoints only" (API_CreateRoute.html). A firewall's endpoints are of that kind: it "uses a Gateway Load Balancer"
     // (https://docs.aws.amazon.com/network-firewall/latest/developerguide/troubleshooting-general-issues.html).
@@ -53,7 +60,8 @@ function destinationProblem(cidr: Cidr, routes: Route[]): AwsError | null {
   const bad = (message: string): AwsError => ({ code: "InvalidParameterValue", message });
   if (cidrCovers(RESERVED_DESTINATION, cidr)) return bad(`${cidr} is inside ${RESERVED_DESTINATION}, which AWS reserves for services such as instance metadata. No route can be added for it.`);
   // An endpoint route for the same range isn't in the way: its destination is a prefix list, and the new route wins (see `routesOf`).
-  if (routes.some((r) => r.destination === cidr && !r.prefixListId)) return { code: "RouteAlreadyExists", message: `The route identified by ${cidr} already exists.` };
+  // Nor is a propagated one: a table can have both, and the static one wins (route-tables-priority.html, same guide, has an example).
+  if (routes.some((r) => r.destination === cidr && !r.prefixListId && !r.propagated)) return { code: "RouteAlreadyExists", message: `The route identified by ${cidr} already exists.` };
   return null;
 }
 
@@ -65,7 +73,7 @@ function insideVpcProblem(t: AwsTopology, rt: RouteTable, cidr: Cidr, target: Ro
   const local = routesOf(t, rt).find((r) => r.target.type === "local" && r.destination !== cidr && cidrCovers(r.destination, cidr));
   if (!local) return null;
   const bad = (message: string): AwsError => ({ code: "InvalidParameterValue", message: `${cidr} is more specific than the local route ${local.destination}. ${message}` });
-  if (target.type !== "nat-gateway" && target.type !== "firewall-endpoint") return bad(`Such a route can't go to ${target.type === "internet-gateway" ? "an internet gateway" : target.type === "transit-gateway" ? "a transit gateway" : "a VPC peering connection"}: only to a NAT gateway, a network interface or a Gateway Load Balancer endpoint, such as a firewall's.`);
+  if (target.type !== "nat-gateway" && target.type !== "firewall-endpoint") return bad(`Such a route can't go to ${target.type === "internet-gateway" ? "an internet gateway" : target.type === "transit-gateway" ? "a transit gateway" : target.type === "vpn-gateway" ? "a virtual private gateway" : "a VPC peering connection"}: only to a NAT gateway, a network interface or a Gateway Load Balancer endpoint, such as a firewall's.`);
   return t.subnets.some((s) => s.vpcId === rt.vpcId && s.cidr === cidr) ? null : bad("Its destination must be the whole CIDR block of one of the VPC's subnets.");
 }
 
@@ -92,7 +100,7 @@ export function createRoute(t: AwsTopology, routeTableId: string, input: { desti
   const target = targetOf(input);
   const problem = destinationProblem(destination, routesOf(t, rt)) ?? (edgeGatewayOf(t, rt) ? gatewayRouteProblem(t, rt, { destination, target }) : null) ?? insideVpcProblem(t, rt, destination, target) ?? targetProblem(t, rt, target);
   if (problem) return { error: problem };
-  if (routesOf(t, rt).length >= QUOTAS.routesPerRouteTable) return refuse("RouteLimitExceeded", `${routeTableId} has reached the default quota of ${QUOTAS.routesPerRouteTable} routes. Local routes count too.`);
+  if (routesOf(t, rt).filter((r) => !r.propagated).length >= QUOTAS.routesPerRouteTable) return refuse("RouteLimitExceeded", `${routeTableId} has reached the default quota of ${QUOTAS.routesPerRouteTable} routes. Local routes count too.`);
   const route: Route = { destination, target };
   return { topology: { ...t, routeTables: replace(t.routeTables, routeTableId, { routes: [...rt.routes, route] }) } };
 }
@@ -105,6 +113,8 @@ function addedRoute(t: AwsTopology, routeTableId: string, destination: Cidr): { 
   // "You cannot modify or delete them": https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html
   const endpoint = routesOf(t, rt).find((r) => r.prefixListId && (r.prefixListId === destination || r.destination === destination));
   if (endpoint) return refuse("InvalidParameterValue", `The route to ${endpoint.prefixListId} belongs to ${targetLabel(endpoint)}. To remove it, take ${routeTableId} out of the endpoint's route tables.`);
+  const propagated = routesOf(t, rt).find((r) => r.propagated && r.destination === destination);
+  if (propagated) return refuse("InvalidParameterValue", `The route to ${destination} is propagated from ${targetLabel(propagated)}. You can only change or remove routes that you've added. To remove it, turn off route propagation.`);
   if (routesOf(t, rt).some((r) => r.destination === destination)) return refuse("InvalidParameterValue", `${destination} is a local route. You can only change or remove routes that you've added.`);
   return refuse("InvalidRoute.NotFound", `No route with destination-cidr-block ${destination} in route table ${routeTableId}`);
 }

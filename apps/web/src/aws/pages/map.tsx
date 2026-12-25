@@ -30,8 +30,12 @@ const firewallsIn = (t: aws.AwsTopology, s: aws.Subnet) => t.networkFirewalls.fl
 /** Regional NAT gateways, gateway endpoints, peering connections and transit gateways are in no subnet: they get rows of their own above the zones, three to a row. A connection has a badge in both its VPCs, and a transit gateway or private hosted zone one in each of its VPCs. */
 const regionalIn = (t: aws.AwsTopology, v: aws.Vpc) => aws.natGatewaysInVpc(t, v.id).flatMap((n) => (n.availabilityMode === "regional" ? [n] : []));
 const peeringsIn = (t: aws.AwsTopology, v: aws.Vpc) => aws.peeringsOf(t, v.id).filter((p) => p.status !== "failed");
-const badgesIn = (t: aws.AwsTopology, v: aws.Vpc) => [...regionalIn(t, v), ...peeringsIn(t, v), ...aws.attachmentsInVpc(t, v.id), ...aws.zonesOfVpc(t, v.id), ...aws.gatewayEndpoints(t).filter((e) => e.vpcId === v.id)];
+const badgesIn = (t: aws.AwsTopology, v: aws.Vpc) => [...regionalIn(t, v), ...t.vpnGateways.filter((g) => g.vpcId === v.id), ...peeringsIn(t, v), ...aws.attachmentsInVpc(t, v.id), ...aws.zonesOfVpc(t, v.id), ...aws.gatewayEndpoints(t).filter((e) => e.vpcId === v.id)];
 const headHeight = (t: aws.AwsTopology, v: aws.Vpc) => HEAD + Math.ceil(badgesIn(t, v).length / aws.AVAILABILITY_ZONES.length) * BADGE;
+
+/** The sites on premises with a VPN connection to one of these VPCs: a card each, under those of the VPCs. */
+const sitesOf = (t: aws.AwsTopology, vpcs: aws.Vpc[]) => t.customerGateways.filter((g) => aws.connectionsOfCustomer(t, g.id).some((c) => vpcs.some((v) => v.id === t.vpnGateways.find((x) => x.id === c.vpnGatewayId)?.vpcId)));
+const siteHeight = (g: aws.CustomerGateway) => HEAD + BADGE + Math.ceil(g.site.hosts.length / aws.AVAILABILITY_ZONES.length) * ROW + 4;
 
 /** Shorten `text` to `max` characters; the whole of it stays in the tooltip. */
 const fit = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
@@ -68,7 +72,8 @@ export function AwsMap({ vpcs }: { vpcs: aws.Vpc[] }) {
     y += h + 20;
     return card;
   });
-  const path = lastTest && testPath(t, cards, lastTest.trace.path, lastTest.request.destinationIp);
+  const sites = sitesOf(t, vpcs).map((g) => { const site = { g, y }; y += siteHeight(g) + 20; return site; });
+  const path = lastTest && testPath(t, cards, sites, lastTest.trace.path, lastTest.request.destinationIp);
   return (
     <>
     <div className="topo aws-map">
@@ -100,7 +105,7 @@ export function AwsMap({ vpcs }: { vpcs: aws.Vpc[] }) {
             {badgesIn(t, v).map((r, k) => {
               const across = aws.AVAILABILITY_ZONES.length;
               const at = { x: EDGE + PAD + (k % across) * (COL + GAP), y: y + HEAD + Math.floor(k / across) * BADGE };
-              return "service" in r ? <EndpointBadge key={r.id} endpoint={r} {...at} /> : "records" in r ? <ZoneBadge key={r.id} zone={r} vpc={v} {...at} /> : "transitGatewayId" in r ? <TransitBadge key={r.id} attachment={r} {...at} /> : "status" in r ? <PeeringBadge key={r.id} peering={r} vpc={v} {...at} /> : <NatBadge key={r.id} nat={r} {...at} />;
+              return "service" in r ? <EndpointBadge key={r.id} endpoint={r} {...at} /> : "records" in r ? <ZoneBadge key={r.id} zone={r} vpc={v} {...at} /> : "amazonSideAsn" in r ? <VpnBadge key={r.id} gateway={r} {...at} /> : "transitGatewayId" in r ? <TransitBadge key={r.id} attachment={r} {...at} /> : "status" in r ? <PeeringBadge key={r.id} peering={r} vpc={v} {...at} /> : <NatBadge key={r.id} nat={r} {...at} />;
             })}
             {zones.map((subnets, i) => {
               const x = EDGE + PAD + i * (COL + GAP);
@@ -138,6 +143,7 @@ export function AwsMap({ vpcs }: { vpcs: aws.Vpc[] }) {
             })}
           </g>
         ))}
+        {sites.map(({ g, y }) => <SiteCard key={g.id} gateway={g} y={y} />)}
         {path && <g pointerEvents="none"><TestedPath key={`${lastTest.label}|${lastTest.trace.summary}|${path.d}`} path={path} ok={lastTest.trace.ok} reduced={reduced} /></g>}
       </svg>
     </div>
@@ -156,7 +162,7 @@ const sideOf = (id: string, vpcId: string) => `${id} ${vpcId}`;
 type Card = { v: aws.Vpc; zones: aws.Subnet[][]; y: number; head: number };
 
 /** The last test's line. It stops at the first thing this map doesn't show, such as something deleted since. */
-function testPath(t: aws.AwsTopology, cards: Card[], ids: string[], destinationIp: string) {
+function testPath(t: aws.AwsTopology, cards: Card[], sites: { g: aws.CustomerGateway; y: number }[], ids: string[], destinationIp: string) {
   const spots = new Map<string, Spot>();
   const corner = { in: "corner" as const, x: WIDTH - EDGE - PAD - CORNER_W / 2, right: WIDTH - EDGE - PAD };
   spots.set(aws.INTERNET, { ...corner, bottom: EDGE + 30, y: EDGE + 15 });
@@ -176,6 +182,11 @@ function testPath(t: aws.AwsTopology, cards: Card[], ids: string[], destinationI
         top += subnetHeight(t, s) + GAP;
       }
     });
+  }
+  for (const { g, y } of sites) {
+    const at = (k: number, top: number, height: number): Spot => { const column = k % aws.AVAILABILITY_ZONES.length; return { in: "column", vpcId: g.id, column, strip: y + HEAD - 6, left: columnX(column), right: columnX(column) + COL, y: top + height / 2 }; };
+    spots.set(g.id, at(0, y + HEAD, 36));
+    g.site.hosts.forEach((h, k) => { const spot = at(k, y + HEAD + BADGE + Math.floor(k / aws.AVAILABILITY_ZONES.length) * ROW, ROW - 8); if (spot.in === "column") spots.set(h.id, { ...spot, left: spot.left + 12, right: spot.right - 12 }); });
   }
   // Over a peering connection or a transit gateway the line goes from its badge in one VPC to its badge in the other.
   const stops: string[] = [];
@@ -228,6 +239,54 @@ function NatBadge({ nat, x, y }: { nat: aws.RegionalNatGateway; x: number; y: nu
       <text x={x + 10} y={y + 15} className="az-name">Regional NAT gateway</text>
       <text x={x + 10} y={y + 30} className="vm-ip">{shown(nat, 26)}</text>
     </a>
+  );
+}
+
+function VpnBadge({ gateway: g, x, y }: { gateway: aws.VpnGateway; x: number; y: number }) {
+  const { topology: t } = useAwsStore();
+  const all = aws.connectionsOfGateway(t, g.id);
+  const down = !all.some(aws.connectionUp);
+  const state = !all.length ? ", no VPN" : down ? ", VPN down" : "";
+  return (
+    <a href={awsHref("vpngateways", g.id)}>
+      <title>{`Virtual private gateway ${aws.labelOf(g)}: ${all.length ? all.map((c) => `${aws.labelOf(c)} is ${aws.connectionUp(c) ? "up" : "down"}`).join(", ") : "no VPN connection"}`}</title>
+      <rect x={x} y={y} width={COL} height={36} rx="8" className={`vpn-box${down ? " pending" : ""}${useOnPath(g.id)}`} />
+      <text x={x + 10} y={y + 15} className="az-name">⇋ Virtual private gateway</text>
+      <text x={x + 10} y={y + 30} className="vm-ip">{shown(g, state ? 14 : 26)}{state}</text>
+    </a>
+  );
+}
+
+/** What's on premises, behind a customer gateway. */
+function SiteCard({ gateway: g, y }: { gateway: aws.CustomerGateway; y: number }) {
+  const { lastTest } = useAwsStore();
+  const mark = (id: string) => (lastTest?.trace.path.includes(id) ? ` on-path ${lastTest.trace.ok ? "ok" : "bad"}` : "");
+  return (
+    <g className="vnet aws-site">
+      <a href={awsHref("customergateways", g.id, "site")}>
+        <title>{`On premises, behind ${aws.labelOf(g)}: ${g.site.cidrs.join(", ")}`}</title>
+        <rect x={EDGE} y={y} width={WIDTH - 2 * EDGE} height={siteHeight(g)} rx="12" className="vnet-box" />
+        <text x={EDGE + PAD} y={y + 24} className="vnet-name">On premises: {shown(g, 34)}</text>
+        <text x={EDGE + PAD} y={y + 42} className="vnet-space">{fit(g.site.cidrs.join(", ") || "No CIDR blocks", 80)}</text>
+      </a>
+      <a href={awsHref("customergateways", g.id)}>
+        <title>{`Customer gateway ${aws.labelOf(g)}: ${g.ipAddress}`}</title>
+        <rect x={columnX(0)} y={y + HEAD} width={COL} height={36} rx="8" className={`vpn-box${mark(g.id)}`} />
+        <text x={columnX(0) + 10} y={y + HEAD + 15} className="az-name">⇋ Customer gateway</text>
+        <text x={columnX(0) + 10} y={y + HEAD + 30} className="vm-ip">{g.ipAddress}</text>
+      </a>
+      {g.site.hosts.map((h, k) => {
+        const x = columnX(k % aws.AVAILABILITY_ZONES.length) + 12, top = y + HEAD + BADGE + Math.floor(k / aws.AVAILABILITY_ZONES.length) * ROW;
+        return (
+          <g key={h.id}>
+            <title>{`${h.name}: ${h.ip}`}</title>
+            <rect x={x} y={top} width={COL - 24} height={ROW - 8} rx="6" className={`instance-box${mark(h.id)}`} />
+            <text x={x + 10} y={top + 18} className="az-name">{fit(h.name, 24)}</text>
+            <text x={x + 10} y={top + 35} className="aws-ips">{h.ip}</text>
+          </g>
+        );
+      })}
+    </g>
   );
 }
 
@@ -381,7 +440,7 @@ export function AwsMapPage() {
     <BladeLayout home={awsHref()} crumbs={[{ label: "Network map" }]} title="Network map" type="Live map of this network: click anything to open it" icon="i-map">
       {t.vpcs.length === 0 ? <Empty>Nothing to draw yet. <a href={awsHref("vpcs")}>Create a VPC</a></Empty> : (
         <>
-          <p className="hint">Each subnet sits in one Availability Zone's column. ⇄ is the route table it uses, ⛨ its network ACL, ⇌ a peering connection to another VPC, ✳ a transit gateway with the zones it's attached in, ◎ a private hosted zone or an address of a Resolver endpoint, ☁ a CloudFront distribution in front of a load balancer, ⋔ a node of a load balancer (+ WAF if it has a web ACL), ▦ a firewall endpoint, and ⇥ an endpoint to an AWS service: a gateway endpoint above the zones, an interface endpoint inside its subnets. A public subnet is one whose route table has a route to an internet gateway. Test a connection in an instance's Terminal tab, or analyze a path in <a href={awsHref("reachability")}>Reachability Analyzer</a>, and its path appears here: green if it works, red with a cross where it stops.</p>
+          <p className="hint">Each subnet sits in one Availability Zone's column. ⇄ is the route table it uses, ⛨ its network ACL, ⇌ a peering connection to another VPC, ✳ a transit gateway with the zones it's attached in, ⇋ a virtual private gateway and the customer gateway at the other end of its VPN, ◎ a private hosted zone or an address of a Resolver endpoint, ☁ a CloudFront distribution in front of a load balancer, ⋔ a node of a load balancer (+ WAF if it has a web ACL), ▦ a firewall endpoint, and ⇥ an endpoint to an AWS service: a gateway endpoint above the zones, an interface endpoint inside its subnets. A public subnet is one whose route table has a route to an internet gateway. Test a connection in an instance's Terminal tab, or analyze a path in <a href={awsHref("reachability")}>Reachability Analyzer</a>, and its path appears here: green if it works, red with a cross where it stops.</p>
           <AwsMap vpcs={t.vpcs} />
         </>
       )}

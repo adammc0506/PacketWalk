@@ -11,10 +11,11 @@
 // And aws-resource-wafv2-webacl.html (with aws-properties-wafv2-webacl-rule.html, -statement.html, -bytematchstatement.html, -sqlimatchstatement.html, -fieldtomatch.html, -managedrulegroupstatement.html and -visibilityconfig.html), -webaclassociation.html and -ipset.html.
 // And aws-resource-cloudfront-distribution.html (with aws-properties-cloudfront-distribution-distributionconfig.html, -origin.html, -customoriginconfig.html, -s3originconfig.html and -cachebehavior.html), aws-resource-cloudfront-originaccesscontrol.html (with
 // aws-properties-cloudfront-originaccesscontrol-originaccesscontrolconfig.html) and aws-resource-s3-bucketpolicy.html.
+// And aws-resource-ec2-customergateway.html, -vpngateway.html, -vpnconnection.html, -vpnconnectionroute.html and -vpngatewayroutepropagation.html.
 // And aws-resource-networkfirewall-rulegroup.html, -firewallpolicy.html (with aws-properties-networkfirewall-firewallpolicy-firewallpolicy.html) and -firewall.html.
 // Functions are written in full (`Ref:`, `Fn::GetAtt:`), not as `!Ref`, because our YAML reader has no tags.
 import { cidrCovers } from "./cidr";
-import { EMPTY_GROUP_TEXT, FIREWALL_TEXT, PROTOCOL_NUMBERS, STATELESS_ACTIONS, EDGE_FILE, EDGE_TEXT, OBJECTS_TEXT, readersOf, goneReaderText, GONE_ORIGIN_TEXT, DISTRIBUTION_TEXT, CLOUDFRONT_POLICIES, balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, wafMetric, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
+import { SITE_TEXT, EMPTY_GROUP_TEXT, FIREWALL_TEXT, PROTOCOL_NUMBERS, STATELESS_ACTIONS, EDGE_FILE, EDGE_TEXT, OBJECTS_TEXT, readersOf, goneReaderText, GONE_ORIGIN_TEXT, DISTRIBUTION_TEXT, CLOUDFRONT_POLICIES, balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, wafMetric, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
 import { bucketPolicyFor, originBalancer, originBucket } from "./cloudfront";
 import { allowedMethods } from "./edge";
 import { peeringDns } from "./dns";
@@ -137,7 +138,7 @@ export function toCloudFormation(topology: AwsTopology): string {
   unique("InstanceType");
   const listParameters = new Map(managedListsUsed(t).map((s) => [s.list.id, { name: unique(`${s.key} PrefixListId`), service: s }]));
   const names = (kind: string) => namesById(unique, (r: Resource) => `${kind} ${nameWords(r)}`);
-  const [vpc, subnet, table, gateway, eip, nat, group, acl, list, instance, peering, tgw, tgwAttachment, tgwTable, dhcp, zone, endpoint, bucket, webAcl, ipSet, resolver, resolverRule, balancer, targetGroup, listener, distribution, ruleGroup, firewallPolicy, firewall] = ["Vpc", "Subnet", "RouteTable", "InternetGateway", "ElasticIp", "NatGateway", "SecurityGroup", "NetworkAcl", "PrefixList", "Instance", "Peering", "TransitGateway", "TgwAttachment", "TgwRouteTable", "DhcpOptions", "HostedZone", "Endpoint", "Bucket", "WebAcl", "IpSet", "ResolverEndpoint", "ResolverRule", "LoadBalancer", "TargetGroup", "Listener", "Distribution", "RuleGroup", "FirewallPolicy", "Firewall"].map(names);
+  const [vpc, subnet, table, gateway, eip, nat, group, acl, list, instance, peering, tgw, tgwAttachment, tgwTable, dhcp, zone, endpoint, bucket, webAcl, ipSet, resolver, resolverRule, balancer, targetGroup, listener, distribution, ruleGroup, firewallPolicy, firewall, customerGateway, vpnGateway, vpnConnection] = ["Vpc", "Subnet", "RouteTable", "InternetGateway", "ElasticIp", "NatGateway", "SecurityGroup", "NetworkAcl", "PrefixList", "Instance", "Peering", "TransitGateway", "TgwAttachment", "TgwRouteTable", "DhcpOptions", "HostedZone", "Endpoint", "Bucket", "WebAcl", "IpSet", "ResolverEndpoint", "ResolverRule", "LoadBalancer", "TargetGroup", "Listener", "Distribution", "RuleGroup", "FirewallPolicy", "Firewall", "CustomerGateway", "VirtualPrivateGateway", "VpnConnection"].map(names);
 
   /** The web ACLs that distributions have, by id: they're in the other template. */
   const aclParameters = new Map(t.webAcls.filter((a) => t.distributions.some((d) => d.webAclId === a.id)).map((a) => [a.id, { name: unique(`${webAcl(a)} Arn`), acl: a }]));
@@ -203,6 +204,22 @@ export function toCloudFormation(topology: AwsTopology): string {
     if (!g.vpcId) continue;
     attachments.set(g.id, unique(`${gateway(g)} Attachment`));
     resource(attachments.get(g.id)!, "VPCGatewayAttachment", { VpcId: vpcRef(g.vpcId), InternetGatewayId: ref(gateway(g)) });
+  }
+
+  // -- Site-to-Site VPN. "If the ASN is larger than 2,147,483,647, you must use BgpAsnExtended" (-customergateway.html).
+  for (const g of t.customerGateways) {
+    comment(SITE_TEXT(g));
+    resource(customerGateway(g), "CustomerGateway", { Type: "ipsec.1", IpAddress: g.ipAddress, ...(g.bgpAsn > 2147483647 ? { BgpAsnExtended: g.bgpAsn } : { BgpAsn: g.bgpAsn }), DeviceName: g.deviceName, Tags: tagList(g.tags) });
+  }
+  for (const g of t.vpnGateways) {
+    resource(vpnGateway(g), "VPNGateway", { Type: "ipsec.1", AmazonSideAsn: g.amazonSideAsn, Tags: tagList(g.tags) });
+    if (!g.vpcId) continue;
+    attachments.set(g.id, unique(`${vpnGateway(g)} Attachment`));
+    resource(attachments.get(g.id)!, "VPCGatewayAttachment", { VpcId: vpcRef(g.vpcId), VpnGatewayId: ref(vpnGateway(g)) });
+  }
+  for (const c of t.vpnConnections) {
+    resource(vpnConnection(c), "VPNConnection", { Type: "ipsec.1", CustomerGatewayId: ref(customerGateway(t.customerGateways.find((g) => g.id === c.customerGatewayId)!)), VpnGatewayId: ref(vpnGateway(t.vpnGateways.find((g) => g.id === c.vpnGatewayId)!)), StaticRoutesOnly: c.staticRoutesOnly, Tags: tagList(c.tags) });
+    for (const r of c.staticRoutes) resource(unique(`${vpnConnection(c)} Route ${r === "0.0.0.0/0" ? "Default" : r}`), "VPNConnectionRoute", { VpnConnectionId: ref(vpnConnection(c)), DestinationCidrBlock: r });
   }
 
   for (const s of t.subnets) {
@@ -364,7 +381,7 @@ export function toCloudFormation(topology: AwsTopology): string {
   };
 
   // -- Route tables
-  const exportedTables = t.routeTables.filter((rt) => !isMain(t, rt) || rt.routes.length || rt.tags.length || t.vpcEndpoints.some((e) => e.routeTableIds.includes(rt.id)));
+  const exportedTables = t.routeTables.filter((rt) => !isMain(t, rt) || rt.routes.length || rt.tags.length || rt.propagatingVgwIds?.length || t.vpcEndpoints.some((e) => e.routeTableIds.includes(rt.id)));
   for (const rt of exportedTables) {
     if (isMain(t, rt)) comment(`${commentText(rt)} is a main route table. A template can't change the one AWS makes, so this is an extra table, associated with each subnet that followed the main one.`);
     resource(table(rt), "RouteTable", { VpcId: vpcRef(rt.vpcId), Tags: tagList(rt.tags) });
@@ -372,12 +389,17 @@ export function toCloudFormation(topology: AwsTopology): string {
     for (const r of active) {
       if (r.target.type === "local" || r.target.type === "vpc-endpoint") continue;
       const { type, id } = r.target;
-      const target = type === "internet-gateway" ? { GatewayId: ref(gateway(t.internetGateways.find((g) => g.id === id)!)) } : type === "vpc-peering-connection" ? { VpcPeeringConnectionId: ref(peering(t.peeringConnections.find((p) => p.id === id)!)) } : type === "firewall-endpoint" ? { VpcEndpointId: endpointRef(id) } : type === "transit-gateway" ? { TransitGatewayId: ref(tgw(t.transitGateways.find((g) => g.id === id)!)) } : { NatGatewayId: ref(nat(t.natGateways.find((n) => n.id === id)!)) };
+      const target = type === "vpn-gateway" ? { GatewayId: ref(vpnGateway(t.vpnGateways.find((g) => g.id === id)!)) } : type === "internet-gateway" ? { GatewayId: ref(gateway(t.internetGateways.find((g) => g.id === id)!)) } : type === "vpc-peering-connection" ? { VpcPeeringConnectionId: ref(peering(t.peeringConnections.find((p) => p.id === id)!)) } : type === "firewall-endpoint" ? { VpcEndpointId: endpointRef(id) } : type === "transit-gateway" ? { TransitGatewayId: ref(tgw(t.transitGateways.find((g) => g.id === id)!)) } : { NatGatewayId: ref(nat(t.natGateways.find((n) => n.id === id)!)) };
       // "You must declare a dependency on the transit gateway attachment" (-route.html).
-      const waitsFor = type === "internet-gateway" ? attachments.get(id) : type === "transit-gateway" ? tgwAttachment(attachmentBetween(t, id, rt.vpcId)!) : undefined;
+      const waitsFor = type === "internet-gateway" || type === "vpn-gateway" ? attachments.get(id) : type === "transit-gateway" ? tgwAttachment(attachmentBetween(t, id, rt.vpcId)!) : undefined;
       resource(unique(`${table(rt)} Route ${r.destination === "0.0.0.0/0" ? "Default" : r.destination}`), "Route", { RouteTableId: ref(table(rt)), DestinationCidrBlock: r.destination, ...target }, waitsFor);
     }
     for (const r of blackhole) comment(blackholeText(t, r));
+  }
+  // "You must explicitly declare a dependency on the VPN gateway attachment" (-vpngatewayroutepropagation.html).
+  for (const g of t.vpnGateways) {
+    const into = exportedTables.filter((rt) => rt.propagatingVgwIds?.includes(g.id));
+    if (into.length) resource(unique(`${vpnGateway(g)} Propagation`), "VPNGatewayRoutePropagation", { VpnGatewayId: ref(vpnGateway(g)), RouteTableIds: into.map((rt) => ref(table(rt))) }, attachments.get(g.id));
   }
   for (const s of t.subnets) {
     const used = routeTableFor(t, s)?.table;

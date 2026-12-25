@@ -2743,11 +2743,120 @@ async function awsInspection(browser) {
   await s.ctx.close();
 }
 
+/** Step 6.1a: a Site-to-Site VPN made by hand from a save of before there were any: gateways, a static connection, tunnels, propagation, tests both ways, the map and the exports. */
+async function awsVpn(browser) {
+  const label = (t) => `aws vpn: ${t}`;
+  const tags = (x) => [{ key: "Name", value: x }];
+  const all = [{ number: 100, protocol: "-1", cidr: "0.0.0.0/0", action: "allow" }];
+  const topology = {
+    region: "eu-west-2",
+    vpcs: [{ id: "vpc-1", tags: tags("app"), cidrs: ["10.1.0.0/16"], mainRouteTableId: "rtb-1", defaultNetworkAclId: "acl-1" }],
+    subnets: [{ id: "subnet-1", tags: tags("app-a"), vpcId: "vpc-1", az: "eu-west-2a", cidr: "10.1.1.0/24" }],
+    routeTables: [{ id: "rtb-1", tags: [], vpcId: "vpc-1", routes: [] }],
+    securityGroups: [{ id: "sg-1", tags: [], vpcId: "vpc-1", name: "default", description: "default VPC security group", inbound: [{ id: "sgr-1", protocol: "tcp", from: 443, to: 443, peer: { cidr: "192.168.0.0/16" } }], outbound: [{ id: "sgr-2", protocol: "-1", peer: { cidr: "0.0.0.0/0" } }] }],
+    networkAcls: [{ id: "acl-1", tags: [], vpcId: "vpc-1", inbound: all, outbound: all }],
+    instances: [{ id: "i-1", tags: tags("app-1"), subnetId: "subnet-1", state: "running", os: "Ubuntu", listening: [{ protocol: "tcp", port: 443 }], networkInterface: { id: "eni-1", privateIp: "10.1.1.10", securityGroupIds: ["sg-1"], autoAssignPublicIp: false } }],
+  };
+  const s = await open(browser, { "packetwalk.aws.sandbox.v1": JSON.stringify({ topology, startId: "empty", visited: [] }) });
+  const main = s.page.locator("main");
+  const button = (name) => main.getByRole("button", { name, exact: true });
+  const submit = (name) => main.locator("form").getByRole("button", { name, exact: true }).click();
+  const field = (name) => main.getByLabel(name, { exact: true });
+  const shows = async (text, what) => check(await until(async () => (await main.innerText()).includes(text)), label(what));
+  const shot = async (name) => { if (process.env.SHOTS) await s.page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true }); };
+  const idOf = async (kind) => { await until(async () => (await s.page.evaluate(() => window.location.hash)).startsWith(`#/aws/${kind}/`)); return (await s.page.evaluate(() => window.location.hash)).split("/")[3]; };
+  const connect = async (text, what) => {
+    await go(s, "#/aws/instances/i-1/terminal");
+    await main.locator(".term-input").fill("nc -zv 192.168.1.20 445");
+    await main.locator(".term-input").press("Enter");
+    const read = async () => (await main.locator('.term [role="log"]').innerText().catch(() => "")).split("nc -zv 192.168.1.20").pop();
+    check(await until(async () => (await read()).includes(text)), `${label(what)}: "${(await read()).slice(0, 300)}"`);
+  };
+
+  await go(s, "#/aws/vpnconnections");
+  await button("Create VPN connection").first().click();
+  await shows("A VPN connection joins two gateways", "it says what comes first");
+  await go(s, "#/aws/vpngateways");
+  await button("Create virtual private gateway").first().click();
+  await field("Name tag (optional)").fill("vgw");
+  await submit("Create virtual private gateway");
+  const vgw = await idOf("vpngateways");
+  await submit("Attach to VPC");
+  await shows("Attached, but nothing is at the other end yet", "attached to the VPC");
+  await go(s, "#/aws/customergateways");
+  await button("Create customer gateway").first().click();
+  await field("Name tag (optional)").fill("office");
+  await field("IP address").fill("10.0.0.1");
+  await submit("Create customer gateway");
+  await shows("isn't internet-routable", "a private address is refused");
+  await field("IP address").fill("198.51.100.77");
+  await submit("Create customer gateway");
+  const cgw = await idOf("customergateways");
+  await field("Host name").fill("files-1");
+  await field("Host IP address").fill("192.168.1.20");
+  await field("Ports it answers on").fill("445");
+  await submit("Add host");
+  check(await until(async () => (await main.locator("tbody tr", { hasText: "files-1" }).count()) === 1), label("a host on premises"));
+  await shot("vpn-site");
+  await go(s, "#/aws/vpnconnections");
+  await button("Create VPN connection").first().click();
+  await field("Name tag (optional)").fill("to-office");
+  await main.getByRole("combobox", { name: "Routing options", exact: true }).selectOption("static");
+  check((await field("Static IP prefixes").inputValue()) === "192.168.0.0/16", label("the form suggests the site's block"));
+  await submit("Create VPN connection");
+  const vpn = await idOf("vpnconnections");
+  await everyTab(s, "aws vpn connection", true);
+  await go(s, "#/aws/routetables/rtb-1/routes");
+  check((await field("Destination").inputValue()) === "192.168.0.0/16", label("the route form suggests the on-premises block"));
+  await submit("Add route");
+  await connect("Both tunnels of to-office are down", "a route alone isn't enough: the tunnels are down");
+  await go(s, "#/aws/map");
+  check((await main.locator(".vpn-box.on-path.bad").count()) === 1, label("the map shows where it stopped"));
+  await go(s, `#/aws/vpnconnections/${vpn}/tunnels`);
+  await button("Configure the device for both tunnels").click();
+  check(await until(async () => (await main.locator("tbody").innerText()).match(/Up/g)?.length === 2), label("both tunnels come up"));
+  await shot("vpn-tunnels");
+  await connect("succeeded", "then app-1 reaches files-1");
+  await shot("vpn-terminal");
+  await go(s, "#/aws/map");
+  check((await main.locator(".vpn-box.on-path.ok").count()) === 2 && (await main.locator(".aws-site .instance-box.on-path.ok").count()) === 1 && (await main.locator(".aws-map .path.ok .path-line").count()) === 1, label("the map draws the path to the office"));
+  await shot("vpn-map");
+  await go(s, "#/aws/routetables/rtb-1/routes");
+  await main.getByRole("button", { name: "Remove the route to 192.168.0.0/16", exact: true }).click();
+  await go(s, "#/aws/routetables/rtb-1/propagation");
+  await main.getByRole("checkbox", { name: /^Propagate from vgw/ }).check();
+  await go(s, "#/aws/routetables/rtb-1/routes");
+  await shows("By route propagation", "propagation brings the route back by itself");
+  await shot("vpn-routes");
+  await go(s, `#/aws/customergateways/${cgw}/test`);
+  await submit("Test connection");
+  await shows("Reachable: TCP 443 on app-1", "files-1 reaches app-1");
+  await shot("vpn-test");
+  await go(s, "#/aws/map");
+  check((await main.locator(".aws-map .path.ok .path-line").count()) === 1, label("and the map draws that too"));
+  await go(s, `#/aws/vpnconnections/${vpn}/device`);
+  await main.locator("form textarea").fill("");
+  await submit("Save changes");
+  await connect("the customer gateway device", "without a route on the device the reply is lost");
+  await go(s, "#/aws/export");
+  await shows("AWS::EC2::VPNGatewayRoutePropagation", "the export has it");
+  await go(s, `#/aws/vpngateways/${vgw}`);
+  await everyTab(s, "aws virtual private gateway", true);
+  await go(s, `#/aws/customergateways/${cgw}`);
+  await everyTab(s, "aws customer gateway", true);
+  await s.page.reload();
+  await go(s, `#/aws/customergateways/${cgw}`);
+  await button("Delete customer gateway").click();
+  await shows("DependencyViolation", "it can't go while the connection is there, also after a reload");
+  noErrors(s, "aws vpn");
+  await s.ctx.close();
+}
+
 (async () => {
   const started = Date.now();
   const browser = await chromium.launch();
   // Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "aws gateway route table": awsGatewayRouteTable, "aws domain lists": awsDomainLists, "aws central inspection": awsInspection, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "aws gateway route table": awsGatewayRouteTable, "aws domain lists": awsDomainLists, "aws central inspection": awsInspection, "aws vpn": awsVpn, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

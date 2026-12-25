@@ -31,6 +31,7 @@ import { SecurityGroupPage, SecurityGroupsPage } from "./pages/securityGroups";
 import { SubnetPage, SubnetsPage } from "./pages/subnets";
 import { AttachmentPage, AttachmentsPage, TgwRouteTablePage, TgwRouteTablesPage, TransitGatewayPage, TransitGatewaysPage } from "./pages/transitGateways";
 import { IpSetPage, IpSetsPage, WebAclPage, WebAclsPage } from "./pages/webAcls";
+import { CustomerGatewayPage, CustomerGatewaysPage, VpnConnectionPage, VpnConnectionsPage, VpnGatewayPage, VpnGatewaysPage } from "./pages/vpn";
 import { VpcPage, VpcsPage } from "./pages/vpcs";
 
 export function AwsSearch() {
@@ -56,6 +57,9 @@ function AwsPage({ route: [kind, id, tab] }: { route: string[] }) {
   if (kind === "transitgateways") return id ? <TransitGatewayPage key={id} id={id} tab={tab} /> : <TransitGatewaysPage />;
   if (kind === "tgwattachments") return id ? <AttachmentPage key={id} id={id} tab={tab} /> : <AttachmentsPage />;
   if (kind === "tgwroutetables") return id ? <TgwRouteTablePage key={id} id={id} tab={tab} /> : <TgwRouteTablesPage />;
+  if (kind === "vpngateways") return id ? <VpnGatewayPage key={id} id={id} tab={tab} /> : <VpnGatewaysPage />;
+  if (kind === "customergateways") return id ? <CustomerGatewayPage key={id} id={id} tab={tab} /> : <CustomerGatewaysPage />;
+  if (kind === "vpnconnections") return id ? <VpnConnectionPage key={id} id={id} tab={tab} /> : <VpnConnectionsPage />;
   if (kind === "elasticips") return id ? <ElasticIpPage key={id} id={id} tab={tab} /> : <ElasticIpsPage />;
   if (kind === "endpoints") return id ? <EndpointPage key={id} id={id} tab={tab} /> : <EndpointsPage />;
   if (kind === "buckets") return id ? <BucketPage key={id} id={id} tab={tab} /> : <BucketsPage />;

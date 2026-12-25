@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 6.1 by run-8c39ff at 2026-12-25T16:42:59Z
+Claim: none
 
 ## Claiming a step
 
@@ -208,8 +208,11 @@ Vendor docs, for every step:
 
 ### Milestone 6: hybrid
 
-- [ ] **6.1 Site-to-Site VPN.** Customer gateway, virtual private gateway or TGW, two tunnels, static or BGP, route propagation into VPC
-  route tables. On-premises is a stand-in network, as on Azure. Lab "The branch can't reach the VPC".
+- [x] **6.1a Site-to-Site VPN on a virtual private gateway.** (6.1 was split.) Customer gateways with a simulated on-premises network, virtual private gateways, connections with two tunnels, static or BGP, route propagation into VPC
+  route tables, tests both ways.
+- [ ] **6.1b VPN on a transit gateway.** A VPN connection as a transit gateway attachment: association, propagation (BGP only; static routes by hand: verify), the walk in both directions between on premises and several VPCs, and ECMP (verify).
+  Done when: tests cover static and BGP, two attached VPCs that both reach the office, and one kept away from it by the transit gateway's route tables. Update the hint of the create form in `pages/vpn.tsx` and the one on the Transit gateways page, which say it isn't simulated.
+- [ ] **6.1c Lab.** "The branch can't reach the VPC" (pairs with the Azure lab `vpn-branch`), with a gallery network.
 - [ ] **6.2 Direct Connect.** Connection, private and transit virtual interfaces, Direct Connect gateway, allowed prefixes, preference over VPN
   (verify). A gallery template with VPN as backup.
 
@@ -738,3 +741,16 @@ appliance mode scenarios and the propagation rule. The same code handles a firew
 - Whoever adds a lab after this one changes the last lab's block (10.120.0.0/16) in `regression.cjs`.
 - Pages compared (docs.aws.amazon.com): reference-architecture-diagrams network-firewall-inspection-models nwfw-combined; vpc/latest/tgw how-transit-gateways-work; network-firewall/latest/developerguide vpc-config-tgw-multi-az, asymmetric-routing, suricata-rule-evaluation-order, troubleshooting-rules; its APIReference StatefulEngineOptions; the multi-VPC whitepaper's centralized-network-security-for-vpc-to-vpc-and-on-premises-to-vpc-traffic. Read with WebFetch, from copies up to eight weeks old.
 - Seen on the map, in both clouds, for 9.1: the moving dot of a tested path sits in the top left corner for the 0.6 s before its animation begins (`shared/testedPath.tsx`).
+
+**6.1a Site-to-Site VPN on a virtual private gateway (2026-12-25).** Engine: `vpn.ts` (actions, `vpnGatewayRoutes`, `propagatedRoutes`, `deviceRoutesOf`, `vpnProblems`), `throughVpn`, `fromSite` and `backOverVpn` in `walk.ts`. Web: `pages/vpn.tsx`, a Route propagation tab on route tables, a card per site on the map.
+- On premises is data on the customer gateway: `site` has CIDR blocks and hosts, and a host's id can be a walk's `source`. The device is on the connection: `tunnels[n].up` (configured) and `deviceRoutes` (static routing only). With BGP it advertises the whole site and learns the VPC's blocks.
+- Pages used: in the Site-to-Site VPN guide SetUpVPNConnections, how_it_works, VPNTunnels, tunnel-configure, VPNRoutingTypes, vpn-static-dynamic, vpn-route-priority, cgw-options, vpn-limits, delete-vgw, delete-cgw and Juniper_Troubleshooting; route-tables-priority, gateway-route-tables, vpc-nat-gateway and delete-vpc
+  in the VPC guide; the EC2 API's pages for the actions and errors-overview; explanation-codes; the template reference. The Terraform registry's own pages weren't opened: the arguments come from copies of them (docs.w3cub.com, docs.tf.k2.cloud) and from Pulumi's pages,
+  which are made from the provider's schema, for `bgp_asn_extended`, `device_name` and `amazon_side_asn`.
+- Two pages disagree, and we follow the more exact one: vpn-route-priority.html says the local route wins over a propagated one "even if the propagated routes are more specific", route-tables-priority.html that the more specific one always wins (without mentioning local routes).
+  The customer gateway's default ASN is 65000 (API), not 64512 (cgw-options.html).
+- Not settled by the docs, so our choice, each with a comment: a gateway with connections can't be deleted; propagation ends when the gateway is detached; the tunnel in use is the first that's up; two equal BGP connections: the older one wins. The quota of 100 propagated routes per table isn't checked.
+- Not simulated, and said on screen or in the refusal: a firewall in front of the gateway (needs a gateway route table for it), Reachability Analyzer over it (the guide has codes for it, but doesn't say what the result is for an address on premises), HTTP health checks of a host on premises. A DNS server on a site host isn't there either.
+- For 6.1b: `VpnConnection.vpnGatewayId` has to become optional beside a `transitGatewayId`, and `TransitGatewayAttachment.vpcId` is used in many places: a separate kind of attachment is safer than an optional `vpcId`. `VpnPath` is one leg from VPC to site; through a transit gateway the leg has both.
+- For 6.1c: faults that already work: propagation off, a block missing in the static routes, no route on the device, both tunnels down, and a security group without the office's block. `testMarks` gives `pass:<host id>:<address>:tcp-443` from the site's Test tab, and `fail-at:vpn-gateway`, `fail-at:reply-customer-gateway` and so on.
+- docs.aws.amazon.com: a direct fetch asks for permission and times out in a scheduled run. Search for the page first (WebSearch, `allowed_domains`), then fetch the result's link.

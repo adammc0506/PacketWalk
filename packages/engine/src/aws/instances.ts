@@ -39,7 +39,7 @@ export const PUBLIC_POOL: Cidr[] = ["203.0.113.0/24", "192.0.2.0/24"];
 
 /** A free simulated public address, never `not` (the one just released). */
 export function freePublicIp(t: AwsTopology, not?: string): string | undefined {
-  const taken = new Set([not, ...t.elasticIps.map((e) => e.publicIp), ...t.instances.map((i) => i.networkInterface.autoPublicIp), ...t.natGateways.flatMap((n) => (n.availabilityMode === "regional" ? Object.values(n.zoneIps) : [])), ...t.loadBalancers.flatMap((l) => l.interfaces.map((n) => n.publicIp))]);
+  const taken = new Set([not, ...t.elasticIps.map((e) => e.publicIp), ...t.instances.map((i) => i.networkInterface.autoPublicIp), ...t.natGateways.flatMap((n) => (n.availabilityMode === "regional" ? Object.values(n.zoneIps) : [])), ...t.loadBalancers.flatMap((l) => l.interfaces.map((n) => n.publicIp)), ...t.vpnConnections.flatMap((c) => c.tunnels.map((n) => n.outsideIp))]);
   for (const block of PUBLIC_POOL) {
     const { network, size } = parseCidr(block);
     for (let n = 1; n < size - 1; n++) { const ip = intToIp(network + n); if (!taken.has(ip)) return ip; }

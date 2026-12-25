@@ -64,6 +64,7 @@ export function targetHealth(t: AwsTopology, g: TargetGroup): TargetHealth[] {
       if (!trace.ok) return unhealthy(`Health checks failed. Nothing listens on port ${port}, so the connection is refused.`, "Target.FailedHealthChecks");
       if (g.healthCheck.protocol === "TCP") continue;
       const at = t.instances.find((x) => x.id === trace.delivered?.instanceId);
+      if (trace.onPremises) return unhealthy(`Not simulated: ${ip} is a host on premises, and PacketWalk doesn't know what it answers to HTTP. Use a TCP health check, or an instance.`);
       if (!at) return unhealthy(`Not simulated: ${ip} isn't an instance, and PacketWalk only knows what instances answer.`);
       const status = webStatus(at, g.healthCheck.path);
       if (!parseMatcher(g.healthCheck.matcher, network ? 599 : 499)?.some(([a, b]) => status >= a && status <= b)) return unhealthy(`Health checks failed with these codes: [${status}]. ${g.healthCheck.path} should give ${g.healthCheck.matcher}.`, network ? "Target.FailedHealthChecks" : "Target.ResponseCodeMismatch");

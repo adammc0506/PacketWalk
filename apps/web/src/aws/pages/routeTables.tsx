@@ -70,13 +70,14 @@ export function RoutesView({ table, onRemove }: { table: aws.RouteTable; /** Wit
     <>
       <div className="grid-wrap">
         <table className="grid">
-          <thead><tr><th>Destination</th><th>Target</th><th>Status</th>{onRemove && <th><span className="sr-only">Actions</span></th>}</tr></thead>
+          <thead><tr><th>Destination</th><th>Target</th><th>Status</th><th>Propagated</th>{onRemove && <th><span className="sr-only">Actions</span></th>}</tr></thead>
           <tbody>{routes.map((r) => (
-            <tr key={aws.destinationLabel(r)} aria-selected={r === hit}>
+            <tr key={`${aws.destinationLabel(r)}${r.propagated ? " propagated" : ""}`} aria-selected={r === hit}>
               <td className="mono">{r.prefixListId ? <><a href={awsHref("prefixlists", r.prefixListId)}>{r.prefixListId}</a> ({r.destination})</> : r.destination}</td>
               <td><RouteTargetLink route={r} /></td>
               <td>{stateOf(r) === "active" ? "Active" : "Blackhole"}</td>
-              {onRemove && <td>{r.target.type === "vpc-endpoint" ? <a href={awsHref("endpoints", r.target.id, "routetables")}>Managed by the endpoint</a> : r.target.type !== "local" && <button type="button" className="link" aria-label={`Remove the route to ${r.destination}`} onClick={() => onRemove(r.destination)}>Remove</button>}</td>}
+              <td>{r.propagated ? "Yes" : "No"}</td>
+              {onRemove && <td>{r.propagated ? <a href={awsHref("routetables", table.id, "propagation")}>By route propagation</a> : r.target.type === "vpc-endpoint" ? <a href={awsHref("endpoints", r.target.id, "routetables")}>Managed by the endpoint</a> : r.target.type !== "local" && <button type="button" className="link" aria-label={`Remove the route to ${r.destination}`} onClick={() => onRemove(r.destination)}>Remove</button>}</td>}
             </tr>
           ))}</tbody>
         </table>
@@ -103,6 +104,8 @@ function RouteTargetLink({ route }: { route: aws.Route }) {
   if (endpoint) return <ResourceLink page="endpoints" of={endpoint} />;
   const firewall = target.type === "firewall-endpoint" ? aws.firewallEndpoint(t, target.id)?.firewall : undefined;
   if (firewall) return <><a className="mono" href={awsHref("firewalls", firewall.id, "endpoints")}>{aws.targetLabel(route)}</a> | {firewall.name}</>;
+  const vgw = target.type === "vpn-gateway" ? t.vpnGateways.find((g) => g.id === target.id) : undefined;
+  if (vgw) return <ResourceLink page="vpngateways" of={vgw} />;
   const igw = target.type === "internet-gateway" ? t.internetGateways.find((g) => g.id === target.id) : undefined;
   return igw ? <ResourceLink page="internetgateways" of={igw} /> : <span className="mono">{aws.targetLabel(route)}</span>;
 }
@@ -120,18 +123,21 @@ function RouteForm({ table, run }: { table: aws.RouteTable; run: ReturnType<type
   const tgws = edge ? [] : aws.attachmentsInVpc(t, table.vpcId).flatMap((a) => t.transitGateways.filter((g) => g.id === a.transitGatewayId));
   const endpoints = t.networkFirewalls.filter((f) => f.vpcId === table.vpcId).flatMap((f) => f.interfaces.map((n) => ({ id: n.endpointId, tags: [], name: f.name, az: t.subnets.find((s) => s.id === n.subnetId)?.az })));
   if (edge && !endpoints.length) return <div className="panel"><p>This is the route table of {aws.labelOf(edge)}. The only target it can have here, besides local, is a firewall endpoint, and this VPC has none: <a href={awsHref("firewalls")}>create a firewall</a> first.</p></div>;
-  if (!igw && !nats.length && !peerings.length && !tgws.length && !endpoints.length) return <div className="panel"><p>To send traffic out of the VPC, <a href={awsHref("internetgateways")}>create an internet gateway</a> and attach it to this VPC. Then you can add a route to it here. To reach another VPC, <a href={awsHref("peerings")}>create a peering connection</a> or <a href={awsHref("tgwattachments")}>attach this VPC to a transit gateway</a>.</p></div>;
-  const nat = nats.find((n) => n.id === picked) ?? (igw || peerings.length || tgws.length || endpoints.some((e) => e.id === picked) ? undefined : nats[0]);
+  const vgw = edge ? undefined : aws.vpnGatewayOf(t, table.vpcId);
+  if (!igw && !vgw && !nats.length && !peerings.length && !tgws.length && !endpoints.length) return <div className="panel"><p>To send traffic out of the VPC, <a href={awsHref("internetgateways")}>create an internet gateway</a> and attach it to this VPC. Then you can add a route to it here. To reach another VPC, <a href={awsHref("peerings")}>create a peering connection</a> or <a href={awsHref("tgwattachments")}>attach this VPC to a transit gateway</a>. To reach your own site, <a href={awsHref("vpngateways")}>attach a virtual private gateway</a>.</p></div>;
+  /** Picked, or the only target there is. */
+  const vpnTarget = vgw && (picked === vgw.id || (!igw && !nats.length && !peerings.length && !tgws.length && !endpoints.length)) ? vgw : undefined;
+  const nat = vpnTarget ? undefined : nats.find((n) => n.id === picked) ?? (igw || peerings.length || tgws.length || endpoints.some((e) => e.id === picked) ? undefined : nats[0]);
   const pickedTgw = tgws.find((g) => g.id === picked);
   const pickedEndpoint = endpoints.find((e) => e.id === picked);
-  const peering = nat || pickedTgw || pickedEndpoint ? undefined : peerings.find((p) => p.id === picked) ?? (igw ? undefined : peerings[0]);
-  const tgw = pickedTgw ?? (nat || peering || igw || pickedEndpoint ? undefined : tgws[0]);
-  const endpoint = pickedEndpoint ?? (nat || peering || tgw || igw ? undefined : endpoints[0]);
-  const chosen: aws.Resource = nat ?? peering ?? tgw ?? endpoint ?? igw!;
+  const peering = vpnTarget || nat || pickedTgw || pickedEndpoint ? undefined : peerings.find((p) => p.id === picked) ?? (igw ? undefined : peerings[0]);
+  const tgw = pickedTgw ?? (vpnTarget || nat || peering || igw || pickedEndpoint ? undefined : tgws[0]);
+  const endpoint = pickedEndpoint ?? (vpnTarget || nat || peering || tgw || igw ? undefined : endpoints[0]);
+  const chosen: aws.Resource = vpnTarget ?? nat ?? peering ?? tgw ?? endpoint ?? igw!;
   const peer = peering && t.vpcs.find((v) => v.id === aws.otherVpcId(peering, table.vpcId));
   // What the target is usually for, until something is typed: the peer's block, or everything else.
   const inspected = edge && t.subnets.find((s) => s.vpcId === table.vpcId && !table.routes.some((r) => r.destination === s.cidr) && !t.networkFirewalls.some((f) => f.interfaces.some((n) => n.subnetId === s.id)));
-  const destination = typed ?? (edge ? inspected?.cidr ?? "" : peer?.cidrs[0] ?? "0.0.0.0/0");
+  const destination = typed ?? (edge ? inspected?.cidr ?? "" : vpnTarget ? aws.connectionsOfGateway(t, vpnTarget.id).flatMap((c) => aws.remoteCidrs(t, c))[0] ?? "192.168.0.0/16" : peer?.cidrs[0] ?? "0.0.0.0/0");
   const there = table.routes.find((r) => r.destination === aws.canonicalCidr(destination));
   const to: aws.TargetInput = nat ? { natGatewayId: nat.id } : peering ? { vpcPeeringConnectionId: peering.id } : tgw ? { transitGatewayId: tgw.id } : endpoint ? { vpcEndpointId: endpoint.id } : { gatewayId: chosen.id };
   const elsewhere = there && !(there.target.type !== "local" && there.target.id === chosen.id);
@@ -145,16 +151,17 @@ function RouteForm({ table, run }: { table: aws.RouteTable; run: ReturnType<type
           {nats.map((n) => <option key={n.id} value={n.id}>NAT Gateway: {aws.labelOf(n)}</option>)}
           {peerings.map((p) => <option key={p.id} value={p.id}>Peering Connection: {aws.labelOf(p)}</option>)}
           {tgws.map((g) => <option key={g.id} value={g.id}>Transit Gateway: {aws.labelOf(g)}</option>)}
+          {vgw && <option value={vgw.id}>Virtual Private Gateway: {aws.labelOf(vgw)}</option>}
           {endpoints.map((e) => <option key={e.id} value={e.id}>Firewall endpoint: {e.name}, {e.az} ({e.id})</option>)}
         </select></label>
       </div>
-      <p className="hint">{elsewhere ? "This destination already has a route. Saving changes where it goes." : edge ? "The whole block of a subnet in this VPC. What comes in from the internet for that subnet, new connections and replies alike, then goes to the firewall endpoint first. The subnet's own route table has to send its traffic for the internet to the same endpoint." : peer ? `The CIDR block of ${aws.nameOf(peer) || peer.id}, or a part of it. The other VPC needs a route back to this one, or replies have nowhere to go.${peering.status === "active" ? "" : " The request isn't accepted yet, so until then the route is a blackhole."}` : `0.0.0.0/0 is every IPv4 address that no more specific route covers. ${endpoint ? "The firewall inspects the traffic, and its own subnet's route table sends it on. Replies have to come back through the same endpoint, so the other side needs a route to it for this subnet's block. The destination can also be the whole block of a subnet in this VPC." : tgw ? "The transit gateway decides what happens next, by the route table this VPC's attachment is associated with. The other VPC needs a route back." : nat && aws.isPrivateNat(nat) ? "A private NAT gateway leads to other VPCs through a transit gateway, not to the internet. Its own subnet needs the route to the transit gateway." : nat ? "A route to a NAT gateway gives the subnets that use this table a way out, and they stay private. The destination can also be the whole block of a subnet in this VPC." : "A route to an internet gateway makes every subnet that uses this table public."}`}</p>
+      <p className="hint">{elsewhere ? "This destination already has a route. Saving changes where it goes." : edge ? "The whole block of a subnet in this VPC. What comes in from the internet for that subnet, new connections and replies alike, then goes to the firewall endpoint first. The subnet's own route table has to send its traffic for the internet to the same endpoint." : vpnTarget ? "A CIDR block of your own network. The gateway also has to know it, from the static routes of a VPN connection or by BGP. With route propagation on, routes like this appear by themselves." : peer ? `The CIDR block of ${aws.nameOf(peer) || peer.id}, or a part of it. The other VPC needs a route back to this one, or replies have nowhere to go.${peering.status === "active" ? "" : " The request isn't accepted yet, so until then the route is a blackhole."}` : `0.0.0.0/0 is every IPv4 address that no more specific route covers. ${endpoint ? "The firewall inspects the traffic, and its own subnet's route table sends it on. Replies have to come back through the same endpoint, so the other side needs a route to it for this subnet's block. The destination can also be the whole block of a subnet in this VPC." : tgw ? "The transit gateway decides what happens next, by the route table this VPC's attachment is associated with. The other VPC needs a route back." : nat && aws.isPrivateNat(nat) ? "A private NAT gateway leads to other VPCs through a transit gateway, not to the internet. Its own subnet needs the route to the transit gateway." : nat ? "A route to a NAT gateway gives the subnets that use this table a way out, and they stay private. The destination can also be the whole block of a subnet in this VPC." : "A route to an internet gateway makes every subnet that uses this table public."}`}</p>
       <div className="actions"><button className="cmd primary" type="submit">{elsewhere ? "Change route" : "Add route"}</button></div>
     </form>
   );
 }
 
-const TABS = [{ key: "details", label: "Details" }, { key: "routes", label: "Routes" }, { key: "associations", label: "Subnet associations" }, { key: "edge", label: "Edge associations" }];
+const TABS = [{ key: "details", label: "Details" }, { key: "routes", label: "Routes" }, { key: "associations", label: "Subnet associations" }, { key: "edge", label: "Edge associations" }, { key: "propagation", label: "Route propagation" }];
 
 export function RouteTablePage({ id, tab = "details" }: { id: string; tab?: string }) {
   const { topology: t } = useAwsStore();
@@ -165,6 +172,7 @@ export function RouteTablePage({ id, tab = "details" }: { id: string; tab?: stri
   const { explicit, implicit } = aws.associationsOf(t, rt);
   const edge = aws.edgeGatewayOf(t, rt);
   const igw = aws.gatewayOf(t, rt.vpcId);
+  const vgw = aws.vpnGatewayOf(t, rt.vpcId);
   const routes = aws.routesOf(t, rt);
   const inVpc = t.subnets.filter((s) => s.vpcId === rt.vpcId);
   return (
@@ -190,6 +198,26 @@ export function RouteTablePage({ id, tab = "details" }: { id: string; tab?: stri
           <RoutesView table={rt} onRemove={(destination) => run((d) => aws.deleteRoute(d, id, destination))} />
           <RouteForm table={rt} run={run} />
           <p className="hint">The local routes keep the VPC connected inside and follow its CIDR blocks. A blackhole route is one whose target is gone or detached. A route to an AWS service's prefix list (pl-...) comes from a gateway endpoint: change it on the endpoint's page. Network interfaces as targets, your own prefix lists as destinations, and replacing a local route's target aren't simulated.</p>
+        </>
+      )}
+      {tab === "propagation" && (
+        <>
+          <p>With route propagation on, the routes of the VPC's virtual private gateway appear in this table by themselves, and go when its VPN connection goes down.</p>
+          {!vgw ? <Empty>This VPC has no virtual private gateway attached. <a href={awsHref("vpngateways")}>Go to virtual private gateways</a></Empty> : (
+            <div className="grid-wrap">
+              <table className="grid">
+                <thead><tr><th>Propagate</th><th>Virtual private gateway</th><th>Routes it has now</th></tr></thead>
+                <tbody>
+                  <tr>
+                    <td><input type="checkbox" className="aws-check" aria-label={`Propagate from ${aws.labelOf(vgw)}`} checked={!!rt.propagatingVgwIds?.includes(vgw.id)} onChange={(e) => run((d) => aws.setVgwRoutePropagation(d, id, vgw.id, e.target.checked))} /></td>
+                    <td><ResourceLink page="vpngateways" of={vgw} /></td>
+                    <td className="mono">{[...new Set(aws.vpnGatewayRoutes(t, vgw.id).map((r) => r.destination))].join(", ") || "None: no VPN connection that's up"}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          )}
+          <p className="hint">A route you added wins over a propagated one for the same block. The local routes win over propagated ones even when those are more specific.</p>
         </>
       )}
       {tab === "edge" && (

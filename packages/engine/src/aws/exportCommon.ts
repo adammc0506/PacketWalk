@@ -7,7 +7,7 @@ import { newDefaultNetworkAcl } from "./defaults";
 import { isNetwork, targetZone } from "./loadBalancers";
 import { routeState } from "./routes";
 import { AWS_SERVICES, CLOUDFRONT_LIST } from "./services";
-import { labelOf, shownName, type AwsTopology, type Bucket, type Distribution, type ElasticIp, type HostedZone, type Instance, type InterfaceEndpoint, type LoadBalancer, type NetworkAcl, type OperatingSystem, type PrefixList, type ResolverRule, type Resource, type Route, type RouteTable, type TargetGroup, type SecurityGroup, type SecurityGroupRule, type TrafficMatch, type TransitGateway, type TransitGatewayRouteTable, type Vpc, type VpcPeeringConnection } from "./topology";
+import { labelOf, shownName, type AwsTopology, type CustomerGateway, type Bucket, type Distribution, type ElasticIp, type HostedZone, type Instance, type InterfaceEndpoint, type LoadBalancer, type NetworkAcl, type OperatingSystem, type PrefixList, type ResolverRule, type Resource, type Route, type RouteTable, type TargetGroup, type SecurityGroup, type SecurityGroupRule, type TrafficMatch, type TransitGateway, type TransitGatewayRouteTable, type Vpc, type VpcPeeringConnection } from "./topology";
 
 /**
  * Systems Manager public parameters that always hold the newest image's id. PacketWalk's instances have no image, and an exported one needs one.
@@ -58,6 +58,7 @@ export function blackholeText(t: AwsTopology, { destination, target }: Route, wh
   return `Left out: the blackhole route for ${destination}${where}. Its target, ${target.type === "local" ? "" : target.id}, ${pending ? "isn't accepted yet" : "is gone or detached"}.`;
 }
 
+export const SITE_TEXT = (g: CustomerGateway): string => `${commentText(g)}: the network behind it is simulated in PacketWalk, so it isn't exported. Configure your own device for the tunnels, with the configuration file AWS offers for the VPN connection.`;
 export const TGW_DEFAULTS_TEXT = (g: TransitGateway): string => `${commentText(g)}: AWS's automatic default route table is switched off, and its associations and propagations are written out below. New attachments won't get theirs by themselves.`;
 export const goneAttachmentText = (r: TransitGatewayRouteTable, destination: string): string => `The attachment of the route to ${destination} in ${commentText(r)} is gone. It's written as the blackhole it has become.`;
 

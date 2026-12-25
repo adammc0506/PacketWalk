@@ -78,15 +78,17 @@ export interface Subnet extends Resource {
   mapPublicIpOnLaunch?: boolean;
 }
 
-/** Where a route sends traffic. "vpc-endpoint" is a gateway endpoint, "firewall-endpoint" an endpoint of a Network Firewall firewall (its `endpointId`). */
-export type RouteTarget = { type: "local" } | { type: "internet-gateway" | "nat-gateway" | "vpc-peering-connection" | "transit-gateway" | "vpc-endpoint" | "firewall-endpoint"; id: string };
-/** `prefixListId`: an endpoint route, whose destination is really that list. `destination` is the list's one range. Such routes are never stored: see `routesOf`. */
-export interface Route { destination: Cidr; target: RouteTarget; prefixListId?: string }
+/** Where a route sends traffic. "vpc-endpoint" is a gateway endpoint, "firewall-endpoint" an endpoint of a Network Firewall firewall (its `endpointId`), "vpn-gateway" a virtual private gateway. */
+export type RouteTarget = { type: "local" } | { type: "internet-gateway" | "nat-gateway" | "vpc-peering-connection" | "transit-gateway" | "vpc-endpoint" | "firewall-endpoint" | "vpn-gateway"; id: string };
+/** `prefixListId`: an endpoint route, whose destination is really that list. `destination` is the list's one range. `propagated`: it comes from a virtual private gateway. Neither kind is ever stored: see `routesOf`. */
+export interface Route { destination: Cidr; target: RouteTarget; prefixListId?: string; propagated?: true }
 
 export interface RouteTable extends Resource {
   vpcId: string;
   /** Routes someone added. Local routes aren't stored, because they always follow the VPC's CIDR blocks, nor are those of gateway endpoints, which follow the endpoint (see `routesOf`). */
   routes: Route[];
+  /** Virtual private gateways whose routes are propagated to it. Absent means none. */
+  propagatingVgwIds?: string[];
 }
 
 /** What traffic a rule is about. */
@@ -195,6 +197,40 @@ export interface TransitGatewayRouteTable extends Resource {
   propagatingIds: string[];
   /** Static routes. One without an attachment is a blackhole. */
   routes: { destination: Cidr; attachmentId?: string }[];
+}
+
+/** AWS's record of a VPN device on premises, and the simulated network behind it. Rules for this and the next two: vpn.ts. */
+export interface CustomerGateway extends Resource {
+  /** The device's public address. */
+  ipAddress: string;
+  bgpAsn: number;
+  deviceName?: string;
+  /** Simulated: AWS knows nothing about it. */
+  site: { cidrs: Cidr[]; hosts: OnPremisesHost[] };
+}
+/** A computer on premises. Every one sends what isn't for its own network to the customer gateway device. */
+export interface OnPremisesHost { id: string; name: string; ip: string; listening: ListeningPort[] }
+
+/** A virtual private gateway: the VPC's end of its VPN connections. */
+export interface VpnGateway extends Resource {
+  /** Never changes. */
+  amazonSideAsn: number;
+  /** The VPC it's attached to: at most one, and a VPC has at most one gateway. */
+  vpcId?: string;
+}
+
+export interface VpnTunnel { /** AWS's public address of this tunnel. */ outsideIp: string; insideCidr: Cidr; /** The customer gateway device is configured for it. Simulated. */ up: boolean }
+/** A Site-to-Site VPN connection between a customer gateway and a virtual private gateway. Ones on a transit gateway aren't here yet. */
+export interface VpnConnection extends Resource {
+  customerGatewayId: string;
+  vpnGatewayId: string;
+  /** Static routing. Otherwise dynamic, with BGP. */
+  staticRoutesOnly: boolean;
+  /** "Static IP prefixes": the on-premises blocks. Always empty with BGP. */
+  staticRoutes: Cidr[];
+  tunnels: [VpnTunnel, VpnTunnel];
+  /** What the customer gateway device sends into the tunnels, with static routing. Simulated. */
+  deviceRoutes: Cidr[];
 }
 
 /** The services with gateway endpoints. More about them: services.ts. */
@@ -531,6 +567,9 @@ export interface AwsTopology {
   transitGateways: TransitGateway[];
   transitGatewayAttachments: TransitGatewayAttachment[];
   transitGatewayRouteTables: TransitGatewayRouteTable[];
+  customerGateways: CustomerGateway[];
+  vpnGateways: VpnGateway[];
+  vpnConnections: VpnConnection[];
   instances: Instance[];
   elasticIps: ElasticIp[];
   vpcEndpoints: VpcEndpoint[];
@@ -547,7 +586,7 @@ export interface AwsTopology {
   firewallRuleGroups: FirewallRuleGroup[];
 }
 
-export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayRouteTables: [], instances: [], elasticIps: [], vpcEndpoints: [], buckets: [], resolverEndpoints: [], resolverRules: [], loadBalancers: [], targetGroups: [], webAcls: [], ipSets: [], distributions: [], networkFirewalls: [], firewallPolicies: [], firewallRuleGroups: [] });
+export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayRouteTables: [], customerGateways: [], vpnGateways: [], vpnConnections: [], instances: [], elasticIps: [], vpcEndpoints: [], buckets: [], resolverEndpoints: [], resolverRules: [], loadBalancers: [], targetGroups: [], webAcls: [], ipSets: [], distributions: [], networkFirewalls: [], firewallPolicies: [], firewallRuleGroups: [] });
 
 /**
  * Fill in what a save from an older version lacks. Everything already in it is kept.
@@ -578,5 +617,5 @@ export const shownName = (r: Resource & { name?: string }): string => r.name || 
 export const labelOf = (r: Resource & { name?: string }): string => (shownName(r) ? `${shownName(r)} (${r.id})` : r.id);
 
 /** A new id in the form AWS uses, such as vpc-010e1791024eb0af9: https://docs.aws.amazon.com/cli/latest/reference/ec2/create-vpc.html */
-export const newId = (prefix: "vpc" | "subnet" | "rtb" | "sg" | "sgr" | "acl" | "pl" | "dopt" | "igw" | "nat" | "pcx" | "tgw" | "tgw-attach" | "tgw-rtb" | "vpce" | "rslvr-in" | "rslvr-out" | "rslvr-rr" | "i" | "eni" | "eipalloc"): string =>
+export const newId = (prefix: "vpc" | "subnet" | "rtb" | "sg" | "sgr" | "acl" | "pl" | "dopt" | "igw" | "nat" | "pcx" | "tgw" | "tgw-attach" | "tgw-rtb" | "cgw" | "vgw" | "vpn" | "host" | "vpce" | "rslvr-in" | "rslvr-out" | "rslvr-rr" | "i" | "eni" | "eipalloc"): string =>
   `${prefix}-0${Array.from({ length: 16 }, () => Math.floor(Math.random() * 16).toString(16)).join("")}`;

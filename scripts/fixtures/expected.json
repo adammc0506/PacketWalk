@@ -395,6 +395,21 @@
       "heading": "Transit gateway route tables"
     },
     {
+      "label": "Customer gateways",
+      "address": "#/aws/customergateways",
+      "heading": "Customer gateways"
+    },
+    {
+      "label": "Virtual private gateways",
+      "address": "#/aws/vpngateways",
+      "heading": "Virtual private gateways"
+    },
+    {
+      "label": "Site-to-Site VPN connections",
+      "address": "#/aws/vpnconnections",
+      "heading": "Site-to-Site VPN connections"
+    },
+    {
       "label": "Instances",
       "address": "#/aws/instances",
       "heading": "Instances"

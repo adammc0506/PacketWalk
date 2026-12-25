@@ -17,6 +17,7 @@ import { otherVpcId, peeringsOf } from "./peering";
 import { vpcOf } from "./routes";
 import { interfaceEndpoints, nameOf, REGION, type AwsTopology, type Instance, type Listener, type Subnet } from "./topology";
 import { shareTransitGateway } from "./transitGateways";
+import { connectionsOfCustomer, siteHosts, vpnGatewayOf } from "./vpn";
 import { walk, type AwsTrace, type AwsWalkRequest } from "./walk";
 
 export interface AwsCommandResult {
@@ -355,7 +356,7 @@ function traceroute(t: AwsTopology, i: Instance, subnet: Subnet, args: string[],
   return { test: done, lines: [...head, ...lines, ...(notes.length ? ["", ...notes] : []), ...(reached(tr) ? [] : why(tr))] };
 }
 
-/** Commands to try from an instance, aimed at a neighbour in its VPC (one that listens, if any), or else in one that peering or a transit gateway connects, and at the internet. */
+/** Commands to try from an instance, aimed at a neighbour in its VPC (one that listens, if any), or else in one that peering or a transit gateway connects, at a host behind a VPN connection of the VPC, and at the internet. */
 export function exampleCommands(t: AwsTopology, i: Instance): string[] {
   const vpcId = subnetOf(t, i)?.vpcId;
   const runningIn = (vpcs: string[]) => t.instances.filter((x) => x.id !== i.id && x.state === "running" && vpcs.includes(subnetOf(t, x)?.vpcId ?? ""));
@@ -374,6 +375,9 @@ export function exampleCommands(t: AwsTopology, i: Instance): string[] {
   const bucket = t.buckets[0]?.id;
   /** An interface endpoint of this VPC, for a service other than S3: by the public name when that leads to it. */
   const endpoint = interfaceEndpoints(t).find((e) => e.vpcId === vpcId && e.service !== "s3");
+  const vgw = vpcId ? vpnGatewayOf(t, vpcId) : undefined;
+  const onPremises = vgw && siteHosts(t).find(({ at }) => connectionsOfCustomer(t, at.id).some((c) => c.vpnGatewayId === vgw.id))?.host;
+  const sitePort = onPremises?.listening.find((l) => l.protocol === "tcp")?.port;
   /** curl can't use a listener for UDP. */
   const speaks = (l: Listener) => l.protocol !== "UDP";
   /** A load balancer in this VPC that listens. */
@@ -386,6 +390,7 @@ export function exampleCommands(t: AwsTopology, i: Instance): string[] {
     ...(ip ? [`ping ${ip}`] : []),
     ...(port ? [win ? `Test-NetConnection ${ip} -Port ${port}` : `nc -zv ${ip} ${port}`, ...(port === 22 || port === 3389 ? [] : [`${curl} -v ${url}`])] : []),
     ...[...(peer ? [privateDnsName(peer), publicDnsName(t, peer)] : []), zoneName].flatMap((name) => { const found = name && queryDns(t, i, name).answer; return found && "address" in found ? [`nslookup ${name}`] : []; }),
+    ...(onPremises ? [`ping ${onPremises.ip}`, ...(sitePort ? [win ? `Test-NetConnection ${onPremises.ip} -Port ${sitePort}` : `nc -zv ${onPremises.ip} ${sitePort}`] : [])] : []),
     ...(forwarded ? [`nslookup ${forwarded}`] : []),
     ...(bucket ? [`aws s3 ls s3://${bucket}`] : []),
     ...(endpoint ? [`nslookup ${serviceOf(endpoint.service).host}`, `${curl} https://${serviceOf(endpoint.service).host}/`] : []),

@@ -10,6 +10,7 @@ export * from "./internetGateways";
 export * from "./natGateways";
 export * from "./peering";
 export * from "./transitGateways";
+export * from "./vpn";
 export * from "./services";
 export * from "./vpcEndpoints";
 export * from "./interfaceEndpoints";

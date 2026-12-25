@@ -36,6 +36,12 @@ export const AWS_MENU: MenuGroup[] = [
     link("tgwattachments", "Transit gateway attachments", "i-tgw"),
     link("tgwroutetables", "Transit gateway route tables", "i-rt"),
   ] },
+  // "In the navigation pane, choose Customer gateways", "Virtual private gateways" and "Site-to-Site VPN connections": https://docs.aws.amazon.com/vpn/latest/s2svpn/SetUpVPNConnections.html
+  { id: "vpn", label: "Virtual private network (VPN)", links: [
+    link("customergateways", "Customer gateways", "i-cgw"),
+    link("vpngateways", "Virtual private gateways", "i-vgw"),
+    link("vpnconnections", "Site-to-Site VPN connections", "i-vpn"),
+  ] },
   // https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/changing-security-group.html ("In the navigation pane, choose Instances").
   { id: "ec2", label: "EC2", links: [
     link("instances", "Instances", "i-instance"),

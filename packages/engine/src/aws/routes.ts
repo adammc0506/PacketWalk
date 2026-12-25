@@ -1,6 +1,8 @@
 // Which route table a subnet uses, what's in it, and which route a packet takes.
+import { cidrCovers } from "./cidr";
 import { cidrContains, parseCidr, type Cidr } from "../shared/ip";
 import { serviceOf } from "./services";
+import { propagatedRoutes } from "./vpn";
 import { gatewayEndpoints, type AwsTopology, type InternetGateway, type Route, type RouteTable, type Subnet, type Vpc } from "./topology";
 
 /**
@@ -8,6 +10,8 @@ import { gatewayEndpoints, type AwsTopology, type InternetGateway, type Route, t
  * its route everywhere: https://docs.aws.amazon.com/vpc/latest/userguide/subnet-route-tables.html
  * A gateway endpoint has a route in each of its tables, to the service's prefix list. It comes after one that someone added for exactly the same range: "If there is a route that
  * specifies the exact IP address range for the service [...] that route takes precedence over the endpoint route" (https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html).
+ * Propagated routes come last among equals: "static routes", then "prefix list routes", then "propagated routes" (https://docs.aws.amazon.com/vpc/latest/userguide/route-tables-priority.html). And those that overlap with a local route come after everything:
+ * "the local route is most preferred even if the propagated routes are more specific" (https://docs.aws.amazon.com/vpn/latest/s2svpn/vpn-route-priority.html). The first page says that the more specific one always wins, without a word on local routes: the exception on the second is the more exact.
  */
 export function routesOf(t: AwsTopology, rt: RouteTable): Route[] {
   const vpc = t.vpcs.find((v) => v.id === rt.vpcId);
@@ -16,7 +20,9 @@ export function routesOf(t: AwsTopology, rt: RouteTable): Route[] {
     const { list } = serviceOf(e.service);
     return { destination: list.entries[0].cidr, prefixListId: list.id, target: { type: "vpc-endpoint", id: e.id } };
   });
-  return [...local, ...rt.routes, ...endpoints].sort((a, b) => parseCidr(b.destination).prefix - parseCidr(a.destination).prefix);
+  const propagated = propagatedRoutes(t, rt).map(({ destination, gatewayId }): Route => ({ destination, target: { type: "vpn-gateway", id: gatewayId }, propagated: true }));
+  const inside = (r: Route) => !!vpc?.cidrs.some((c) => cidrCovers(c, r.destination));
+  return [...[...local, ...rt.routes, ...endpoints, ...propagated.filter((r) => !inside(r))].sort((a, b) => parseCidr(b.destination).prefix - parseCidr(a.destination).prefix), ...propagated.filter(inside)];
 }
 
 export const isMain = (t: AwsTopology, rt: RouteTable): boolean => t.vpcs.some((v) => v.mainRouteTableId === rt.id);
@@ -81,6 +87,7 @@ export function routeState(t: AwsTopology, rt: RouteTable, { target }: Route): "
   if (target.type === "vpc-peering-connection") return t.peeringConnections.some((p) => p.id === target.id && p.status === "active" && (p.requesterVpcId === rt.vpcId || p.accepterVpcId === rt.vpcId)) ? "active" : "blackhole";
   // Without an attachment in this VPC the transit gateway isn't available to it: https://docs.aws.amazon.com/vpc/latest/userguide/route-table-options.html ("Routing for a transit gateway").
   if (target.type === "transit-gateway") return t.transitGatewayAttachments.some((a) => a.transitGatewayId === target.id && a.vpcId === rt.vpcId) ? "active" : "blackhole";
+  if (target.type === "vpn-gateway") return t.vpnGateways.some((g) => g.id === target.id && g.vpcId === rt.vpcId) ? "active" : "blackhole";
   // A firewall can only be deleted once no route leads to it (see `deleteFirewall`), so this blackhole comes from networks made elsewhere.
   if (target.type === "firewall-endpoint") return t.networkFirewalls.some((f) => f.vpcId === rt.vpcId && f.interfaces.some((n) => n.endpointId === target.id)) ? "active" : "blackhole";
   // "If you delete a NAT gateway, the NAT gateway routes remain in a blackhole status": https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-working-with.html

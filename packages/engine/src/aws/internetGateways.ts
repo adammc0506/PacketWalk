@@ -76,6 +76,8 @@ export function associateGatewayRouteTable(t: AwsTopology, id: string, routeTabl
     if (!igw.vpcId) return refuse("Gateway.NotAttached", `${id} is not attached to a VPC. Attach it to ${rt.vpcId} first.`);
     if (igw.vpcId !== rt.vpcId) return refuse("InvalidParameterValue", `Route table ${rt.id} and internet gateway ${id} belong to different VPCs.`);
     if (isMain(t, rt)) return refuse("InvalidParameterValue", `${rt.id} is the main route table of its VPC, which can't be a gateway route table. Create a route table for the gateway.`);
+    // "Route propagation is enabled for the route table" is one of the page's reasons to refuse.
+    if (rt.propagatingVgwIds?.length) return refuse("InvalidParameterValue", `${rt.id} has route propagation from ${rt.propagatingVgwIds.join(", ")}, which a gateway route table can't have. Turn it off first.`);
     for (const r of routesOf(t, rt)) { const problem = gatewayRouteProblem(t, rt, r); if (problem) return { error: problem }; }
   }
   const { routeTableId: _old, ...rest } = igw;

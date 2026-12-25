@@ -67,6 +67,7 @@ export interface Analysis {
 /** What each code means, in our words. AWS's: https://docs.aws.amazon.com/vpc/latest/reachability/explanation-codes.html */
 export const EXPLANATIONS: Record<Explanation["code"], string> = {
   BAD_STATE_ROUTE: "The route exists, but it doesn't work: its target is gone.",
+  BAD_STATE_VPN: "The VPN connection doesn't work: its tunnels are down.",
   DISCONNECTED_VPCS: "The source and the destination are in different VPCs, and nothing connects them.",
   FIREWALL_RULES_RESTRICTION: "A rule of the AWS Network Firewall firewall, or its policy's default action, blocks this traffic.",
   ENI_SG_RULES_MISMATCH: "None of the security group's rules applies to this traffic.",
@@ -88,6 +89,8 @@ export const EXPLANATIONS: Record<Explanation["code"], string> = {
   TGW_ATTACH_VPC_AZ_RESTRICTION: "The transit gateway brings the traffic into the VPC in another Availability Zone than it has to: that of its sender or, in appliance mode, that of the forward path.",
   TGW_ROUTE_AZ_RESTRICTION: "The transit gateway's attachment has no subnet in the Availability Zone the traffic comes from.",
   TGW_RTB_BAD_STATE_ROUTE: "The transit gateway route table has a route to the destination, but it doesn't work: it's a blackhole.",
+  VGW_PRIVATE_IP_ASSOCIATION_FOR_EGRESS: "A virtual private gateway only takes outbound traffic from a network interface in its own VPC.",
+  VGW_PRIVATE_IP_ASSOCIATION_FOR_INGRESS: "A virtual private gateway only lets traffic in to the private address of a network interface in its own VPC.",
   VPCE_GATEWAY_PROTOCOL_RESTRICTION: "A gateway endpoint accepts only TCP and ping.",
   TGW_RTB_NO_ROUTE_TO_TGW_ATTACHMENT: "The transit gateway route table has no route that leads to the destination's attachment.",
   UNASSOCIATED_COMPONENT: "The component isn't associated with a VPC.",
@@ -195,6 +198,11 @@ class AnalysisWalk extends Walk {
   /** The analyzer takes a VPC endpoint as a destination, but the guide doesn't say what it makes of an address of the service behind one. */
   override throughEndpoint(_from: Node, dstIp: string, _srcIp: string, _ports: Ports, id: string): void {
     this.unsimulated(`The traffic gets as far as the gateway endpoint ${id}. AWS's documentation doesn't say what the result is for ${dstIp}, an address of the service behind it. Test it from the instance's terminal instead.`);
+  }
+
+  /** Both a VPN connection and a virtual private gateway can be in a path (BAD_STATE_VPN and the VGW_ codes in explanation-codes.html), but the guide doesn't say what the result is for an address on premises. */
+  override throughVpn(_from: Node, dstIp: string, _srcIp: string, _ports: Ports, id: string): void {
+    this.unsimulated(`The traffic gets as far as the virtual private gateway ${id}. AWS's documentation doesn't say what the result is for ${dstIp}, an address on premises. Test it from the instance's terminal instead.`);
   }
 
   override refuseAtNat(nat: NatGateway, ip: string): never {

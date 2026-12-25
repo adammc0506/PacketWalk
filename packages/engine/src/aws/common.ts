@@ -24,6 +24,8 @@ export const QUOTAS = {
   routesPerRouteTable: 500,
   /** https://docs.aws.amazon.com/vpc/latest/tgw/transit-gateway-quotas.html. Its other quotas (5,000 attachments, 10,000 routes) are out of reach here. */
   transitGatewaysPerAccount: 5, transitGatewaysPerVpc: 5, tgwRouteTablesPerTgw: 20,
+  /** https://docs.aws.amazon.com/vpn/latest/s2svpn/vpn-limits.html. The routes are a fixed quota, for static ones and those the device advertises alike. "Propagated routes per route table" (100, amazon-vpc-limits.html) isn't checked: no page says which ones are left out. */
+  customerGatewaysPerRegion: 50, vpnGatewaysPerRegion: 5, vpnConnectionsPerRegion: 50, vpnConnectionsPerGateway: 10, routesPerVpnConnection: 100,
   /** https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-limits-endpoints.html */
   gatewayEndpointsPerRegion: 20, interfaceEndpointsPerVpc: 50,
   securityGroupsPerInterface: 5,

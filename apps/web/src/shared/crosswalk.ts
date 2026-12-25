@@ -180,17 +180,17 @@ export const CROSSWALK: CrossTopic[] = [
   ] },
   { id: "hybrid", title: "Hybrid", rows: [
     {
-      id: "vpn-gateway", azure: { name: "Virtual network gateways", page: "vpngateways" }, aws: { name: "Virtual private gateways", page: "vpngateways" },
+      id: "vpn-gateway", azure: { name: "Virtual network gateways", page: "vpngateways" }, aws: { name: "Virtual private gateways", page: "vpngateways", built: true },
       difference: "An Azure gateway is deployed into a subnet named GatewaySubnet. An AWS one is attached to the VPC itself.",
       sources: [`${LEARN}vpn-gateway/vpn-gateway-about-vpn-gateway-settings`, `${AWS}vpn/latest/s2svpn/how_it_works.html`],
     },
     {
-      id: "customer-gateway", azure: { name: "Local network gateways", page: "localgateways" }, aws: { name: "Customer gateways", page: "customergateways" },
+      id: "customer-gateway", azure: { name: "Local network gateways", page: "localgateways" }, aws: { name: "Customer gateways", page: "customergateways", built: true },
       difference: "The same idea under two names: a record in the cloud that stands for your own site's VPN device.",
       sources: [`${LEARN}vpn-gateway/vpn-gateway-about-vpn-gateway-settings`, `${AWS}vpn/latest/s2svpn/how_it_works.html`],
     },
     {
-      id: "vpn-connection", azure: { name: "Connections", page: "connections" }, aws: { name: "Site-to-Site VPN connections", page: "vpnconnections" },
+      id: "vpn-connection", azure: { name: "Connections", page: "connections" }, aws: { name: "Site-to-Site VPN connections", page: "vpnconnections", built: true },
       difference: "Every AWS VPN connection comes with two tunnels. An Azure gateway is active-standby unless you choose active-active, where both instances build tunnels.",
       sources: [`${LEARN}vpn-gateway/vpn-gateway-highlyavailable`, `${AWS}vpn/latest/s2svpn/how_it_works.html`],
     },
