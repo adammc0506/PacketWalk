@@ -136,12 +136,12 @@ export const CROSSWALK: CrossTopic[] = [
       sources: [`${LEARN}dns/private-dns-virtual-network-links`, `${AWS}Route53/latest/DeveloperGuide/hosted-zone-private-considerations.html`],
     },
     {
-      id: "resolver", azure: { name: "DNS private resolvers", page: "dnsresolvers" }, aws: { name: "Route 53 Resolver endpoints", page: "resolverendpoints" },
-      difference: "Azure wants a subnet for each endpoint with nothing else in it. AWS wants two or more IP addresses in different Availability Zones for each endpoint.",
-      sources: [`${LEARN}dns/private-resolver-endpoints-rulesets`, `${AWS}Route53/latest/DeveloperGuide/resolver-choose-vpc.html`],
+      id: "resolver", azure: { name: "DNS private resolvers", page: "dnsresolvers" }, aws: { name: "Route 53 Resolver endpoints", page: "resolverendpoints", built: true },
+      difference: "Azure wants a subnet for each endpoint with nothing else in it. AWS wants two or more IP addresses for each endpoint, in subnets you have, and recommends at least two Availability Zones.",
+      sources: [`${LEARN}dns/private-resolver-endpoints-rulesets`, `${AWS}Route53/latest/DeveloperGuide/resolver-forwarding-inbound-queries-values.html`],
     },
     {
-      id: "resolver-rules", azure: { name: "DNS forwarding rulesets", page: "dnsrulesets" }, aws: { name: "Route 53 Resolver rules", page: "resolverrules" },
+      id: "resolver-rules", azure: { name: "DNS forwarding rulesets", page: "dnsrulesets" }, aws: { name: "Route 53 Resolver rules", page: "resolverrules", built: true },
       difference: "Azure links a whole ruleset to virtual networks. AWS associates individual rules with VPCs. In both, the most specific matching rule wins.",
       sources: [`${LEARN}dns/private-resolver-endpoints-rulesets`, `${AWS}Route53/latest/DeveloperGuide/resolver-overview-DSN-queries-to-vpc.html`],
     },

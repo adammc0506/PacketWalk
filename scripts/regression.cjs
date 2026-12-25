@@ -1741,11 +1741,124 @@ async function awsInterfaceEndpoints(browser) {
   await s.ctx.close();
 }
 
+/** Route 53 Resolver: a DNS server in another VPC, an outbound endpoint and a rule that leads to it, and an inbound endpoint the other way. Starts from a 4.2c save, without the new lists. */
+async function awsResolver(browser) {
+  const label = (t) => `aws resolver: ${t}`;
+  const all = [{ number: 100, protocol: "-1", cidr: "0.0.0.0/0", action: "allow" }];
+  const any = (id) => [{ id, protocol: "-1", peer: { cidr: "0.0.0.0/0" } }];
+  const tags = (x) => [{ key: "Name", value: x }];
+  const net = (n) => (n === 1 ? "10.1" : "10.9");
+  const instance = (n, name) => ({ id: `i-${n}`, tags: tags(name), subnetId: `subnet-${n}a`, state: "running", os: "Amazon Linux", listening: [{ protocol: "tcp", port: 80 }], networkInterface: { id: `eni-${n}`, privateIp: `${net(n)}.1.10`, securityGroupIds: [`sg-${n}`], autoAssignPublicIp: false } });
+  const topology = {
+    region: "eu-west-2", prefixLists: [], dhcpOptions: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayRouteTables: [], internetGateways: [], natGateways: [], elasticIps: [], vpcEndpoints: [], buckets: [],
+    hostedZones: [{ id: "Z01", tags: [], name: "aws.example", vpcIds: ["vpc-1"], records: [{ name: "db.aws.example", type: "A", ttl: 300, values: ["10.1.1.77"] }] }],
+    peeringConnections: [{ id: "pcx-1", tags: [], requesterVpcId: "vpc-1", accepterVpcId: "vpc-2", status: "active" }],
+    vpcs: [1, 2].map((n) => ({ id: `vpc-${n}`, tags: tags(n === 1 ? "app" : "site"), cidrs: [`${net(n)}.0.0/16`], mainRouteTableId: `rtb-${n}`, defaultNetworkAclId: `acl-${n}`, enableDnsHostnames: true })),
+    subnets: [1, 2].flatMap((n) => ["a", "b"].map((z, k) => ({ id: `subnet-${n}${z}`, tags: tags(`s${n}${z}`), vpcId: `vpc-${n}`, az: `eu-west-2${z}`, cidr: `${net(n)}.${k + 1}.0/24` }))),
+    routeTables: [1, 2].map((n) => ({ id: `rtb-${n}`, tags: [], vpcId: `vpc-${n}`, routes: [{ destination: `${net(3 - n)}.0.0/16`, target: { type: "vpc-peering-connection", id: "pcx-1" } }] })),
+    securityGroups: [1, 2].map((n) => ({ id: `sg-${n}`, tags: [], vpcId: `vpc-${n}`, name: "default", description: "default VPC security group", inbound: any(`sgr-${n}1`), outbound: any(`sgr-${n}2`) })),
+    networkAcls: [1, 2].map((n) => ({ id: `acl-${n}`, tags: [], vpcId: `vpc-${n}`, inbound: all, outbound: all })),
+    instances: [instance(1, "web"), instance(2, "dns")],
+  };
+  const s = await open(browser, { "packetwalk.aws.sandbox.v1": JSON.stringify({ topology, startId: "empty", visited: [] }) });
+  const main = s.page.locator("main");
+  const submit = (name) => main.locator("form").getByRole("button", { name, exact: true }).click();
+  const shows = async (text, what) => check(await until(async () => (await main.innerText()).includes(text)), label(what));
+  const last = () => main.locator('.term [role="log"] > div').last().innerText({ timeout: 1000 }).catch(() => "");
+  const says = async (line, text, what) => { await main.locator(".term-input").fill(line); await main.locator(".term-input").press("Enter"); check(await until(async () => (await last()).includes(line) && (await last()).includes(text)), label(what)); };
+  const pick = (name, value) => main.getByRole("combobox", { name, exact: true }).selectOption(value);
+  const box = (name) => main.getByRole("textbox", { name, exact: true });
+
+  await go(s, "#/aws/instances/i-2");
+  await main.locator("summary", { hasText: "DNS server (simulated)" }).click();
+  await box("Domain it answers for").fill("corp.example");
+  await box("Names and addresses").fill("files.other.example 10.9.1.20");
+  await submit("Save DNS server");
+  await shows("isn't in corp.example", "a name outside the DNS server's domain is refused");
+  await box("Names and addresses").fill("files.corp.example 10.9.1.20");
+  await submit("Save DNS server");
+  await shows("answers for corp.example", "an instance can be a DNS server");
+  await go(s, "#/aws/instances/i-1/terminal");
+  await says("nslookup files.corp.example", "No Resolver rule forwards", "its names can't be looked up without a rule");
+
+  await go(s, "#/aws/resolverendpoints");
+  await main.getByRole("button", { name: "Create endpoint", exact: true }).first().click();
+  await box("Endpoint name (optional)").fill("to-site");
+  await submit("Create endpoint");
+  await shows("at least one security group", "an endpoint needs a security group");
+  check(((await main.getByRole("checkbox", { name: /sg-1/ }).boundingBox()) ?? { width: 0 }).width > 10, label("the security groups have visible check boxes"));
+  await main.getByRole("checkbox", { name: /sg-1/ }).check();
+  await submit("Create endpoint");
+  await headingIs(s, label("the endpoint has a page"), (h) => h === "to-site | Details", false);
+  await shows("10.1.1.4, 10.1.2.4", "it has an address in each of two zones");
+  const id = (await s.page.evaluate(() => window.location.hash)).split("/")[3];
+
+  await go(s, "#/aws/resolverrules");
+  await main.getByRole("button", { name: "Create rule", exact: true }).first().click();
+  await box("Rule name (optional)").fill("corp");
+  await box("Domain name").fill("corp.example");
+  await box("Target IP addresses").fill("10.9.1.999");
+  await submit("Create rule");
+  await shows("isn't an IPv4 address", "a target has to be an address");
+  await box("Target IP addresses").fill("10.9.1.10");
+  await submit("Create rule");
+  await headingIs(s, label("the rule has a page"), (h) => h === "corp | Details", false);
+  await shows("No VPC uses this rule yet", "a rule without a VPC says so");
+  const rule = (await s.page.evaluate(() => window.location.hash)).split("/")[3];
+  await go(s, "#/aws/instances/i-1/terminal");
+  await says("nslookup files.corp.example", "isn't associated with app", "a rule without the VPC does nothing");
+  await go(s, `#/aws/resolverrules/${rule}/vpcs`);
+  await pick("VPC", "vpc-1");
+  await submit("Associate");
+  check(await until(async () => (await main.locator("table.grid tbody tr").count()) === 1), label("a VPC can be associated"));
+  await go(s, "#/aws/instances/i-1/terminal");
+  await says("nslookup files.corp.example", "10.9.1.20", "the forwarded name resolves");
+  await go(s, "#/aws/map");
+  check(await until(async () => (await main.locator(".aws-map .resolver-box").count()) === 2 && (await main.locator(".aws-map .resolver-box.on-path.ok").count()) === 1), label("the map draws the query from one of the endpoint's addresses"));
+
+  await go(s, "#/aws/resolverendpoints");
+  await main.getByRole("button", { name: "Create endpoint", exact: true }).first().click();
+  await pick("Direction", "INBOUND");
+  await box("Endpoint name (optional)").fill("from-site");
+  await main.getByRole("checkbox", { name: /sg-1/ }).check();
+  await box("IP address 1 (optional)").fill("10.1.1.53");
+  await submit("Create endpoint");
+  await headingIs(s, label("an inbound endpoint has a page"), (h) => h === "from-site | Details", false);
+  await go(s, "#/aws/instances/i-2/terminal");
+  await says("nslookup db.aws.example 10.1.1.53", "10.1.1.77", "another network gets the VPC's private hosted zone through it");
+  await says("nslookup db.aws.example 10.1.0.2", "can't be reached", "and not from the VPC's own DNS server");
+
+  await go(s, `#/aws/resolverendpoints/${id}/addresses`);
+  await main.getByRole("button", { name: "Remove 10.1.1.4", exact: true }).click();
+  await shows("at least two IP addresses", "an endpoint keeps two addresses");
+  await pick("Subnet for IP address 1", "subnet-1b");
+  await submit("Save changes");
+  check(await until(async () => (await main.locator("table.grid tbody tr").count()) === 3), label("an address can be added"));
+  await main.getByRole("button", { name: "Delete endpoint", exact: true }).click();
+  await shows("InvalidRequestException", "an endpoint can't be deleted while a VPC uses its rule");
+  await everyTab(s, "aws resolver endpoint", true);
+  await go(s, `#/aws/resolverrules/${rule}`);
+  await headingIs(s, label("the rule still opens"), (h) => h === "corp | Details", false);
+  await everyTab(s, "aws resolver rule", true);
+  await go(s, "#/aws/subnets/subnet-1a");
+  await shows("Resolver endpoints here", "a subnet lists its Resolver endpoints");
+  await go(s, "#/aws/export");
+  for (const text of ["AWS::Route53Resolver::ResolverEndpoint", "AWS::Route53Resolver::ResolverRuleAssociation"]) await shows(text, `the export has ${text}`);
+  await s.page.reload();
+  await go(s, `#/aws/resolverrules/${rule}/vpcs`);
+  await main.getByRole("button", { name: "Disassociate app (vpc-1)", exact: true }).click();
+  await shows("No VPC uses this rule yet", "a VPC can be disassociated, also after a reload");
+  await main.getByRole("button", { name: "Delete rule", exact: true }).click();
+  await headingIs(s, label("back to the list after deleting"), (h) => h === "Resolver rules", false);
+  noErrors(s, "aws resolver");
+  await s.ctx.close();
+}
+
 (async () => {
   const started = Date.now();
   const browser = await chromium.launch();
   // Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

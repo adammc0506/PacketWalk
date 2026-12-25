@@ -3,6 +3,7 @@ import { cidrContains, intToIp, ipToInt, nextFreeIp, parseCidr, type Cidr } from
 import { reservedAddresses, usableAddresses } from "./cidr";
 import { nameTag, noGroup, noInstance, noSubnet, QUOTAS, replace, tagProblem } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
+import { domainNameProblem, inDomain, tidyName } from "./hostedZones";
 import { interfaceEndpoints, newId, type AwsTopology, type Instance, type ListeningPort, type NetworkInterface, type OperatingSystem, type Subnet } from "./topology";
 
 export const OPERATING_SYSTEMS: OperatingSystem[] = ["Amazon Linux", "Ubuntu", "Windows"];
@@ -18,12 +19,14 @@ export const publicIpOf = (t: AwsTopology, i: Instance): string | undefined => t
  * A zonal NAT gateway has one too: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateNatGateway.html
  * So does a transit gateway in each subnet of an attachment: https://docs.aws.amazon.com/vpc/latest/tgw/how-transit-gateways-work.html
  * And an interface endpoint in each of its subnets: https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-access-aws-services.html ("Subnets and Availability Zones")
+ * And a Resolver endpoint for each of its IP addresses: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-forwarding-inbound-queries-values.html
  */
 export const usedIps = (t: AwsTopology, subnetId: string): string[] => [
   ...t.instances.filter((i) => i.subnetId === subnetId).map((i) => i.networkInterface.privateIp),
   ...t.natGateways.flatMap((n) => (n.availabilityMode === "zonal" && n.subnetId === subnetId ? [n.privateIp] : [])),
   ...t.transitGatewayAttachments.flatMap((a) => a.interfaces.flatMap((n) => (n.subnetId === subnetId ? [n.privateIp] : []))),
   ...interfaceEndpoints(t).flatMap((e) => e.interfaces.flatMap((n) => (n.subnetId === subnetId ? [n.privateIp] : []))),
+  ...t.resolverEndpoints.flatMap((e) => e.interfaces.flatMap((n) => (n.subnetId === subnetId ? [n.privateIp] : []))),
 ];
 
 /** The console's "Available IPv4 addresses". */
@@ -179,12 +182,39 @@ export function setListening(t: AwsTopology, id: string, listening: ListeningPor
   return { topology: { ...t, instances: replace(t.instances, id, { listening }) } };
 }
 
+/**
+ * DNS software on the instance, or none. Not an AWS setting either: it stands for a DNS server on your own network, or one you run yourself. Names are in full. It then listens on port 53, over UDP and TCP.
+ */
+export function setDnsServer(t: AwsTopology, id: string, input: { domain: string; records: { name: string; address: string }[] } | undefined): Result {
+  const i = t.instances.find((x) => x.id === id);
+  if (!i) return noInstance(id);
+  if (!input) { const { dnsServer: _was, ...rest } = i; return { topology: { ...t, instances: t.instances.map((x) => (x.id === id ? rest : x)) } }; }
+  const dnsServer = { domain: tidyName(input.domain), records: input.records.map((r) => ({ name: tidyName(r.name), address: r.address.trim() })) };
+  const problem = dnsServerProblem(dnsServer);
+  if (problem) return { error: problem };
+  const listening = [...i.listening, ...(["udp", "tcp"] as const).filter((p) => !i.listening.some((l) => l.protocol === p && l.port === 53)).map((protocol) => ({ protocol, port: 53 }))];
+  return { topology: { ...t, instances: replace(t.instances, id, { dnsServer, listening }) } };
+}
+function dnsServerProblem({ domain, records }: NonNullable<Instance["dnsServer"]>): AwsError | null {
+  const bad = (message: string): AwsError => ({ code: "InvalidParameterValue", message });
+  const wrong = domainNameProblem(domain);
+  if (wrong) return bad(wrong);
+  for (const [n, r] of records.entries()) {
+    const problem = domainNameProblem(r.name);
+    if (problem) return bad(problem);
+    if (!inDomain(r.name, domain)) return bad(`${r.name} isn't in ${domain}, the domain this DNS server answers for.`);
+    if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(r.address) || r.address.split(".").some((o) => Number(o) > 255)) return bad(`'${r.address}' isn't an IPv4 address.`);
+    if (records.findIndex((x) => x.name === r.name) !== n) return bad(`${r.name} is there twice.`);
+  }
+  return null;
+}
+
 /** For `validate`: what launching would have refused. */
 export function instanceProblems(t: AwsTopology): (AwsError | null)[] {
   return t.instances.flatMap((i, n) => {
     const subnet = subnetOf(t, i);
     if (!subnet) return [noSubnet(i.subnetId).error];
     const { privateIp, securityGroupIds } = i.networkInterface;
-    return [groupsProblem(t, subnet.vpcId, securityGroupIds), privateIpProblem(privateIp, subnet, usedIps({ ...t, instances: t.instances.slice(0, n), natGateways: [], transitGatewayAttachments: [], vpcEndpoints: [] }, subnet.id))];
+    return [i.dnsServer ? dnsServerProblem(i.dnsServer) : null, groupsProblem(t, subnet.vpcId, securityGroupIds), privateIpProblem(privateIp, subnet, usedIps({ ...t, instances: t.instances.slice(0, n), natGateways: [], transitGatewayAttachments: [], vpcEndpoints: [], resolverEndpoints: [] }, subnet.id))];
   });
 }

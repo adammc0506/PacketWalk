@@ -5,11 +5,12 @@ import { refuse, type AwsError, type Result } from "./errors";
 import { inDomain, lookInZone, vpcsOfZone, zoneForName, zonesOfVpc } from "./hostedZones";
 import { publicIpOf, subnetOf } from "./instances";
 import { activePeering } from "./peering";
-import { interfaceEndpoints, labelOf, nameOf, newId, REGION, type AwsTopology, type DhcpOptions, type Instance, type Vpc, type VpcPeeringConnection } from "./topology";
+import { interfaceEndpoints, labelOf, nameOf, newId, REGION, type AwsTopology, type DhcpOptions, type Instance, type ResolverRule, type Vpc, type VpcPeeringConnection } from "./topology";
 import { endpointDnsNames, endpointNamed } from "./interfaceEndpoints";
 import { serviceNamed, serviceOf } from "./services";
 import { shareTransitGateway } from "./transitGateways";
-import { walk, type AwsTrace, type AwsWalkRequest } from "./walk";
+import { rulesFor, rulesOfVpc, specificity } from "./resolver";
+import { INTERNET, walk, type AwsTrace, type AwsWalkRequest } from "./walk";
 
 /** "curl https://checkip.amazonaws.com" prints your public address: https://docs.aws.amazon.com/cli/latest/userguide/cli-services-ec2-sg.html */
 export const CHECK_IP = "checkip.amazonaws.com";
@@ -165,10 +166,19 @@ function seesPrivate(t: AwsTopology, asker: Vpc, home: Vpc): boolean {
 // -- Answers
 
 /**
+ * `failed`: the server gives up (SERVFAIL), because a forwarded query gets no answer.
  * `missing`: no address, because there's no such name, or (`noData`) a name without an address record. `unknown`: PacketWalk can't tell.
  * `addresses` is there when a record has several, `cnames` when CNAME records led on: each name, and the one it's an alias of. `note` is worth telling although the answer is fine.
  */
-export type DnsAnswer = { address: string; addresses?: string[]; cnames?: [string, string][]; note?: string } | { missing: string; noData?: true } | { unknown: string };
+export type DnsAnswer = (
+  { address: string; addresses?: string[]; cnames?: [string, string][]; note?: string } | { missing: string; noData?: true } | { unknown: string } | { failed: string }
+) & {
+  /** The query a Resolver rule forwarded, as the outbound endpoint sent it. */
+  forwarded?: { request: AwsWalkRequest; trace: AwsTrace };
+};
+
+/** How a question got to a VPC's Resolver. `inbound`: through an inbound endpoint. `seen`: the VPCs whose rules forwarded it already. */
+interface Via { inbound?: boolean; seen: string[] }
 
 const PRIVATE_NAME = new RegExp(`^ip-(\\d{1,3}-\\d{1,3}-\\d{1,3}-\\d{1,3})\\.${INTERNAL_DOMAIN.replace(/\./g, "\\.")}$`);
 const RESOURCE_NAME = new RegExp(`^i-[0-9a-f]+\\.${INTERNAL_DOMAIN.replace(/\./g, "\\.")}$`);
@@ -186,7 +196,7 @@ const AMAZON_DOMAINS = [INTERNAL_DOMAIN, `${REGION.code}.compute.amazonaws.com`]
  * What the VPC's private hosted zones say about a name, or undefined when none is about it: then it's "resolved as a regular DNS query". `path` holds the CNAME records followed so far.
  * https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/hosted-zone-private-considerations.html, also for both DNS attributes being needed.
  */
-function privateAnswer(t: AwsTopology, name: string, asker: Vpc, path: string[]): DnsAnswer | undefined {
+function privateAnswer(t: AwsTopology, name: string, asker: Vpc, path: string[], via: Via): DnsAnswer | undefined {
   const zone = dnsNamesOn(asker) ? zoneForName(zonesOfVpc(t, asker.id), name) : undefined;
   const amazon = AMAZON_DOMAINS.find((d) => inDomain(name, d));
   if (!zone || (amazon && amazon.length > zone.name.length)) return undefined;
@@ -200,9 +210,9 @@ function privateAnswer(t: AwsTopology, name: string, asker: Vpc, path: string[])
   // The server follows the alias like any other question, also into another zone (hosted-zone-private-public-dns-fallback.html, "Considerations") or to public DNS.
   const [to] = found.values;
   if (to === name || path.includes(to)) return { unknown: `The CNAME records lead round in a circle: ${[...path, name, to].join(", ")}. AWS's documentation doesn't say what comes back then.` };
-  const next = answer(t, to, asker, [...path, name]);
+  const next = answer(t, to, asker, [...path, name], via);
   const lead = `${name} is a CNAME record for ${to}. `;
-  return "address" in next ? { ...next, cnames: [[name, to], ...(next.cnames ?? [])] } : "missing" in next ? { ...next, missing: lead + next.missing } : { unknown: lead + next.unknown };
+  return "address" in next ? { ...next, cnames: [[name, to], ...(next.cnames ?? [])] } : "missing" in next ? { ...next, missing: lead + next.missing } : "failed" in next ? { ...next, failed: lead + next.failed } : { unknown: lead + next.unknown };
 }
 
 /** Several addresses always come in the same order here. For the endpoint's names AWS picks "a healthy endpoint network interface, using the round robin algorithm" (privatelink-access-aws-services.html). */
@@ -212,12 +222,13 @@ const addressAnswer = (addresses: string[]): DnsAnswer => ({ address: addresses[
  * A service's public name in a VPC with an interface endpoint that has private DNS names on. AWS keeps "a hidden, AWS-managed private hosted zone" for it, which works like any other: it needs both DNS attributes
  * (https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-access-aws-services.html), a more specific zone goes first, and it "only works within the VPC with the interface endpoint"
  * (https://docs.aws.amazon.com/whitepapers/latest/building-scalable-secure-multi-vpc-network-infrastructure/centralized-access-to-vpc-private-endpoints.html).
- * With it on, "requests from [...] your VPC use the interface endpoint to access Amazon S3" (vpc-endpoints-s3.html), so a bucket's name leads there too. "Only for inbound" leaves the VPC's own queries as they were.
+ * With it on, "requests from [...] your VPC use the interface endpoint to access Amazon S3" (vpc-endpoints-s3.html), so a bucket's name leads there too. "Only for inbound" leaves the VPC's own queries as they were,
+ * and has "requests from your on-premises network use the interface endpoint" (same page): those come in through an inbound Resolver endpoint.
  */
-function managedAnswer(t: AwsTopology, name: string, asker: Vpc): DnsAnswer | undefined {
+function managedAnswer(t: AwsTopology, name: string, asker: Vpc, via: Via): DnsAnswer | undefined {
   const service = serviceNamed(name)?.service;
   if (!service || !dnsNamesOn(asker)) return undefined;
-  const e = interfaceEndpoints(t).find((x) => x.vpcId === asker.id && x.service === service.key && x.privateDns === "all");
+  const e = interfaceEndpoints(t).find((x) => x.vpcId === asker.id && x.service === service.key && (x.privateDns === "all" || !!via.inbound && x.privateDns === "inbound-only"));
   const zone = zoneForName(zonesOfVpc(t, asker.id), name);
   return e && !(zone && zone.name.length >= service.host.length) ? addressAnswer(e.interfaces.map((n) => n.privateIp)) : undefined;
 }
@@ -245,9 +256,92 @@ function unusedZone(t: AwsTopology, name: string, asker: Vpc | undefined): strin
   return `The private hosted zone ${other.name} isn't associated with ${labelOf(asker)}${vpcsOfZone(t, other).length ? `, only with ${vpcsOfZone(t, other).map(labelOf).join(", ")}` : ""}.`;
 }
 
+/** More domains the Resolver has rules of its own for (autodefined-rules.html, as at `AMAZON_DOMAINS`). Those for looking up names by address aren't here, because that isn't simulated. */
+const LOCAL_DOMAINS = [...AMAZON_DOMAINS, "localhost", "localdomain"];
+
+/**
+ * What a name gives when one of the VPC's Resolver rules forwards it, or undefined when none does. Pages: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/
+ * - "Resolver checks for domain names in rules" first (resolver-overview-forward-vpc-to-network-where-to-forward-queries.html), and the most specific rule counts, a private hosted zone's and Amazon's own among them (resolver-overview-forward-vpc-to-network-autodefined-rules.html).
+ * - For the same domain name "the VPC Resolver rule takes precedence" over a private hosted zone (hosted-zone-private-considerations.html), and "if you want to override an autodefined rule, you can create a conditional forwarding rule for the same domain name".
+ * - With a system rule "VPC Resolver resolves DNS queries for specified subdomains that would otherwise be resolved by DNS resolvers on your network" (resolver-overview-forward-vpc-to-network-using-rules.html): here as if there were no rules.
+ * - "VPC Resolver doesn't automatically forward DNS queries for some amazonaws.com subdomains even if you create a forwarding rule for amazonaws.com" (same page), without saying which.
+ */
+function forwardAnswer(t: AwsTopology, name: string, asker: Vpc, path: string[], via: Via): DnsAnswer | undefined {
+  const rules = rulesFor(rulesOfVpc(t, asker.id), name);
+  const [rule] = rules;
+  if (!rules.some((r) => r.type === "FORWARD")) return undefined;
+  const service = serviceNamed(name)?.service;
+  const managed = interfaceEndpoints(t).some((e) => e.vpcId === asker.id && e.service === service?.key && (e.privateDns === "all" || !!via.inbound && e.privateDns === "inbound-only"));
+  const local = !dnsNamesOn(asker) ? [] : [...zonesOfVpc(t, asker.id).map((z) => z.name), ...LOCAL_DOMAINS, ...(service && managed ? [service.host] : [])].filter((d) => inDomain(name, d));
+  if (local.some((d) => d.length > specificity(rule.domain))) return undefined;
+  if (rules.length > 1) return { unknown: `${rules.map(labelOf).join(" and ")} are both for ${rule.domain} in ${labelOf(asker)}. AWS only says that with more than one rule "the domain might not work". Keep one of them.` };
+  if (rule.domain === "amazonaws.com") return { unknown: `${labelOf(rule)} forwards amazonaws.com, but VPC Resolver doesn't forward some of its subdomains, and AWS's documentation doesn't say which.` };
+  if (path.length) return { unknown: `${labelOf(rule)} is about ${name}, but AWS's documentation doesn't say whether a name that a CNAME record leads to is looked up with Resolver rules too.` };
+  // "It can cause a loop where the query is continually passed between the inbound and outbound endpoints" (best-practices-resolver-endpoints.html). The answer is SERVFAIL then: https://repost.aws/knowledge-center/route53-dns-servfail-response
+  if (via.seen.includes(asker.id)) return { failed: `The query goes round in a loop: ${labelOf(rule)} in ${labelOf(asker)} forwards it, and it comes back in through an inbound endpoint of the same VPC. Don't associate the rule with the inbound endpoint's own VPC.` };
+  return forward(t, rule, name, { seen: [...via.seen, asker.id] });
+}
+
+/**
+ * Through the rule's outbound endpoint, also when that's in another VPC (see `associateResolverRule`), to its targets. "VPC Resolver doesn't choose IP addresses based on the order that the IP addresses are listed in"
+ * (resolver-forwarding-outbound-queries-endpoint-values.html), and the guide doesn't say how it picks a target. So every way is tried here: one that works is enough, and those that don't are mentioned.
+ */
+function forward(t: AwsTopology, rule: ResolverRule, name: string, via: Via): DnsAnswer {
+  const endpoint = t.resolverEndpoints.find((e) => e.id === rule.resolverEndpointId);
+  // "If you delete an outbound endpoint, VPC Resolver stops forwarding DNS queries [...] for rules that specify the deleted outbound endpoint" (resolver-forwarding-outbound-queries-managing.html).
+  if (!endpoint) return { unknown: `The outbound endpoint of ${labelOf(rule)} was deleted, so the rule forwards nothing. AWS's documentation doesn't say what a query for ${rule.domain} gives then.` };
+  const ways = rule.targets.flatMap(({ ip, port }) => endpoint.interfaces.map((n) => {
+    const request: AwsWalkRequest = { source: n.id, destinationIp: ip, protocol: "udp", port };
+    return { ip, from: n.privateIp, request, trace: walk(t, request) };
+  }));
+  const how = `${labelOf(rule)} forwards ${rule.domain === "." ? "every name" : rule.domain} through ${labelOf(endpoint)}`;
+  const working = ways.filter((w) => w.trace.ok);
+  const first = working[0] ?? ways[0];
+  const forwarded = { request: first.request, trace: first.trace };
+  if (!working.length) return { failed: `${how} to ${rule.targets.map((x) => x.ip).join(", ")}, but no answer comes back. ${first.trace.summary}`, forwarded };
+  const answers = [...new Map(working.map((w) => [w.ip, w])).values()].map((w) => ({ ip: w.ip, answer: serverAnswer(t, w.ip, w.trace, name, via) }));
+  const { answer: found, ip } = answers[0];
+  const broken = ways.find((w) => !w.trace.ok);
+  const warn = [
+    broken ? `AWS can use any of the endpoint's addresses, and ${broken.from} gets no answer from ${broken.ip}: ${broken.trace.summary}` : "",
+    answers.some((a) => JSON.stringify(a.answer) !== JSON.stringify(found)) ? "The rule's targets don't all say the same, and AWS may ask any of them." : "",
+  ].filter(Boolean).join(" ");
+  const note = `${how} to ${ip}.${warn && ` ${warn}`}`;
+  // Only the first of several forwards is shown on the map.
+  return "address" in found ? { ...found, note: found.note ? `${note} ${found.note}` : note, forwarded } : "missing" in found ? { ...found, missing: `${note} ${found.missing}`, forwarded } : "failed" in found ? { failed: `${note} ${found.failed}`, forwarded } : { unknown: `${note} ${found.unknown}`, forwarded };
+}
+
+/** What the DNS server at the end of a trace says about a full name: an inbound endpoint, an instance's DNS software, or a server on the internet. */
+function serverAnswer(t: AwsTopology, ip: string, trace: AwsTrace, name: string, via: Via = { seen: [] }): DnsAnswer {
+  const inbound = t.resolverEndpoints.find((e) => e.id === trace.resolver);
+  const vpc = inbound && t.vpcs.find((v) => v.id === inbound.vpcId);
+  if (vpc) {
+    if (vpc.enableDnsSupport === false) return { unknown: `DNS resolution (enableDnsSupport) is off in ${labelOf(vpc)}, the VPC of the inbound endpoint. AWS's documentation doesn't say what the endpoint answers then.` };
+    // "Creating an inbound endpoint doesn't change the behavior of VPC Resolver, it just provides a path": resolver-overview-forward-network-to-vpc.html. So its VPC's rules and private hosted zones count.
+    return answer(t, name, vpc, [], { ...via, inbound: true });
+  }
+  if (trace.delivered) {
+    const at = t.instances.find((i) => i.id === trace.delivered!.instanceId)!;
+    if (!at.dnsServer) return { unknown: `${ip} answers, but what a DNS server on an instance says isn't simulated until you give it a domain, under DNS server on the instance's Details tab.` };
+    const { domain, records } = at.dnsServer;
+    const record = records.find((r) => r.name === name);
+    if (record) return { address: record.address };
+    return inDomain(name, domain) ? { missing: `${labelOf(at)} answers for ${domain}, and has no record for ${name}.` } : { unknown: `${labelOf(at)} is a DNS server for ${domain}. What it says about other names isn't simulated.` };
+  }
+  return trace.path.includes(INTERNET) && !trace.service ? answer(t, name, undefined) : { unknown: `${ip} isn't a DNS server that PacketWalk simulates.` };
+}
+
+/** Why a DNS server's domain can't be looked up: no rule forwards it, or not in this VPC. */
+function unusedRule(t: AwsTopology, name: string, asker: Vpc | undefined): string | undefined {
+  const server = t.instances.find((i) => i.dnsServer && inDomain(name, i.dnsServer.domain));
+  if (!server) return undefined;
+  const rule = asker && rulesFor(t.resolverRules.filter((r) => r.type === "FORWARD" && r.domain !== "."), name)[0];
+  return `Only the DNS server on ${labelOf(server)} knows ${server.dnsServer!.domain}. ${!asker ? "Public DNS doesn't." : rule && !rule.vpcIds.includes(asker.id) ? `The Resolver rule ${labelOf(rule)} forwards ${rule.domain}, but isn't associated with ${labelOf(asker)}.` : `No Resolver rule forwards the name from ${labelOf(asker)}.`}`;
+}
+
 /** What a full name (lower case, no final dot) gives. `asker` is the VPC whose Amazon DNS server is asked, or undefined for a DNS server outside AWS. */
-function answer(t: AwsTopology, name: string, asker: Vpc | undefined, path: string[] = []): DnsAnswer {
-  const own = asker && (managedAnswer(t, name, asker) ?? privateAnswer(t, name, asker, path));
+function answer(t: AwsTopology, name: string, asker: Vpc | undefined, path: string[] = [], via: Via = { seen: [] }): DnsAnswer {
+  const own = asker && (forwardAnswer(t, name, asker, path, via) ?? managedAnswer(t, name, asker, via) ?? privateAnswer(t, name, asker, path, via));
   if (own) return own;
   const note = unusedZone(t, name, asker) ?? unusedEndpoint(t, name, asker);
   const found = regularAnswer(t, name, asker);
@@ -286,17 +380,21 @@ function regularAnswer(t: AwsTopology, name: string, asker: Vpc | undefined): Dn
     });
     return reachable ? { address: ip } : { unknown: `No instance in this VPC or one connected to it has the address ${ip}, and AWS's documentation doesn't say what the name gives then.` };
   }
+  const unused = unusedRule(t, name, asker);
+  if (unused) return { missing: unused };
   return { unknown: `The only names simulated on the internet are ${Object.keys(INTERNET_HOSTS).join(" and ")}. Use an address for anything else.` };
 }
 
 /** A name as typed: one without dots is completed with the domains from DHCP first, and a final dot stops that. */
-function ask(t: AwsTopology, asked: string, domains: string[], asker: Vpc | undefined): { name: string; answer: DnsAnswer } {
+function ask(t: AwsTopology, asked: string, domains: string[], lookUp: (name: string) => DnsAnswer): { name: string; answer: DnsAnswer } {
   const typed = asked.toLowerCase();
   const name = typed.replace(/\.$/, "");
   const short = !typed.includes(".");
-  const tried = [...(short ? domains.map((d) => `${name}.${d}`) : []), name].map((n) => ({ name: n, answer: answer(t, n, asker) }));
+  const tried = [...(short ? domains.map((d) => `${name}.${d}`) : []), name].map((n) => ({ name: n, answer: lookUp(n) }));
   const found = tried.find((x) => "address" in x.answer);
   if (found) return found;
+  const failed = tried.find((x) => "failed" in x.answer);
+  if (failed) return failed;
   // Tags have no meaning to EC2 itself: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/Using_Tags.html
   if (t.instances.some((i) => nameOf(i).toLowerCase() === name)) return { name, answer: { missing: `${asked} is an instance's Name tag. AWS doesn't make a DNS name of it, so use the instance's address.` } };
   const missing = tried.find((x) => "missing" in x.answer);
@@ -315,7 +413,7 @@ export interface DnsQuery {
   /** Absent when no server answered: `failure` says why. */
   answer?: DnsAnswer;
   failure?: string;
-  /** Asking a server other than Amazon's is ordinary traffic, which rules and routes can stop. */
+  /** Asking a server other than Amazon's is ordinary traffic, which rules and routes can stop. So is what a Resolver rule forwards. */
   test?: { request: AwsWalkRequest; trace: AwsTrace };
 }
 
@@ -333,8 +431,9 @@ export function queryDns(t: AwsTopology, i: Instance, asked: string, server?: st
     const amazon = !!vpc && (at === dnsServerIp(vpc) || at === LINK_LOCAL_DNS);
     const test = amazon ? {} : { test: { request, trace } };
     if (!trace.ok) { last = { server: at, name: asked, failure: trace.summary, ...test }; continue; }
-    if (trace.delivered) return { server: at, name: asked, answer: { unknown: `${at} answers, but what a DNS server on an instance says isn't simulated.` }, ...test };
-    return { server: at, ...ask(t, asked, domains, amazon ? vpc : undefined), ...test };
+    const reply = ask(t, asked, domains, (name) => (amazon ? answer(t, name, vpc) : serverAnswer(t, at, trace, name)));
+    // The VPC's own server is no connection to test, but a query that it forwarded is one.
+    return { server: at, ...reply, ...test, ...(amazon && reply.answer.forwarded ? { test: reply.answer.forwarded } : {}) };
   }
   return last;
 }

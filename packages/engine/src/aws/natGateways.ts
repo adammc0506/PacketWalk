@@ -113,7 +113,7 @@ export function coveredZones(t: AwsTopology, nat: RegionalNatGateway): { az: str
     ...instancesInVpc(t, nat.vpcId).map((i) => subnetOf(t, i)?.az),
     ...natGatewaysInVpc(t, nat.vpcId).filter(zonal).map((n) => natSubnetOf(t, n)?.az),
     ...t.transitGatewayAttachments.filter((a) => a.vpcId === nat.vpcId).flatMap((a) => a.interfaces.map((n) => t.subnets.find((s) => s.id === n.subnetId)?.az)),
-    ...interfaceEndpoints(t).filter((e) => e.vpcId === nat.vpcId).flatMap((e) => e.interfaces.map((n) => t.subnets.find((s) => s.id === n.subnetId)?.az)),
+    ...[...interfaceEndpoints(t), ...t.resolverEndpoints].filter((e) => e.vpcId === nat.vpcId).flatMap((e) => e.interfaces.map((n) => t.subnets.find((s) => s.id === n.subnetId)?.az)),
   ]);
   return AVAILABILITY_ZONES.filter((az) => busy.has(az) && nat.zoneIps[az]).map((az) => ({ az, publicIp: nat.zoneIps[az] }));
 }

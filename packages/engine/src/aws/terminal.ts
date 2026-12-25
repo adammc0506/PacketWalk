@@ -5,6 +5,7 @@ import { serviceNamed, serviceOf } from "./services";
 import { endpointNamed } from "./interfaceEndpoints";
 import { policyAllows } from "./vpcEndpoints";
 import { zonesOfVpc } from "./hostedZones";
+import { rulesFor, rulesOfVpc } from "./resolver";
 import { publicIpOf, subnetOf } from "./instances";
 import { networkAclFor, networkAclVerdict } from "./networkAcls";
 import { otherVpcId, peeringsOf } from "./peering";
@@ -72,7 +73,7 @@ export function runAwsCommand(t: AwsTopology, instanceId: string, line: string):
     if (isIp(host)) return { ip: host };
     const { answer, failure: silence } = queryDns(t, i, host);
     if (!answer) return { lines: [failure, "", note(silence!)] };
-    return "address" in answer ? { ip: answer.address } : { lines: "missing" in answer ? [failure, "", note(answer.missing)] : [note(answer.unknown)] };
+    return "address" in answer ? { ip: answer.address } : "failed" in answer ? { lines: [failure, "", note(answer.failed)] } : { lines: "missing" in answer ? [failure, "", note(answer.missing)] : [note(answer.unknown)] };
   };
   const test = (request: AwsWalkRequest) => ({ request, trace: walk(t, request) });
   const tcp = (destinationIp: string, port: number) => test({ source: i.id, destinationIp, protocol: "tcp", port });
@@ -81,7 +82,7 @@ export function runAwsCommand(t: AwsTopology, instanceId: string, line: string):
   switch (cmdRaw.toLowerCase()) {
     case "help":
       return { lines: ["Commands on this simulated instance:", ...AWS_COMMANDS.filter((c) => !c.os || c.os === (win ? "Windows" : "Linux")).map((c) => `  ${c.usage}`),
-        `Hosts are IPv4 addresses, or one of the simulated names on the internet: ${Object.keys(INTERNET_HOSTS).join(", ")}.`, "Instances have DNS names too, once their VPC has DNS hostnames on: see an instance's Details tab. So have the records of a private hosted zone associated with the VPC.", `curl${win ? ".exe" : ""} https://${CHECK_IP} shows the public address your internet traffic leaves from.`] };
+        `Hosts are IPv4 addresses, or one of the simulated names on the internet: ${Object.keys(INTERNET_HOSTS).join(", ")}.`, "Instances have DNS names too, once their VPC has DNS hostnames on: see an instance's Details tab. So have the records of a private hosted zone associated with the VPC, and names that a Resolver rule forwards.", `curl${win ? ".exe" : ""} https://${CHECK_IP} shows the public address your internet traffic leaves from.`] };
     case "clear":
     case "cls":
       return { lines: [], clear: true };
@@ -257,12 +258,13 @@ function nslookup(t: AwsTopology, i: Instance, args: string[], win: boolean): Aw
   if (!name || name.startsWith("-") || (given !== undefined && !isIp(given))) return { lines: ["Usage: nslookup <name> [server's address]"] };
   if (isIp(name)) return { lines: [note("looking up a name by its address isn't simulated.")] };
   const { server, name: full, answer, failure, test: asking } = queryDns(t, i, name, given);
-  // Asking the VPC's own server is no connection test: it would only replace a real one on the map.
+  // Asking the VPC's own server is no connection test, unless it forwards the query: it would only replace a real one on the map.
   const test = asking ? { test: asking } : {};
   if (!answer) return { ...test, lines: [...(win ? ["DNS request timed out.", "    timeout was 2 seconds."] : [";; connection timed out; no servers could be reached"]), "", note(failure!)] };
   if ("unknown" in answer) return { ...test, lines: [note(answer.unknown)] };
   const asked = name.toLowerCase().replace(/\.$/, "");
   const head = [`Server:  ${win ? "UnKnown" : server}`, `Address:  ${server}${win ? "" : "#53"}`, ""];
+  if ("failed" in answer) return { ...test, lookup: { name: asked, addresses: [] }, lines: [...head, win ? `*** UnKnown can't find ${asked}: Server failed` : `** server can't find ${asked}: SERVFAIL`, "", note(answer.failed)] };
   // The name is there, without an address (NODATA). Linux says so; Windows only repeats the name.
   if ("missing" in answer && answer.noData) return { ...test, lookup: { name: asked, addresses: [] }, lines: [...head, win ? `Name:    ${full}` : `*** Can't find ${asked}: No answer`, "", note(answer.missing)] };
   if ("missing" in answer) return { ...test, lookup: { name: asked, addresses: [] }, lines: [...head, win ? `*** UnKnown can't find ${asked}: Non-existent domain` : `** server can't find ${asked}: NXDOMAIN`, "", note(answer.missing)] };
@@ -325,6 +327,8 @@ export function exampleCommands(t: AwsTopology, i: Instance): string[] {
   const peer = others.find(tcpPort) ?? others[0];
   /** A record this instance can look up, from the first private hosted zone that has one. */
   const zoneName = vpcId ? zonesOfVpc(t, vpcId).flatMap((z) => z.records).find((r) => !r.name.startsWith("*"))?.name : undefined;
+  /** A name that a Resolver rule of the VPC forwards, from a DNS server simulated here. */
+  const forwarded = t.instances.flatMap((x) => x.dnsServer?.records ?? []).find((r) => !!vpcId && rulesFor(rulesOfVpc(t, vpcId), r.name).some((x) => x.type === "FORWARD"))?.name;
   const win = i.os === "Windows";
   const curl = win ? "curl.exe" : "curl";
   const ip = peer?.networkInterface.privateIp;
@@ -338,6 +342,7 @@ export function exampleCommands(t: AwsTopology, i: Instance): string[] {
     ...(ip ? [`ping ${ip}`] : []),
     ...(port ? [win ? `Test-NetConnection ${ip} -Port ${port}` : `nc -zv ${ip} ${port}`, ...(port === 22 || port === 3389 ? [] : [`${curl} -v ${url}`])] : []),
     ...[...(peer ? [privateDnsName(peer), publicDnsName(t, peer)] : []), zoneName].flatMap((name) => { const found = name && queryDns(t, i, name).answer; return found && "address" in found ? [`nslookup ${name}`] : []; }),
+    ...(forwarded ? [`nslookup ${forwarded}`] : []),
     ...(bucket ? [`aws s3 ls s3://${bucket}`] : []),
     ...(endpoint ? [`nslookup ${serviceOf(endpoint.service).host}`, `${curl} https://${serviceOf(endpoint.service).host}/`] : []),
     `nslookup ${CHECK_IP}`,

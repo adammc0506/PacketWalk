@@ -6,7 +6,7 @@ import { gatewayOf } from "./internetGateways";
 import { newDefaultNetworkAcl } from "./defaults";
 import { routeState } from "./routes";
 import { AWS_SERVICES, type GatewayAwsService } from "./services";
-import { labelOf, shownName, type AwsTopology, type HostedZone, type Instance, type InterfaceEndpoint, type NetworkAcl, type OperatingSystem, type Resource, type Route, type RouteTable, type SecurityGroup, type SecurityGroupRule, type TrafficMatch, type TransitGateway, type TransitGatewayRouteTable, type Vpc, type VpcPeeringConnection } from "./topology";
+import { labelOf, shownName, type AwsTopology, type HostedZone, type Instance, type InterfaceEndpoint, type NetworkAcl, type OperatingSystem, type ResolverRule, type Resource, type Route, type RouteTable, type SecurityGroup, type SecurityGroupRule, type TrafficMatch, type TransitGateway, type TransitGatewayRouteTable, type Vpc, type VpcPeeringConnection } from "./topology";
 
 /**
  * Systems Manager public parameters that always hold the newest image's id. PacketWalk's instances have no image, and an exported one needs one.
@@ -98,6 +98,9 @@ export function endpointDns(t: AwsTopology, e: InterfaceEndpoint): { enabled: bo
 }
 export const ENDPOINT_DNS_TEXT = (e: InterfaceEndpoint): string => `${commentText(e)}: private DNS names are on in PacketWalk, but can't be deployed while the VPC's DNS resolution or DNS hostnames are off.`;
 export const ENDPOINT_ADDRESS_TEXT = "AWS picks the interface endpoints' private addresses, so they can differ from PacketWalk's.";
+/** Rules that can be deployed: a forward rule needs its outbound endpoint. */
+export const exportedRules = (t: AwsTopology): ResolverRule[] => t.resolverRules.filter((r) => r.type === "SYSTEM" || t.resolverEndpoints.some((e) => e.id === r.resolverEndpointId));
+export const LONE_RULE_TEXT = (r: ResolverRule): string => `Left out: the Resolver rule ${commentText(r)}. Its outbound endpoint was deleted.`;
 export const BUCKET_TEXT = "No two AWS accounts can have a bucket with the same name, so change any name below that turns out to be taken.";
 
 const traffic = ({ protocol, from, to }: TrafficMatch) => [protocol, from, to];

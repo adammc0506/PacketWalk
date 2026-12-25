@@ -28,7 +28,7 @@ export const inDomain = (name: string, domain: string): boolean => name === doma
  * Printable ASCII without spaces, labels of up to 63 bytes, 255 in all with the dots: guide, DomainNameFormat.html.
  * Its escape codes (`\052`) aren't simulated, so a backslash is refused; other alphabets have to be written in Punycode, as the page says.
  */
-function nameProblem(name: string): string | undefined {
+export function domainNameProblem(name: string): string | undefined {
   if (!name) return "A domain name can't be empty.";
   if (name.length > 255) return `The domain name is ${name.length} characters long. It can have 255, including the dots.`;
   const labels = name.split(".");
@@ -43,7 +43,7 @@ const isTopLevel = (name: string) => /^([a-z]{2}|com|net|org|edu|gov|mil|int|arp
 
 function zoneNameProblem(name: string): AwsError | null {
   const bad = (message: string): AwsError => ({ code: "InvalidDomainName", message });
-  const wrong = nameProblem(name);
+  const wrong = domainNameProblem(name);
   if (wrong) return bad(wrong);
   if (isTopLevel(name)) return bad(`You can't create a hosted zone for a top-level domain such as .${name}.`);
   // "You can't include an * in the leftmost label in a domain name. For example, *.example.com is not allowed": DomainNameFormat.html
@@ -114,7 +114,7 @@ const isIp = (s: string) => /^(\d{1,3})(\.\d{1,3}){3}$/.test(s) && s.split(".").
 
 /** A record against the zone's others. Codes: API_ChangeResourceRecordSets.html. */
 function recordProblem(zone: HostedZone, others: DnsRecord[], r: DnsRecord): AwsError | null {
-  const wrong = nameProblem(r.name);
+  const wrong = domainNameProblem(r.name);
   if (wrong) return badBatch(wrong);
   if (!inDomain(r.name, zone.name)) return badBatch(`${r.name} isn't in the zone ${zone.name}.`);
   // "The * must replace the entire label. For example, you can't specify *prod.example.com or prod*.example.com." Further on in a name it's an ordinary character: DomainNameFormat.html
@@ -131,7 +131,7 @@ function recordProblem(zone: HostedZone, others: DnsRecord[], r: DnsRecord): Aws
     if (r.name === zone.name) return badBatch(`A CNAME record isn't permitted at the top of the zone, ${zone.name}. Give it a name below that.`);
     // "For all types except CNAME, you can enter more than one value": guide, resource-record-sets-values-basic.html
     if (r.values.length > 1) return badBatch("A CNAME record can have only one value.");
-    const bad = nameProblem(r.values[0]);
+    const bad = domainNameProblem(r.values[0]);
     if (bad || isIp(r.values[0])) return badBatch(bad ?? `The value of a CNAME record is a domain name, not the address ${r.values[0]}. Use an A record for that.`);
   }
   const same = others.filter((x) => x.name === r.name);

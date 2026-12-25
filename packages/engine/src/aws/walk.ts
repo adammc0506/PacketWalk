@@ -15,7 +15,7 @@ import { matchRoute, RESERVED_DESTINATION, routeState, routesOf, routeTableFor, 
 import { SERVICE_PORTS, serviceAt, serviceOf, type AwsService } from "./services";
 import { portLabel, protocolLabel, type TrafficSample } from "./rules";
 import { securityGroupVerdict } from "./securityGroups";
-import { interfaceEndpoints, labelOf, nameOf, type AwsTopology, type Direction, type EndpointService, type InterfaceEndpoint, type Instance, type InternetGateway, type NatGateway, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Route, type RouteTarget, type Subnet, type Vpc, type TransitGateway, type TransitGatewayAttachment, type VpcPeeringConnection, type ZonalNatGateway } from "./topology";
+import { interfaceEndpoints, labelOf, shownName, type AwsTopology, type Direction, type EndpointService, type InterfaceEndpoint, type Instance, type ResolverEndpoint, type InternetGateway, type NatGateway, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Route, type RouteTarget, type Subnet, type Vpc, type TransitGateway, type TransitGatewayAttachment, type VpcPeeringConnection, type ZonalNatGateway } from "./topology";
 import { attachmentBetween, attachmentSubnets, matchTgwRoute, tgwRoutesOf } from "./transitGateways";
 
 /** Use as `source` to connect from a simulated client on the internet. */
@@ -25,14 +25,14 @@ export const INTERNET_CLIENT_IP = "198.51.100.10";
 
 /** What to test. ICMP is a ping: an echo request, answered by an echo reply. */
 export type AwsWalkRequest = {
-  /** An instance's id, or `INTERNET`. */
+  /** An instance's id, that of a network interface of an outbound Resolver endpoint, or `INTERNET`. */
   source: string;
   /** For the internet: the client's address. */
   sourceIp?: string;
   destinationIp: string;
 } & ({ protocol: "tcp" | "udp"; port: number } | { protocol: "icmp" });
 
-export type AwsStepKind = "security-group" | "network-acl" | "route-table" | "internet-gateway" | "nat-gateway" | "vpc-peering-connection" | "transit-gateway-attachment" | "transit-gateway-route-table" | "vpc-endpoint" | "internet" | "instance" | "service";
+export type AwsStepKind = "security-group" | "network-acl" | "route-table" | "internet-gateway" | "nat-gateway" | "vpc-peering-connection" | "transit-gateway-attachment" | "transit-gateway-route-table" | "vpc-endpoint" | "resolver-endpoint" | "internet" | "instance" | "service";
 export interface AwsTraceStep extends TraceStep<AwsStepKind> {
   /** The resource that decided, when it's one in the account. */
   id?: string;
@@ -63,8 +63,10 @@ export interface AwsTrace extends Trace<AwsTraceStep> {
   delivered?: { instanceId: string; sourceIp: string };
   /** The AWS service that got it, over its public address or through a VPC endpoint. */
   service?: EndpointService;
+  /** The inbound Resolver endpoint that got it. What it answers is in dns.ts. */
+  resolver?: string;
   /**
-   * Where the request got to, for the map: the source, then the ids of what it passed or was turned away by, in order. `INTERNET` stands for any
+   * Where the request got to, for the map: the source, then the ids of what it passed (of a Resolver endpoint: that of its network interface) or was turned away by, in order. `INTERNET` stands for any
    * host outside. Only the source when nothing left it, or when there's nothing at the address.
    */
   path: string[];
@@ -115,7 +117,9 @@ export type Node =
   | { type: "instance"; at: Instance; subnet: Subnet; ip: string }
   | { type: "nat"; at: NatGateway; subnet?: Subnet; ip?: string }
   /** One of an interface endpoint's network interfaces. It only takes traffic: "A VPC endpoint can't initiate connections to resources in the same VPC" (VPCE_INTRA_VPC_TRAFFIC, explanation-codes.html). */
-  | { type: "endpoint"; at: InterfaceEndpoint; subnet: Subnet; ip: string };
+  | { type: "endpoint"; at: InterfaceEndpoint; subnet: Subnet; ip: string }
+  /** One of a Resolver endpoint's network interfaces, `eni`: an outbound one only sends queries, an inbound one only takes them. */
+  | { type: "resolver"; at: ResolverEndpoint; eni: string; subnet: Subnet; ip: string };
 
 /**
  * One stretch of the way there, between two places that keep the packet's addresses the same. The reply crosses it in the other direction.
@@ -138,6 +142,18 @@ export const nodeOf = (t: AwsTopology, i: Instance): Node | undefined => {
 const zonalNode = (t: AwsTopology, at: ZonalNatGateway): Node => ({ type: "nat", at, subnet: natSubnetOf(t, at), ip: at.privateIp });
 const natNode = (t: AwsTopology, at: NatGateway): Node => (at.availabilityMode === "zonal" ? zonalNode(t, at) : { type: "nat", at });
 
+export function resolverNode(t: AwsTopology, eni: string): Extract<Node, { type: "resolver" }> | undefined {
+  for (const at of t.resolverEndpoints) {
+    const n = at.interfaces.find((x) => x.id === eni);
+    const subnet = n && t.subnets.find((s) => s.id === n.subnetId);
+    if (subnet) return { type: "resolver", at, eni, subnet, ip: n.privateIp };
+  }
+  return undefined;
+}
+
+/** The subnet a test starts in: an instance's, or that of a Resolver endpoint's network interface. */
+export const sourceSubnet = (t: AwsTopology, source: string): Subnet | undefined => { const i = t.instances.find((x) => x.id === source); return i ? subnetOf(t, i) : resolverNode(t, source)?.subnet; };
+
 /** What has a private address in a VPC. */
 export function privateHolder(t: AwsTopology, vpcId: string, ip: string): Node | undefined {
   const instance = instancesInVpc(t, vpcId).find((i) => i.networkInterface.privateIp === ip);
@@ -149,11 +165,13 @@ export function privateHolder(t: AwsTopology, vpcId: string, ip: string): Node |
     const subnet = eni && t.subnets.find((s) => s.id === eni.subnetId);
     if (subnet) return { type: "endpoint", at, subnet, ip };
   }
+  const eni = t.resolverEndpoints.flatMap((e) => (e.vpcId === vpcId ? e.interfaces : [])).find((n) => n.privateIp === ip);
+  if (eni) return resolverNode(t, eni.id);
   return undefined;
 }
 
 /** The security groups of what's at an address. A NAT gateway has none. */
-export const groupIdsOf = (n: Node | undefined): string[] => (n?.type === "instance" ? n.at.networkInterface.securityGroupIds : n?.type === "endpoint" ? n.at.securityGroupIds : []);
+export const groupIdsOf = (n: Node | undefined): string[] => (n?.type === "instance" ? n.at.networkInterface.securityGroupIds : n?.type === "endpoint" || n?.type === "resolver" ? n.at.securityGroupIds : []);
 
 /** What has a public address of the account. */
 export function publicHolder(t: AwsTopology, ip: string): Node | undefined {
@@ -164,7 +182,7 @@ export function publicHolder(t: AwsTopology, ip: string): Node | undefined {
 }
 
 export const vpcIdOf = (n: Node): string => (n.type === "nat" ? n.at.vpcId : n.subnet.vpcId);
-export const short = (r: Parameters<typeof labelOf>[0]) => nameOf(r) || r.id;
+export const short = (r: Parameters<typeof labelOf>[0]) => shownName(r) || r.id;
 const portsText = ([from, to]: Ports) => (from === to ? String(from) : `${from}-${to}`);
 
 /** The ports in `ports` where a network ACL's answer can change: the first one, and where a rule starts or has just ended. */
@@ -187,6 +205,9 @@ function replyVerdict(acl: NetworkAcl, direction: Direction, protocol: string, r
   return { ...(blocked ?? answers[0]), ports, why: blocked ? `port ${blocked.port} is denied.${some}` : "" };
 }
 
+/** "By design, Route 53 Resolver outbound endpoint elastic network interfaces don't have public IP addresses", so they need "a private subnet with a route table entry for a NAT gateway": https://repost.aws/knowledge-center/route53-dns-servfail-response */
+const RESOLVER_NO_PUBLIC = "An outbound endpoint's network interfaces never have one. Put the endpoint in private subnets whose route table leads to a NAT gateway.";
+
 /** One walk. `reachability.ts` extends it, so that both follow the same rules. */
 export class Walk {
   steps: AwsTraceStep[] = [];
@@ -196,6 +217,7 @@ export class Walk {
   egressIp?: string;
   delivered?: AwsTrace["delivered"];
   service?: AwsTrace["service"];
+  resolver?: AwsTrace["resolver"];
 
   constructor(readonly t: AwsTopology, readonly req: AwsWalkRequest) {}
 
@@ -217,7 +239,7 @@ export class Walk {
   }
 
   /** `remoteGroups`: the other end's groups, when the packet carries its private address. */
-  securityGroups(i: Instance | InterfaceEndpoint, direction: Direction, remoteIp: string, remoteGroups: string[] = []) {
+  securityGroups(i: Instance | InterfaceEndpoint | ResolverEndpoint, direction: Direction, remoteIp: string, remoteGroups: string[] = []) {
     const ids = "networkInterface" in i ? i.networkInterface.securityGroupIds : i.securityGroupIds;
     const groups = this.t.securityGroups.filter((g) => ids.includes(g.id));
     const { allowed, matches } = securityGroupVerdict(this.t, groups, direction, { ...this.sample(remoteIp), remoteGroups });
@@ -487,7 +509,7 @@ export class Walk {
     const subnet = t.subnets.find((s) => s.vpcId === vpcId && cidrContains(s.cidr, dstIp));
     if (!subnet) this.stop("instance", dstIp, `No subnet of the ${which} contains ${dstIp}.`, `Nothing in the ${which} has the address ${dstIp}.`, { code: "NO_PATH" });
     const to = privateHolder(t, vpcId, dstIp);
-    if (to) this.goTo(to.at.id);
+    if (to) this.goTo(to.type === "resolver" ? to.eni : to.at.id);
     if (subnet.id !== (isTransit(via) ? via.exit : from.subnet)?.id) this.networkAcl(subnet, "inbound", srcIp);
     const tgwOwned = t.transitGatewayAttachments.find((a) => a.interfaces.some((n) => n.subnetId === subnet.id && n.privateIp === dstIp));
     if (tgwOwned) this.stop("transit-gateway-attachment", short(tgwOwned), `Not simulated: ${dstIp} belongs to the transit gateway's network interface in ${short(subnet)}. AWS's documentation doesn't say whether it answers.`, `${dstIp} belongs to a transit gateway's network interface, which PacketWalk doesn't simulate as a destination.`, { id: tgwOwned.id, code: "not-simulated" });
@@ -507,7 +529,7 @@ export class Walk {
     const publicIp = this.publicAddress(from);
     // "To enable communication over the internet for IPv4, your instance must have a public IPv4 address":
     // https://docs.aws.amazon.com/vpc/latest/userguide/VPC_Internet_Gateway.html. IGW_PUBLIC_IP_ASSOCIATION_FOR_EGRESS is the analyzer's code for it.
-    if (!publicIp) this.stop("internet-gateway", short(igw), `${short(from.at)} has no public IPv4 address, so the internet gateway can't translate ${from.ip} and drops it. ${from.type === "nat" ? "A private NAT gateway only leads to other networks, such as through a transit gateway." : "Give it an Elastic IP address, or use a NAT gateway."}`, `${short(from.at)} has no public IPv4 address, so it can't use the internet gateway.`,
+    if (!publicIp) this.stop("internet-gateway", short(igw), `${short(from.at)} has no public IPv4 address, so the internet gateway can't translate ${from.ip} and drops it. ${from.type === "nat" ? "A private NAT gateway only leads to other networks, such as through a transit gateway." : from.type === "resolver" ? RESOLVER_NO_PUBLIC : "Give it an Elastic IP address, or use a NAT gateway."}`, `${short(from.at)} has no public IPv4 address, so it can't use the internet gateway.`,
       { ...extra, code: from.type === "nat" && !from.subnet ? "REGIONAL_NGW_ROUTE_AZ_RESTRICTION" : "IGW_PUBLIC_IP_ASSOCIATION_FOR_EGRESS" });
     // The gateway does "one-to-one NAT on behalf of your instance" (same page). For a NAT gateway it "maps the private IPv4 address of the public NAT gateway to
     // the Elastic IP address": https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html
@@ -539,7 +561,7 @@ export class Walk {
   /** The address the internet sees. A regional NAT gateway uses the one of the sender's zone ("zonal affinity", nat-gateways-regional.html). */
   publicAddress(n: Node): string | undefined {
     if (n.type === "instance") return publicIpOf(this.t, n.at);
-    if (n.type === "endpoint") return undefined;
+    if (n.type === "endpoint" || n.type === "resolver") return undefined;
     if (n.at.availabilityMode === "zonal") return natElasticIp(this.t, n.at)?.publicIp;
     const az = this.legs[this.legs.length - 1]?.from?.subnet?.az;
     return coveredZones(this.t, n.at).find((z) => z.az === az)?.publicIp;
@@ -569,6 +591,7 @@ export class Walk {
     if (to.type === "nat") this.refuseAtNat(to.at, to.ip ?? "");
     this.securityGroups(to.at, "inbound", srcIp, groups);
     if (to.type === "endpoint") return this.throughInterface(to.at);
+    if (to.type === "resolver") return this.intoResolver(to.at);
     if (to.at.state !== "running") this.stop("instance", short(to.at), "The instance is stopped, so nothing answers.", `${short(to.at)} is stopped.`, { id: to.at.id });
     this.delivered = { instanceId: to.at.id, sourceIp: srcIp };
   }
@@ -586,6 +609,19 @@ export class Walk {
     this.hops.push(e.id);
     this.service = key;
     this.step("vpc-endpoint", short(e), `Its network interface takes it, and AWS PrivateLink leads it to ${label}.`, "pass", extra);
+  }
+
+  /**
+   * Past the security groups of a Resolver endpoint. An inbound one takes DNS on port 53, over UDP and TCP (https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-overview-forward-network-to-vpc.html). DNS over
+   * HTTPS isn't simulated. The addresses of an outbound one are where queries "originate from" (resolver-forwarding-outbound-queries-endpoint-values.html): the guide doesn't say what they do with traffic sent to them.
+   */
+  intoResolver(e: ResolverEndpoint): void {
+    const { req } = this;
+    const extra = { id: e.id };
+    if (e.direction === "OUTBOUND") this.stop("resolver-endpoint", short(e), "It's an outbound endpoint, whose addresses are only where queries come from. What it does with traffic sent to it isn't simulated.", `${short(e)} is an outbound Resolver endpoint, which takes no queries. Use an inbound one.`, { ...extra, code: "not-simulated" });
+    if (req.protocol === "icmp" || req.port !== 53) this.stop("resolver-endpoint", short(e), "PacketWalk simulates an inbound endpoint on port 53 only, over UDP and TCP.", `The inbound Resolver endpoint ${short(e)} is only simulated on port 53, for DNS.`, { ...extra, code: "not-simulated" });
+    this.resolver = e.id;
+    this.step("resolver-endpoint", short(e), `Its network interface takes the query to the Resolver of ${short(this.t.vpcs.find((v) => v.id === e.vpcId)!)}.`, "pass", extra);
   }
 
   /** The way back over one leg, from its `to` to its `from`. */
@@ -661,7 +697,8 @@ export class Walk {
       if (!to) this.stop("internet", dst, inAny(PRIVATE_BLOCKS, dst) ? `${dst} is a private address, which can't be reached from the internet.` : `Nothing in the account has the public address ${dst}.`, `Nothing in the account can be reached at ${dst} from the internet.`);
       this.step("internet", `Internet client ${client}`, `Connects to ${dst}.`, "pass");
       this.enter(to, dst, client, EPHEMERAL_PORTS.linux);
-    } else {
+    } else if (resolverNode(t, req.source)) this.fromResolver(resolverNode(t, req.source)!);
+    else {
       const source = t.instances.find((i) => i.id === req.source);
       const from = source && nodeOf(t, source);
       if (!source || !from) this.stop("instance", req.source, "There's no such instance.", `There's no instance ${req.source}.`);
@@ -673,9 +710,7 @@ export class Walk {
       if (service?.name === AMAZON_DNS && vpc?.enableDnsSupport === false) this.stop("service", service.name, `DNS resolution (enableDnsSupport) is off in ${short(vpc)}, so the Amazon DNS server doesn't answer there.`, `The Amazon DNS server (${dst}) doesn't answer: DNS resolution (enableDnsSupport) is off in ${short(vpc)}.`);
       if (service) return this.askHost(service);
       // Before any rule: security groups and network ACLs don't filter traffic to the VPC router's address (vpc-network-acls.html, vpc-security-groups.html).
-      const subnet = t.subnets.find((s) => s.vpcId === vpc?.id && cidrContains(s.cidr, dst));
-      const reserved = subnet && reservedAddresses(subnet.cidr).find((r) => r.ip === dst);
-      if (reserved) this.stop("instance", dst, `AWS keeps ${dst} for itself in ${short(subnet)}: ${reserved.why}. No resource can have it, and PacketWalk simulates no answer from it.`, `Nothing answers at ${dst}.`);
+      this.checkReserved(vpcIdOf(from), dst);
       if (dst === from.ip) {
         this.step("instance", short(source), `${dst} is the instance's own address, so nothing leaves it.`, "info", { id: source.id });
         this.delivered = { instanceId: source.id, sourceIp: dst };
@@ -688,6 +723,31 @@ export class Walk {
       }
     }
     return this.answer();
+  }
+
+  /**
+   * A query that VPC Resolver forwards through an outbound endpoint. The endpoint's outbound security group rules, network ACL and route table count: https://www.repost.aws/knowledge-center/route-53-fix-dns-resolution-resolver
+   * ("Verify routing between the outbound endpoint elastic network interface and the target IP addresses": https://repost.aws/knowledge-center/route53-dns-servfail-response). Replies go to ports 1024-65535 (first page).
+   */
+  fromResolver(from: Extract<Node, { type: "resolver" }>): void {
+    const { t } = this;
+    const { destinationIp: dst } = this.req;
+    const { at } = from;
+    this.checkAddress(dst);
+    if (at.direction !== "OUTBOUND") this.stop("resolver-endpoint", short(at), "It's an inbound endpoint, which starts no connections.", `${short(at)} is an inbound Resolver endpoint, which sends no queries.`, { id: at.id });
+    const vpc = t.vpcs.find((v) => v.id === at.vpcId)!;
+    const host = hostServiceAt(vpc, dst);
+    if (host) this.stop("service", host.name, `Not simulated: AWS's documentation doesn't say what happens when an outbound endpoint forwards to ${dst} in its own VPC. To let VPC Resolver answer for a domain, use a system rule.`, `PacketWalk doesn't simulate an outbound endpoint forwarding to ${dst}, the ${host.name}.`, { code: "not-simulated" });
+    this.checkReserved(at.vpcId, dst);
+    this.step("resolver-endpoint", short(at), `Forwards the query to ${dst} from its network interface ${from.ip} in ${short(from.subnet)}.`, "pass", { id: at.id });
+    this.securityGroups(at, "outbound", dst, groupIdsOf(privateHolder(t, at.vpcId, dst) ?? this.peerHolder(from, dst)));
+    this.send(from, dst, EPHEMERAL_PORTS.natGateway, at.securityGroupIds);
+  }
+
+  checkReserved(vpcId: string, dst: string): void {
+    const subnet = this.t.subnets.find((s) => s.vpcId === vpcId && cidrContains(s.cidr, dst));
+    const reserved = subnet && reservedAddresses(subnet.cidr).find((r) => r.ip === dst);
+    if (reserved) this.stop("instance", dst, `AWS keeps ${dst} for itself in ${short(subnet)}: ${reserved.why}. No resource can have it, and PacketWalk simulates no answer from it.`, `Nothing answers at ${dst}.`);
   }
 
   /** What the far end does with the request, then the reply's way back. A refusal is a reply too, so it gets lost the same way. */
@@ -704,7 +764,7 @@ export class Walk {
       if (this.legs.length) this.step("security-group", short(at), "Security groups are stateful: a reply to traffic they let through isn't checked, here or at the sender.", "info", { reply: true });
     }
     const endpoint = this.legs[this.legs.length - 1]?.to;
-    if (endpoint?.type === "endpoint") this.step("security-group", short(endpoint.at), "Security groups are stateful: a reply to traffic they let through isn't checked, here or at the sender.", "info", { reply: true });
+    if (endpoint?.type === "endpoint" || endpoint?.type === "resolver") this.step("security-group", short(endpoint.at), "Security groups are stateful: a reply to traffic they let through isn't checked, here or at the sender.", "info", { reply: true });
     for (const leg of [...this.legs].reverse()) this.back(leg);
     const shown = at ? `${short(at)} (${req.destinationIp})` : req.destinationIp;
     if (!listening) return this.end(false, "refused", `Connection refused: ${short(at!)} has nothing on ${this.traffic}.`);
@@ -725,8 +785,8 @@ export class Walk {
   }
 
   end(ok: boolean, symptom: AwsTrace["symptom"], summary: string): AwsTrace {
-    const { steps, hops, path, egressIp, delivered, service } = this;
-    return { ok, symptom, summary, steps, hops, path, ...(egressIp ? { egressIp } : {}), ...(delivered ? { delivered } : {}), ...(service ? { service } : {}) };
+    const { steps, hops, path, egressIp, delivered, service, resolver } = this;
+    return { ok, symptom, summary, steps, hops, path, ...(egressIp ? { egressIp } : {}), ...(delivered ? { delivered } : {}), ...(service ? { service } : {}), ...(resolver ? { resolver } : {}) };
   }
 }
 

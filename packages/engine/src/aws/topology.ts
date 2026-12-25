@@ -256,6 +256,8 @@ export interface Instance extends Resource {
   os: OperatingSystem;
   networkInterface: NetworkInterface;
   listening: ListeningPort[];
+  /** DNS software on it, such as an on-premises DNS server: the domain it answers for, and the addresses it knows there. Simulated: AWS knows nothing about it. */
+  dnsServer?: { domain: string; records: { name: string; address: string }[] };
 }
 
 /** A public address allocated to the account. Its id is its allocation ID. */
@@ -265,6 +267,31 @@ export interface ElasticIp extends Resource {
   instanceId?: string;
   /** The zonal NAT gateway it belongs to. Never set together with `instanceId`. */
   natGatewayId?: string;
+}
+
+/** Route 53 VPC Resolver's way into a VPC's DNS (inbound), or out of it to other DNS servers (outbound). Rules: resolver.ts. */
+export interface ResolverEndpoint extends Resource {
+  /** A friendly name, which isn't the `Name` tag. */
+  name?: string;
+  /** As in the API. Delegation endpoints aren't simulated. */
+  direction: "INBOUND" | "OUTBOUND";
+  vpcId: string;
+  securityGroupIds: string[];
+  /** Two or more, each with an address that never changes. Two may share a subnet. */
+  interfaces: { subnetId: string; id: string; privateIp: string }[];
+}
+
+/** What a VPC's Resolver does with a domain and all names below it: forward the queries, or answer them itself although a broader rule forwards them. */
+export interface ResolverRule extends Resource {
+  name?: string;
+  /** In lower case, without a final dot. "." is for every name. */
+  domain: string;
+  type: "FORWARD" | "SYSTEM";
+  /** Forward rules only. The endpoint may have been deleted since, if no VPC uses the rule. */
+  resolverEndpointId?: string;
+  targets: { ip: string; port: number }[];
+  /** The VPCs associated with it. */
+  vpcIds: string[];
 }
 
 export type Direction = "inbound" | "outbound";
@@ -290,9 +317,11 @@ export interface AwsTopology {
   elasticIps: ElasticIp[];
   vpcEndpoints: VpcEndpoint[];
   buckets: Bucket[];
+  resolverEndpoints: ResolverEndpoint[];
+  resolverRules: ResolverRule[];
 }
 
-export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayRouteTables: [], instances: [], elasticIps: [], vpcEndpoints: [], buckets: [] });
+export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayRouteTables: [], instances: [], elasticIps: [], vpcEndpoints: [], buckets: [], resolverEndpoints: [], resolverRules: [] });
 
 /**
  * Fill in what a save from an older version lacks. Everything already in it is kept.
@@ -323,5 +352,5 @@ export const shownName = (r: Resource & { name?: string }): string => r.name || 
 export const labelOf = (r: Resource & { name?: string }): string => (shownName(r) ? `${shownName(r)} (${r.id})` : r.id);
 
 /** A new id in the form AWS uses, such as vpc-010e1791024eb0af9: https://docs.aws.amazon.com/cli/latest/reference/ec2/create-vpc.html */
-export const newId = (prefix: "vpc" | "subnet" | "rtb" | "sg" | "sgr" | "acl" | "pl" | "dopt" | "igw" | "nat" | "pcx" | "tgw" | "tgw-attach" | "tgw-rtb" | "vpce" | "i" | "eni" | "eipalloc"): string =>
+export const newId = (prefix: "vpc" | "subnet" | "rtb" | "sg" | "sgr" | "acl" | "pl" | "dopt" | "igw" | "nat" | "pcx" | "tgw" | "tgw-attach" | "tgw-rtb" | "vpce" | "rslvr-in" | "rslvr-out" | "rslvr-rr" | "i" | "eni" | "eipalloc"): string =>
   `${prefix}-0${Array.from({ length: 16 }, () => Math.floor(Math.random() * 16).toString(16)).join("")}`;

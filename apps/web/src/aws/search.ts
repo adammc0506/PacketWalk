@@ -29,6 +29,8 @@ export function awsSearch(q: string, t: aws.AwsTopology = aws.emptyTopology()): 
     ...resources("networkacls", "Network ACL", t.networkAcls),
     ...resources("prefixlists", "Prefix list", t.prefixLists, (p: aws.PrefixList) => [p.name, ...p.entries.map((e) => e.cidr)]),
     ...resources("dhcpoptions", "DHCP option set", t.dhcpOptions, (d: aws.DhcpOptions) => [d.domainName ?? "", ...d.domainNameServers]),
+    ...resources("resolverendpoints", "Resolver endpoint", t.resolverEndpoints, (e: aws.ResolverEndpoint) => [e.name ?? "", ...e.interfaces.flatMap((n) => [n.id, n.privateIp])]),
+    ...resources("resolverrules", "Resolver rule", t.resolverRules, (r: aws.ResolverRule) => [r.name ?? "", r.domain, ...r.targets.map((x) => x.ip)]),
     ...resources("hostedzones", "Hosted zone", t.hostedZones, (z: aws.HostedZone) => [z.name, z.comment ?? "", ...z.records.flatMap((r) => [r.name, ...r.values])]),
   ];
 }

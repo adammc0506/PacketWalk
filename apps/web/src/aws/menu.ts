@@ -47,6 +47,9 @@ export const AWS_MENU: MenuGroup[] = [
   // "If you're already using Route 53, choose Hosted zones in the navigation pane": https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/hosted-zone-private-creating.html
   { id: "route53", label: "Route 53", links: [
     link("hostedzones", "Hosted zones", "i-dns"),
+    // The console has a page each for inbound and outbound endpoints and for rules (resolver-forwarding-inbound-queries-managing.html, resolver-forwarding-outbound-queries-managing.html and resolver-rules-managing.html, same guide). Here the endpoints share one.
+    link("resolverendpoints", "Resolver endpoints", "i-dns"),
+    link("resolverrules", "Resolver rules", "i-dns"),
   ] },
   // create-network-acl.html and creating-security-groups.html, in the same guide.
   { id: "security", label: "Security", links: [

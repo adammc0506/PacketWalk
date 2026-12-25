@@ -91,6 +91,7 @@ export function VpcPage({ id, tab = "details" }: { id: string; tab?: string }) {
           ["DNS resolution", <a href={awsHref("vpcs", id, "dns")}>{vpc.enableDnsSupport === false ? "Disabled" : "Enabled"}</a>],
           ["DNS hostnames", <a href={awsHref("vpcs", id, "dns")}>{vpc.enableDnsHostnames ? "Enabled" : "Disabled"}</a>],
           ["Private hosted zones", aws.zonesOfVpc(t, id).length ? aws.zonesOfVpc(t, id).map((z, i) => <span key={z.id}>{i > 0 && ", "}<a href={awsHref("hostedzones", z.id)}>{z.name}</a></span>) : "None"],
+          ["Resolver rules", aws.rulesOfVpc(t, id).length ? aws.rulesOfVpc(t, id).map((r, i) => <span key={r.id}>{i > 0 && ", "}<a href={awsHref("resolverrules", r.id)}>{r.domain}</a></span>) : "None"],
           ["DHCP option set", <DhcpSetName vpc={vpc} />],
           ["Amazon DNS server", <><span className="mono">{aws.dnsServerIp(vpc)}</span>{vpc.enableDnsSupport === false && " (not answering)"}</>],
         ]} />

@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 4.3 by 737d50 at 2026-12-25T09:12:48Z
+Claim: none
 
 ## Claiming a step
 
@@ -179,8 +179,10 @@ Vendor docs, for every step:
 - [x] **4.2b Lab.** "S3 traffic still goes through the NAT": a private subnet whose instance reaches a bucket through a NAT gateway, to be moved to a gateway endpoint.
 - [x] **4.2c Interface endpoints.** With network interfaces, security groups and private DNS, for S3 and at least one service that has no gateway endpoint.
   Done when: tests cover a security group that blocks TCP 443, private DNS with the VPC's DNS attributes off, and use from a peered VPC and through a transit gateway.
-- [ ] **4.3 Resolver.** Inbound and outbound endpoints, forward and system rules, rule associations with VPCs. Lab "The VPC can't resolve
-  on-premises names" (pairs with the DNS Private Resolver lab).
+- [x] **4.3a Resolver.** (4.3 was split.) Inbound and outbound endpoints, forward and system rules, rule associations with VPCs, and a DNS server on an instance for them to ask.
+  Done when: tests cover the most specific rule, a rule against a private hosted zone, a blocked query, a VPC without any connection to the endpoint's, and a loop.
+- [ ] **4.3b Lab.** "The VPC can't resolve on-premises names" (pairs with the DNS Private Resolver lab).
+- [ ] **4.3c Correctness review.** The review that ends milestone 4 (see "Vendor docs", point 5): peering, transit gateways, DNS, endpoints and the Resolver.
 
 ### Milestone 5: load balancing and firewalls
 
@@ -542,3 +544,23 @@ Played in `labs.test.ts` and in the "aws labs" part of `regression.cjs`. No new 
   your VPC use the interface endpoint"); S3 over plain HTTP through one ("not simulated"); removing the last subnet (refused); whether "only for inbound" also conflicts with another private DNS name (it does here, because PrivateDnsEnabled is on for both); what Reachability Analyzer says for ports other than 443 there ("not simulated").
 - Simplified, and mostly said on screen: AWS picks the addresses, and several come in the same order, where AWS alternates; the part of the DNS names after the endpoint's id is made from that id; changes work at once; SQS has no queues, so curl only shows that the connection works, and no custom policy. Not simulated: DynamoDB's and other services' interface
   endpoints, `accesspoint` and `control` names, FIPS and dual-stack names, choosing addresses, other Regions. An endpoint can't be picked as an end of an analysis, though AWS allows it: type one of its addresses.
+
+**4.3a Resolver endpoints and rules (2026-12-25).** Engine: `aws/resolver.ts` (`createResolverEndpoint`, `updateResolverEndpoint`, `createResolverRule`, `updateResolverRule`, `associateResolverRule`, their opposites, `rulesFor`). In `dns.ts`: `forwardAnswer` comes before `managedAnswer` and `privateAnswer`, `forward` sends the query through the
+outbound endpoint, `serverAnswer` is what the far end says, and `DnsAnswer` can be `failed` (SERVFAIL) and carry the `forwarded` query. In `walk.ts`: a fourth kind of `Node`, a test can start at an outbound endpoint's network interface (`fromResolver`, `sourceSubnet`), and `trace.resolver` names the inbound endpoint that got one.
+`Instance.dnsServer` (`setDnsServer` in `instances.ts`) is DNS software on an instance: one domain with its names. Tests: `test/aws/resolver.test.ts`. Web: `pages/resolver.tsx`, "DNS server (simulated)" on an instance, a row per network interface on the map. `regression.cjs` has a new part, "aws resolver", which starts from a 4.2c save.
+- For 4.3b: there's no VPN yet, so let a peered VPC stand for the on-premises network ("another peered VPC" is among what the guide calls "your network"), with an instance that has a `dnsServer`. The regression part plays nearly the same steps by hand. Marks: `dns:<instance>:<name>:<address>` from nslookup, and since the forwarded query is
+  a connection test, `pass:<eni>:<server>:udp-53` or a `fail-at:` too. Good faults to start with: a rule that no VPC uses, or an endpoint whose security group has no outbound rule for port 53.
+- For 4.3c: this step's rules were compared with their pages, but the review of the whole milestone wasn't done.
+- For 6.1: an on-premises network can use `dnsServer` as well. What it lacks is conditional forwarding: its answer for names outside its domain is "not simulated", so other networks ask an inbound endpoint directly, or through a DHCP option set.
+- Endpoints and rules have a name of their own besides tags (`name`, as `shownName` expects). `short` in `walk.ts` now uses `shownName`.
+- Pages used (docs.aws.amazon.com): Route53/latest/DeveloperGuide resolver-choose-vpc, resolver-overview-DSN-queries-to-vpc, resolver-overview-forward-network-to-vpc, resolver-overview-forward-vpc-to-network with -using-rules, -domain-name-matches, -autodefined-rules and -where-to-forward-queries, resolver-forwarding-inbound-queries-values and
+  -managing, resolver-forwarding-outbound-queries-endpoint-values, -rule-values and -managing, resolver-rules-managing, best-practices-resolver-endpoints, hosted-zone-private-considerations, DNSLimitations; APIReference API_route53resolver_CreateResolverEndpoint, _CreateResolverRule, _UpdateResolverRule, _AssociateResolverRule; the Java SDK's
+  AmazonRoute53Resolver (deletes); the hybrid DNS whitepaper; vpc/latest/privatelink vpc-endpoints-s3; CloudFormation ResolverEndpoint, ResolverRule (and TargetAddress), ResolverRuleAssociation. From AWS's re:Post knowledge center, not its docs: route-53-fix-dns-resolution-resolver, route53-dns-servfail-response, route-53-resolver-rules-vpc.
+  Terraform's pages in `@pulumi/aws` 7.58. cfn-lint accepts the export (only W3010).
+- The docs disagree on zones: resolver-choose-vpc says an endpoint's addresses are "in different Availability Zones", the values pages only "recommend" it. We allow one zone, with a warning. The Compare row now says so too.
+- Not settled by the docs: which error code each mistake has (the general ones here); two rules for one domain in a VPC (allowed, and the answer is "the domain might not work"); a rule for amazonaws.com, which leaves out "some" subdomains; whether a CNAME record's target is looked up with rules; forwarding to the endpoint's own VPC's DNS server; an inbound
+  endpoint in a VPC with DNS resolution off; associating a rule whose endpoint is gone (refused); deleting a VPC that uses a rule (the association stays, as with hosted zones); a wildcard as a rule's domain (refused); how a target is picked. All but the refusals say "not simulated" or that AWS doesn't say.
+  CloudFormation's ResolverRuleId attribute "isn't applicable" to a system rule, so the export uses `Ref` there: check that when a template is deployed for real.
+- Simplified, and mostly said on screen: every pair of endpoint address and target is tried, one that works is enough, and a broken one gives a warning; only the query over UDP is tested, not TCP; an endpoint works at once. Not simulated: delegation, IPv6, DNS over HTTPS, rule sharing, reverse lookups and their autodefined rules, Reachability
+  Analyzer with an endpoint at an end.
+- `shell.test.ts` expects the two new empty lists, as in earlier steps.

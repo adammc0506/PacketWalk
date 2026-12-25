@@ -132,6 +132,7 @@ export function InstancePage({ id, tab = "details" }: { id: string; tab?: string
             ["Operating system", i.os],
           ]} />
           <Listening key={aws.listeningText(i.listening)} instance={i} />
+          <DnsServer key={JSON.stringify(i.dnsServer)} instance={i} />
           {vpc && !aws.dnsNamesOn(vpc) && <p className="hint">The private DNS name doesn't resolve{publicIp && ", and there's no public one,"} because the VPC doesn't have both DNS resolution and DNS hostnames enabled. <a href={awsHref("vpcs", vpc.id, "dns")}>Edit VPC settings</a></p>}
           <p className="hint">An auto-assigned public address is lost when the instance stops, and starting brings a different one. The private address and an Elastic IP address stay. PacketWalk skips the states in between, such as stopping, and a terminated instance disappears at once.</p>
         </>
@@ -168,6 +169,28 @@ function Listening({ instance: i }: { instance: aws.Instance }) {
       <p className="hint">{PORTS_HINT} This stands for software you'd run on the instance: AWS has no such setting.</p>
       <div className="actions"><button className="cmd primary" type="submit">Save ports</button></div>
     </form>
+  );
+}
+
+/** What an on-premises DNS server would be: a domain, and an address for each name in it. */
+function DnsServer({ instance: i }: { instance: aws.Instance }) {
+  const { error, run, clear } = useAction();
+  const [domain, setDomain] = useState(i.dnsServer?.domain ?? "");
+  const [records, setRecords] = useState(i.dnsServer?.records.map((r) => `${r.name} ${r.address}`).join("\n") ?? "");
+  const save = () => run((d) => aws.setDnsServer(d, i.id, domain.trim() ? { domain, records: records.split("\n").filter((l) => l.trim()).map((l) => { const [name, address = "", ...more] = l.trim().split(/\s+/); return { name, address: [address, ...more].join(" ") }; }) } : undefined));
+  return (
+    <details className="panel" open={!!i.dnsServer || !!error}>
+      <summary>DNS server (simulated){i.dnsServer ? `: answers for ${i.dnsServer.domain}` : ""}</summary>
+      <form onSubmit={(e) => { e.preventDefault(); save(); }}>
+        <Refusal error={error} onDismiss={clear} />
+        <div className="form-grid">
+          <label>Domain it answers for<input className="mono" value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="corp.example" /></label>
+          <label>Names and addresses<textarea className="mono" rows={3} value={records} onChange={(e) => setRecords(e.target.value)} placeholder="files.corp.example 10.9.1.20" /></label>
+        </div>
+        <p className="hint">This stands for DNS software you'd run on the instance, such as the DNS server on your own network that a Resolver rule forwards to. One name and its address on each line. Saving adds port 53 to the listening ports. Leave the domain empty to remove it.</p>
+        <div className="actions"><button className="cmd primary" type="submit">Save DNS server</button></div>
+      </form>
+    </details>
   );
 }
 

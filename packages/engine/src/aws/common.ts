@@ -50,9 +50,9 @@ export const noInstance = (id: string) => refuse("InvalidInstanceID.NotFound", `
 export const noAllocation = (id: string) => refuse("InvalidAllocationID.NotFound", `The allocation ID '${id}' does not exist`);
 
 /** Limits on tags: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/Using_Tags.html */
-export function tagProblem(tags: Tag[]): AwsError | null {
+export function tagProblem(tags: Tag[], most = 50): AwsError | null {
   const bad = (message: string): AwsError => ({ code: "InvalidParameterValue", message });
-  if (tags.length > 50) return { code: "TagLimitExceeded", message: "A resource can have at most 50 tags." };
+  if (tags.length > most) return { code: "TagLimitExceeded", message: `A resource can have at most ${most} tags.` };
   const length = (s: string) => [...s].length;
   for (const { key, value } of tags) {
     if (!key) return bad("Tag keys can't be empty.");

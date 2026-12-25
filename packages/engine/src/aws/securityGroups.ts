@@ -63,7 +63,7 @@ export function deleteSecurityGroup(t: AwsTopology, id: string): Result {
   const group = t.securityGroups.find((g) => g.id === id);
   if (!group) return noGroup(id);
   if (isDefaultGroup(group)) return refuse("CannotDelete", `The security group '${id}' is its VPC's default group. You can't delete it, but you can change its rules.`);
-  const members = [...instancesInGroup(t, id), ...endpointsInGroup(t, id)];
+  const members = [...instancesInGroup(t, id), ...endpointsInGroup(t, id), ...t.resolverEndpoints.filter((e) => e.securityGroupIds.includes(id))];
   if (members.length) return refuse("DependencyViolation", `The security group '${id}' has a dependent object: ${members.map(labelOf).join(", ")} ${members.length > 1 ? "use" : "uses"} it. Change the security groups there first.`);
   // Rules in a peer VPC don't stop it: "if the owner of the peer VPC deletes the referenced security group, the security group rule becomes stale".
   // https://docs.aws.amazon.com/vpc/latest/peering/vpc-peering-security-groups.html

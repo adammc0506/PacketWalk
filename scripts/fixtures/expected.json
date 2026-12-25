@@ -359,6 +359,16 @@
       "heading": "Hosted zones"
     },
     {
+      "label": "Resolver endpoints",
+      "address": "#/aws/resolverendpoints",
+      "heading": "Resolver endpoints"
+    },
+    {
+      "label": "Resolver rules",
+      "address": "#/aws/resolverrules",
+      "heading": "Resolver rules"
+    },
+    {
       "label": "Managed prefix lists",
       "address": "#/aws/prefixlists",
       "heading": "Managed prefix lists"

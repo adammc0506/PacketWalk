@@ -21,6 +21,7 @@ import { NetworkAclPage, NetworkAclsPage } from "./pages/networkAcls";
 import { PeeringPage, PeeringsPage } from "./pages/peerings";
 import { PrefixListPage, PrefixListsPage } from "./pages/prefixLists";
 import { ReachabilityPage } from "./pages/reachability";
+import { ResolverEndpointPage, ResolverEndpointsPage, ResolverRulePage, ResolverRulesPage } from "./pages/resolver";
 import { RouteTablePage, RouteTablesPage } from "./pages/routeTables";
 import { SecurityGroupPage, SecurityGroupsPage } from "./pages/securityGroups";
 import { SubnetPage, SubnetsPage } from "./pages/subnets";
@@ -59,6 +60,8 @@ function AwsPage({ route: [kind, id, tab] }: { route: string[] }) {
   if (kind === "prefixlists") return id ? <PrefixListPage key={id} id={id} tab={tab} /> : <PrefixListsPage />;
   if (kind === "dhcpoptions") return id ? <DhcpOptionsPage key={id} id={id} tab={tab} /> : <DhcpOptionsListPage />;
   if (kind === "hostedzones") return id ? <HostedZonePage key={id} id={id} tab={tab} /> : <HostedZonesPage />;
+  if (kind === "resolverendpoints") return id ? <ResolverEndpointPage key={id} id={id} tab={tab} /> : <ResolverEndpointsPage />;
+  if (kind === "resolverrules") return id ? <ResolverRulePage key={id} id={id} tab={tab} /> : <ResolverRulesPage />;
   if (kind === "reachability") return <ReachabilityPage />;
   if (kind === "export") return <AwsExportPage />;
   return <AwsNotFoundPage />;

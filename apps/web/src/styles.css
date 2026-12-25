@@ -720,7 +720,7 @@ label.check input { width: auto; }
 .i-vpce { background: #00607a; } .i-vpce::before { content: "⇥"; font-size: 1.15em; }
 .i-s3 { background: #4b6b1f; } .i-s3::before { content: "S3"; }
 .i-eip { background: #6d5a00; } .i-eip::before { content: "IP"; }
-.igw-box, .nat-box, .peering-box, .tgw-box, .zone-box, .endpoint-box, .instance-box { fill: var(--surface); stroke: var(--line-strong); }
+.igw-box, .nat-box, .peering-box, .tgw-box, .zone-box, .endpoint-box, .resolver-box, .instance-box { fill: var(--surface); stroke: var(--line-strong); }
 .aws-map .on-path { stroke-width: 2; } .aws-map .on-path.ok { stroke: var(--good); } .aws-map .on-path.bad { stroke: var(--bad); }
 .instance-box.stopped, .peering-box.pending, .zone-box.pending, .endpoint-box.pending { stroke-dasharray: 3 3; }
 .aws-ips { font-size: 10.5px; fill: var(--text-2); font-family: var(--mono); }

@@ -5,11 +5,13 @@
 // -transitgatewayvpcattachment, -transitgatewayroutetable, -transitgatewayroutetableassociation, -transitgatewayroutetablepropagation, -transitgatewayroute and -instance.html.
 // Outside EC2: aws-resource-route53-hostedzone.html (with aws-properties-route53-hostedzone-vpc.html and -hostedzonetag.html) and aws-resource-route53-recordset.html.
 // Also aws-resource-ec2-vpcendpoint.html (with aws-properties-ec2-vpcendpoint-dnsoptionsspecification.html) and aws-resource-s3-bucket.html.
+// And aws-resource-route53resolver-resolverendpoint.html, -resolverrule.html (with aws-properties-route53resolver-resolverrule-targetaddress.html) and -resolverruleassociation.html.
 // Functions are written in full (`Ref:`, `Fn::GetAtt:`), not as `!Ref`, because our YAML reader has no tags.
 import { cidrCovers } from "./cidr";
-import { BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
+import { BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
 import { peeringDns } from "./dns";
 import { vpcsOfZone } from "./hostedZones";
+import { vpcsOfRule } from "./resolver";
 import { gatewayOf } from "./internetGateways";
 import { networkAclFor } from "./networkAcls";
 import { isMain, routeTableFor } from "./routes";
@@ -58,7 +60,7 @@ export function toCloudFormation(topology: AwsTopology): string {
   unique("InstanceType");
   const listParameters = new Map(managedListsUsed(t).map((s) => [s.list.id, { name: unique(`${s.key} PrefixListId`), service: s }]));
   const names = (kind: string) => namesById(unique, (r: Resource) => `${kind} ${nameWords(r)}`);
-  const [vpc, subnet, table, gateway, eip, nat, group, acl, list, instance, peering, tgw, tgwAttachment, tgwTable, dhcp, zone, endpoint, bucket] = ["Vpc", "Subnet", "RouteTable", "InternetGateway", "ElasticIp", "NatGateway", "SecurityGroup", "NetworkAcl", "PrefixList", "Instance", "Peering", "TransitGateway", "TgwAttachment", "TgwRouteTable", "DhcpOptions", "HostedZone", "Endpoint", "Bucket"].map(names);
+  const [vpc, subnet, table, gateway, eip, nat, group, acl, list, instance, peering, tgw, tgwAttachment, tgwTable, dhcp, zone, endpoint, bucket, resolver, resolverRule] = ["Vpc", "Subnet", "RouteTable", "InternetGateway", "ElasticIp", "NatGateway", "SecurityGroup", "NetworkAcl", "PrefixList", "Instance", "Peering", "TransitGateway", "TgwAttachment", "TgwRouteTable", "DhcpOptions", "HostedZone", "Endpoint", "Bucket", "ResolverEndpoint", "ResolverRule"].map(names);
 
   const lines: string[] = [];
   const comment = (text: string) => lines.push(`  # ${text}`);
@@ -276,6 +278,17 @@ export function toCloudFormation(topology: AwsTopology): string {
       PrivateDnsEnabled: dns.enabled, DnsOptions: dns.onlyInbound === undefined ? undefined : { PrivateDnsOnlyForInboundResolverEndpoint: dns.onlyInbound ? "OnlyInboundResolver" : "AllResolvers" }, PolicyDocument: e.policy && (policyDocument(e.policy) as unknown as Yaml), Tags: tagList(e.tags),
       // AWS checks that the gateway endpoint is there first (privatelink-interface-endpoints.html, S3 user guide).
     }, dns.onlyInbound ? gatewayEndpoints(t).filter((g) => g.vpcId === e.vpcId && g.service === e.service).map((g) => endpoint(g)) : undefined);
+  }
+  for (const e of t.resolverEndpoints) resource(resolver(e), "AWS::Route53Resolver::ResolverEndpoint", {
+    Direction: e.direction, Name: e.name, SecurityGroupIds: e.securityGroupIds.map(groupRef), IpAddresses: e.interfaces.map((n) => ({ SubnetId: ref(subnet(t.subnets.find((s) => s.id === n.subnetId)!)), Ip: n.privateIp })), Tags: tagList(e.tags),
+  });
+  const rules = exportedRules(t);
+  for (const r of t.resolverRules) if (!rules.includes(r)) comment(LONE_RULE_TEXT(r));
+  for (const r of rules) {
+    const from = t.resolverEndpoints.find((e) => e.id === r.resolverEndpointId);
+    resource(resolverRule(r), "AWS::Route53Resolver::ResolverRule", { RuleType: r.type, DomainName: r.domain, Name: r.name, ResolverEndpointId: from && getAtt(resolver(from), "ResolverEndpointId"), TargetIps: r.targets.map((x) => ({ Ip: x.ip, Port: String(x.port) })), Tags: tagList(r.tags) });
+    // The attribute ResolverRuleId "isn't applicable" to a system rule (-resolverrule.html), which leaves `Ref`.
+    for (const v of vpcsOfRule(t, r)) resource(unique(`${resolverRule(r)} ${vpc(v)}`), "AWS::Route53Resolver::ResolverRuleAssociation", { ResolverRuleId: r.type === "SYSTEM" ? ref(resolverRule(r)) : getAtt(resolverRule(r), "ResolverRuleId"), VPCId: ref(vpc(v)) });
   }
   if (t.buckets.length) comment(BUCKET_TEXT);
   for (const b of t.buckets) resource(bucket(b), "AWS::S3::Bucket", { BucketName: b.id, Tags: tagList(b.tags) });

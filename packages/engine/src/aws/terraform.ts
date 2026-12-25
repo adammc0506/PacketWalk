@@ -2,11 +2,12 @@
 // https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/ (vpc, vpc_ipv4_cidr_block_association, subnet, internet_gateway, eip, nat_gateway,
 // route_table, default_route_table, route, route_table_association, security_group, default_security_group, vpc_security_group_ingress_rule and _egress_rule, network_acl,
 // default_network_acl, ec2_managed_prefix_list, vpc_dhcp_options, vpc_dhcp_options_association, vpc_peering_connection, ec2_transit_gateway, ec2_transit_gateway_vpc_attachment,
-// ec2_transit_gateway_route_table, _route_table_association, _route_table_propagation and _route, route53_zone, route53_record, vpc_endpoint, s3_bucket, instance and ec2_instance_state), and the data source ec2_managed_prefix_list.
+// ec2_transit_gateway_route_table, _route_table_association, _route_table_propagation and _route, route53_zone, route53_record, vpc_endpoint, route53_resolver_endpoint, route53_resolver_rule, route53_resolver_rule_association, s3_bucket, instance and ec2_instance_state), and the data source ec2_managed_prefix_list.
 import { cidrCovers } from "./cidr";
-import { BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
+import { BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
 import { peeringDns } from "./dns";
 import { vpcsOfZone } from "./hostedZones";
+import { vpcsOfRule } from "./resolver";
 import { gatewayOf } from "./internetGateways";
 import { isMain } from "./routes";
 import { isDefaultGroup } from "./securityGroups";
@@ -52,7 +53,7 @@ export function toTerraform(topology: AwsTopology): string {
     list = names("aws_ec2_managed_prefix_list", "list"), dhcp = names("aws_vpc_dhcp_options", "dhcp"), zone = names("aws_route53_zone", "zone"), instance = names("aws_instance", "instance"), peering = names("aws_vpc_peering_connection", "peering"),
     tgw = names("aws_ec2_transit_gateway", "tgw"), tgwAttachment = names("aws_ec2_transit_gateway_vpc_attachment", "attachment"), tgwTable = names("aws_ec2_transit_gateway_route_table", "tgw_rtb"),
     table = names("aws_route_table", "rtb"), mainTable = names("aws_default_route_table", "main"), group = names("aws_security_group", "group"), defaultGroup = names("aws_default_security_group", "default"),
-    endpoint = names("aws_vpc_endpoint", "endpoint"), bucket = names("aws_s3_bucket", "bucket"),
+    endpoint = names("aws_vpc_endpoint", "endpoint"), bucket = names("aws_s3_bucket", "bucket"), resolver = names("aws_route53_resolver_endpoint", "resolver"), rule = names("aws_route53_resolver_rule", "rule"),
     acl = names("aws_network_acl", "acl"), defaultAcl = names("aws_default_network_acl", "default");
   const vpcOf = (vpcId: string) => vpc(t.vpcs.find((v) => v.id === vpcId)!);
 
@@ -264,6 +265,20 @@ export function toTerraform(topology: AwsTopology): string {
       // "A gateway endpoint for the same service must be created before" one with private DNS only for inbound endpoints (vpc_endpoint page).
       dependsOn(dns.onlyInbound ? gatewayEndpoints(t).filter((g) => g.vpcId === e.vpcId && g.service === e.service).map((g) => endpoint(g)) : undefined),
     ]);
+  }
+  for (const e of t.resolverEndpoints) resource(resolver(e), [
+    ["name", e.name && str(e.name)], ["direction", str(e.direction)], ["security_group_ids", refs(e.securityGroupIds.map(groupId))], tagsOf(e.tags),
+    ...e.interfaces.map((n): Item => ({ block: "ip_address", items: [["subnet_id", `${subnet(t.subnets.find((s) => s.id === n.subnetId)!)}.id`], ["ip", str(n.privateIp)]] })),
+  ]);
+  const rules = exportedRules(t);
+  for (const r of t.resolverRules) if (!rules.includes(r)) comment(LONE_RULE_TEXT(r));
+  for (const r of rules) {
+    const from = t.resolverEndpoints.find((e) => e.id === r.resolverEndpointId);
+    resource(rule(r), [
+      ["domain_name", str(r.domain)], ["name", r.name && str(r.name)], ["rule_type", str(r.type)], ["resolver_endpoint_id", from && `${resolver(from)}.id`], tagsOf(r.tags),
+      ...r.targets.map((x): Item => ({ block: "target_ip", items: [["ip", str(x.ip)], ["port", x.port]] })),
+    ]);
+    for (const v of vpcsOfRule(t, r)) resource(`aws_route53_resolver_rule_association.${rule(r).split(".")[1]}_${vpc(v).split(".")[1]}`, [["resolver_rule_id", `${rule(r)}.id`], ["vpc_id", `${vpc(v)}.id`]]);
   }
   if (t.buckets.length) comment(BUCKET_TEXT);
   for (const b of t.buckets) resource(bucket(b), [["bucket", str(b.id)], tagsOf(b.tags)]);
