@@ -6,13 +6,30 @@ import { useTitle } from "../shared/ui";
 import { AwsNotFoundPage, ConsoleHomePage } from "./pages/home";
 import { awsSearch } from "./search";
 import { useAwsStore } from "./store";
+import { AwsMapPage } from "./pages/map";
+import { RouteTablePage, RouteTablesPage } from "./pages/routeTables";
+import { SubnetPage, SubnetsPage } from "./pages/subnets";
+import { VpcPage, VpcsPage } from "./pages/vpcs";
 
-export const AwsSearch = () => <SearchBox find={awsSearch} label="Search AWS" noMatches="No matches" />;
+export function AwsSearch() {
+  const { topology } = useAwsStore();
+  return <SearchBox find={(q) => awsSearch(q, topology)} label="Search AWS" noMatches="No matches" />;
+}
 
 /** The console shows the current Region's name in its navigation bar: https://docs.aws.amazon.com/awsconsolehelpdocs/latest/gsg/select-region-procedure.html */
 export const RegionLabel = () => (
   <span className="region" title="The Region PacketWalk simulates"><span className="sr-only">Region: </span><span className="region-name">{aws.REGION.name} </span>{aws.REGION.code}</span>
 );
+
+function AwsPage({ route: [kind, id, tab] }: { route: string[] }) {
+  if (!kind) return <ConsoleHomePage />;
+  if (kind === "map") return <AwsMapPage />;
+  // The keys give each resource's page its own state (open forms, refusals).
+  if (kind === "vpcs") return id ? <VpcPage key={id} id={id} tab={tab} /> : <VpcsPage />;
+  if (kind === "subnets") return id ? <SubnetPage key={id} id={id} tab={tab} /> : <SubnetsPage />;
+  if (kind === "routetables") return id ? <RouteTablePage key={id} id={id} tab={tab} /> : <RouteTablesPage />;
+  return <AwsNotFoundPage />;
+}
 
 /** `route` is the address without `aws/`. */
 export function AwsMain({ route }: { route: string[] }) {
@@ -21,5 +38,5 @@ export function AwsMain({ route }: { route: string[] }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { if (at) markVisited(at); }, [at]);
   useTitle("PacketWalk: learn AWS networking hands-on");
-  return route.length === 0 ? <ConsoleHomePage /> : <AwsNotFoundPage />;
+  return <AwsPage route={route} />;
 }

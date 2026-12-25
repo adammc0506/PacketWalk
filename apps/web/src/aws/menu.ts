@@ -8,5 +8,13 @@ export const AWS_MENU: MenuGroup[] = [
   { id: "start", label: "Start", links: [
     // AWS's own name for the console's home page: https://docs.aws.amazon.com/awsconsolehelpdocs/latest/gsg/getting-started.html
     link("", "Console Home", "i-home"),
+    link("map", "Network map", "i-map"),
+  ] },
+  // The console's own names for these pages: https://docs.aws.amazon.com/vpc/latest/userguide/add-ipv4-cidr.html ("Your VPCs"),
+  // create-subnets.html ("Subnets") and WorkWithRouteTables.html ("Route tables").
+  { id: "vpc", label: "Virtual private cloud", links: [
+    link("vpcs", "Your VPCs", "i-vnet"),
+    link("subnets", "Subnets", "i-subnet"),
+    link("routetables", "Route tables", "i-rt"),
   ] },
 ];

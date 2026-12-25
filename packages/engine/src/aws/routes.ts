@@ -1,0 +1,53 @@
+// Which route table a subnet uses, what's in it, and which route a packet takes.
+import { cidrContains, parseCidr } from "../shared/ip";
+import type { AwsTopology, Route, RouteTable, Subnet, Vpc } from "./topology";
+
+/**
+ * All routes in a table, most specific first. Every table has a local route for each of the VPC's CIDR blocks, so adding a block adds
+ * its route everywhere: https://docs.aws.amazon.com/vpc/latest/userguide/subnet-route-tables.html
+ */
+export function routesOf(t: AwsTopology, rt: RouteTable): Route[] {
+  const vpc = t.vpcs.find((v) => v.id === rt.vpcId);
+  const local = (vpc?.cidrs ?? []).map((destination): Route => ({ destination, target: { type: "local" } }));
+  return [...local, ...rt.routes].sort((a, b) => parseCidr(b.destination).prefix - parseCidr(a.destination).prefix);
+}
+
+export const isMain = (t: AwsTopology, rt: RouteTable): boolean => t.vpcs.some((v) => v.mainRouteTableId === rt.id);
+
+/**
+ * The route table a subnet uses: the one it's explicitly associated with, or else the VPC's main one.
+ * https://docs.aws.amazon.com/vpc/latest/userguide/subnet-route-tables.html
+ */
+export function routeTableFor(t: AwsTopology, subnet: Subnet): { table: RouteTable; explicit: boolean } | undefined {
+  const find = (id?: string) => t.routeTables.find((r) => r.id === id);
+  const own = find(subnet.routeTableId);
+  if (own) return { table: own, explicit: true };
+  const main = find(t.vpcs.find((v) => v.id === subnet.vpcId)?.mainRouteTableId);
+  return main && { table: main, explicit: false };
+}
+
+/** A table's subnets, as on the console's "Subnet associations" tab: https://docs.aws.amazon.com/vpc/latest/userguide/WorkWithRouteTables.html */
+export function associationsOf(t: AwsTopology, rt: RouteTable): { explicit: Subnet[]; implicit: Subnet[] } {
+  return {
+    explicit: t.subnets.filter((s) => s.routeTableId === rt.id),
+    // Only the main table has implicit associations.
+    implicit: isMain(t, rt) ? t.subnets.filter((s) => s.vpcId === rt.vpcId && !s.routeTableId) : [],
+  };
+}
+
+/** The routes that apply to a subnet, and why. */
+export function effectiveRoutes(t: AwsTopology, subnet: Subnet): { table: RouteTable; explicit: boolean; routes: Route[] } | undefined {
+  const used = routeTableFor(t, subnet);
+  return used && { ...used, routes: routesOf(t, used.table) };
+}
+
+/**
+ * The route for a destination address: the most specific one that matches ("longest prefix match"), or undefined.
+ * https://docs.aws.amazon.com/vpc/latest/userguide/route-tables-priority.html
+ * Expects `routes` as `routesOf` returns them, most specific first.
+ */
+export const matchRoute = (routes: Route[], ip: string): Route | undefined => routes.find((r) => cidrContains(r.destination, ip));
+
+export const targetLabel = (r: Route): string => (r.target.type === "local" ? "local" : r.target.id);
+
+export const vpcOf = (t: AwsTopology, r: { vpcId: string }): Vpc | undefined => t.vpcs.find((v) => v.id === r.vpcId);

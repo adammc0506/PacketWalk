@@ -25,12 +25,17 @@ const AWS = "https://docs.aws.amazon.com/";
 export const CROSSWALK: CrossTopic[] = [
   { id: "network", title: "Networks and routes", rows: [
     {
-      id: "vpc", azure: { name: "Virtual networks", page: "vnets" }, aws: { name: "VPCs", page: "vpcs" },
+      id: "vpc", azure: { name: "Virtual networks", page: "vnets" }, aws: { name: "VPCs", page: "vpcs", built: true },
       difference: "An Azure subnet spans every availability zone in its region. An AWS subnet sits in exactly one Availability Zone, so covering two zones takes two subnets.",
       sources: [`${LEARN}architecture/aws-professional/networking`, `${AWS}vpc/latest/userguide/configure-subnets.html`],
     },
     {
-      id: "route-tables", azure: { name: "Route tables", page: "routetables" }, aws: { name: "Route tables", page: "routetables" },
+      id: "subnets", azure: { name: "Subnets, on the virtual network's page", page: "vnets" }, aws: { name: "Subnets", page: "subnets", built: true },
+      difference: "Both keep five addresses in every subnet for themselves. An AWS subnet is between /28 (11 usable) and /16. Azure goes down to /29 (3 usable).",
+      sources: [`${LEARN}networking/design-guide/ip-planning`, `${AWS}vpc/latest/userguide/subnet-sizing.html`],
+    },
+    {
+      id: "route-tables", azure: { name: "Route tables", page: "routetables" }, aws: { name: "Route tables", page: "routetables", built: true },
       difference: "Azure gives every subnet system routes, including one to the internet, and your route table overrides them. In AWS every subnet always uses a route table: the VPC's main one until you associate another.",
       sources: [`${LEARN}virtual-network/virtual-networks-udr-overview`, `${AWS}vpc/latest/userguide/configure-subnets.html`],
     },

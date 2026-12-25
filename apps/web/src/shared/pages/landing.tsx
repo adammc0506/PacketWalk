@@ -160,7 +160,7 @@ export function LandingPage({ first, labs, onEnter }: { /** The cloud picked to 
           </div>
           {aws ? <>
           <p className="lp-lede">
-            The AWS side is being built now, one page at a time, and it's early: you can look around, but there are no networks or labs yet.
+            The AWS side is being built now, one page at a time, and it's early: you can build VPCs, subnets and route tables, but there are no servers or labs yet.
             If you know Azure, start with what each thing is called in AWS and what works differently.
           </p>
           <div className="lp-cta">

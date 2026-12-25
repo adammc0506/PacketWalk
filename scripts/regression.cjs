@@ -327,6 +327,86 @@ async function awsSide(browser) {
   await s.ctx.close();
 }
 
+/** Step 1.1: build a VPC, subnets and a route table by hand, see refusals, and delete it all again. */
+async function awsNetwork(browser) {
+  const s = await open(browser);
+  const main = s.page.locator("main");
+  const button = (name) => main.getByRole("button", { name, exact: true });
+  const submit = (name) => main.locator("form").getByRole("button", { name, exact: true }).click();
+  const fill = (label, value) => main.getByLabel(label, { exact: true }).fill(value);
+  const refused = async (code, label) => check(await until(async () => (await main.locator('[role="alert"]').innerText().catch(() => "")).startsWith(code)), `aws network: ${label} is refused with ${code}`);
+  const rows = async (n) => until(async () => (await main.locator("table.grid tbody tr").count()) === n);
+  await go(s, "#/aws/vpcs");
+  await button("Create VPC").click();
+  await fill("Name tag (optional)", "app");
+  await fill("IPv4 CIDR block", "10.0.0.0/8");
+  await submit("Create VPC");
+  await refused("InvalidVpcRange", "a /8 VPC");
+  await fill("IPv4 CIDR block", "10.2.0.0/16");
+  await submit("Create VPC");
+  await headingIs(s, "aws network: the new VPC opens", (h) => h === "app | Details", false);
+  const vpc = (await s.page.evaluate(() => window.location.hash)).split("/")[3];
+  await go(s, `#/aws/vpcs/${vpc}/subnets`);
+  for (const [name, zone, cidr] of [["web-a", "eu-west-2a", "10.2.0.0/24"], ["web-b", "eu-west-2b", "10.2.1.0/24"]]) {
+    await button("Create subnet").first().click();
+    await fill("Subnet name (optional)", name);
+    await main.locator("form select").selectOption(zone);
+    await fill("IPv4 subnet CIDR block", cidr);
+    await submit("Create subnet");
+    await until(async () => (await main.locator("form").count()) === 0);
+  }
+  check(await rows(2), "aws network: two subnets listed");
+  await button("Create subnet").first().click();
+  await fill("IPv4 subnet CIDR block", "10.2.0.128/25");
+  await submit("Create subnet");
+  await refused("InvalidSubnet.Conflict", "an overlapping subnet");
+  await go(s, `#/aws/vpcs/${vpc}/cidrs`);
+  await fill("IPv4 CIDR block", "192.168.0.0/16");
+  await submit("Add CIDR");
+  await refused("InvalidParameterValue", "a restricted secondary CIDR");
+  await fill("IPv4 CIDR block", "10.3.0.0/16");
+  await submit("Add CIDR");
+  check(await rows(2), "aws network: secondary CIDR added");
+  await everyTab(s, "aws VPC");
+  // A route table of its own for one subnet.
+  await go(s, "#/aws/routetables");
+  await button("Create route table").click();
+  await fill("Name (optional)", "private");
+  await submit("Create route table");
+  await headingIs(s, "aws network: the new route table opens", (h) => h === "private | Subnet associations", false);
+  const own = await s.page.evaluate(() => window.location.hash);
+  await main.getByRole("checkbox", { name: /web-a/ }).check();
+  check(await until(async () => (await main.locator("tbody tr", { hasText: "web-a" }).innerText()).includes("This one, explicit")), "aws network: web-a is explicitly associated");
+  check((await main.locator("tbody tr", { hasText: "web-b" }).innerText()).includes("as the main table"), "aws network: web-b still follows the main table");
+  await everyTab(s, "aws route table");
+  await go(s, own.replace("/associations", "/routes"));
+  check(await rows(2), "aws network: a local route for each CIDR");
+  await main.getByLabel("Which route would an address take?").fill("10.3.4.5");
+  check(await until(async () => (await main.locator('[role="status"]').innerText()).includes("takes 10.3.0.0/16, to local")), "aws network: the matching route is named");
+  await button("Delete route table").click();
+  await refused("DependencyViolation", "deleting a route table in use");
+  await go(s, "#/aws/subnets");
+  await main.locator("tbody tr", { hasText: "web-a" }).locator("a[href^='#/aws/subnets/']").click();
+  await headingIs(s, "aws network: a subnet opens", (h) => h === "web-a | Details");
+  await everyTab(s, "aws subnet");
+  // The map, and the search box.
+  await go(s, "#/aws/map");
+  check(await until(async () => (await main.locator(".aws-map .subnet-box").count()) === 2 && (await main.locator(".aws-map .az-box").count()) === 3), "aws network: the map shows both subnets and three zones");
+  await s.page.getByRole("searchbox", { name: "Search AWS" }).fill("web-b");
+  await s.page.locator(".search-results a").first().click();
+  await headingIs(s, "aws network: search opens the subnet", (h) => h === "web-b | Details", false);
+  // Survives a reload; deleting the VPC takes everything in it.
+  await s.page.reload();
+  await headingIs(s, "aws network: still there after a reload", (h) => h === "web-b | Details", false);
+  await go(s, `#/aws/vpcs/${vpc}`);
+  await button("Delete VPC").click();
+  await headingIs(s, "aws network: back to the list after deleting", (h) => h === "Your VPCs", false);
+  await go(s, "#/aws/routetables");
+  check((await main.locator("table.grid").count()) === 0, "aws network: its subnets and route tables went with it");
+  noErrors(s, "aws network");
+  await s.ctx.close();
+}
+
 /** Labs and Compare: shown in the frame of the cloud last used, with working links, filters and "Equivalent in ..." lines. */
 async function sharedPages(browser) {
   const s = await open(browser);
@@ -392,7 +472,7 @@ async function sharedPages(browser) {
   const started = Date.now();
   const browser = await chromium.launch();
   // Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

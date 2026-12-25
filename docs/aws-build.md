@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 1.1 by db2fd0 at 2026-12-24T23:42Z
+Claim: none
 
 ## Claiming a step
 
@@ -124,7 +124,7 @@ Vendor docs, for every step:
 
 ### Milestone 1: VPC core
 
-- [ ] **1.1 VPCs, subnets, route tables.** `AwsTopology` types; primary and secondary CIDRs; subnets in an AZ; main and custom route
+- [x] **1.1 VPCs, subnets, route tables.** `AwsTopology` types; primary and secondary CIDRs; subnets in an AZ; main and custom route
   tables with the `local` route and longest prefix; implicit association with the main table. Validation of sizes, overlap and
   reserved addresses. Lists, create, detail tabs. Map: VPC cards with an AZ column per subnet.
   Done when: a subnet's effective routes are right with and without an explicit association.
@@ -280,3 +280,18 @@ cloud: `main.tsx` passes each one a `LabSource` per cloud (`azure/labSource.ts`,
 - Pages used: every URL in `crosswalk.ts` was opened, except two already listed under "Rules already checked in AWS docs" (nat-gateways-regional and
   resolver-overview). Microsoft's AWS comparison page says an AWS NAT gateway has one public IP; the AWS page says up to 8 addresses, so that claim was left out.
 - Not simulated, and said so: VPC Route Server. No AWS equivalent is claimed for resource groups. WebFetch only opens addresses a search has returned: search first.
+
+**1.1 VPCs, subnets, route tables (2026-12-25).** Engine, `packages/engine/src/aws`: `topology.ts` (types, `nameOf`, `labelOf`, `newId`), `cidr.ts` (what a VPC or subnet block may be), `routes.ts`
+(`routeTableFor`, `effectiveRoutes`, `matchRoute`, `associationsOf`), `vpc.ts` (actions, `QUOTAS`, tags, `validate`), `errors.ts` (`Result`, `refuse`). Tests: `test/aws/vpc.test.ts`.
+- Actions take a topology and return a new one or a refusal. Pages call them through `useAction()` in `aws/ui.tsx` and show `<Refusal>`; `AwsBlade` gives each resource its tabs, plus Tags. A name is only the `Name` tag.
+- Local routes aren't stored: `routesOf` adds one per CIDR block. `RouteTable.routes` holds added routes only.
+- For 1.3: no page can add a route yet, because no target exists. Add `createRoute`, `replaceRoute` and `deleteRoute` (`RouteAlreadyExists`; nothing inside 169.254.168.0/22; a route more specific than local must match a
+  whole subnet's block and target a NAT gateway, network interface or Gateway Load Balancer endpoint: subnet-route-tables.html). Subtract interfaces from "Available IPv4 addresses", and refuse `deleteSubnet` and `deleteVpc` while they exist.
+- For 1.2: `createVpc` must also make the default security group and network ACL, and `normaliseTopology` must give them to VPCs in saves made since this step.
+- Pages used (docs.aws.amazon.com): vpc/userguide vpc-cidr-blocks, add-ipv4-cidr, subnet-sizing, create-subnets, subnet-deleting, configure-subnets, subnet-route-tables, create-vpc-route-table, WorkWithRouteTables,
+  Route_Replacing_Main_Table, route-tables-priority, delete-vpc, default-vpc-components, amazon-vpc-limits; EC2 API errors-overview, CreateVpc, CreateSubnet, DeleteRouteTable, DisassociateRouteTable, ReplaceRouteTableAssociation;
+  EC2 Using_Tags; CloudFormation SubnetRouteTableAssociation. Subnets row on Compare: Learn, design-guide/ip-planning.
+- Error codes come from errors-overview, which has none for an overlapping or restricted VPC block, the CIDR quota, or deleting the main table: we use InvalidParameterValue, ResourceLimitExceeded and DependencyViolation. Messages are our wording.
+- The restrictions table is applied to every block a VPC has, so once it has a 100.64.0.0/10 or public block, no more RFC 1918 blocks can be added. That is what the table says; not checked on real AWS.
+- Simplified: default quotas are fixed; "No preference" always picks eu-west-2a; no default VPC, IPv6, IPAM, tenancy, or replacing a local route's target. The last is said on screen.
+- `shell.test.ts` expected a loaded save to hold only `region`; it now also expects the three empty lists, as 0.4's notes planned. `regression.cjs` has a new part, "aws network", which builds and deletes a VPC.

@@ -280,6 +280,26 @@
       "heading": "Console Home"
     },
     {
+      "label": "Network map",
+      "address": "#/aws/map",
+      "heading": "Network map"
+    },
+    {
+      "label": "Your VPCs",
+      "address": "#/aws/vpcs",
+      "heading": "Your VPCs"
+    },
+    {
+      "label": "Subnets",
+      "address": "#/aws/subnets",
+      "heading": "Subnets"
+    },
+    {
+      "label": "Route tables",
+      "address": "#/aws/routetables",
+      "heading": "Route tables"
+    },
+    {
       "label": "Labs",
       "address": "#/labs",
       "heading": "Labs"

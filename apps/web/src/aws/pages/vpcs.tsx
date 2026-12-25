@@ -1,0 +1,126 @@
+import { useState } from "react";
+import { aws } from "@packetwalk/engine";
+import { Equivalent } from "../../shared/equivalent";
+import { awsHref } from "../../shared/nav";
+import { BladeLayout, Cmd, Empty, Essentials } from "../../shared/ui";
+import { useAwsStore } from "../store";
+import { AwsBlade, AwsNotFound, DeleteButton, Name, Refusal, ResourceLink, useAction } from "../ui";
+import { AwsMap } from "./map";
+import { CreateSubnet, SubnetTable } from "./subnets";
+
+// The default VPC AWS creates in each Region: https://docs.aws.amazon.com/vpc/latest/userguide/default-vpc-components.html
+export function VpcsPage() {
+  const { topology: t } = useAwsStore();
+  const [creating, setCreating] = useState(false);
+  return (
+    <BladeLayout home={awsHref()} crumbs={[{ label: "Your VPCs" }]} title="Your VPCs" type="Virtual private clouds in this Region" icon="i-vnet"
+      commands={<Cmd onClick={() => setCreating(true)}>Create VPC</Cmd>}>
+      <Equivalent cloud="aws" page="vpcs" />
+      {creating && <CreateVpc onClose={() => setCreating(false)} />}
+      {t.vpcs.length === 0 ? <Empty>No VPCs yet. Create one to start a network. In a real account AWS also creates a default VPC in each Region; this sandbox starts without one.</Empty> : (
+        <div className="grid-wrap">
+          <table className="grid">
+            <thead><tr><th>Name</th><th>VPC ID</th><th>IPv4 CIDR</th><th>Main route table</th><th>Subnets</th></tr></thead>
+            <tbody>
+              {t.vpcs.map((v) => (
+                <tr key={v.id}>
+                  <td><Name of={v} /></td>
+                  <td className="mono"><a href={awsHref("vpcs", v.id)}>{v.id}</a></td>
+                  <td className="mono">{v.cidrs.join(", ")}</td>
+                  <td><ResourceLink page="routetables" of={t.routeTables.find((r) => r.id === v.mainRouteTableId)} /></td>
+                  <td>{t.subnets.filter((s) => s.vpcId === v.id).length}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </BladeLayout>
+  );
+}
+
+function CreateVpc({ onClose }: { onClose: () => void }) {
+  const { error, run } = useAction();
+  const [name, setName] = useState("");
+  const [cidr, setCidr] = useState("10.0.0.0/16");
+  return (
+    <form className="panel" onSubmit={(e) => { e.preventDefault(); const id = run((t) => aws.createVpc(t, { name, cidr })); if (id) window.location.hash = awsHref("vpcs", String(id)); }}>
+      <h2>Create VPC</h2>
+      <Refusal error={error} />
+      <div className="form-grid">
+        <label>Name tag (optional)<input value={name} onChange={(e) => setName(e.target.value)} placeholder="my-vpc" /></label>
+        <label>IPv4 CIDR block<input className="mono" value={cidr} onChange={(e) => setCidr(e.target.value)} required /></label>
+      </div>
+      <p className="hint">Between /16 and /28, best from 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16. This block can't be changed later, but you can add more. A main route table is created with the VPC. IPv6 and IPAM aren't simulated.</p>
+      <div className="actions"><button className="cmd primary" type="submit">Create VPC</button><button className="cmd" type="button" onClick={onClose}>Cancel</button></div>
+    </form>
+  );
+}
+
+const TABS = [{ key: "details", label: "Details" }, { key: "subnets", label: "Subnets" }, { key: "cidrs", label: "CIDRs" }, { key: "resourcemap", label: "Resource map" }];
+
+export function VpcPage({ id, tab = "details" }: { id: string; tab?: string }) {
+  const { topology: t } = useAwsStore();
+  const { error, run, clear } = useAction();
+  const [adding, setAdding] = useState(false);
+  const vpc = t.vpcs.find((v) => v.id === id);
+  if (!vpc) return <AwsNotFound what="VPC" page="vpcs" list="Your VPCs" />;
+  const subnets = t.subnets.filter((s) => s.vpcId === id);
+  const tables = t.routeTables.filter((r) => r.vpcId === id);
+  return (
+    <AwsBlade page="vpcs" list="Your VPCs" resource={vpc} type="VPC" icon="i-vnet" tabs={TABS} tab={tab}
+      actions={<DeleteButton label="Delete VPC" back={awsHref("vpcs")} run={run} action={(d) => aws.deleteVpc(d, id)}
+        confirmText={`Delete ${aws.labelOf(vpc)}? Its ${subnets.length} subnet(s) and ${tables.length} route table(s) are deleted with it, as in the AWS console.`} />}>
+      <Refusal error={error} onDismiss={clear} />
+      {tab === "details" && (
+        <Essentials rows={[
+          ["VPC ID", <span className="mono">{vpc.id}</span>],
+          ["IPv4 CIDR (primary)", <span className="mono">{vpc.cidrs[0]}</span>],
+          ["Secondary CIDRs", <a href={awsHref("vpcs", id, "cidrs")}>{vpc.cidrs.slice(1).join(", ") || "None"}</a>],
+          ["Main route table", <ResourceLink page="routetables" of={tables.find((r) => r.id === vpc.mainRouteTableId)} />],
+          ["Subnets", <a href={awsHref("vpcs", id, "subnets")}>{subnets.length}</a>],
+          ["Route tables", tables.length],
+          ["Amazon DNS server", <span className="mono">{aws.dnsServerIp(vpc)}</span>],
+        ]} />
+      )}
+      {tab === "subnets" && (
+        <>
+          <div className="commandbar"><Cmd onClick={() => setAdding(true)}>Create subnet</Cmd></div>
+          {adding && <CreateSubnet vpcId={id} onClose={() => setAdding(false)} />}
+          <SubnetTable subnets={subnets} />
+        </>
+      )}
+      {tab === "cidrs" && <Cidrs vpc={vpc} />}
+      {tab === "resourcemap" && <AwsMap vpcs={[vpc]} />}
+    </AwsBlade>
+  );
+}
+
+function Cidrs({ vpc }: { vpc: aws.Vpc }) {
+  const { error, run } = useAction();
+  const [cidr, setCidr] = useState("");
+  return (
+    <>
+      <Refusal error={error} />
+      <div className="grid-wrap">
+        <table className="grid">
+          <thead><tr><th>IPv4 CIDR</th><th>Type</th><th><span className="sr-only">Actions</span></th></tr></thead>
+          <tbody>
+            {vpc.cidrs.map((c, i) => (
+              <tr key={c}>
+                <td className="mono">{c}</td><td>{i === 0 ? "Primary" : "Secondary"}</td>
+                <td><button type="button" className="link" aria-label={`Remove ${c}`} onClick={() => run((t) => aws.disassociateVpcCidr(t, vpc.id, c))}>Remove</button></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <form className="panel" onSubmit={(e) => { e.preventDefault(); if (run((t) => aws.associateVpcCidr(t, vpc.id, cidr))) setCidr(""); }}>
+        <h2>Add new IPv4 CIDR</h2>
+        <label>IPv4 CIDR block<input className="mono" value={cidr} onChange={(e) => setCidr(e.target.value)} placeholder="10.1.0.0/16" required /></label>
+        <p className="hint">Every route table in the VPC gets a local route for it. Which ranges you can add depends on the ones you have: a VPC in 10.0.0.0/8 can't add 192.168.0.0/16, for example.</p>
+        <div className="actions"><button className="cmd primary" type="submit">Add CIDR</button></div>
+      </form>
+    </>
+  );
+}
