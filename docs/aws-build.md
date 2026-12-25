@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 5.2 by 1fc453ea at 2026-12-25T12:12:52Z
+Claim: none
 
 ## Claiming a step
 
@@ -192,8 +192,11 @@ Vendor docs, for every step:
   type), TCP and HTTP health checks. Set `built` on the `nlb` row of `crosswalk.ts`, and give it the page it ends up on.
   Done when: tests cover a target's security group with preservation on and off, and a zone without a healthy target.
 - [x] **5.1c Lab.** "Every target is unhealthy behind the ALB", with a gallery network (pairs with "The application gateway returns 502").
-- [ ] **5.2 AWS WAF and CloudFront.** Web ACLs with priority, count and block, a small simulated managed rule group, on an ALB or
-  CloudFront; CloudFront origins and behaviours. Reuse the Azure WAF matching through `shared`.
+- [x] **5.2a AWS WAF on load balancers.** (5.2 was split.) Regional web ACLs with priority, Allow, Block and Count, IP sets, part of two AWS managed rule groups with overrides, on an Application Load Balancer.
+  Request parsing and attack patterns shared with the Azure WAF through `shared/http.ts`.
+- [ ] **5.2b CloudFront.** Distributions with origins (an ALB, an S3 bucket) and cache behaviours by path, the default domain name, 502 and 504 for an origin that can't be reached, a web ACL for CloudFront (its own scope, in us-east-1), and keeping people from going
+  round it: a custom origin header that a listener rule or web ACL checks, and CloudFront's managed prefix list in the ALB's security group. Set `built` on the `cdn` row of `crosswalk.ts`.
+  Done when: tests cover the order of behaviours, a blocked request at the edge, an unreachable origin, and an ALB that only takes requests through CloudFront.
 - [ ] **5.3 Network Firewall.** Firewall endpoints per AZ, stateless then stateful rule groups, domain lists, central inspection VPC on the
   TGW with appliance mode, and symmetric routing. Lab "Inspect traffic between VPCs".
 
@@ -632,3 +635,19 @@ client's address. `AwsWalkRequest.flow` counts connections, so that targets take
 - "Let the load balancer in" ticks when both nodes can open TCP 80 to both servers, so the public subnets' blocks work as sources too. "Check a page that exists" also takes giving both servers the page, but not 404 as a success code. Both are tested.
 - Ids of the load balancer and the target group in templates are 16 hexadecimal digits without a prefix, as the end of an ARN.
 - Pages compared (docs.aws.amazon.com, elasticloadbalancing/latest/application): target-group-health-checks, load-balancer-troubleshooting, target-group-register-targets. Read with WebFetch, from copies up to six days old.
+
+**5.2a AWS WAF on load balancers (2026-12-25).** Engine: `aws/waf.ts` (web ACLs, rules, IP sets, associations, capacity) and `aws/wafInspection.ts` (`inspectRequest`, `statementMatches`, `MANAGED_RULE_GROUPS`). The association is `LoadBalancer.webAclId`. `answerRequest` in `loadBalancing.ts` inspects first: a block is a 403 with `answer.waf`, without a target.
+`BalancerRequest.details` carries method, headers and body, from curl and from the Test tab, which only shows its two new fields when there's a web ACL. Tests: `test/aws/waf.test.ts`. Web: `pages/webAcls.tsx` (both kinds of page), a row on the load balancer, "+ WAF" on the map. `regression.cjs`: "aws waf", from a save without web ACLs.
+- `shared/http.ts` took the request parsing and three attack patterns out of `azure/waf.ts`, unchanged; Azure's tests pass unmodified.
+- For 5.2b: `WebAcl` has no scope yet, because all are regional. One for CloudFront can't be used on a load balancer, nor the reverse, and IP sets have a scope too. The body limit is 16 KB there. `inspectRequest` needs only a request and the client's address.
+- A lab would fit in the group `aws-delivery` ("tune a false positive with Count", pairs with `waf-detection`). It isn't a step in this file. The marks are there already: `http:<source>:<load balancer id>:403`.
+- Pages used (docs.aws.amazon.com): waf/latest/developerguide web-acl-processing-order, web-acl-rule-actions, waf-rule-action, web-acl-default-action, web-acl-rule-group-override-options, web-acl-creating, web-acl-associating-aws-resource, waf-ip-set-managing, waf-managed-rule-groups, aws-managed-rule-groups-baseline, aws-managed-rule-groups-use-case,
+  waf-rule-statements-match, waf-rule-statement-fields-list, waf-rule-statement-transformation, waf-oversize-request-components, waf-rule-statement-type-string-match, -ipset-match, -sqli-match, -xss-match, -and, -not and -managed-rule-group, aws-waf-capacity-units, limits; waf/latest/APIReference CreateWebACL, DeleteWebACL, AssociateWebACL, CreateIPSet, Rule,
+  VisibilityConfig; elasticloadbalancing/latest/application load-balancer-integrations, load-balancer-troubleshooting, load-balancer-access-logs; CloudFormation WAFv2 WebACL (Rule, Statement, ByteMatchStatement, SqliMatchStatement, FieldToMatch, ManagedRuleGroupStatement, VisibilityConfig), WebACLAssociation, IPSet; Learn, custom-waf-rules-overview.
+  Terraform's wafv2 arguments in `@pulumi/aws` 7.58. cfn-lint accepts the export (only W3010). Read with WebFetch, from copies up to ten weeks old.
+- The docs disagree: CloudFormation's WebACL page says a web ACL holds 1,500 WCUs, the quota page and aws-waf-capacity-units 5,000 (5,000 here).
+- Not settled by the docs: whether AWS WAF comes before a listener's fixed response (here it does, and the Rules tab says so); what associating a second web ACL does (refused here, asking to disassociate first); two rules with one name (refused); whether URL_DECODE makes a + a space (it does here); whether query parameters are decoded before a statement without a
+  transformation sees them (they aren't here, as with the path); the order and transformations of managed rules (the page's order, decoded).
+- Simplified, and mostly said on screen: capacity is the plain sum, which AWS can come in under; managed rules catch only documented examples and classic attacks, and only some rules are there; changes work at once; the body's oversize handling is always Continue. The limit of 50 reference statements counts IP sets only.
+  Not simulated: rate-based, regex, size, country, ASN and label statements, OR and deeper nesting, scope-down statements, CAPTCHA, Challenge and Monetize, custom responses and headers, forwarded addresses, rule groups of your own, logging, fail open, IPv6.
+- `shell.test.ts` expects the two new empty lists, as in earlier steps.

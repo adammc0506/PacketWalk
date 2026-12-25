@@ -27,6 +27,8 @@ export function awsSearch(q: string, t: aws.AwsTopology = aws.emptyTopology()): 
     ...resources("instances", "Instance", t.instances, (i: aws.Instance) => [i.networkInterface.id, i.networkInterface.privateIp, i.networkInterface.autoPublicIp ?? "", aws.privateDnsName(i), aws.publicDnsName(t, i) ?? ""]),
     ...resources("loadbalancers", "Load balancer", t.loadBalancers, (l: aws.LoadBalancer) => [l.name, aws.loadBalancerDnsName(l), ...l.interfaces.flatMap((n) => [n.id, n.privateIp, n.publicIp ?? ""])]),
     ...resources("targetgroups", "Target group", t.targetGroups, (g: aws.TargetGroup) => [g.name]),
+    ...resources("webacls", "Web ACL", t.webAcls, (a: aws.WebAcl) => [a.name, ...a.rules.map((r) => r.name)]),
+    ...resources("ipsets", "IP set", t.ipSets, (s: aws.IpSet) => [s.name, ...s.addresses]),
     ...resources("securitygroups", "Security group", t.securityGroups, (g: aws.SecurityGroup) => [g.name, g.description]),
     ...resources("networkacls", "Network ACL", t.networkAcls),
     ...resources("prefixlists", "Prefix list", t.prefixLists, (p: aws.PrefixList) => [p.name, ...p.entries.map((e) => e.cidr)]),

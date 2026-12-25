@@ -1,10 +1,12 @@
 // What load balancers do: which targets are healthy, which rule a request matches, and what comes back.
 // A Network Load Balancer passes the client's connection on to a target, so there it's all one packet walk (`throughNetworkLoadBalancer` in walk.ts), with the target `targetsFor` gives. An Application Load Balancer ends the client's connection and makes one of its own to a target ("the load balancer maintains two connections": application-load-balancers.html), so each half is a packet walk of its own.
 // Pages without a full address are in https://docs.aws.amazon.com/elasticloadbalancing/latest/application/, and those that start with network/ are in https://docs.aws.amazon.com/elasticloadbalancing/latest/
+import type { WebRequest } from "../shared/http";
 import { webStatus } from "./instances";
 import { balancerOf, crossesZones, groupsUsed, isNetwork, loadBalancerSubnets, parseMatcher, targetZone } from "./loadBalancers";
 import { labelOf, shownName, type AwsTopology, type Listener, type ListenerAction, type ListenerRule, type LoadBalancer, type TargetGroup } from "./topology";
-import { walk, type AwsTrace, type AwsWalkRequest } from "./walk";
+import { browserRequest, inspectRequest, type WafVerdict } from "./wafInspection";
+import { INTERNET_CLIENT_IP, walk, type AwsTrace, type AwsWalkRequest } from "./walk";
 
 export interface Target { id: string; port: number }
 
@@ -124,6 +126,20 @@ export interface LoadBalancerAnswer {
   why: string;
   /** The load balancer's own connection to the target. */
   backend?: { request: AwsWalkRequest; trace: AwsTrace };
+  /** What AWS WAF made of the request, when the load balancer has a web ACL. After a block there was no rule or target: `action` is then what the request would have got. */
+  waf?: WafVerdict;
+}
+
+/** An HTTP request for a load balancer. */
+export interface BalancerRequest {
+  host: string;
+  uri: string;
+  /** The requests before this one, for round robin. */
+  turn?: number;
+  /** Method, headers and body, for AWS WAF. Absent: a GET by a browser. */
+  details?: Partial<WebRequest>;
+  /** The client's address as the load balancer sees it, for AWS WAF. */
+  clientIp?: string;
 }
 
 /** The body a simulated web server sends. */
@@ -133,14 +149,21 @@ export const webBody = (name: string, status: number): string => (status === 200
  * What a load balancer does with an HTTP request that reached one of its nodes. `turn` counts the requests before this one, for round robin, "the default routing algorithm" (https://docs.aws.amazon.com/elasticloadbalancing/latest/userguide/how-elastic-load-balancing-works.html).
  * Cross-zone load balancing is "always enabled at the load balancer level" (same page), so a node uses the targets in every enabled zone, unless the target group has it off.
  */
-export function answerRequest(t: AwsTopology, eni: string, port: number, { host, uri, turn = 0 }: { host: string; uri: string; turn?: number }): LoadBalancerAnswer | undefined {
+export function answerRequest(t: AwsTopology, eni: string, port: number, { host, uri, turn = 0, details, clientIp = INTERNET_CLIENT_IP }: BalancerRequest): LoadBalancerAnswer | undefined {
   const loadBalancer = t.loadBalancers.find((l) => l.interfaces.some((n) => n.id === eni));
   const listener = loadBalancer?.listeners.find((x) => x.port === port && x.protocol === "HTTP");
   if (!loadBalancer || !listener) return undefined;
   const rule = matchListenerRule(listener, host, uri);
   const action = rule?.action ?? listener.defaultAction;
   const by = `${loadBalancer.name}: ${rule ? `rule ${rule.priority}` : "the default rule"} of HTTP:${port}`;
-  const own = (status: number, why: string, more: Partial<LoadBalancerAnswer> = {}): LoadBalancerAnswer => ({ loadBalancer, listener, ...(rule ? { rule } : {}), action, status, body: statusLine(status), from: "load balancer", why: `${by} ${why}`, ...more });
+  // "The load balancer forwarded the request to AWS WAF to determine whether the request should be forwarded to the target" (load-balancer-access-logs.html, `waf`). A blocked one gets "HTTP 403: Forbidden" (load-balancer-troubleshooting.html).
+  // The docs don't say whether AWS WAF also comes before a fixed response. Here it always goes first, and the web ACL's page says so.
+  const webAcl = t.webAcls.find((a) => a.id === loadBalancer.webAclId);
+  const waf = webAcl && inspectRequest(t, webAcl, browserRequest(host, uri, { ...details, uri, headers: { ...details?.headers, host } }), clientIp);
+  const seen = waf ? { waf } : {};
+  if (waf?.action === "block") return { loadBalancer, listener, action, status: 403, body: statusLine(403), from: "load balancer", why: `${waf.why} The request goes no further.`, ...seen };
+  const passed = waf ? `${waf.why} ` : "";
+  const own = (status: number, why: string, more: Partial<LoadBalancerAnswer> = {}): LoadBalancerAnswer => ({ loadBalancer, listener, ...(rule ? { rule } : {}), action, status, body: statusLine(status), from: "load balancer", why: `${passed}${by} ${why}`, ...seen, ...more });
   if (action.type === "fixed-response") return own(Number(action.statusCode), "returns a fixed response, without a target.", { body: action.messageBody });
   const g = t.targetGroups.find((x) => x.id === action.targetGroupId)!;
   const { inReach, healthy, pool } = targetsFor(t, loadBalancer, g, eni);
@@ -163,7 +186,7 @@ export function answerRequest(t: AwsTopology, eni: string, port: number, { host,
   if (!at) return own(502, `${chosen} Not simulated: ${request.destinationIp} isn't an instance, so PacketWalk doesn't know what it answers.`, more);
   const status = webStatus(at, uri);
   // "Application Load Balancers [...] automatically add X-Forwarded-For, X-Forwarded-Proto, and X-Forwarded-Port headers to the request" (how-elastic-load-balancing-works.html).
-  return { loadBalancer, listener, ...(rule ? { rule } : {}), action, status, body: webBody(shownName(at) || at.id, status), from: "target", why: `${by} ${chosen} It sees ${node.privateIp}, the load balancer's node, as the client. The real client's address is in the X-Forwarded-For header.`, ...more };
+  return { loadBalancer, listener, ...(rule ? { rule } : {}), action, status, body: webBody(shownName(at) || at.id, status), from: "target", ...seen, why: `${passed}${by} ${chosen} It sees ${node.privateIp}, the load balancer's node, as the client. The real client's address is in the X-Forwarded-For header.`, ...more };
 }
 
 /** Both connections as one trace, for the map and the terminal. The second one decides whether it worked. */
@@ -173,8 +196,8 @@ function joined(front: AwsTrace, back: AwsTrace): AwsTrace {
 }
 
 /** An HTTP request over a connection that was tested. `answer` is there when a load balancer took it. */
-export function throughLoadBalancer(t: AwsTopology, request: AwsWalkRequest, trace: AwsTrace, http: { host: string; uri: string; turn?: number }): { trace: AwsTrace; answer?: LoadBalancerAnswer } {
-  const answer = trace.ok && trace.loadBalancer && request.protocol === "tcp" ? answerRequest(t, trace.loadBalancer.eni, request.port, http) : undefined;
+export function throughLoadBalancer(t: AwsTopology, request: AwsWalkRequest, trace: AwsTrace, http: BalancerRequest): { trace: AwsTrace; answer?: LoadBalancerAnswer } {
+  const answer = trace.ok && trace.loadBalancer && request.protocol === "tcp" ? answerRequest(t, trace.loadBalancer.eni, request.port, { ...http, clientIp: trace.loadBalancer.sourceIp }) : undefined;
   return answer ? { trace: answer.backend ? joined(trace, answer.backend.trace) : trace, answer } : { trace };
 }
 
@@ -189,7 +212,7 @@ export function connectToLoadBalancer(t: AwsTopology, l: LoadBalancer, { source,
 }
 
 /** An HTTP request to an Application Load Balancer, from an instance or from `INTERNET`: what a browser would do with its DNS name. */
-export function requestToLoadBalancer(t: AwsTopology, l: LoadBalancer, { source, port, zone, ...http }: { source: string; port: number; zone?: string; host: string; uri: string; turn?: number }): { request: AwsWalkRequest; trace: AwsTrace; answer?: LoadBalancerAnswer } {
+export function requestToLoadBalancer(t: AwsTopology, l: LoadBalancer, { source, port, zone, ...http }: { source: string; port: number; zone?: string } & BalancerRequest): { request: AwsWalkRequest; trace: AwsTrace; answer?: LoadBalancerAnswer } {
   const node = nodeFor(t, l, zone);
   const request: AwsWalkRequest = { source, destinationIp: node.publicIp ?? node.privateIp, protocol: "tcp", port };
   return { request, ...throughLoadBalancer(t, request, walk(t, request), http) };

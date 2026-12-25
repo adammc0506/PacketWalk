@@ -168,7 +168,7 @@ export function runAwsCommand(t: AwsTopology, instanceId: string, line: string, 
       const connection = tcp(to.ip, c.port);
       const trying = c.verbose ? [`*   Trying ${to.ip}:${c.port}...`] : [];
       // The name in the URL is the Host header, unless -H gives another.
-      const { trace: tr, answer } = throughLoadBalancer(t, connection.request, connection.trace, { host: c.request.headers.host ?? c.host, uri: c.request.uri, turn });
+      const { trace: tr, answer } = throughLoadBalancer(t, connection.request, connection.trace, { host: c.request.headers.host ?? c.host, uri: c.request.uri, turn, details: c.request });
       const done = { request: connection.request, trace: tr };
       if (answer) {
         if (c.scheme === "https") return { test: connection, lines: [...trying, note(`the listener on port ${c.port} takes HTTP, not HTTPS. HTTPS listeners, which need a certificate, aren't simulated. Use http://.`)] };

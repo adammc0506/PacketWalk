@@ -59,6 +59,11 @@ export const AWS_MENU: MenuGroup[] = [
     link("securitygroups", "Security groups", "i-sg"),
     link("networkacls", "Network ACLs", "i-acl"),
   ] },
+  // "In the navigation pane, choose IP sets": https://docs.aws.amazon.com/waf/latest/developerguide/waf-ip-set-managing.html
+  { id: "waf", label: "AWS WAF", links: [
+    link("webacls", "Web ACLs", "i-waf"),
+    link("ipsets", "IP sets", "i-pl"),
+  ] },
   // "Open the Network Manager console", then "In the navigation pane, choose Reachability Analyzer": https://docs.aws.amazon.com/vpc/latest/reachability/getting-started.html
   { id: "networkmanager", label: "Network Manager", links: [
     link("reachability", "Reachability Analyzer", "i-watch"),

@@ -127,6 +127,8 @@ export const LONE_GROUP_TEXT = (g: TargetGroup): string => `Left out: the target
 export const GONE_TARGETS_TEXT = (g: TargetGroup, n: number): string => `Left out: ${n} target${n > 1 ? "s" : ""} of the target group ${commentText(g)}, whose instance was terminated.`;
 /** "If the IP address is outside the VPC, this parameter is required": https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-elasticloadbalancingv2-targetgroup-targetdescription.html (AvailabilityZone) */
 export const targetZoneValue = (t: AwsTopology, g: TargetGroup, target: { id: string; port: number }): "all" | undefined => (g.targetType === "ip" && !targetZone(t, g, target) ? "all" : undefined);
+/** Metric names "reserved for AWS WAF, for example `All` and `Default_Action`" can't be used: https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-wafv2-webacl-visibilityconfig.html. Otherwise the metric has the name of its web ACL or rule. */
+export const wafMetric = (name: string): string => (["all", "default_action"].includes(name.toLowerCase()) ? `${name}-metric` : name);
 export const BUCKET_TEXT = "No two AWS accounts can have a bucket with the same name, so change any name below that turns out to be taken.";
 
 const traffic = ({ protocol, from, to }: TrafficMatch) => [protocol, from, to];

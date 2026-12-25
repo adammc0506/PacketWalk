@@ -418,6 +418,16 @@
       "heading": "Network ACLs"
     },
     {
+      "label": "Web ACLs",
+      "address": "#/aws/webacls",
+      "heading": "Web ACLs"
+    },
+    {
+      "label": "IP sets",
+      "address": "#/aws/ipsets",
+      "heading": "IP sets"
+    },
+    {
       "label": "Reachability Analyzer",
       "address": "#/aws/reachability",
       "heading": "Reachability Analyzer"

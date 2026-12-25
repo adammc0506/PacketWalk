@@ -2,9 +2,9 @@
 // https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/ (vpc, vpc_ipv4_cidr_block_association, subnet, internet_gateway, eip, nat_gateway,
 // route_table, default_route_table, route, route_table_association, security_group, default_security_group, vpc_security_group_ingress_rule and _egress_rule, network_acl,
 // default_network_acl, ec2_managed_prefix_list, vpc_dhcp_options, vpc_dhcp_options_association, vpc_peering_connection, ec2_transit_gateway, ec2_transit_gateway_vpc_attachment,
-// ec2_transit_gateway_route_table, _route_table_association, _route_table_propagation and _route, route53_zone, route53_record, vpc_endpoint, route53_resolver_endpoint, route53_resolver_rule, route53_resolver_rule_association, lb, lb_target_group, lb_target_group_attachment, lb_listener, lb_listener_rule, s3_bucket, instance and ec2_instance_state), and the data source ec2_managed_prefix_list.
+// ec2_transit_gateway_route_table, _route_table_association, _route_table_propagation and _route, route53_zone, route53_record, vpc_endpoint, route53_resolver_endpoint, route53_resolver_rule, route53_resolver_rule_association, lb, lb_target_group, lb_target_group_attachment, lb_listener, lb_listener_rule, wafv2_ip_set, wafv2_web_acl, wafv2_web_acl_association, s3_bucket, instance and ec2_instance_state), and the data source ec2_managed_prefix_list.
 import { cidrCovers } from "./cidr";
-import { balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
+import { balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, wafMetric, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
 import { peeringDns } from "./dns";
 import { vpcsOfZone } from "./hostedZones";
 import { vpcsOfRule } from "./resolver";
@@ -14,7 +14,7 @@ import { isDefaultGroup } from "./securityGroups";
 import { isAwsManagedList, serviceOf } from "./services";
 import { policyDocument } from "./vpcEndpoints";
 import { attachmentBetween } from "./transitGateways";
-import { gatewayEndpoints, interfaceEndpoints, REGION, type AwsTopology, type Direction, type ListenerAction, type NetworkAcl, type NetworkAclEntry, type Resource, type Route, type SecurityGroup, type SecurityGroupRule, type Tag } from "./topology";
+import { gatewayEndpoints, interfaceEndpoints, REGION, type AwsTopology, type Direction, type ListenerAction, type NetworkAcl, type NetworkAclEntry, type Resource, type Route, type SecurityGroup, type SecurityGroupRule, type Tag, type WafAction, type WafStatement } from "./topology";
 
 /** `${` and `%{` start a template in a quoted string; doubling the first character writes them as they are: https://developer.hashicorp.com/terraform/language/expressions/strings */
 const str = (s: string): string => JSON.stringify(s).replace(/([$%])\{/g, "$1$1{");
@@ -30,6 +30,7 @@ function hcl(items: Item[], indent: number): string[] {
   const multiline = (i: Item) => !Array.isArray(i) || String(i[1]).includes("\n");
   return shown.flatMap((item, at) => {
     if ("comment" in item) return [`${pad}# ${item.comment}`];
+    if ("block" in item && !item.items.length) return [`${pad}${item.block} {}`];
     if ("block" in item) return [...(at ? [""] : []), `${pad}${item.block} {`, ...hcl(item.items, indent + 2), `${pad}}`];
     let from = at, to = at;
     while (from > 0 && !multiline(item) && !multiline(shown[from - 1])) from--;
@@ -45,6 +46,22 @@ const tagsOf = (tags: Tag[]): Item => ["tags", tags.length ? `{\n${tags.map((g) 
 /** Letters, digits, underscores and hyphens, not starting with a digit: https://developer.hashicorp.com/terraform/language/syntax/configuration */
 const identifier = (wish: string): string => { const name = wish.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, ""); return /^[a-z]/.test(name) ? name : `r_${name}`; };
 
+/** The same as `allOf` in cloudformation.ts, as nested blocks. */
+function wafStatement(statements: WafStatement[], arnOf: (ipSetId: string) => string): Item {
+  const statement = (block: string, items: Item[]): Item => ({ block: "statement", items: [{ block, items }] });
+  const one = (s: WafStatement): Item => {
+    if (s.type === "ip-set") return statement("ip_set_reference_statement", [["arn", arnOf(s.ipSetId)]]);
+    const c = s.component;
+    const field: Item = { block: { "uri-path": "uri_path", "query-string": "query_string", "all-query-arguments": "all_query_arguments", method: "method", body: "body", "single-header": "single_header", "single-query-argument": "single_query_argument" }[c.type],
+      // The provider wants a header's name in lower case (wafv2_web_acl page).
+      items: "name" in c ? [["name", str(c.name.toLowerCase())]] : c.type === "body" ? [["oversize_handling", str("CONTINUE")]] : [] };
+    const inspect: Item[] = [{ block: "field_to_match", items: [field] }, ...(s.transformations.length ? s.transformations : ["NONE"]).map((type, priority): Item => ({ block: "text_transformation", items: [["priority", priority], ["type", str(type)]] }))];
+    return s.type === "string" ? statement("byte_match_statement", [["positional_constraint", str(s.match)], ["search_string", str(s.search)], ...inspect]) : s.type === "sql-injection" ? statement("sqli_match_statement", [["sensitivity_level", str("LOW")], ...inspect]) : statement("xss_match_statement", inspect);
+  };
+  const all = statements.map((s) => (s.negated ? statement("not_statement", [one(s)]) : one(s)));
+  return all.length > 1 ? statement("and_statement", all) : all[0];
+}
+
 export function toTerraform(topology: AwsTopology): string {
   const t: AwsTopology = { ...topology, securityGroups: topology.securityGroups.map((g) => liveRules(topology, g)) };
   // An identifier has to be unique for its resource type only.
@@ -54,7 +71,7 @@ export function toTerraform(topology: AwsTopology): string {
     tgw = names("aws_ec2_transit_gateway", "tgw"), tgwAttachment = names("aws_ec2_transit_gateway_vpc_attachment", "attachment"), tgwTable = names("aws_ec2_transit_gateway_route_table", "tgw_rtb"),
     table = names("aws_route_table", "rtb"), mainTable = names("aws_default_route_table", "main"), group = names("aws_security_group", "group"), defaultGroup = names("aws_default_security_group", "default"),
     endpoint = names("aws_vpc_endpoint", "endpoint"), bucket = names("aws_s3_bucket", "bucket"), resolver = names("aws_route53_resolver_endpoint", "resolver"), rule = names("aws_route53_resolver_rule", "rule"),
-    balancer = names("aws_lb", "lb"), targetGroup = names("aws_lb_target_group", "targets"), listener = names("aws_lb_listener", "listener"),
+    balancer = names("aws_lb", "lb"), targetGroup = names("aws_lb_target_group", "targets"), listener = names("aws_lb_listener", "listener"), webAcl = names("aws_wafv2_web_acl", "web_acl"), ipSet = names("aws_wafv2_ip_set", "ip_set"),
     acl = names("aws_network_acl", "acl"), defaultAcl = names("aws_default_network_acl", "default");
   const vpcOf = (vpcId: string) => vpc(t.vpcs.find((v) => v.id === vpcId)!);
 
@@ -316,6 +333,24 @@ export function toTerraform(topology: AwsTopology): string {
         ...(r.paths.length ? [{ block: "condition", items: [{ block: "path_pattern", items: [["values", refs(r.paths.map(str))]] }] } as Item] : []),
       ]);
     }
+  }
+  // -- AWS WAF
+  for (const x of t.ipSets) resource(ipSet(x), [["name", str(x.name)], ["scope", str("REGIONAL")], ["ip_address_version", str("IPV4")], ["addresses", refs(x.addresses.map(str))], tagsOf(x.tags)]);
+  const doing = (block: string, to: WafAction | "none"): Item => ({ block, items: [{ block: to, items: [] }] });
+  const visibility = (name: string): Item => ({ block: "visibility_config", items: [["cloudwatch_metrics_enabled", true], ["metric_name", str(wafMetric(name))], ["sampled_requests_enabled", true]] });
+  for (const a of t.webAcls) resource(webAcl(a), [
+    ["name", str(a.name)], ["scope", str("REGIONAL")], tagsOf(a.tags), doing("default_action", a.defaultAction),
+    ...a.rules.map((r): Item => ({ block: "rule", items: [
+      ["name", str(r.name)], ["priority", r.priority],
+      ...(r.type === "own" ? [doing("action", r.action), wafStatement(r.statements, (id) => `${ipSet(t.ipSets.find((x) => x.id === id)!)}.arn`)]
+        : [doing("override_action", r.overrideToCount ? "count" : "none"), { block: "statement", items: [{ block: "managed_rule_group_statement", items: [["vendor_name", str("AWS")], ["name", str(r.group)], ...Object.entries(r.ruleActions).map(([name, to]): Item => ({ block: "rule_action_override", items: [["name", str(name)], doing("action_to_use", to)] }))] }] } as Item]),
+      visibility(r.name),
+    ] })),
+    visibility(a.name),
+  ]);
+  for (const l of t.loadBalancers) {
+    const a = t.webAcls.find((x) => x.id === l.webAclId);
+    if (a) resource(`aws_wafv2_web_acl_association.${balancer(l).split(".")[1]}`, [["resource_arn", `${balancer(l)}.arn`], ["web_acl_arn", `${webAcl(a)}.arn`]]);
   }
   if (t.buckets.length) comment(BUCKET_TEXT);
   for (const b of t.buckets) resource(bucket(b), [["bucket", str(b.id)], tagsOf(b.tags)]);

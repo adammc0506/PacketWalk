@@ -8,9 +8,10 @@
 // And aws-resource-route53resolver-resolverendpoint.html, -resolverrule.html (with aws-properties-route53resolver-resolverrule-targetaddress.html) and -resolverruleassociation.html.
 // And aws-resource-elasticloadbalancingv2-loadbalancer.html, -targetgroup.html (with aws-properties-elasticloadbalancingv2-targetgroup-targetdescription.html), -listener.html (with aws-properties-elasticloadbalancingv2-listener-action.html) and
 // -listenerrule.html (with aws-properties-elasticloadbalancingv2-listenerrule-rulecondition.html).
+// And aws-resource-wafv2-webacl.html (with aws-properties-wafv2-webacl-rule.html, -statement.html, -bytematchstatement.html, -sqlimatchstatement.html, -fieldtomatch.html, -managedrulegroupstatement.html and -visibilityconfig.html), -webaclassociation.html and -ipset.html.
 // Functions are written in full (`Ref:`, `Fn::GetAtt:`), not as `!Ref`, because our YAML reader has no tags.
 import { cidrCovers } from "./cidr";
-import { balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
+import { balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, wafMetric, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
 import { peeringDns } from "./dns";
 import { vpcsOfZone } from "./hostedZones";
 import { vpcsOfRule } from "./resolver";
@@ -21,13 +22,16 @@ import { isDefaultGroup } from "./securityGroups";
 import { isAwsManagedList, serviceOf } from "./services";
 import { policyDocument } from "./vpcEndpoints";
 import { attachmentBetween } from "./transitGateways";
-import { gatewayEndpoints, interfaceEndpoints, REGION, type AwsTopology, type Direction, type ListenerAction, type LoadBalancer, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Resource, type RulePeer, type SecurityGroup, type SecurityGroupRule, type Tag, type TargetGroup, type TrafficMatch } from "./topology";
+import { gatewayEndpoints, interfaceEndpoints, REGION, type AwsTopology, type Direction, type ListenerAction, type LoadBalancer, type NetworkAcl, type NetworkAclEntry, type OperatingSystem, type Resource, type RulePeer, type SecurityGroup, type SecurityGroupRule, type Tag, type TargetGroup, type TrafficMatch, type WafAction, type WafStatement } from "./topology";
 
 type Yaml = string | number | boolean | Yaml[] | { [key: string]: Yaml | undefined };
 
 /** Plain only when no YAML reader could take it for something else; quoted (as in JSON) otherwise. */
 const scalar = (v: string | number | boolean): string =>
   typeof v !== "string" ? String(v) : /^[A-Za-z][A-Za-z0-9:./_-]*[A-Za-z0-9]$/.test(v) && !/^(true|false|yes|no|on|off|null)$/i.test(v) ? v : JSON.stringify(v);
+
+/** A list that has to be there although it's empty. Other empty lists are left out. */
+const NO_ITEMS: Yaml[] = [];
 
 function toYaml(value: Yaml, indent: number): string[] {
   const pad = " ".repeat(indent);
@@ -38,7 +42,9 @@ function toYaml(value: Yaml, indent: number): string[] {
   });
   if (typeof value !== "object") return [pad + scalar(value)];
   return Object.entries(value).flatMap(([key, v]) => {
+    if (v === NO_ITEMS) return [`${pad}${key}: []`];
     if (v === undefined || (Array.isArray(v) && !v.length)) return [];
+    if (typeof v === "object" && !Array.isArray(v) && !Object.keys(v).length) return [`${pad}${key}: {}`];
     return typeof v === "object" ? [`${pad}${key}:`, ...toYaml(v, indent + 2)] : [`${pad}${key}: ${scalar(v)}`];
   });
 }
@@ -61,6 +67,20 @@ function groupAttributes(g: TargetGroup): Yaml {
   return list.filter(([, on]) => on !== undefined).map(([Key, on]) => ({ Key, Value: String(on) }));
 }
 
+/** A rule's statement. Two or more go in an AndStatement, a negated one in a NotStatement. `None` is a transformation too: one is required (-bytematchstatement.html). */
+function allOf(statements: WafStatement[], arnOf: (ipSetId: string) => Yaml): Yaml {
+  const one = (s: WafStatement): Yaml => {
+    if (s.type === "ip-set") return { IPSetReferenceStatement: { Arn: arnOf(s.ipSetId) } };
+    const c = s.component;
+    const field: Yaml = c.type === "single-header" ? { SingleHeader: { Name: c.name } } : c.type === "single-query-argument" ? { SingleQueryArgument: { Name: c.name } } : c.type === "body" ? { Body: { OversizeHandling: "CONTINUE" } }
+      : { [{ "uri-path": "UriPath", "query-string": "QueryString", "all-query-arguments": "AllQueryArguments", method: "Method" }[c.type]]: {} };
+    const inspect = { FieldToMatch: field, TextTransformations: (s.transformations.length ? s.transformations : ["NONE"]).map((Type, Priority) => ({ Priority, Type })) };
+    return s.type === "string" ? { ByteMatchStatement: { ...inspect, PositionalConstraint: s.match, SearchString: s.search } } : s.type === "sql-injection" ? { SqliMatchStatement: { ...inspect, SensitivityLevel: "LOW" } } : { XssMatchStatement: inspect };
+  };
+  const all = statements.map((s) => (s.negated ? { NotStatement: { Statement: one(s) } } : one(s)));
+  return all.length > 1 ? { AndStatement: { Statements: all } } : all[0];
+}
+
 export function toCloudFormation(topology: AwsTopology): string {
   const t: AwsTopology = { ...topology, securityGroups: topology.securityGroups.map((g) => liveRules(topology, g)) };
   const unique = uniqueNames(logicalId);
@@ -68,7 +88,7 @@ export function toCloudFormation(topology: AwsTopology): string {
   unique("InstanceType");
   const listParameters = new Map(managedListsUsed(t).map((s) => [s.list.id, { name: unique(`${s.key} PrefixListId`), service: s }]));
   const names = (kind: string) => namesById(unique, (r: Resource) => `${kind} ${nameWords(r)}`);
-  const [vpc, subnet, table, gateway, eip, nat, group, acl, list, instance, peering, tgw, tgwAttachment, tgwTable, dhcp, zone, endpoint, bucket, resolver, resolverRule, balancer, targetGroup, listener] = ["Vpc", "Subnet", "RouteTable", "InternetGateway", "ElasticIp", "NatGateway", "SecurityGroup", "NetworkAcl", "PrefixList", "Instance", "Peering", "TransitGateway", "TgwAttachment", "TgwRouteTable", "DhcpOptions", "HostedZone", "Endpoint", "Bucket", "ResolverEndpoint", "ResolverRule", "LoadBalancer", "TargetGroup", "Listener"].map(names);
+  const [vpc, subnet, table, gateway, eip, nat, group, acl, list, instance, peering, tgw, tgwAttachment, tgwTable, dhcp, zone, endpoint, bucket, webAcl, ipSet, resolver, resolverRule, balancer, targetGroup, listener] = ["Vpc", "Subnet", "RouteTable", "InternetGateway", "ElasticIp", "NatGateway", "SecurityGroup", "NetworkAcl", "PrefixList", "Instance", "Peering", "TransitGateway", "TgwAttachment", "TgwRouteTable", "DhcpOptions", "HostedZone", "Endpoint", "Bucket", "WebAcl", "IpSet", "ResolverEndpoint", "ResolverRule", "LoadBalancer", "TargetGroup", "Listener"].map(names);
 
   const lines: string[] = [];
   const comment = (text: string) => lines.push(`  # ${text}`);
@@ -324,6 +344,24 @@ export function toCloudFormation(topology: AwsTopology): string {
         Conditions: [...(r.hosts.length ? [{ Field: "host-header", HostHeaderConfig: { Values: r.hosts } }] : []), ...(r.paths.length ? [{ Field: "path-pattern", PathPatternConfig: { Values: r.paths } }] : [])],
       });
     }
+  }
+  // -- AWS WAF
+  for (const x of t.ipSets) resource(ipSet(x), "AWS::WAFv2::IPSet", { Name: x.name, Scope: "REGIONAL", IPAddressVersion: "IPV4", Addresses: x.addresses.length ? x.addresses : NO_ITEMS, Tags: tagList(x.tags) });
+  const doing = (a: WafAction): Yaml => ({ [{ allow: "Allow", block: "Block", count: "Count" }[a]]: {} });
+  const visibility = (name: string): Yaml => ({ CloudWatchMetricsEnabled: true, MetricName: wafMetric(name), SampledRequestsEnabled: true });
+  for (const a of t.webAcls) resource(webAcl(a), "AWS::WAFv2::WebACL", {
+    Name: a.name, Scope: "REGIONAL", DefaultAction: doing(a.defaultAction), VisibilityConfig: visibility(a.name),
+    Rules: a.rules.map((r) => ({
+      Name: r.name, Priority: r.priority,
+      ...(r.type === "own" ? { Action: doing(r.action), Statement: allOf(r.statements, (id) => getAtt(ipSet(t.ipSets.find((x) => x.id === id)!), "Arn")) }
+        : { OverrideAction: r.overrideToCount ? { Count: {} } : { None: {} }, Statement: { ManagedRuleGroupStatement: { VendorName: "AWS", Name: r.group, RuleActionOverrides: Object.entries(r.ruleActions).map(([Name, to]) => ({ Name, ActionToUse: doing(to) })) } } }),
+      VisibilityConfig: visibility(r.name),
+    })), Tags: tagList(a.tags),
+  });
+  for (const l of t.loadBalancers) {
+    const a = t.webAcls.find((x) => x.id === l.webAclId);
+    // `Ref` gives a load balancer's ARN (aws-resource-elasticloadbalancingv2-loadbalancer.html).
+    if (a) resource(unique(`${balancer(l)} WebAcl`), "AWS::WAFv2::WebACLAssociation", { ResourceArn: ref(balancer(l)), WebACLArn: getAtt(webAcl(a), "Arn") });
   }
   if (t.buckets.length) comment(BUCKET_TEXT);
   for (const b of t.buckets) resource(bucket(b), "AWS::S3::Bucket", { BucketName: b.id, Tags: tagList(b.tags) });

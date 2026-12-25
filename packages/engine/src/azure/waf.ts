@@ -14,8 +14,11 @@
 // Error 4, Warning 3, Notice 2; a score of 5 or more blocks in Prevention mode (mandatory rule 949110)
 // and is only logged in Detection mode. A blocked client gets 403 and the request never reaches a backend.
 
+import { ATTACKS, cookies, decode, parseArgs, splitUri } from "../shared/http";
 import { cidrContains } from "../shared/ip";
 import type { AgwListener, AppGateway, HttpRequest, Topology, WafCustomRule, WafExclusion, WafMatchCondition, WafPolicy, WafRuleSet } from "./types";
+
+export { cookies, splitUri };
 
 export const wafPolicies = (t: Topology): WafPolicy[] => t.wafPolicies ?? [];
 
@@ -63,43 +66,18 @@ export const MANAGED_RULES: ManagedRule[] = [
   { id: "930100", group: "LFI", description: "Path Traversal Attack (/../)", severity: "Critical", sets: ALL, targets: ["uriraw"],
     test: re(/(?:%2e|\.)(?:%2e|\.)(?:%2f|%5c)|%2e%2e(?:\/|\\)/i) },
   { id: "930110", group: "LFI", description: "Path Traversal Attack (/../)", severity: "Critical", sets: ALL, targets: ["uri", "arg"],
-    test: re(/(?:^|[\\/])\.\.(?:[\\/]|$)/) },
+    test: re(ATTACKS.pathTraversal) },
   { id: "932100", group: "RCE", description: "Remote Command Execution: Unix Command Injection", severity: "Critical", sets: ALL, targets: ["arg"],
     test: re(/(?:;|\||&&|`|\$\()\s*(?:cat|ls|id|whoami|uname|wget|curl|nc|bash|sh|rm|ping|chmod)\b/i) },
   { id: "941100", group: "XSS", description: "XSS Attack Detected via libinjection", severity: "Critical", sets: ALL, targets: ["arg", "argname", "cookie", "header"], headers: ["user-agent", "referer"],
-    test: re(/<\s*script\b|javascript\s*:|\bon(?:error|load|click|mouseover|focus)\s*=|<\s*iframe\b|<\s*svg\b[^>]*\bon\w+\s*=/i) },
+    test: re(ATTACKS.crossSiteScripting) },
   { id: "942100", group: "SQLI", description: "SQL Injection Attack Detected via libinjection", severity: "Critical", sets: ALL, targets: ["arg", "argname", "cookie", "header"], headers: ["user-agent", "referer"],
-    test: re(/['"`]\s*(?:or|and)\s+['"`]?\w+['"`]?\s*(?:=|like)\s*['"`]?\w+|\bunion\s+(?:all\s+)?select\b|['"`]\s*;\s*(?:drop|delete|insert|update|shutdown)\b|['"`]\s*(?:--|#)|\b(?:sleep|benchmark|waitfor\s+delay)\s*\(?\s*['"\d]/i) },
+    test: re(ATTACKS.sqlInjection) },
 ];
 
 export const managedRulesFor = (set: WafRuleSet) => MANAGED_RULES.filter((r) => r.sets.includes(set));
 
 // ---- Request parsing ----
-
-const decode = (s: string) => {
-  try { return decodeURIComponent(s.replace(/\+/g, " ")); } catch { return s.replace(/\+/g, " "); }
-};
-
-export function splitUri(uri: string): { path: string; query: string } {
-  const i = uri.indexOf("?");
-  return i < 0 ? { path: uri, query: "" } : { path: uri.slice(0, i), query: uri.slice(i + 1) };
-}
-
-function parseArgs(s: string): { name: string; value: string }[] {
-  return s.split("&").filter(Boolean).map((p) => {
-    const i = p.indexOf("=");
-    return i < 0 ? { name: decode(p), value: "" } : { name: decode(p.slice(0, i)), value: decode(p.slice(i + 1)) };
-  });
-}
-
-export function cookies(req: HttpRequest): { name: string; value: string }[] {
-  const c = req.headers["cookie"];
-  if (!c) return [];
-  return c.split(";").map((p) => p.trim()).filter(Boolean).map((p) => {
-    const i = p.indexOf("=");
-    return i < 0 ? { name: p, value: "" } : { name: p.slice(0, i).trim(), value: p.slice(i + 1).trim() };
-  });
-}
 
 const postArgs = (req: HttpRequest) => (req.body && !/json|xml/i.test(req.headers["content-type"] ?? "") ? parseArgs(req.body) : []);
 

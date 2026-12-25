@@ -109,9 +109,14 @@ export const CROSSWALK: CrossTopic[] = [
       sources: [`${LEARN}networking/design-guide/azure-firewall`, `${AWS}network-firewall/latest/developerguide/firewall-components.html`],
     },
     {
-      id: "waf", azure: { name: "WAF policies", page: "wafpolicies" }, aws: { name: "AWS WAF web ACLs", page: "webacls" },
+      id: "waf", azure: { name: "WAF policies", page: "wafpolicies" }, aws: { name: "AWS WAF web ACLs", page: "webacls", built: true },
       difference: "A web ACL for CloudFront has to be created in US East (N. Virginia), wherever your load balancers are. Each AWS resource can have only one web ACL.",
       sources: [`${AWS}waf/latest/developerguide/how-aws-waf-works-resources.html`],
+    },
+    {
+      id: "waf-ip-sets", azure: { name: "Addresses in a WAF policy's custom rule", page: "wafpolicies" }, aws: { name: "AWS WAF IP sets", page: "ipsets", built: true },
+      difference: "An Azure custom rule holds its own list of addresses. In AWS the list is a resource of its own, the IP set, which many rules can name. Change the set and every one of those rules follows.",
+      sources: [`${LEARN}web-application-firewall/ag/custom-waf-rules-overview`, `${AWS}waf/latest/developerguide/waf-rule-statement-type-ipset-match.html`],
     },
   ] },
   { id: "private", title: "Private access and DNS", rows: [

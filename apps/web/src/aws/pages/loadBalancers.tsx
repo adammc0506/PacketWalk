@@ -1,6 +1,6 @@
 // Application and Network Load Balancers. Names and steps follow https://docs.aws.amazon.com/elasticloadbalancing/latest/application/create-application-load-balancer.html, load-balancer-subnets.html ("Network mapping", "Edit subnets"), create-listener.html and listener-rules.html,
 // and for Network Load Balancers create-network-load-balancer.html, availability-zones.html and edit-load-balancer-attributes.html in https://docs.aws.amazon.com/elasticloadbalancing/latest/network/.
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { aws } from "@packetwalk/engine";
 import { Equivalent } from "../../shared/equivalent";
 import { awsHref } from "../../shared/nav";
@@ -140,6 +140,7 @@ export function LoadBalancerPage({ id, tab = "details" }: { id: string; tab?: st
   const { error, run, clear } = useAction();
   const l = t.loadBalancers.find((x) => x.id === id);
   if (!l) return <AwsNotFound what="load balancer" page="loadbalancers" list="Load balancers" />;
+  const webAcl = t.webAcls.find((a) => a.id === l.webAclId);
   const at = (key: string, text: string) => <a href={awsHref("loadbalancers", id, key)}>{text}</a>;
   return (
     <AwsBlade page="loadbalancers" list="Load balancers" resource={l} type={aws.typeName(l)} icon="i-lb" tabs={aws.isNetwork(l) ? NETWORK_TABS : TABS} tab={tab}
@@ -159,6 +160,7 @@ export function LoadBalancerPage({ id, tab = "details" }: { id: string; tab?: st
             ["Listeners", at("listeners", l.listeners.map((x) => `${x.protocol}:${x.port}`).join(", ") || "None")],
             ["Cross-zone load balancing", aws.isNetwork(l) ? at("network", l.crossZone ? "On" : "Off") : "On"],
             ["Security groups", at("security", String(l.securityGroupIds.length))],
+            ...(aws.isNetwork(l) ? [] : [["AWS WAF web ACL", webAcl ? <a href={awsHref("webacls", webAcl.id)}>{webAcl.name}</a> : <a href={awsHref("webacls")}>None</a>] as [string, ReactNode]]),
           ]} />
           <p className="hint">The DNS name gives {l.scheme === "internal" ? "the private addresses of its nodes, wherever you ask" : "the public addresses of its nodes"}. {aws.isNetwork(l) ? <>Those never change. A zone without a healthy target is left out. Put a zone in front for one node: <code>{aws.loadBalancerSubnets(t, l)[0]?.az}.{aws.loadBalancerDnsName(l)}</code>. It passes connections on without ending them, so the target answers the client itself.</> : "On AWS those change over time, so always use the name."} Try it with <code>curl</code> in an instance's terminal, or on the {at("test", "Test tab")}. A CNAME record in a private hosted zone can lead to it; alias records aren't simulated.</p>
         </>
@@ -369,11 +371,16 @@ function Test({ balancer: l }: { balancer: aws.LoadBalancer }) {
   const [port, setPort] = useState(String(l.listeners[0]?.port ?? 80));
   const [host, setHost] = useState("");
   const [uri, setUri] = useState("/");
+  const [body, setBody] = useState("");
+  const [agent, setAgent] = useState("Mozilla/5.0");
+  const webAcl = t.webAcls.find((x) => x.id === l.webAclId);
   const [turn, setTurn] = useState(0);
   const [result, setResult] = useState<ReturnType<typeof aws.requestToLoadBalancer>>();
   const send = () => {
-    const path = `/${uri.trim().replace(/^\/+/, "")}`;
-    const r = aws.requestToLoadBalancer(t, l, { source, port: Number(port), host: host.trim() || aws.loadBalancerDnsName(l), uri: path, turn });
+    // A browser encodes what an address can't hold.
+    const path = `/${uri.trim().replace(/^\/+/, "").replace(/[\s"<>]/g, encodeURIComponent)}`;
+    const details = webAcl ? { method: body ? "POST" : "GET", ...(body ? { body } : {}), headers: { "user-agent": agent.trim() } } : undefined;
+    const r = aws.requestToLoadBalancer(t, l, { source, port: Number(port), host: host.trim() || aws.loadBalancerDnsName(l), uri: path, turn, details });
     const from = source === aws.INTERNET ? "Internet" : aws.nameOf(t.instances.find((i) => i.id === source)!) || source;
     recordTest({ label: `${from}: GET ${path} from ${l.name}`, request: r.request, trace: r.trace });
     if (r.answer) markVisited(httpMark(source, { loadBalancerId: l.id, status: r.answer.status }));
@@ -391,13 +398,16 @@ function Test({ balancer: l }: { balancer: aws.LoadBalancer }) {
           <label>Port<input className="mono" type="number" min={1} max={65535} value={port} onChange={(e) => setPort(e.target.value)} required /></label>
           <label>Path<input className="mono" value={uri} onChange={(e) => setUri(e.target.value)} /></label>
           <label>Host header (optional)<input className="mono" value={host} onChange={(e) => setHost(e.target.value)} placeholder="The DNS name" /></label>
+          {webAcl && <label>User-Agent header<input className="mono" value={agent} onChange={(e) => setAgent(e.target.value)} /></label>}
+          {webAcl && <label>Body, to send a form (optional)<input className="mono" value={body} onChange={(e) => setBody(e.target.value)} placeholder="user=ann&comment=hello" /></label>}
         </div>
-        <p className="hint">Send it again to see the next healthy target take its turn. Requests go to the node in the first zone.</p>
+        <p className="hint">Send it again to see the next healthy target take its turn. Requests go to the node in the first zone.{webAcl && <> The web ACL <a href={awsHref("webacls", webAcl.id, "rules")}>{webAcl.name}</a> inspects each request first. Try <code>/?q=' OR '1'='1</code> or <code>/?file=../../etc/passwd</code>.</>}</p>
         <div className="actions"><button className="cmd primary" type="submit">Send request</button></div>
       </form>
       {result && (
         <section className="panel" aria-label="Result">
           <div role="status" className={`banner ${good ? "ok" : "bad"}`}><strong>{a ? `HTTP ${aws.statusLine(a.status)}` : "No answer"}</strong>{a ? `, from ${a.from === "target" ? "a target" : "the load balancer itself"}` : ""}: {a ? a.why : result.trace.summary}</div>
+          {a?.waf && <p>AWS WAF: <strong>{a.waf.action === "block" ? "blocked" : "allowed"}</strong> by {a.waf.by ? <>rule {a.waf.by.rule}{a.waf.by.inGroup && <> (<code>{a.waf.by.inGroup}</code>)</>}</> : "the default action"}{a.waf.counted.length > 0 && <>, counted by {a.waf.counted.map((m) => m.inGroup ?? m.rule).join(", ")}</>}.</p>}
           {a?.body && <p className="mono">{a.body}</p>}
           <h3>Step by step</h3>
           <Steps trace={result.trace} />

@@ -305,11 +305,12 @@ function ResolverRow({ eni, x, y }: { eni: { id: string; privateIp: string; endp
 
 /** A load balancer's node is on the path by its network interface. */
 function BalancerRow({ node: n, x, y }: { node: aws.LoadBalancer["interfaces"][number] & { balancer: aws.LoadBalancer }; x: number; y: number }) {
+  const webAcl = useAwsStore().topology.webAcls.find((a) => a.id === n.balancer.webAclId);
   return (
     <a href={awsHref("loadbalancers", n.balancer.id)} className="aws-instance">
-      <title>{`Load balancer ${aws.labelOf(n.balancer)}: ${n.privateIp}${n.publicIp ? `, public ${n.publicIp}` : ""}`}</title>
+      <title>{`Load balancer ${aws.labelOf(n.balancer)}: ${n.privateIp}${n.publicIp ? `, public ${n.publicIp}` : ""}${webAcl ? `, with the web ACL ${webAcl.name}` : ""}`}</title>
       <rect x={x} y={y} width={COL - 24} height={ROW - 5} rx="6" className={`balancer-box${useOnPath(n.id)}`} />
-      <text x={x + 8} y={y + 14} className="az-name">⋔ {fit(n.balancer.name, 20)}</text>
+      <text x={x + 8} y={y + 14} className="az-name">⋔ {fit(n.balancer.name, webAcl ? 14 : 20)}{webAcl && " + WAF"}</text>
       <text x={x + 8} y={y + 28} className="aws-ips">{n.privateIp}</text>
       <text x={x + 8} y={y + 42} className="aws-ips">{n.publicIp ? `public ${n.publicIp}` : "internal"}</text>
     </a>
@@ -353,7 +354,7 @@ export function AwsMapPage() {
     <BladeLayout home={awsHref()} crumbs={[{ label: "Network map" }]} title="Network map" type="Live map of this network: click anything to open it" icon="i-map">
       {t.vpcs.length === 0 ? <Empty>Nothing to draw yet. <a href={awsHref("vpcs")}>Create a VPC</a></Empty> : (
         <>
-          <p className="hint">Each subnet sits in one Availability Zone's column. ⇄ is the route table it uses, ⛨ its network ACL, ⇌ a peering connection to another VPC, ✳ a transit gateway with the zones it's attached in, ◎ a private hosted zone or an address of a Resolver endpoint, ⋔ a node of a load balancer, and ⇥ an endpoint to an AWS service: a gateway endpoint above the zones, an interface endpoint inside its subnets. A public subnet is one whose route table has a route to an internet gateway. Test a connection in an instance's Terminal tab, or analyze a path in <a href={awsHref("reachability")}>Reachability Analyzer</a>, and its path appears here: green if it works, red with a cross where it stops.</p>
+          <p className="hint">Each subnet sits in one Availability Zone's column. ⇄ is the route table it uses, ⛨ its network ACL, ⇌ a peering connection to another VPC, ✳ a transit gateway with the zones it's attached in, ◎ a private hosted zone or an address of a Resolver endpoint, ⋔ a node of a load balancer (+ WAF if it has a web ACL), and ⇥ an endpoint to an AWS service: a gateway endpoint above the zones, an interface endpoint inside its subnets. A public subnet is one whose route table has a route to an internet gateway. Test a connection in an instance's Terminal tab, or analyze a path in <a href={awsHref("reachability")}>Reachability Analyzer</a>, and its path appears here: green if it works, red with a cross where it stops.</p>
           <AwsMap vpcs={t.vpcs} />
         </>
       )}

@@ -2047,6 +2047,100 @@ async function awsLoadBalancers(browser) {
   await s.ctx.close();
 }
 
+/** AWS WAF on the load balancer of a save from step 5.1, which knows no web ACLs: association, a managed rule group, an override to Count, a rule with an IP set, the default action, and what can't be deleted. */
+async function awsWaf(browser) {
+  const label = (t) => `aws waf: ${t}`;
+  const topology = balancerSave();
+  topology.targetGroups = [{ id: "00000000000000a1", tags: [], name: "web", vpcId: "vpc-1", targetType: "instance", protocol: "HTTP", port: 80, healthCheck: { path: "/", matcher: "200", interval: 30, timeout: 5, healthyThreshold: 5, unhealthyThreshold: 2 }, targets: [{ id: "i-1", port: 80 }] }];
+  topology.loadBalancers = [{ id: "00000000000000b1", tags: [], name: "shop", type: "application", scheme: "internet-facing", vpcId: "vpc-1", securityGroupIds: ["sg-2"], interfaces: ["a", "b"].map((z, k) => ({ subnetId: `subnet-p${z}`, id: `eni-lb${k}`, privateIp: `10.1.${k + 1}.20`, publicIp: `203.0.113.${k + 60}` })), listeners: [{ id: "00000000000000c1", protocol: "HTTP", port: 80, defaultAction: { type: "forward", targetGroupId: "00000000000000a1" }, rules: [] }] }];
+  const s = await open(browser, { "packetwalk.aws.sandbox.v1": JSON.stringify({ topology, startId: "empty", visited: [] }) });
+  const main = s.page.locator("main");
+  const submit = (name) => main.locator("form").getByRole("button", { name, exact: true }).click();
+  const press = (name) => main.getByRole("button", { name, exact: true }).first().click();
+  const shows = async (text, what) => check(await until(async () => (await main.innerText()).includes(text)), label(what));
+  const pick = (name, value) => main.getByRole("combobox", { name, exact: true }).selectOption(value);
+  const box = (name) => main.getByRole("textbox", { name, exact: true });
+  const idHere = async () => (await s.page.evaluate(() => window.location.hash)).split("/")[3];
+  const test = "#/aws/loadbalancers/00000000000000b1/test";
+  const send = async (path, text, what) => { await go(s, test); await box("Path").fill(path); await submit("Send request"); const read = async () => (await main.getByRole("region", { name: "Result" }).innerText().catch(() => "")); check(await until(async () => (await read()).includes(text)), `${label(what)}: "${(await read()).slice(0, 200)}"`); };
+  const attack = "/?q=' OR '1'='1";
+
+  await send(attack, "Hello from web-1", "without a web ACL an attack gets through");
+  check((await box("User-Agent header").count()) === 0, label("the Test tab stays as it was without one"));
+  await go(s, "#/aws/webacls");
+  await press("Create web ACL");
+  await box("Name").fill("two words");
+  await submit("Create web ACL");
+  await shows("WAFInvalidParameterException", "a name is checked");
+  await box("Name").fill("guard");
+  await main.getByRole("checkbox", { name: "shop" }).check();
+  await submit("Create web ACL");
+  await headingIs(s, label("the web ACL has a page"), (h) => h === "guard | Rules", false);
+  const id = await idHere();
+  const rules = `#/aws/webacls/${id}/rules`;
+  await press("Add managed rule group");
+  await pick("Managed rule group", "AWSManagedRulesSQLiRuleSet");
+  await submit("Save rule");
+  await shows("AWS-AWSManagedRulesSQLiRuleSet", "a managed rule group can be added");
+  await send(attack, "HTTP 403 Forbidden", "it blocks SQL injection");
+  await shows("SQLi_QUERYARGUMENTS", "and says which rule did");
+  await send("/", "Hello from web-1", "an ordinary request passes");
+  await go(s, rules);
+  await press("Edit rule AWS-AWSManagedRulesSQLiRuleSet");
+  await pick("Action of SQLi_QUERYARGUMENTS", "count");
+  await submit("Save rule");
+  await shows("1 overridden", "a rule's action can be overridden");
+  await send(attack, "counted by SQLi_QUERYARGUMENTS", "then it only counts");
+
+  await go(s, "#/aws/ipsets");
+  await press("Create IP set");
+  await box("IP set name").fill("visitors");
+  await box("IP addresses").fill("0.0.0.0/0");
+  await submit("Create IP set");
+  await shows("every CIDR range except /0", "an IP set can't hold everything");
+  await box("IP addresses").fill("198.51.100.0/24");
+  await submit("Create IP set");
+  await headingIs(s, label("the IP set has a page"), (h) => h === "visitors | Details", false);
+  const set = await idHere();
+  await go(s, rules);
+  await press("Add my own rule");
+  await box("Rule name").fill("block-admin");
+  await box("String to match").fill("/admin");
+  await press("Add statement (AND)");
+  await main.getByRole("combobox", { name: "Inspect", exact: true }).nth(1).selectOption("ip-set");
+  await submit("Save rule");
+  await shows("starts with string \"/admin\", AND originates from an IP address in visitors", "a rule of two statements can be added");
+  await send("/admin", "by rule block-admin", "it blocks its path");
+  await go(s, "#/aws/map");
+  await shows("+ WAF", "the map marks the load balancer");
+  await go(s, `#/aws/ipsets/${set}`);
+  await press("Delete IP set");
+  await shows("WAFAssociatedItemException", "an IP set in use can't be deleted");
+  await box("IP addresses").fill("192.0.2.0/24");
+  await submit("Save changes");
+  await send("/admin", "Hello from web-1", "the rule follows the IP set");
+  await everyTab(s, "aws ip set", true);
+  await go(s, `#/aws/webacls/${id}`);
+  await pick("Default action", "block");
+  await send("/", "by the default action", "the default action can block");
+  await go(s, `#/aws/webacls/${id}`);
+  await everyTab(s, "aws web acl", true);
+  await go(s, "#/aws/export");
+  for (const text of ["AWS::WAFv2::WebACL", "AWS::WAFv2::WebACLAssociation", "AWS::WAFv2::IPSet"]) await shows(text, `the export has ${text}`);
+  await s.page.reload();
+  await go(s, `#/aws/webacls/${id}`);
+  await press("Delete web ACL");
+  await shows("WAFAssociatedItemException", "a web ACL in use can't be deleted, also after a reload");
+  await go(s, `#/aws/webacls/${id}/resources`);
+  await press("Disassociate shop");
+  await shows("No associated resources", "it can be disassociated");
+  await press("Delete web ACL");
+  await headingIs(s, label("back to the list after deleting"), (h) => h === "Web ACLs", false);
+  await send(attack, "Hello from web-1", "without it the load balancer works as before");
+  noErrors(s, "aws waf");
+  await s.ctx.close();
+}
+
 /** A Network Load Balancer from nothing: a TCP target group, an Elastic IP address, a zone each and both, client IP preservation, what a UDP listener is offered, and the map. */
 async function awsNetworkLoadBalancers(browser) {
   const label = (t) => `aws network load balancer: ${t}`;
@@ -2142,7 +2236,7 @@ async function awsNetworkLoadBalancers(browser) {
   const started = Date.now();
   const browser = await chromium.launch();
   // Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

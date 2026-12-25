@@ -31,6 +31,8 @@ export const QUOTAS = {
   loadBalancersPerRegion: 50, listenersPerLoadBalancer: 50, rulesPerLoadBalancer: 100, targetGroupsPerLoadBalancer: 100, targetGroupsPerRegion: 3000, targetsPerTargetGroup: 1000, targetsPerLoadBalancer: 1000,
   /** https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-limits.html. The quotas for load balancers and listeners are the same 50 there, but load balancers of each type are counted apart. */
   targetsPerNetworkLoadBalancer: 3000,
+  /** https://docs.aws.amazon.com/waf/latest/developerguide/limits.html. The capacity, reference statements, addresses and transformations are fixed quotas. */
+  webAclsPerRegion: 100, ipSetsPerRegion: 100, wcusPerWebAcl: 5000, referenceStatementsPerWebAcl: 50, addressesPerIpSet: 10_000, transformationsPerStatement: 10, charactersPerStringMatch: 200,
   prefixListsPerRegion: 100, entriesPerPrefixList: 1000,
 } as const;
 
@@ -53,6 +55,8 @@ export const noEndpoint = (id: string) => refuse("InvalidVpcEndpointId.NotFound"
 /** Elastic Load Balancing has an API of its own, with its own codes: https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_CreateListener.html */
 export const noLoadBalancer = (id: string) => refuse("LoadBalancerNotFound", `The load balancer '${id}' does not exist`);
 export const noTargetGroup = (id: string) => refuse("TargetGroupNotFound", `The target group '${id}' does not exist`);
+/** AWS WAF's own codes: https://docs.aws.amazon.com/waf/latest/APIReference/API_CreateWebACL.html */
+export const noWafItem = (what: string, id: string) => refuse("WAFNonexistentItemException", `AWS WAF couldn't perform the operation because your resource doesn't exist: ${what} '${id}'.`);
 export const noInstance = (id: string) => refuse("InvalidInstanceID.NotFound", `The instance ID '${id}' does not exist`);
 export const noAllocation = (id: string) => refuse("InvalidAllocationID.NotFound", `The allocation ID '${id}' does not exist`);
 

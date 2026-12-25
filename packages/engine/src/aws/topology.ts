@@ -353,6 +353,53 @@ export interface LoadBalancer extends Resource {
   listeners: Listener[];
   /** `load_balancing.cross_zone.enabled` of a Network Load Balancer. Absent means off, its default. For an Application Load Balancer it's always on. */
   crossZone?: boolean;
+  /** The web ACL that protects it. Application Load Balancers only, and at most one. */
+  webAclId?: string;
+}
+
+/** Addresses for the rules of web ACLs. Rules: waf.ts. */
+export interface IpSet extends Resource {
+  /** Can't be changed. */
+  name: string;
+  /** CIDR blocks, IPv4 only here. May be empty. */
+  addresses: string[];
+}
+
+/** The part of a request that a statement looks at. Headers, cookies and the body as JSON have more choices on AWS. */
+export type WafComponent = { type: "uri-path" | "query-string" | "all-query-arguments" | "method" | "body" } | { type: "single-header" | "single-query-argument"; name: string };
+export type WafTransformation = "URL_DECODE" | "COMPRESS_WHITE_SPACE" | "LOWERCASE";
+export type WafStringMatch = "EXACTLY" | "STARTS_WITH" | "ENDS_WITH" | "CONTAINS" | "CONTAINS_WORD";
+interface WafInspection { component: WafComponent; /** In the order they're applied. */ transformations: WafTransformation[] }
+/** `negated` is a NOT statement around it. */
+export type WafStatement = { negated?: boolean } & (
+  | { type: "ip-set"; ipSetId: string }
+  | ({ type: "string"; match: WafStringMatch; search: string } & WafInspection)
+  | ({ type: "sql-injection" | "cross-site-scripting" } & WafInspection)
+);
+/** What a rule does with a request that matches. CAPTCHA, Challenge and Monetize aren't simulated. */
+export type WafAction = "allow" | "block" | "count";
+export type ManagedRuleGroupName = "AWSManagedRulesCommonRuleSet" | "AWSManagedRulesSQLiRuleSet";
+interface WafRuleBase { name: string; priority: number }
+/** A rule of your own. With more than one statement, all have to match (an AND statement). */
+export interface WafOwnRule extends WafRuleBase { type: "own"; statements: WafStatement[]; action: WafAction }
+/** A managed rule group, whose rules have actions of their own. */
+export interface WafManagedRule extends WafRuleBase {
+  type: "managed";
+  group: ManagedRuleGroupName;
+  /** The group's result only counts (`OverrideAction`). */
+  overrideToCount?: boolean;
+  /** Another action for some of the group's rules (`RuleActionOverrides`), by rule name. */
+  ruleActions: Record<string, WafAction>;
+}
+export type WafRule = WafOwnRule | WafManagedRule;
+
+/** A regional web ACL, which the console also calls a protection pack. Which load balancers have it is on the load balancers. */
+export interface WebAcl extends Resource {
+  /** Can't be changed. */
+  name: string;
+  /** For requests that no rule allows or blocks. */
+  defaultAction: "allow" | "block";
+  rules: WafRule[];
 }
 
 export type Direction = "inbound" | "outbound";
@@ -382,9 +429,11 @@ export interface AwsTopology {
   resolverRules: ResolverRule[];
   loadBalancers: LoadBalancer[];
   targetGroups: TargetGroup[];
+  webAcls: WebAcl[];
+  ipSets: IpSet[];
 }
 
-export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayRouteTables: [], instances: [], elasticIps: [], vpcEndpoints: [], buckets: [], resolverEndpoints: [], resolverRules: [], loadBalancers: [], targetGroups: [] });
+export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayRouteTables: [], instances: [], elasticIps: [], vpcEndpoints: [], buckets: [], resolverEndpoints: [], resolverRules: [], loadBalancers: [], targetGroups: [], webAcls: [], ipSets: [] });
 
 /**
  * Fill in what a save from an older version lacks. Everything already in it is kept.

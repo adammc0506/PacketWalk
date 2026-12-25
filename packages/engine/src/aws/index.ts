@@ -26,6 +26,8 @@ export * from "./resolver";
 export * from "./dns";
 export * from "./loadBalancers";
 export * from "./loadBalancing";
+export * from "./waf";
+export * from "./wafInspection";
 export { EPHEMERAL_PORTS, INTERNET, INTERNET_CLIENT_IP, portEdges, sourceSubnet, walk, type AwsStepKind, type AwsTrace, type AwsTraceStep, type AwsWalkRequest, type ExplanationCode } from "./walk";
 export * from "./reachability";
 export * from "./terminal";

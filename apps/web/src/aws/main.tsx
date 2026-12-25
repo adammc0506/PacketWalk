@@ -28,6 +28,7 @@ import { RouteTablePage, RouteTablesPage } from "./pages/routeTables";
 import { SecurityGroupPage, SecurityGroupsPage } from "./pages/securityGroups";
 import { SubnetPage, SubnetsPage } from "./pages/subnets";
 import { AttachmentPage, AttachmentsPage, TgwRouteTablePage, TgwRouteTablesPage, TransitGatewayPage, TransitGatewaysPage } from "./pages/transitGateways";
+import { IpSetPage, IpSetsPage, WebAclPage, WebAclsPage } from "./pages/webAcls";
 import { VpcPage, VpcsPage } from "./pages/vpcs";
 
 export function AwsSearch() {
@@ -59,6 +60,8 @@ function AwsPage({ route: [kind, id, tab] }: { route: string[] }) {
   if (kind === "instances") return id ? <InstancePage key={id} id={id} tab={tab} /> : <InstancesPage />;
   if (kind === "loadbalancers") return id ? <LoadBalancerPage key={id} id={id} tab={tab} /> : <LoadBalancersPage />;
   if (kind === "targetgroups") return id ? <TargetGroupPage key={id} id={id} tab={tab} /> : <TargetGroupsPage />;
+  if (kind === "webacls") return id ? <WebAclPage key={id} id={id} tab={tab} /> : <WebAclsPage />;
+  if (kind === "ipsets") return id ? <IpSetPage key={id} id={id} tab={tab} /> : <IpSetsPage />;
   if (kind === "securitygroups") return id ? <SecurityGroupPage key={id} id={id} tab={tab} /> : <SecurityGroupsPage />;
   if (kind === "networkacls") return id ? <NetworkAclPage key={id} id={id} tab={tab} /> : <NetworkAclsPage />;
   if (kind === "prefixlists") return id ? <PrefixListPage key={id} id={id} tab={tab} /> : <PrefixListsPage />;
