@@ -1,11 +1,12 @@
 // The network as a CloudFormation template (YAML). Property names, types and what's required come from each type's own page in the template reference:
 // https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-vpc.html, and in the same place -vpccidrblock, -subnet, -routetable, -route,
 // -internetgateway, -vpcgatewayattachment, -eip, -natgateway, -securitygroup, -securitygroupingress, -securitygroupegress, -networkacl, -networkaclentry,
-// -subnetnetworkaclassociation, -subnetroutetableassociation, -prefixlist, -vpcpeeringconnection, -transitgateway,
+// -subnetnetworkaclassociation, -subnetroutetableassociation, -prefixlist, -dhcpoptions, -vpcdhcpoptionsassociation, -vpcpeeringconnection (with aws-properties-ec2-vpcpeeringconnection-vpcpeeringconnectionoptions.html), -transitgateway,
 // -transitgatewayvpcattachment, -transitgatewayroutetable, -transitgatewayroutetableassociation, -transitgatewayroutetablepropagation, -transitgatewayroute and -instance.html.
 // Functions are written in full (`Ref:`, `Fn::GetAtt:`), not as `!Ref`, because our YAML reader has no tags.
 import { cidrCovers } from "./cidr";
-import { blackholeText, blocksBefore, commentText, exportedPeerings, gatewayForInstance, goneAttachmentText, IMAGE_PARAMETERS, INSTANCE_TYPE, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
+import { blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
+import { peeringDns } from "./dns";
 import { gatewayOf } from "./internetGateways";
 import { networkAclFor } from "./networkAcls";
 import { isMain, routeTableFor } from "./routes";
@@ -51,7 +52,7 @@ export function toCloudFormation(topology: AwsTopology): string {
   for (const os of Object.keys(IMAGE_PARAMETERS) as OperatingSystem[]) unique(imageParameter(os));
   unique("InstanceType");
   const names = (kind: string) => namesById(unique, (r: Resource) => `${kind} ${nameWords(r)}`);
-  const [vpc, subnet, table, gateway, eip, nat, group, acl, list, instance, peering, tgw, tgwAttachment, tgwTable] = ["Vpc", "Subnet", "RouteTable", "InternetGateway", "ElasticIp", "NatGateway", "SecurityGroup", "NetworkAcl", "PrefixList", "Instance", "Peering", "TransitGateway", "TgwAttachment", "TgwRouteTable"].map(names);
+  const [vpc, subnet, table, gateway, eip, nat, group, acl, list, instance, peering, tgw, tgwAttachment, tgwTable, dhcp] = ["Vpc", "Subnet", "RouteTable", "InternetGateway", "ElasticIp", "NatGateway", "SecurityGroup", "NetworkAcl", "PrefixList", "Instance", "Peering", "TransitGateway", "TgwAttachment", "TgwRouteTable", "DhcpOptions"].map(names);
 
   const lines: string[] = [];
   const comment = (text: string) => lines.push(`  # ${text}`);
@@ -76,7 +77,9 @@ export function toCloudFormation(topology: AwsTopology): string {
 
   const blocks = new Map<string, string>();
   for (const v of t.vpcs) {
-    resource(vpc(v), "VPC", { CidrBlock: v.cidrs[0], Tags: tagList(v.tags) });
+    const dns = dnsAttributes(v);
+    if (dns.dropped) comment(HOSTNAMES_TEXT(v));
+    resource(vpc(v), "VPC", { CidrBlock: v.cidrs[0], EnableDnsSupport: dns.support, EnableDnsHostnames: dns.hostnames, Tags: tagList(v.tags) });
     for (const cidr of v.cidrs.slice(1)) {
       const id = unique(`${vpc(v)} Cidr ${cidr}`);
       blocks.set(`${v.id} ${cidr}`, id);
@@ -84,10 +87,19 @@ export function toCloudFormation(topology: AwsTopology): string {
     }
   }
 
+  for (const d of t.dhcpOptions) resource(dhcp(d), "DHCPOptions", { DomainName: d.domainName, DomainNameServers: d.domainNameServers, NtpServers: d.ntpServers, NetbiosNameServers: d.netbiosNameServers, NetbiosNodeType: d.netbiosNodeType, Tags: tagList(d.tags) });
+  for (const v of t.vpcs) if (v.dhcpOptionsId) {
+    const set = t.dhcpOptions.find((d) => d.id === v.dhcpOptionsId);
+    // "or `default` to associate no DHCP options with the VPC" (-vpcdhcpoptionsassociation.html).
+    resource(unique(`${vpc(v)} DhcpOptions`), "VPCDHCPOptionsAssociation", { VpcId: ref(vpc(v)), DhcpOptionsId: set ? ref(dhcp(set)) : "default" });
+  }
+
+  const dnsOption = (on: boolean | undefined) => (on ? { AllowDnsResolutionFromRemoteVpc: true } : undefined);
   for (const p of exportedPeerings(t)) {
     // "If the requester and acceptor VPCs are in the same account, the peering request is accepted without a peering role" (-vpcpeeringconnection.html).
     if (p.status === "pending-acceptance") comment(`${commentText(p)} is waiting to be accepted in PacketWalk. CloudFormation accepts it as part of the deployment.`);
-    resource(peering(p), "VPCPeeringConnection", { VpcId: vpcRef(p.requesterVpcId), PeerVpcId: vpcRef(p.accepterVpcId), Tags: tagList(p.tags) }, blocksBefore(t, p).map((b) => blocks.get(`${b.vpcId} ${b.cidr}`)!));
+    const dns = peeringDns(t, p);
+    resource(peering(p), "VPCPeeringConnection", { VpcId: vpcRef(p.requesterVpcId), PeerVpcId: vpcRef(p.accepterVpcId), VpcPeeringConnectionOptions: dnsOption(dns.requester), PeerVpcPeeringConnectionOptions: dnsOption(dns.accepter), Tags: tagList(p.tags) }, blocksBefore(t, p).map((b) => blocks.get(`${b.vpcId} ${b.cidr}`)!));
   }
   for (const p of t.peeringConnections) if (p.status === "failed") comment(`Left out: the failed peering connection ${commentText(p)}. The CIDR blocks of its VPCs overlap.`);
 

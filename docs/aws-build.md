@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 4.1 by 9f748c at 2026-12-25T06:42:51Z
+Claim: none
 
 ## Claiming a step
 
@@ -170,8 +170,10 @@ Vendor docs, for every step:
 
 ### Milestone 4: DNS and endpoints
 
-- [ ] **4.1 VPC DNS.** `enableDnsSupport` and `enableDnsHostnames`, private and public instance names, the base + 2 resolver, DHCP option
-  sets, private hosted zones associated with VPCs. nslookup uses them all.
+- [x] **4.1a VPC DNS.** (4.1 was split.) `enableDnsSupport` and `enableDnsHostnames`, private and public instance names, the base + 2 resolver, DHCP option
+  sets, DNS resolution over peering. nslookup and every other command use them.
+- [ ] **4.1b Private hosted zones.** Route 53 private hosted zones associated with VPCs, with A and CNAME records at least, answered by the Amazon DNS server.
+  Done when: tests cover both DNS attributes being needed, the most specific of overlapping zones, and a name the zone doesn't have (NXDOMAIN, not the public answer).
 - [ ] **4.2 Endpoints.** Gateway endpoints for S3 and DynamoDB; interface endpoints with ENIs, security groups and private DNS; simulated S3
   buckets; endpoint policies kept to allow or deny a bucket. Lab "S3 traffic still goes through the NAT".
 - [ ] **4.3 Resolver.** Inbound and outbound endpoints, forward and system rules, rule associations with VPCs. Lab "The VPC can't resolve
@@ -458,3 +460,20 @@ group of their own, a badge per attached VPC on the map. `regression.cjs` has a 
 - `regression.cjs` checked the last lab's network by the name "shop"; it now looks for the new last lab's three VPCs. Whoever adds a lab after this one changes that line.
 - Pages compared (docs.aws.amazon.com): vpc/latest/tgw how-transit-gateways-work; CloudFormation TransitGatewayRouteTableAssociation. Not on either page, but following from "a single route table": that an attachment between two associations is cut off (the engine's rule from 3.2).
 - Fixed in `regression.cjs`: `everyTab` could run before a page just created was drawn, find no tabs and pass without checking any (seen on the 3.2 pages). `everyTab(s, label, true)` waits for them and fails without: use that. The number of checks is now the same in every run.
+
+**4.1a VPC DNS (2026-12-25).** Engine, `packages/engine/src/aws/dns.ts`: `modifyVpcAttribute`, `editVpcSettings`, `createDhcpOptions`, `associateDhcpOptions`, `deleteDhcpOptions`, `dnsSettings` (what instances get from DHCP), `privateDnsName`, `publicDnsName`, `peeringDns`,
+and `queryDns`, which every terminal command uses. `setPeeringDnsResolution` in `peering.ts`; the walk stops at the Amazon DNS server when DNS support is off. Tests: `test/aws/dns.test.ts`. Web: `pages/dhcpOptions.tsx`, "Edit VPC settings" on a VPC, "DNS" on a peering connection, names on an instance.
+`regression.cjs` has a new part, "aws dns", which starts from a 3.3 save. Not on the map: an option set has no place there.
+- For 4.1b: `answer()` in `dns.ts` is the place. It gets a full name and the asking VPC (undefined for a DNS server outside AWS); look in the VPC's zones first, and only with `dnsNamesOn(asker)`. Names may then have more than one address or lead to another name: `DnsAnswer` holds one address. `ask()` completes
+  names without dots. Start with hosted-zone-private-considerations.html (Route 53 guide), which wasn't read in this step.
+- For 4.2: private DNS of interface endpoints needs both attributes too (AmazonDNS-concepts). For 4.3: a DNS server on an instance answers nothing yet ("not simulated"), and outbound rules go before `answer()`.
+- Saves: the attributes are absent when they're at their default, `dhcpOptionsId` is absent for the Region's default set and "none" for no set. The API calls "no set" `default`, and so do both exports.
+- CloudFormation now has the peering DNS options (`VpcPeeringConnectionOptions`, `PeerVpcPeeringConnectionOptions`). cfn-lint accepts the export (only W3010).
+- Pages used (docs.aws.amazon.com): vpc/userguide AmazonDNS-concepts, DHCPOptionSetConcepts, DHCPOptionSet, vpc-dns-viewing, vpc-dns-updating, amazon-vpc-limits (no quota for option sets); vpc/latest/peering vpc-peering-dns; vpc/latest/tgw create-tgw; EC2 UserGuide hostname-types; EC2 API ModifyVpcAttribute, CreateDhcpOptions,
+  AssociateDhcpOptions, DhcpOptions, PeeringConnectionOptionsRequest, TransitGatewayRequestOptions, CreateTransitGatewayVpcAttachmentRequestOptions, errors-overview; CLI create-dhcp-options (its example is a test), modify-vpc-peering-connection-options; CloudFormation VPC, DHCPOptions, VPCDHCPOptionsAssociation, VPCPeeringConnection and
+  its VpcPeeringConnectionOptions. Compare row: Learn, virtual-networks-name-resolution-for-vms-and-role-instances. Terraform's pages in `@pulumi/aws` 7.58.
+- The docs disagree: without an option set, DHCPOptionSet says DNS is disabled, DHCPOptionSetConcepts says that Nitro instances use 169.254.169.253: we follow the second, which is more precise. Only CloudFormation's page says a set needs DNS, NTP or NetBIOS servers, and a node type with NetBIOS ones: we follow it, because the export has to deploy.
+  In vpc-peering-dns the steps' introductions and the labels of the two check boxes point in opposite directions: we follow the labels, which agree with the API.
+- Not settled by the docs: switching DNS support off while DNS hostnames are on (allowed here, both without effect; the exports leave hostnames out and say so); whose attributes count for a private name in a connected VPC (the asking VPC's here); what the name of an address nobody has gives ("doesn't say" on screen).
+- Simplified, and mostly said on screen: a new option set works at once; DNS servers are tried in order until one answers; NTP and NetBIOS settings are only stored and exported; a transit gateway's DNS support is always on, its default. Not simulated: resource names (`i-...`), custom private DNS hostnames from the option set's domain name.
+- `shell.test.ts` expects the new empty list, as in earlier steps. `export.test.ts`'s network has the new settings, so its peering connection now has two more properties.

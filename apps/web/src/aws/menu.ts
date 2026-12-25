@@ -23,6 +23,8 @@ export const AWS_MENU: MenuGroup[] = [
     link("natgateways", "NAT gateways", "i-nat"),
     // https://docs.aws.amazon.com/vpc/latest/peering/create-vpc-peering-connection.html ("In the navigation pane, choose Peering connections").
     link("peerings", "Peering connections", "i-peer"),
+    // https://docs.aws.amazon.com/vpc/latest/userguide/DHCPOptionSet.html ("In the navigation pane, choose DHCP option sets").
+    link("dhcpoptions", "DHCP option sets", "i-dns"),
     // work-with-cust-managed-prefix-lists.html, in the VPC user guide.
     link("prefixlists", "Managed prefix lists", "i-pl"),
   ] },

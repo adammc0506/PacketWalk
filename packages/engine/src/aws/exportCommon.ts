@@ -1,10 +1,11 @@
 // What the CloudFormation and Terraform exports share: identifiers, images, and what differs from a network AWS has just made.
+import { dnsNamesOn } from "./dns";
 import { activePeering } from "./peering";
 import { isDefaultGroup, isStaleRule } from "./securityGroups";
 import { gatewayOf } from "./internetGateways";
 import { newDefaultNetworkAcl } from "./defaults";
 import { routeState } from "./routes";
-import { labelOf, shownName, type AwsTopology, type Instance, type NetworkAcl, type OperatingSystem, type Resource, type Route, type RouteTable, type SecurityGroup, type SecurityGroupRule, type TrafficMatch, type TransitGateway, type TransitGatewayRouteTable, type VpcPeeringConnection } from "./topology";
+import { labelOf, shownName, type AwsTopology, type Instance, type NetworkAcl, type OperatingSystem, type Resource, type Route, type RouteTable, type SecurityGroup, type SecurityGroupRule, type TrafficMatch, type TransitGateway, type TransitGatewayRouteTable, type Vpc, type VpcPeeringConnection } from "./topology";
 
 /**
  * Systems Manager public parameters that always hold the newest image's id. PacketWalk's instances have no image, and an exported one needs one.
@@ -75,6 +76,13 @@ export function peeringForRule(t: AwsTopology, g: SecurityGroup, r: SecurityGrou
 export const liveRules = (t: AwsTopology, g: SecurityGroup): SecurityGroup => ({ ...g, inbound: g.inbound.filter((r) => !isStaleRule(t, g, r)), outbound: g.outbound.filter((r) => !isStaleRule(t, g, r)) });
 export const staleCount = (t: AwsTopology, g: SecurityGroup): number => [...g.inbound, ...g.outbound].filter((r) => isStaleRule(t, g, r)).length;
 export const staleText = (g: SecurityGroup, n: number): string => `Left out: ${n} stale rule${n > 1 ? "s" : ""} of the security group ${commentText(g)}, naming a group in a VPC that isn't peered any more or a group that was deleted.`;
+
+/**
+ * What differs from a new VPC's DNS attributes. A template can't have DNS hostnames without DNS support ("You can only enable DNS hostnames if you've enabled DNS support": API_ModifyVpcAttribute.html),
+ * though switching support off afterwards leaves a VPC so. With support off, hostnames do nothing: they're left out, with `HOSTNAMES_TEXT`.
+ */
+export const dnsAttributes = (v: Vpc) => ({ support: v.enableDnsSupport === false ? false : undefined, hostnames: dnsNamesOn(v) ? true : undefined, dropped: v.enableDnsSupport === false && !!v.enableDnsHostnames });
+export const HOSTNAMES_TEXT = (v: Vpc): string => `${commentText(v)}: DNS hostnames are on in PacketWalk, but can't be deployed while DNS resolution is off.`;
 
 const traffic = ({ protocol, from, to }: TrafficMatch) => [protocol, from, to];
 

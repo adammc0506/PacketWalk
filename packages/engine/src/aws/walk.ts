@@ -76,6 +76,7 @@ export type Ports = [number, number];
 export const EPHEMERAL_PORTS = { linux: [32768, 61000] as Ports, windows: [49152, 65535] as Ports, natGateway: [1024, 65535] as Ports };
 const clientPorts = (os: OperatingSystem): Ports => (os === "Windows" ? EPHEMERAL_PORTS.windows : EPHEMERAL_PORTS.linux);
 
+const AMAZON_DNS = "Amazon DNS server";
 /**
  * Services every instance reaches through its own host: "Security groups and network ACLs do not filter this traffic", and it isn't forwarded
  * "according to customer-configured routes". https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-instance-addressing.html ("Link-local addresses")
@@ -85,7 +86,7 @@ const clientPorts = (os: OperatingSystem): Ports => (os === "Windows" ? EPHEMERA
  */
 const HOST_SERVICES: { ip: string; name: string; port: number; protocols: string[] }[] = [
   { ip: "169.254.169.254", name: "Instance Metadata Service", port: 80, protocols: ["tcp"] },
-  { ip: "169.254.169.253", name: "Amazon DNS server", port: 53, protocols: ["udp", "tcp"] },
+  { ip: "169.254.169.253", name: AMAZON_DNS, port: 53, protocols: ["udp", "tcp"] },
   { ip: "169.254.169.123", name: "Amazon Time Sync Service", port: 123, protocols: ["udp"] },
   { ip: "169.254.169.250", name: "Windows license activation", port: 1688, protocols: ["tcp"] },
 ];
@@ -598,6 +599,8 @@ export class Walk {
       this.checkAddress(dst);
       const vpc = t.vpcs.find((v) => v.id === vpcIdOf(from));
       const service = vpc && hostServiceAt(vpc, dst);
+      // "If disabled, the Amazon provided DNS service in the VPC [...] is not enabled": https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyVpcAttribute.html, for both of its addresses.
+      if (service?.name === AMAZON_DNS && vpc?.enableDnsSupport === false) this.stop("service", service.name, `DNS resolution (enableDnsSupport) is off in ${short(vpc)}, so the Amazon DNS server doesn't answer there.`, `The Amazon DNS server (${dst}) doesn't answer: DNS resolution (enableDnsSupport) is off in ${short(vpc)}.`);
       if (service) return this.askHost(service);
       // Before any rule: security groups and network ACLs don't filter traffic to the VPC router's address (vpc-network-acls.html, vpc-security-groups.html).
       const subnet = t.subnets.find((s) => s.vpcId === vpc?.id && cidrContains(s.cidr, dst));

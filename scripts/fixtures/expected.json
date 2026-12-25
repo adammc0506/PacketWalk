@@ -336,6 +336,11 @@
       "heading": "Peering connections"
     },
     {
+      "label": "DHCP option sets",
+      "address": "#/aws/dhcpoptions",
+      "heading": "DHCP option sets"
+    },
+    {
       "label": "Managed prefix lists",
       "address": "#/aws/prefixlists",
       "heading": "Managed prefix lists"

@@ -1,6 +1,7 @@
 // VPC peering connections: requested by one VPC's owner, accepted by the other's, and used only once route tables on both sides lead to them.
 // Rules: https://docs.aws.amazon.com/vpc/latest/peering/vpc-peering-basics.html, unless another page is named.
 import { cidrsOverlap } from "../shared/ip";
+import { dnsNamesOn } from "./dns";
 import { nameTag, noPeering, noVpc, replace, tagProblem } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
 import { labelOf, newId, type AwsTopology, type RouteTable, type Vpc, type VpcPeeringConnection } from "./topology";
@@ -78,6 +79,21 @@ export function skipFailedPeering(t: AwsTopology, id: string): Result {
   const p = t.peeringConnections.find((x) => x.id === id);
   if (!p) return noPeering(id);
   return p.status === "failed" ? without(t, id) : refuse("InvalidStateTransition", `${id} is ${p.status}, not failed.`);
+}
+
+/**
+ * "Edit DNS settings". Each side decides about its own instances: with `requester` on, their public DNS names give private addresses when asked from the accepter VPC
+ * (`AllowDnsResolutionFromRemoteVpc`: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_PeeringConnectionOptionsRequest.html, and the console's own labels on
+ * https://docs.aws.amazon.com/vpc/latest/peering/vpc-peering-dns.html). That page also: "Both VPCs must be enabled for DNS hostnames and DNS resolution", and the connection
+ * "must be in the `active` state". The code InvalidVpcPeeringConnectionState.DnsHostnamesDisabled is on errors-overview.html.
+ */
+export function setPeeringDnsResolution(t: AwsTopology, id: string, on: { requester: boolean; accepter: boolean }): Result {
+  const p = t.peeringConnections.find((x) => x.id === id);
+  if (!p) return noPeering(id);
+  if (p.status !== "active") return refuse("InvalidStateTransition", `${id} is ${p.status}. DNS resolution can only be changed while the connection is active.`);
+  const off = [p.requesterVpcId, p.accepterVpcId].filter((v) => { const vpc = t.vpcs.find((x) => x.id === v); return !vpc || !dnsNamesOn(vpc); });
+  if (((on.requester && !p.requesterDnsResolution) || (on.accepter && !p.accepterDnsResolution)) && off.length) return refuse("InvalidVpcPeeringConnectionState.DnsHostnamesDisabled", `To enable DNS hostname resolution for the VPC peering connection, DNS hostnames and DNS resolution must be enabled for both VPCs. Not so in ${off.join(" and ")}.`);
+  return { topology: { ...t, peeringConnections: replace(t.peeringConnections, id, { requesterDnsResolution: on.requester, accepterDnsResolution: on.accepter }) } };
 }
 
 /**

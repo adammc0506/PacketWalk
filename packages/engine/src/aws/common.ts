@@ -39,6 +39,7 @@ export const noGroup = (id: string) => refuse("InvalidGroup.NotFound", `The secu
 export const noAcl = (id: string) => refuse("InvalidNetworkAclID.NotFound", `The networkAcl ID '${id}' does not exist`);
 export const noPrefixList = (id: string) => refuse("InvalidPrefixListID.NotFound", `The prefix list ID '${id}' does not exist`);
 
+export const noDhcpOptions = (id: string) => refuse("InvalidDhcpOptionID.NotFound", `The dhcpOption ID '${id}' does not exist`);
 export const noGateway = (id: string) => refuse("InvalidInternetGatewayID.NotFound", `The internetGateway ID '${id}' does not exist`);
 export const noNatGateway = (id: string) => refuse("InvalidNatGatewayID.NotFound", `The NAT gateway ID '${id}' does not exist`);
 export const noPeering = (id: string) => refuse("InvalidVpcPeeringConnectionID.NotFound", `The vpcPeeringConnection ID '${id}' does not exist`);

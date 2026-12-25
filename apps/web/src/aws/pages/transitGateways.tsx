@@ -58,7 +58,7 @@ function CreateTransitGateway({ onClose }: { onClose: () => void }) {
       </div>
       <label className="check"><input type="checkbox" checked={association} onChange={(e) => setAssociation(e.target.checked)} /> Default route table association</label>
       <label className="check"><input type="checkbox" checked={propagation} onChange={(e) => setPropagation(e.target.checked)} /> Default route table propagation</label>
-      <p className="hint">With both on, every VPC you attach can reach every other one, once the VPCs have routes. Turn them off to decide per attachment. With both off, no route table is created. The ASN is 64512, the default. VPN, Direct Connect, peering, multicast, DNS support and security group referencing aren't simulated.</p>
+      <p className="hint">With both on, every VPC you attach can reach every other one, once the VPCs have routes. Turn them off to decide per attachment. With both off, no route table is created. The ASN is 64512, the default. VPN, Direct Connect, peering, multicast and security group referencing aren't simulated. DNS support is always on, as it is by default.</p>
       <div className="actions"><button className="cmd primary" type="submit">Create transit gateway</button><button className="cmd" type="button" onClick={onClose}>Cancel</button></div>
     </form>
   );

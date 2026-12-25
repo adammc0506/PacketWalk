@@ -25,6 +25,22 @@ export interface Vpc extends Resource {
   mainRouteTableId: string;
   /** The network ACL used by every subnet that isn't associated with another one. */
   defaultNetworkAclId: string;
+  /** The attribute `enableDnsSupport`: the Amazon DNS server answers. Absent means on, the default. */
+  enableDnsSupport?: boolean;
+  /** The attribute `enableDnsHostnames`. Absent means off, the default for a VPC you make. */
+  enableDnsHostnames?: boolean;
+  /** Its DHCP option set: absent for the Region's default one, "none" for no set at all, or the id of a custom one. */
+  dhcpOptionsId?: string;
+}
+
+/** A custom DHCP option set. It belongs to the Region, can serve several VPCs, and never changes. Rules: dns.ts. */
+export interface DhcpOptions extends Resource {
+  /** Addresses, or "AmazonProvidedDNS". Empty: instances get no DNS server. */
+  domainNameServers: string[];
+  domainName?: string;
+  ntpServers: string[];
+  netbiosNameServers: string[];
+  netbiosNodeType?: number;
 }
 
 export interface Subnet extends Resource {
@@ -125,6 +141,9 @@ export interface VpcPeeringConnection extends Resource {
   requesterVpcId: string;
   accepterVpcId: string;
   status: "pending-acceptance" | "active" | "failed";
+  /** `AllowDnsResolutionFromRemoteVpc` of each side: the public DNS names of that side's instances give private addresses in the other VPC. Absent means no. */
+  requesterDnsResolution?: boolean;
+  accepterDnsResolution?: boolean;
 }
 
 /** A router for VPCs, with route tables of its own. New attachments are associated with the first default table and propagate to the second: both are the same one at first, and either can be off. */
@@ -201,6 +220,7 @@ export interface AwsTopology {
   securityGroups: SecurityGroup[];
   networkAcls: NetworkAcl[];
   prefixLists: PrefixList[];
+  dhcpOptions: DhcpOptions[];
   internetGateways: InternetGateway[];
   natGateways: NatGateway[];
   peeringConnections: VpcPeeringConnection[];
@@ -211,7 +231,7 @@ export interface AwsTopology {
   elasticIps: ElasticIp[];
 }
 
-export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayRouteTables: [], instances: [], elasticIps: [] });
+export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayRouteTables: [], instances: [], elasticIps: [] });
 
 /**
  * Fill in what a save from an older version lacks. Everything already in it is kept.
@@ -242,5 +262,5 @@ export const shownName = (r: Resource & { name?: string }): string => r.name || 
 export const labelOf = (r: Resource & { name?: string }): string => (shownName(r) ? `${shownName(r)} (${r.id})` : r.id);
 
 /** A new id in the form AWS uses, such as vpc-010e1791024eb0af9: https://docs.aws.amazon.com/cli/latest/reference/ec2/create-vpc.html */
-export const newId = (prefix: "vpc" | "subnet" | "rtb" | "sg" | "sgr" | "acl" | "pl" | "igw" | "nat" | "pcx" | "tgw" | "tgw-attach" | "tgw-rtb" | "i" | "eni" | "eipalloc"): string =>
+export const newId = (prefix: "vpc" | "subnet" | "rtb" | "sg" | "sgr" | "acl" | "pl" | "dopt" | "igw" | "nat" | "pcx" | "tgw" | "tgw-attach" | "tgw-rtb" | "i" | "eni" | "eipalloc"): string =>
   `${prefix}-0${Array.from({ length: 16 }, () => Math.floor(Math.random() * 16).toString(16)).join("")}`;

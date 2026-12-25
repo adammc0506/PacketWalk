@@ -1354,11 +1354,98 @@ async function awsLabs(browser) {
   await s.ctx.close();
 }
 
+/** Step 4.1a: DNS attributes, instances' names, a DHCP option set and DNS over peering, starting from a 3.3 save (no list of option sets, no DNS settings on the VPCs). */
+async function awsDns(browser) {
+  const label = (t) => `aws dns: ${t}`;
+  const all = [{ number: 100, protocol: "-1", cidr: "0.0.0.0/0", action: "allow" }];
+  const any = (id) => [{ id, protocol: "-1", peer: { cidr: "0.0.0.0/0" } }];
+  const tags = (x) => [{ key: "Name", value: x }];
+  const make = (n, name, net) => ({
+    vpcs: [{ id: `vpc-${n}`, tags: tags(name), cidrs: [`${net}.0.0/16`], mainRouteTableId: `rtb-${n}`, defaultNetworkAclId: `acl-${n}` }],
+    subnets: [{ id: `subnet-${n}`, tags: tags(`${name}-a`), vpcId: `vpc-${n}`, az: "eu-west-2a", cidr: `${net}.1.0/24` }],
+    routeTables: [{ id: `rtb-${n}`, tags: [], vpcId: `vpc-${n}`, routes: [{ destination: "0.0.0.0/0", target: { type: "internet-gateway", id: `igw-${n}` } }] }],
+    internetGateways: [{ id: `igw-${n}`, tags: [], vpcId: `vpc-${n}` }],
+    securityGroups: [{ id: `sg-${n}`, tags: [], vpcId: `vpc-${n}`, name: "default", description: "default VPC security group", inbound: any(`sgr-${n}1`), outbound: any(`sgr-${n}2`) }],
+    networkAcls: [{ id: `acl-${n}`, tags: [], vpcId: `vpc-${n}`, inbound: all, outbound: all }],
+    instances: [{ id: `i-${n}`, tags: tags(`${name}-1`), subnetId: `subnet-${n}`, state: "running", os: "Ubuntu", listening: [{ protocol: "tcp", port: 80 }], networkInterface: { id: `eni-${n}`, privateIp: `${net}.1.10`, securityGroupIds: [`sg-${n}`], autoAssignPublicIp: true, autoPublicIp: `203.0.113.${n}` } }],
+  });
+  const parts = [make(1, "shop", "10.1"), make(2, "stock", "10.2")];
+  const topology = { region: "eu-west-2", prefixLists: [], natGateways: [], elasticIps: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayRouteTables: [], peeringConnections: [{ id: "pcx-1", tags: [], requesterVpcId: "vpc-1", accepterVpcId: "vpc-2", status: "active" }], ...Object.fromEntries(Object.keys(parts[0]).map((k) => [k, parts.flatMap((p) => p[k])])) };
+  const s = await open(browser, { "packetwalk.aws.sandbox.v1": JSON.stringify({ topology, startId: "empty", visited: [] }) });
+  const main = s.page.locator("main");
+  const submit = (name) => main.locator("form").getByRole("button", { name, exact: true }).click();
+  const field = (name) => main.getByLabel(name, { exact: true });
+  const flip = (name) => main.locator("label.toggle", { hasText: name }).click();
+  const shows = async (text, what) => check(await until(async () => (await main.innerText()).includes(text)), label(what));
+  const type = async (line) => { await main.locator(".term-input").fill(line); await main.locator(".term-input").press("Enter"); };
+  const last = () => main.locator('.term [role="log"] > div').last().innerText({ timeout: 1000 }).catch(() => "");
+  const says = async (line, text, what) => { await type(line); check(await until(async () => (await last()).includes(line) && (await last()).includes(text)), label(what)); };
+  const names = ["ec2-203-0-113-1.eu-west-2.compute.amazonaws.com", "ec2-203-0-113-2.eu-west-2.compute.amazonaws.com"];
+
+  await go(s, "#/aws/instances/i-1/terminal");
+  await says("nslookup example.com", "10.1.0.2#53", "an older save has DNS, as before");
+  await says("nslookup ip-10-1-1-10", "NXDOMAIN", "but no private names");
+  await go(s, "#/aws/peerings/pcx-1/dns");
+  await flip("Accepter DNS resolution");
+  await submit("Save changes");
+  await shows("InvalidVpcPeeringConnectionState.DnsHostnamesDisabled", "peering DNS needs DNS hostnames in both VPCs");
+  for (const n of [1, 2]) {
+    await go(s, `#/aws/vpcs/vpc-${n}/dns`);
+    await flip("DNS hostnames");
+    await submit("Save");
+    check(await until(async () => main.locator("form").getByRole("button", { name: "Save", exact: true }).isDisabled()), label(`vpc-${n}: DNS hostnames are saved`));
+  }
+  await go(s, "#/aws/instances/i-1");
+  await shows(names[0], "the instance has a public DNS name");
+  await go(s, "#/aws/instances/i-1/terminal");
+  await says("nslookup ip-10-1-1-10", "ip-10-1-1-10.eu-west-2.compute.internal", "its short private name is completed");
+  await says(`nslookup ${names[1]}`, "Address: 203.0.113.2", "a peer's public name gives its public address");
+  await go(s, "#/aws/peerings/pcx-1/dns");
+  await flip("Accepter DNS resolution");
+  await submit("Save changes");
+  check(await until(async () => main.getByRole("button", { name: "Save changes", exact: true }).isDisabled()), label("the peering's DNS settings are saved"));
+  await everyTab(s, "aws peering connection with DNS", true);
+  await go(s, "#/aws/instances/i-1/terminal");
+  await says(`nslookup ${names[1]}`, "Address: 10.2.1.10", "and its private address once the accepter allows it");
+  await go(s, "#/aws/dhcpoptions");
+  await main.getByRole("button", { name: "Create DHCP option set", exact: true }).first().click();
+  await field("DHCP option set name (optional)").fill("corp");
+  await field("Domain name servers").fill("");
+  await field("Domain name").fill("corp.example");
+  await submit("Create DHCP option set");
+  await shows("MissingParameter", "a set needs a server of some kind");
+  await field("Domain name servers").fill("198.51.100.53");
+  await submit("Create DHCP option set");
+  await headingIs(s, label("the set has a page"), (h) => h.startsWith("corp"), false);
+  await everyTab(s, "aws DHCP option set", true);
+  const id = (await s.page.evaluate(() => window.location.hash)).split("/")[3];
+  await go(s, "#/aws/vpcs/vpc-1/dns");
+  await main.getByRole("combobox", { name: "DHCP option set", exact: true }).selectOption(id);
+  await submit("Save");
+  await everyTab(s, "aws VPC with DNS settings", true);
+  await go(s, "#/aws/instances/i-1/terminal");
+  await says("nslookup example.com", "198.51.100.53#53", "its VPC's instances use the new server");
+  await s.page.reload();
+  await go(s, `#/aws/dhcpoptions/${id}`);
+  await main.getByRole("button", { name: "Delete DHCP option set", exact: true }).click();
+  await shows("DependencyViolation", "it can't be deleted while a VPC uses it");
+  await go(s, "#/aws/export");
+  for (const type of ["AWS::EC2::DHCPOptions", "AWS::EC2::VPCDHCPOptionsAssociation", "EnableDnsHostnames", "PeerVpcPeeringConnectionOptions"]) await shows(type, `the export has ${type}`);
+  await go(s, "#/aws/vpcs/vpc-1/dns");
+  await main.getByRole("combobox", { name: "DHCP option set", exact: true }).selectOption("");
+  await flip("DNS resolution");
+  await submit("Save");
+  await go(s, "#/aws/instances/i-1/terminal");
+  await says("curl http://example.com/", "Could not resolve host", "with DNS resolution off, nothing resolves");
+  noErrors(s, "aws dns");
+  await s.ctx.close();
+}
+
 (async () => {
   const started = Date.now();
   const browser = await chromium.launch();
   // Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

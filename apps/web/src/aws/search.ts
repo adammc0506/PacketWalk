@@ -22,9 +22,10 @@ export function awsSearch(q: string, t: aws.AwsTopology = aws.emptyTopology()): 
     ...resources("tgwattachments", "Transit gateway attachment", t.transitGatewayAttachments, (a: aws.TransitGatewayAttachment) => a.interfaces.flatMap((n) => [n.id, n.privateIp])),
     ...resources("tgwroutetables", "Transit gateway route table", t.transitGatewayRouteTables),
     ...resources("elasticips", "Elastic IP address", t.elasticIps, (e: aws.ElasticIp) => [e.publicIp]),
-    ...resources("instances", "Instance", t.instances, (i: aws.Instance) => [i.networkInterface.id, i.networkInterface.privateIp, i.networkInterface.autoPublicIp ?? ""]),
+    ...resources("instances", "Instance", t.instances, (i: aws.Instance) => [i.networkInterface.id, i.networkInterface.privateIp, i.networkInterface.autoPublicIp ?? "", aws.privateDnsName(i), aws.publicDnsName(t, i) ?? ""]),
     ...resources("securitygroups", "Security group", t.securityGroups, (g: aws.SecurityGroup) => [g.name, g.description]),
     ...resources("networkacls", "Network ACL", t.networkAcls),
     ...resources("prefixlists", "Prefix list", t.prefixLists, (p: aws.PrefixList) => [p.name, ...p.entries.map((e) => e.cidr)]),
+    ...resources("dhcpoptions", "DHCP option set", t.dhcpOptions, (d: aws.DhcpOptions) => [d.domainName ?? "", ...d.domainNameServers]),
   ];
 }

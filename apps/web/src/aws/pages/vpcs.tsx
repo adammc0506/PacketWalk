@@ -2,9 +2,10 @@ import { useState } from "react";
 import { aws } from "@packetwalk/engine";
 import { Equivalent } from "../../shared/equivalent";
 import { awsHref } from "../../shared/nav";
-import { BladeLayout, Cmd, Empty, Essentials } from "../../shared/ui";
+import { BladeLayout, Cmd, Empty, Essentials, Toggle } from "../../shared/ui";
 import { useAwsStore } from "../store";
 import { AwsBlade, AwsNotFound, DeleteButton, Name, Refusal, ResourceLink, useAction } from "../ui";
+import { DhcpSetName } from "./dhcpOptions";
 import { AwsMap } from "./map";
 import { CreateSubnet, SubnetTable } from "./subnets";
 
@@ -57,7 +58,7 @@ function CreateVpc({ onClose }: { onClose: () => void }) {
   );
 }
 
-const TABS = [{ key: "details", label: "Details" }, { key: "subnets", label: "Subnets" }, { key: "cidrs", label: "CIDRs" }, { key: "resourcemap", label: "Resource map" }];
+const TABS = [{ key: "details", label: "Details" }, { key: "subnets", label: "Subnets" }, { key: "cidrs", label: "CIDRs" }, { key: "dns", label: "Edit VPC settings" }, { key: "resourcemap", label: "Resource map" }];
 
 export function VpcPage({ id, tab = "details" }: { id: string; tab?: string }) {
   const { topology: t } = useAwsStore();
@@ -86,7 +87,10 @@ export function VpcPage({ id, tab = "details" }: { id: string; tab?: string }) {
           ["Transit gateway attachments", aws.attachmentsInVpc(t, id).length ? aws.attachmentsInVpc(t, id).map((a, i) => <span key={a.id}>{i > 0 && ", "}<ResourceLink page="tgwattachments" of={a} /></span>) : "None"],
           ["Subnets", <a href={awsHref("vpcs", id, "subnets")}>{subnets.length}</a>],
           ["Route tables", tables.length],
-          ["Amazon DNS server", <span className="mono">{aws.dnsServerIp(vpc)}</span>],
+          ["DNS resolution", <a href={awsHref("vpcs", id, "dns")}>{vpc.enableDnsSupport === false ? "Disabled" : "Enabled"}</a>],
+          ["DNS hostnames", <a href={awsHref("vpcs", id, "dns")}>{vpc.enableDnsHostnames ? "Enabled" : "Disabled"}</a>],
+          ["DHCP option set", <DhcpSetName vpc={vpc} />],
+          ["Amazon DNS server", <><span className="mono">{aws.dnsServerIp(vpc)}</span>{vpc.enableDnsSupport === false && " (not answering)"}</>],
         ]} />
       )}
       {tab === "subnets" && (
@@ -97,8 +101,36 @@ export function VpcPage({ id, tab = "details" }: { id: string; tab?: string }) {
         </>
       )}
       {tab === "cidrs" && <Cidrs vpc={vpc} />}
+      {tab === "dns" && <Settings key={[vpc.enableDnsSupport, vpc.enableDnsHostnames, vpc.dhcpOptionsId].join()} vpc={vpc} />}
       {tab === "resourcemap" && <AwsMap vpcs={[vpc]} />}
     </AwsBlade>
+  );
+}
+
+/** "Edit VPC settings": https://docs.aws.amazon.com/vpc/latest/userguide/vpc-dns-updating.html and DHCPOptionSet.html, in the same guide. */
+function Settings({ vpc }: { vpc: aws.Vpc }) {
+  const { topology: t } = useAwsStore();
+  const { error, run, clear } = useAction();
+  const [dnsSupport, setSupport] = useState(vpc.enableDnsSupport !== false);
+  const [dnsHostnames, setHostnames] = useState(!!vpc.enableDnsHostnames);
+  const [set, setSet] = useState(vpc.dhcpOptionsId ?? "");
+  const unchanged = dnsSupport === (vpc.enableDnsSupport !== false) && dnsHostnames === !!vpc.enableDnsHostnames && set === (vpc.dhcpOptionsId ?? "");
+  return (
+    <form className="panel" onSubmit={(e) => { e.preventDefault(); run((d) => aws.editVpcSettings(d, vpc.id, { dnsSupport, dnsHostnames, dhcpOptionsId: set || undefined })); }}>
+      <h2>Edit VPC settings</h2>
+      <Refusal error={error} onDismiss={clear} />
+      <label className="aws-pick">DHCP option set<select value={set} onChange={(e) => setSet(e.target.value)}>
+        <option value="">Default (AmazonProvidedDNS)</option>
+        {t.dhcpOptions.map((d) => <option key={d.id} value={d.id}>{aws.labelOf(d)}</option>)}
+        <option value={aws.NO_DHCP_OPTIONS}>No DHCP option set</option>
+      </select></label>
+      <Toggle checked={dnsSupport} onChange={setSupport} label="DNS resolution" />
+      <p className="hint">The attribute <code>enableDnsSupport</code>: the Amazon DNS server answers this VPC, at <span className="mono">{aws.dnsServerIp(vpc)}</span> and 169.254.169.253. On unless you turn it off.</p>
+      <Toggle checked={dnsHostnames} onChange={setHostnames} label="DNS hostnames" />
+      <p className="hint">The attribute <code>enableDnsHostnames</code>: with both on, instances with a public address get a public DNS name, and the Amazon DNS server resolves their private names. Off in a VPC you create, and it needs DNS resolution.</p>
+      <p className="hint">Instances pick up another DHCP option set within a few hours, when they renew their lease. Here they have it at once. <a href={awsHref("dhcpoptions")}>DHCP option sets</a></p>
+      <div className="actions"><button className="cmd primary" type="submit" disabled={unchanged}>Save</button></div>
+    </form>
   );
 }
 

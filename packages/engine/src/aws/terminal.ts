@@ -1,11 +1,11 @@
 // The terminal on a simulated instance: familiar commands, answered by the packet walk. Nothing is sent.
 import { broadcastOf, flag, gatewayOf, maskOf, parseCurl, tokens } from "../shared/shell";
-import { dnsServerIp } from "./cidr";
+import { CHECK_IP, dnsSettings, INTERNET_HOSTS, privateDnsName, publicDnsName, queryDns } from "./dns";
 import { publicIpOf, subnetOf } from "./instances";
 import { networkAclFor, networkAclVerdict } from "./networkAcls";
 import { otherVpcId, peeringsOf } from "./peering";
 import { vpcOf } from "./routes";
-import { nameOf, REGION, type AwsTopology, type Instance, type Subnet, type Vpc } from "./topology";
+import { nameOf, type AwsTopology, type Instance, type Subnet } from "./topology";
 import { shareTransitGateway } from "./transitGateways";
 import { walk, type AwsTrace, type AwsWalkRequest } from "./walk";
 
@@ -17,13 +17,6 @@ export interface AwsCommandResult {
   /** For nslookup: the name asked, and the addresses returned (none when there's no such name). */
   lookup?: { name: string; addresses: string[] };
 }
-
-/** "curl https://checkip.amazonaws.com" prints your public address: https://docs.aws.amazon.com/cli/latest/userguide/cli-services-ec2-sg.html */
-export const CHECK_IP = "checkip.amazonaws.com";
-/** The internet names PacketWalk knows. Their addresses are simulated ones, from a block reserved for documentation (RFC 5737). */
-export const INTERNET_HOSTS: Record<string, string> = { [CHECK_IP]: "198.51.100.20", "example.com": "198.51.100.21" };
-/** The Amazon DNS server's other address: https://docs.aws.amazon.com/vpc/latest/userguide/AmazonDNS-concepts.html */
-const LINK_LOCAL_DNS = "169.254.169.253";
 
 export const AWS_COMMANDS: { usage: string; os?: "Windows" | "Linux" }[] = [
   { usage: "ping <host>" },
@@ -55,26 +48,6 @@ export function shellPrompt(i: Instance): string {
   return i.os === "Windows" ? "PS C:\\Users\\Administrator>" : i.os === "Ubuntu" ? `ubuntu@${host}:~$` : `[ec2-user@${host} ~]$`;
 }
 
-type Lookup = { address: string } | { missing: string } | { unknown: string };
-
-/**
- * A name, asked of the Amazon DNS server. `missing`: AWS wouldn't find it either. `unknown`: PacketWalk can't tell.
- * An instance's private DNS name only resolves when the VPC's enableDnsSupport and enableDnsHostnames are both on, and the second is off "unless the VPC is a
- * default VPC", which no VPC here is: https://docs.aws.amazon.com/vpc/latest/userguide/AmazonDNS-concepts.html ("DNS attributes")
- * The two forms of that name: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/hostname-types.html
- */
-function lookUp(t: AwsTopology, asked: string): Lookup {
-  const name = asked.toLowerCase().replace(/\.$/, "");
-  const address = Object.hasOwn(INTERNET_HOSTS, name) ? INTERNET_HOSTS[name] : undefined;
-  if (address) return { address };
-  if (new RegExp(`^(ip(-\\d{1,3}){4}|i-[0-9a-f]+)(\\.${REGION.code}\\.compute\\.internal)?$`).test(name)) {
-    return { missing: "The Amazon DNS server answers for instances' private names only when the VPC has enableDnsHostnames on. It's off in a new VPC, and PacketWalk can't change it yet. Use the private address." };
-  }
-  // Tags have no meaning to EC2 itself: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/Using_Tags.html
-  if (t.instances.some((i) => nameOf(i).toLowerCase() === name)) return { missing: `${asked} is an instance's Name tag. AWS doesn't make a DNS name of it, so use the instance's address.` };
-  return { unknown: `The only names simulated on the internet are ${Object.keys(INTERNET_HOSTS).join(" and ")}. Use an address for anything else.` };
-}
-
 export function runAwsCommand(t: AwsTopology, instanceId: string, line: string): AwsCommandResult {
   const i = t.instances.find((x) => x.id === instanceId);
   const subnet = i && subnetOf(t, i);
@@ -92,8 +65,9 @@ export function runAwsCommand(t: AwsTopology, instanceId: string, line: string):
   /** An address, or the lines to show instead. */
   const target = (host: string, failure: string): { ip: string } | { lines: string[] } => {
     if (isIp(host)) return { ip: host };
-    const found = lookUp(t, host);
-    return "address" in found ? { ip: found.address } : { lines: "missing" in found ? [failure, "", note(found.missing)] : [note(found.unknown)] };
+    const { answer, failure: silence } = queryDns(t, i, host);
+    if (!answer) return { lines: [failure, "", note(silence!)] };
+    return "address" in answer ? { ip: answer.address } : { lines: "missing" in answer ? [failure, "", note(answer.missing)] : [note(answer.unknown)] };
   };
   const test = (request: AwsWalkRequest) => ({ request, trace: walk(t, request) });
   const tcp = (destinationIp: string, port: number) => test({ source: i.id, destinationIp, protocol: "tcp", port });
@@ -102,7 +76,7 @@ export function runAwsCommand(t: AwsTopology, instanceId: string, line: string):
   switch (cmdRaw.toLowerCase()) {
     case "help":
       return { lines: ["Commands on this simulated instance:", ...AWS_COMMANDS.filter((c) => !c.os || c.os === (win ? "Windows" : "Linux")).map((c) => `  ${c.usage}`),
-        `Hosts are IPv4 addresses, or one of the simulated names on the internet: ${Object.keys(INTERNET_HOSTS).join(", ")}.`, `curl${win ? ".exe" : ""} https://${CHECK_IP} shows the public address your internet traffic leaves from.`] };
+        `Hosts are IPv4 addresses, or one of the simulated names on the internet: ${Object.keys(INTERNET_HOSTS).join(", ")}.`, "Instances have DNS names too, once their VPC has DNS hostnames on: see an instance's Details tab.", `curl${win ? ".exe" : ""} https://${CHECK_IP} shows the public address your internet traffic leaves from.`] };
     case "clear":
     case "cls":
       return { lines: [], clear: true };
@@ -117,12 +91,13 @@ export function runAwsCommand(t: AwsTopology, instanceId: string, line: string):
     case "ipconfig": {
       if (!win) return missing("Try ip addr.");
       const all = args.some((a) => a.toLowerCase() === "/all");
-      return { lines: ["", "Windows IP Configuration", "", "Ethernet adapter Ethernet:", "", `   IPv4 Address. . . . . . . . . . . : ${i.networkInterface.privateIp}`, `   Subnet Mask . . . . . . . . . . . : ${maskOf(subnet.cidr)}`,
+      const dns = dnsSettings(t, vpc, i.os);
+      return { lines: ["", "Windows IP Configuration", "", "Ethernet adapter Ethernet:", "", ...(dns.domains.length ? [`   Connection-specific DNS Suffix  . : ${dns.domains[0]}`] : []), `   IPv4 Address. . . . . . . . . . . : ${i.networkInterface.privateIp}`, `   Subnet Mask . . . . . . . . . . . : ${maskOf(subnet.cidr)}`,
         // The VPC router's address: https://docs.aws.amazon.com/vpc/latest/userguide/subnet-sizing.html
-        `   Default Gateway . . . . . . . . . : ${gatewayOf(subnet.cidr)}`, ...(all ? [`   DNS Servers . . . . . . . . . . . : ${dnsServerIp(vpc)}`] : []), ...publicNote(t, i)] };
+        `   Default Gateway . . . . . . . . . : ${gatewayOf(subnet.cidr)}`, ...(all ? dns.servers.map((s, n) => `${n ? " ".repeat(39) : "   DNS Servers . . . . . . . . . . . : "}${s}`) : []), ...publicNote(t, i)] };
     }
 
-    case "nslookup": return nslookup(t, i, vpc, args, win);
+    case "nslookup": return nslookup(t, i, args, win);
 
     case "ping": {
       // The host is the first word that isn't an option or an option's number, as in "ping -c 4 10.0.0.4".
@@ -204,27 +179,20 @@ function publicNote(t: AwsTopology, i: Instance): string[] {
   return ip ? ["", note(`the public address ${ip} isn't here. Only the internet gateway knows it, and translates it.`)] : [];
 }
 
-/**
- * Without a server it asks the VPC's own, at the base of its primary block plus two. No rule or route can stop that ("You cannot filter traffic to or from the
- * Amazon DNS server using network ACLs or security groups"): https://docs.aws.amazon.com/vpc/latest/userguide/AmazonDNS-concepts.html
- */
-function nslookup(t: AwsTopology, i: Instance, vpc: Vpc, args: string[], win: boolean): AwsCommandResult {
-  const [name, server = dnsServerIp(vpc)] = args;
-  if (!name || name.startsWith("-") || !isIp(server)) return { lines: ["Usage: nslookup <name> [server's address]"] };
+/** Without a server it asks the ones the instance got from DHCP: see `queryDns`. */
+function nslookup(t: AwsTopology, i: Instance, args: string[], win: boolean): AwsCommandResult {
+  const [name, given] = args;
+  if (!name || name.startsWith("-") || (given !== undefined && !isIp(given))) return { lines: ["Usage: nslookup <name> [server's address]"] };
   if (isIp(name)) return { lines: [note("looking up a name by its address isn't simulated.")] };
-  const amazon = server === dnsServerIp(vpc) || server === LINK_LOCAL_DNS;
-  const request: AwsWalkRequest = { source: i.id, destinationIp: server, protocol: "udp", port: 53 };
-  const trace = walk(t, request);
-  // Asking the usual server is no connection test: it would only replace a real one on the map.
-  const test = amazon ? {} : { test: { request, trace } };
-  if (!trace.ok) return { ...test, lines: [...(win ? ["DNS request timed out.", "    timeout was 2 seconds."] : [";; connection timed out; no servers could be reached"]), ...why(trace)] };
-  if (trace.delivered) return { ...test, lines: [note(`${server} answers, but what a DNS server on an instance says isn't simulated.`)] };
-  const found = lookUp(t, name);
-  if ("unknown" in found) return { ...test, lines: [note(found.unknown)] };
+  const { server, name: full, answer, failure, test: asking } = queryDns(t, i, name, given);
+  // Asking the VPC's own server is no connection test: it would only replace a real one on the map.
+  const test = asking ? { test: asking } : {};
+  if (!answer) return { ...test, lines: [...(win ? ["DNS request timed out.", "    timeout was 2 seconds."] : [";; connection timed out; no servers could be reached"]), "", note(failure!)] };
+  if ("unknown" in answer) return { ...test, lines: [note(answer.unknown)] };
   const asked = name.toLowerCase().replace(/\.$/, "");
   const head = [`Server:  ${win ? "UnKnown" : server}`, `Address:  ${server}${win ? "" : "#53"}`, ""];
-  if ("missing" in found) return { ...test, lookup: { name: asked, addresses: [] }, lines: [...head, win ? `*** UnKnown can't find ${asked}: Non-existent domain` : `** server can't find ${asked}: NXDOMAIN`, "", note(amazon ? found.missing : "a DNS server outside AWS knows no private names.")] };
-  return { ...test, lookup: { name: asked, addresses: [found.address] }, lines: [...head, "Non-authoritative answer:", `Name:    ${asked}`, `Address: ${found.address}`] };
+  if ("missing" in answer) return { ...test, lookup: { name: asked, addresses: [] }, lines: [...head, win ? `*** UnKnown can't find ${asked}: Non-existent domain` : `** server can't find ${asked}: NXDOMAIN`, "", note(answer.missing)] };
+  return { ...test, lookup: { name: asked, addresses: [answer.address] }, lines: [...head, "Non-authoritative answer:", `Name:    ${full}`, `Address: ${answer.address}`] };
 }
 
 /**
@@ -285,6 +253,7 @@ export function exampleCommands(t: AwsTopology, i: Instance): string[] {
     win ? "ipconfig /all" : "ip addr",
     ...(ip ? [`ping ${ip}`] : []),
     ...(port ? [win ? `Test-NetConnection ${ip} -Port ${port}` : `nc -zv ${ip} ${port}`, ...(port === 22 || port === 3389 ? [] : [`${curl} -v ${url}`])] : []),
+    ...(peer ? [privateDnsName(peer), publicDnsName(t, peer)] : []).flatMap((name) => { const found = name && queryDns(t, i, name).answer; return found && "address" in found ? [`nslookup ${name}`] : []; }),
     `nslookup ${CHECK_IP}`,
     `${curl} https://${CHECK_IP}`,
     win ? `tracert ${CHECK_IP}` : `sudo traceroute -T -p 443 ${CHECK_IP}`,

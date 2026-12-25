@@ -3,7 +3,7 @@ import { useState } from "react";
 import { aws, cidrsOverlap } from "@packetwalk/engine";
 import { Equivalent } from "../../shared/equivalent";
 import { awsHref } from "../../shared/nav";
-import { BladeLayout, Cmd, Empty, Essentials } from "../../shared/ui";
+import { BladeLayout, Cmd, Empty, Essentials, Toggle } from "../../shared/ui";
 import { useAwsStore } from "../store";
 import { AwsBlade, AwsNotFound, DeleteButton, Name, Refusal, ResourceLink, useAction } from "../ui";
 
@@ -67,7 +67,7 @@ function CreatePeering({ onClose }: { onClose: () => void }) {
   );
 }
 
-const TABS = [{ key: "details", label: "Details" }, { key: "routetables", label: "Route tables" }];
+const TABS = [{ key: "details", label: "Details" }, { key: "dns", label: "DNS" }, { key: "routetables", label: "Route tables" }];
 
 export function PeeringPage({ id, tab = "details" }: { id: string; tab?: string }) {
   const { topology: t } = useAwsStore();
@@ -100,11 +100,35 @@ export function PeeringPage({ id, tab = "details" }: { id: string; tab?: string 
           {p.status === "failed" && <div className="banner bad aws-after">{overlap ? <>The CIDR blocks <span className="mono">{overlap[0]}</span> and <span className="mono">{overlap[1]}</span> overlap.</> : "The CIDR blocks of the two VPCs overlapped."} VPCs with matching or overlapping blocks can't be peered, even if you only want to use the others. A failed connection can't be accepted or deleted: AWS removes it after 2 hours.</div>}
           {p.status === "pending-acceptance" && <div className="banner aws-after">Waiting for the owner of the accepter VPC to accept. Both VPCs are yours here, so choose Accept request. AWS lets a request expire after 7 days; here it waits.</div>}
           {p.status === "active" && <NextSteps peering={p} />}
-          <p className="hint aws-after">Peering isn't transitive: it reaches the VPC at the other end and nothing behind it, not a third VPC and not its internet gateway or NAT gateway. DNS settings for peering aren't simulated.</p>
+          <p className="hint aws-after">Peering isn't transitive: it reaches the VPC at the other end and nothing behind it, not a third VPC and not its internet gateway or NAT gateway.</p>
         </>
       )}
+      {tab === "dns" && <DnsSettings key={`${p.requesterDnsResolution}${p.accepterDnsResolution}`} peering={p} />}
       {tab === "routetables" && <Tables peering={p} />}
     </AwsBlade>
+  );
+}
+
+/** "Edit DNS settings", with the console's own labels: https://docs.aws.amazon.com/vpc/latest/peering/vpc-peering-dns.html */
+function DnsSettings({ peering: p }: { peering: aws.VpcPeeringConnection }) {
+  const { topology: t } = useAwsStore();
+  const { error, run, clear } = useAction();
+  const [requester, setRequester] = useState(!!p.requesterDnsResolution);
+  const [accepter, setAccepter] = useState(!!p.accepterDnsResolution);
+  const works = aws.peeringDns(t, p);
+  const idle = (!!p.requesterDnsResolution && !works.requester) || (!!p.accepterDnsResolution && !works.accepter);
+  return (
+    <form className="panel" onSubmit={(e) => { e.preventDefault(); run((d) => aws.setPeeringDnsResolution(d, p.id, { requester, accepter })); }}>
+      <h2>Edit DNS settings</h2>
+      <Refusal error={error} onDismiss={clear} />
+      {idle && <div className="banner">These settings have no effect now: both VPCs need DNS resolution and DNS hostnames enabled.</div>}
+      <Toggle checked={requester} onChange={setRequester} label="Requester DNS resolution" />
+      <p className="hint">Allow accepter VPC to resolve the DNS of requester VPC.</p>
+      <Toggle checked={accepter} onChange={setAccepter} label="Accepter DNS resolution" />
+      <p className="hint">Allow requester VPC to resolve the DNS of accepter VPC.</p>
+      <p className="hint">This is about public DNS names. Asked from the other VPC, they give the instance's public address, so the traffic goes over the internet. With this on they give its private address, so it takes the peering connection.</p>
+      <div className="actions"><button className="cmd primary" type="submit" disabled={requester === !!p.requesterDnsResolution && accepter === !!p.accepterDnsResolution}>Save changes</button></div>
+    </form>
   );
 }
 

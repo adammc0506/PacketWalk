@@ -117,6 +117,7 @@ export function InstancePage({ id, tab = "details" }: { id: string; tab?: string
   const i = t.instances.find((x) => x.id === id);
   if (!i) return <AwsNotFound what="instance" page="instances" list="Instances" />;
   const subnet = aws.subnetOf(t, i);
+  const vpc = subnet && aws.vpcOf(t, subnet);
   const eip = t.elasticIps.find((e) => e.instanceId === id);
   const publicIp = aws.publicIpOf(t, i);
   const gone = i.networkInterface.autoPublicIp ? ` Its public address ${i.networkInterface.autoPublicIp} is given up for good.` : "";
@@ -136,11 +137,14 @@ export function InstancePage({ id, tab = "details" }: { id: string; tab?: string
             ["Instance state", <Status value={stateText(i)} />],
             ["Private IPv4 address", <span className="mono">{i.networkInterface.privateIp}</span>],
             ["Public IPv4 address", publicIp ? <><span className="mono">{publicIp}</span>{eip ? <> (<a href={awsHref("elasticips", eip.id)}>Elastic IP</a>)</> : " (auto-assigned)"}</> : "None"],
+            ["Private IP DNS name (IPv4 only)", <span className="mono">{aws.privateDnsName(i)}</span>],
+            ["Public DNS", aws.publicDnsName(t, i) ? <span className="mono">{aws.publicDnsName(t, i)}</span> : "–"],
             ["VPC", <ResourceLink page="vpcs" of={subnet && aws.vpcOf(t, subnet)} />],
             ["Subnet", <ResourceLink page="subnets" of={subnet} />],
             ["Operating system", i.os],
           ]} />
           <Listening key={aws.listeningText(i.listening)} instance={i} />
+          {vpc && !aws.dnsNamesOn(vpc) && <p className="hint">The private DNS name doesn't resolve{publicIp && ", and there's no public one,"} because the VPC doesn't have both DNS resolution and DNS hostnames enabled. <a href={awsHref("vpcs", vpc.id, "dns")}>Edit VPC settings</a></p>}
           <p className="hint">An auto-assigned public address is lost when the instance stops, and starting brings a different one. The private address and an Elastic IP address stay. PacketWalk skips the states in between, such as stopping, and a terminated instance disappears at once.</p>
         </>
       )}

@@ -60,6 +60,14 @@ function everything() {
   const data = go((t) => aws.createVpc(t, { name: "data", cidr: "10.7.0.0/16" }));
   const pcx = go((t) => aws.createPeeringConnection(t, { name: "app-data", vpcId: vpc, peerVpcId: data }));
   go((t) => aws.acceptPeeringConnection(t, pcx));
+  for (const id of [vpc, data]) go((t) => aws.modifyVpcAttribute(t, id, "enableDnsHostnames", true));
+  go((t) => aws.setPeeringDnsResolution(t, pcx, { requester: true, accepter: true }));
+  const dopt = go((t) => aws.createDhcpOptions(t, { name: "corp", domainNameServers: ["10.0.1.53", "AmazonProvidedDNS"], domainName: "corp.example", ntpServers: ["169.254.169.123"], netbiosNameServers: ["10.0.1.54"], netbiosNodeType: 2 }));
+  go((t) => aws.associateDhcpOptions(t, vpc, dopt));
+  go((t) => aws.associateDhcpOptions(t, data, aws.NO_DHCP_OPTIONS));
+  const dark = go((t) => aws.createVpc(t, { name: "dark", cidr: "10.8.0.0/16" }));
+  go((t) => aws.modifyVpcAttribute(t, dark, "enableDnsHostnames", true));
+  go((t) => aws.modifyVpcAttribute(t, dark, "enableDnsSupport", false));
   go((t) => aws.createRoute(t, main, { destination: "10.7.0.0/16", vpcPeeringConnectionId: pcx }));
   go((t) => aws.createRoute(t, table, { destination: "10.7.0.0/16", vpcPeeringConnectionId: pcx }));
   const far = go((t) => aws.createSecurityGroup(t, { vpcId: data, name: "far", description: "In the peer VPC" }));
@@ -82,7 +90,9 @@ const REFERENCE: Record<string, string> = {
   VPCGatewayAttachment: "InternetGatewayId VpcId! VpnGatewayId",
   RouteTable: "Tags VpcId!",
   Route: "DestinationCidrBlock DestinationPrefixListId GatewayId NatGatewayId RouteTableId! VpcPeeringConnectionId",
-  VPCPeeringConnection: "AssumeRoleRegion PeerOwnerId PeerRegion PeerRoleArn PeerVpcId! Tags VpcId!",
+  VPCPeeringConnection: "AssumeRoleRegion PeerOwnerId PeerRegion PeerRoleArn PeerVpcId! PeerVpcPeeringConnectionOptions Tags VpcId! VpcPeeringConnectionOptions",
+  DHCPOptions: "DomainName DomainNameServers NetbiosNameServers NetbiosNodeType NtpServers Tags",
+  VPCDHCPOptionsAssociation: "DhcpOptionsId! VpcId!",
   SubnetRouteTableAssociation: "RouteTableId! SubnetId!",
   EIP: "Domain InstanceId Tags",
   NatGateway: "AllocationId AvailabilityMode AvailabilityZoneAddresses ConnectivityType PrivateIpAddress SubnetId Tags VpcId",
@@ -211,7 +221,7 @@ describe("CloudFormation export", () => {
     const [p] = ofType(r, "VPCPeeringConnection");
     // While a request is pending the requester's VPC can't get another block, so the secondary one goes first.
     expect(p.DependsOn).toEqual([ofType(r, "VPCCidrBlock")[0].id]);
-    expect(p.p).toEqual({ VpcId: { Ref: ofType(r, "VPC")[0].id }, PeerVpcId: { Ref: "VpcData" }, Tags: [{ Key: "Name", Value: "app-data" }] });
+    expect(p.p).toEqual({ VpcId: { Ref: ofType(r, "VPC")[0].id }, PeerVpcId: { Ref: "VpcData" }, VpcPeeringConnectionOptions: { AllowDnsResolutionFromRemoteVpc: "true" }, PeerVpcPeeringConnectionOptions: { AllowDnsResolutionFromRemoteVpc: "true" }, Tags: [{ Key: "Name", Value: "app-data" }] });
     expect(ofType(r, "Route").filter((x) => x.p.VpcPeeringConnectionId?.Ref === p.id)).toHaveLength(2);
     const waiting = ofType(r, "SecurityGroupIngress").filter((x) => x.DependsOn);
     expect(waiting.map((x) => [x.DependsOn, x.p.GroupId["Fn::GetAtt"][0]])).toEqual([[p.id, "SecurityGroupFar"]]);
@@ -241,7 +251,7 @@ describe("CloudFormation export", () => {
 
 /** Arguments from each resource's page for provider 6.25: https://registry.terraform.io/providers/hashicorp/aws/6.25.0/docs */
 const ARGUMENTS: Record<string, string> = {
-  aws_vpc: "cidr_block tags",
+  aws_vpc: "cidr_block enable_dns_hostnames enable_dns_support tags",
   aws_vpc_ipv4_cidr_block_association: "cidr_block vpc_id",
   aws_subnet: "availability_zone cidr_block map_public_ip_on_launch tags vpc_id",
   aws_internet_gateway: "tags vpc_id",
@@ -250,7 +260,9 @@ const ARGUMENTS: Record<string, string> = {
   aws_route_table: "tags vpc_id",
   aws_default_route_table: "default_route_table_id route.cidr_block route.gateway_id route.nat_gateway_id route.vpc_peering_connection_id tags",
   aws_route: "destination_cidr_block gateway_id nat_gateway_id route_table_id vpc_peering_connection_id",
-  aws_vpc_peering_connection: "auto_accept peer_vpc_id tags vpc_id",
+  aws_vpc_dhcp_options: "domain_name domain_name_servers netbios_name_servers netbios_node_type ntp_servers tags",
+  aws_vpc_dhcp_options_association: "dhcp_options_id vpc_id",
+  aws_vpc_peering_connection: "accepter.allow_remote_vpc_dns_resolution requester.allow_remote_vpc_dns_resolution auto_accept peer_vpc_id tags vpc_id",
   aws_route_table_association: "route_table_id subnet_id",
   aws_security_group: "description name tags vpc_id",
   aws_default_security_group: ["ingress", "egress"].flatMap((b) => ["cidr_blocks", "description", "from_port", "prefix_list_ids", "protocol", "security_groups", "self", "to_port"].map((a) => `${b}.${a}`)).join(" ") + " tags vpc_id",
@@ -324,6 +336,20 @@ describe("Terraform export", () => {
     const text = aws.toTerraform(ok(aws.setTags(t, t.vpcs[0].id, [{ key: "for", value: "me" }, { key: "a b", value: "50%" }])));
     const tags = parseHcl(text).blocks.find((b) => b.type === "resource")!.body.attrs.get("tags")!;
     expect(tags.k === "map" && [...tags.entries.keys()]).toEqual(["for", "a b"]);
+  });
+
+  it("writes DNS attributes, option sets and peering options out", () => {
+    const { t } = everything();
+    const { Resources: r } = template(t);
+    expect(ofType(r, "VPC").map((v) => [v.p.EnableDnsSupport, v.p.EnableDnsHostnames])).toEqual([[undefined, "true"], [undefined, "true"], ["false", undefined]]);
+    const [set] = ofType(r, "DHCPOptions");
+    expect(set.p).toMatchObject({ DomainName: "corp.example", DomainNameServers: ["10.0.1.53", "AmazonProvidedDNS"], NtpServers: ["169.254.169.123"], NetbiosNameServers: ["10.0.1.54"], NetbiosNodeType: "2" });
+    expect(ofType(r, "VPCDHCPOptionsAssociation").map((a) => a.p.DhcpOptionsId)).toEqual([{ Ref: set.id }, "default"]);
+    expect(ofType(r, "VPCPeeringConnection")[0].p).toMatchObject({ VpcPeeringConnectionOptions: { AllowDnsResolutionFromRemoteVpc: "true" }, PeerVpcPeeringConnectionOptions: { AllowDnsResolutionFromRemoteVpc: "true" } });
+    const { of } = config(t);
+    expect(of("aws_vpc").map((v) => [v.get("enable_dns_support"), v.get("enable_dns_hostnames")])).toEqual([[undefined, "true"], [undefined, "true"], ["false", undefined]]);
+    expect(of("aws_vpc_dhcp_options_association").map((a) => a.get("dhcp_options_id"))).toEqual(["aws_vpc_dhcp_options.corp.id", '"default"']);
+    for (const text of [aws.toCloudFormation(t), aws.toTerraform(t)]) expect(text).toContain("DNS hostnames are on in PacketWalk, but can't be deployed");
   });
 
   it("changes nothing in the network", () => {

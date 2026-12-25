@@ -4,6 +4,7 @@ import { canonicalCidr, cidrCovers, subnetCidrProblem, vpcCidrProblem } from "./
 import { refuse, type AwsError, type Result } from "./errors";
 import { nameTag, noSubnet, noTable, noVpc, QUOTAS, replace, tagProblem } from "./common";
 import { newDefaultNetworkAcl, newDefaultSecurityGroup } from "./defaults";
+import { dnsProblems } from "./dns";
 import { elasticIpProblems } from "./elasticIps";
 import { instanceProblems, instancesInVpc } from "./instances";
 import { internetGatewayProblems } from "./internetGateways";
@@ -42,7 +43,7 @@ export function createVpc(t: AwsTopology, input: { name?: string; cidr: string }
  * console does (the API and CLI ask for them to be deleted first):
  * https://docs.aws.amazon.com/vpc/latest/userguide/delete-vpc.html
  * Its peering connections go too: https://docs.aws.amazon.com/vpc/latest/peering/delete-vpc-peering-connection.html, which says so of active ones, and of requests to
- * another account. We do the same with a request inside the account. Routes to them, and rules that name the VPC's groups, stay in the other VPC.
+ * another account. A custom DHCP option set stays: "If you delete a VPC, the DHCP option set that is associated with the VPC is disassociated" (DHCPOptionSetConcepts.html, VPC user guide). We do the same with a request inside the account. Routes to them, and rules that name the VPC's groups, stay in the other VPC.
  */
 export function deleteVpc(t: AwsTopology, id: string): Result {
   if (!t.vpcs.some((v) => v.id === id)) return noVpc(id);
@@ -178,7 +179,7 @@ export function setTags(t: AwsTopology, id: string, tags: Tag[]): Result {
   const set = <T extends Resource>(list: T[]): T[] => list.map((x) => (x.id === id ? { ...x, tags } : x));
   return { topology: {
     ...t, vpcs: set(t.vpcs), subnets: set(t.subnets), routeTables: set(t.routeTables),
-    securityGroups: set(t.securityGroups), networkAcls: set(t.networkAcls), prefixLists: set(t.prefixLists),
+    securityGroups: set(t.securityGroups), networkAcls: set(t.networkAcls), prefixLists: set(t.prefixLists), dhcpOptions: set(t.dhcpOptions),
     internetGateways: set(t.internetGateways), natGateways: set(t.natGateways), peeringConnections: set(t.peeringConnections), transitGateways: set(t.transitGateways), transitGatewayAttachments: set(t.transitGatewayAttachments), transitGatewayRouteTables: set(t.transitGatewayRouteTables), instances: set(t.instances), elasticIps: set(t.elasticIps),
   } };
 }
@@ -199,7 +200,7 @@ export function validate(t: AwsTopology): AwsError[] {
     problems.push(subnetCidrProblem(s.cidr, vpc, t.subnets.slice(0, i).filter((x) => x.vpcId === vpc.id)));
     if (s.routeTableId) { const r = associateRouteTable(t, s.id, s.routeTableId); if (r.error) add(r); }
   });
-  problems.push(...securityGroupProblems(t), ...networkAclProblems(t), ...prefixListProblems(t), ...internetGatewayProblems(t), ...routeProblems(t), ...instanceProblems(t), ...natGatewayProblems(t), ...elasticIpProblems(t), ...peeringProblems(t), ...transitGatewayProblems(t));
-  for (const r of [...t.vpcs, ...t.subnets, ...t.routeTables, ...t.securityGroups, ...t.networkAcls, ...t.prefixLists, ...t.internetGateways, ...t.natGateways, ...t.peeringConnections, ...t.transitGateways, ...t.transitGatewayAttachments, ...t.transitGatewayRouteTables, ...t.instances, ...t.elasticIps]) problems.push(tagProblem(r.tags));
+  problems.push(...securityGroupProblems(t), ...networkAclProblems(t), ...prefixListProblems(t), ...dnsProblems(t), ...internetGatewayProblems(t), ...routeProblems(t), ...instanceProblems(t), ...natGatewayProblems(t), ...elasticIpProblems(t), ...peeringProblems(t), ...transitGatewayProblems(t));
+  for (const r of [...t.vpcs, ...t.subnets, ...t.routeTables, ...t.securityGroups, ...t.networkAcls, ...t.prefixLists, ...t.dhcpOptions, ...t.internetGateways, ...t.natGateways, ...t.peeringConnections, ...t.transitGateways, ...t.transitGatewayAttachments, ...t.transitGatewayRouteTables, ...t.instances, ...t.elasticIps]) problems.push(tagProblem(r.tags));
   return problems.filter((p): p is AwsError => !!p);
 }
