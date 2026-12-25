@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 2.4 by d1306c at 2026-12-25T04:12:44Z
+Claim: none
 
 ## Claiming a step
 
@@ -152,9 +152,12 @@ Vendor docs, for every step:
 - [x] **2.3 Reachability Analyzer.** Page to pick source, destination, protocol and port; result lists the path components or the blocking
   one, with the documented explanation codes (verify). It ignores target health, as AWS does.
   Done when: it agrees with the walk across all test networks, except where AWS documents a difference (see the notes: closed ports and source ports).
-- [ ] **2.4 Labs.** "Give a private subnet internet access" and "The network ACL forgot the return traffic". AWS sandbox and gallery (empty,
-  public and private subnets). Remove "Preview".
-  Done when: both labs are played through on the live site. Tell Adam: this is the first useful AWS release.
+- [x] **2.4a Labs, sandbox and gallery.** (2.4 was split.) "Give a private subnet internet access" and "The network ACL forgot the return traffic". AWS
+  sandbox and gallery (empty, public and private subnets, a network ACL).
+  Done when: both labs are played through on the live site.
+- [ ] **2.4b Correctness review, then remove "Preview".** The review that ends milestone 2 (see "Vendor docs", point 5): compare every rule in
+  `packages/engine/src/aws` with its page again. Fix what's wrong. Then remove "Preview" from `cloudSwitch.tsx`, `landing.tsx` and their styles.
+  Done when: the notes list the pages compared. Tell Adam: this is the first useful AWS release.
 
 ### Milestone 3: peering and Transit Gateway
 
@@ -389,3 +392,12 @@ new part, "aws terminal", which presses every example button on each operating s
 - Not settled by the docs, so "Not simulated" on screen: an address on the internet as the destination (choose the internet gateway instead), a NAT gateway's private address, the VPC's own services (DNS, metadata), and the same resource at both ends. A stopped instance is analyzed as if it ran, with a note.
 - Our reading, not checked on real AWS: UDP replies are analyzed like TCP ones; ENI_SG_RULES_MISMATCH is used for a group without any rules too (SG_HAS_NO_RULES exists, but the docs don't say which one is shown); NO_PATH for an address nothing has, and for a NAT gateway whose subnet has no route to an internet gateway; IGW_EXPECTS_PUBLIC_ADDRESS for any private address given with an internet gateway.
 - Simplified: port and internet address are required; only the first blocking component is named; paths aren't saved or exported; no include or exclude filters, additional details (AVAILABILITY_ZONE_CROSSED) or packet headers.
+
+**2.4a Labs, sandbox and gallery (2026-12-25).** Web: `aws/labs.ts` (steps and what ticks them), `aws/templates.ts` (networks with fixed ids), `aws/gallery.ts`, `aws/guide.tsx`; `labSource.ts` is now the hook `useAwsLabs`. Tests: `test/aws/labs.test.ts` plays both labs. `regression.cjs`
+has a new part, "aws labs", which plays them in the browser and starts every gallery template; a lab it can't play fails it.
+- The guide itself is shared: `shared/labGuide.tsx` (`LabCard`, `GuideBar`, `LabStrip`, `ModeSwitch`) and `shared/labSteps.ts` (`progress`), moved out of `azure/guide.tsx` with the same markup. Azure's versions only pass in their store.
+- To add a lab: a broken template and its finished one, the lab in `AWS_LABS`, a line in `AWS_LAB_GROUPS`, a gallery entry, its title in `awsLabs` (and `awsGallery`) in expected.json, its actions in `PLAY` in `regression.cjs`, and a test. Ids in templates are hexadecimal, 17 digits.
+- A step can use marks (`lastTest.ts`, `aws.analysisMarks`) or the network, never the in-memory last test, so it stays ticked after a reload.
+- Reachability Analyzer accepts any source port, so an outbound rule for port 8080 alone counts as a working return path there, while a real client's port isn't 8080. That's why the network ACL lab starts with no outbound rule, not with a copy of the inbound one.
+- `now` in the lab source is the first lab before any was started, so the Labs page shows "Ready to start". The lab network stays null until then, and going to "Labs" on Console Home starts the first lab.
+- Pages used (docs.aws.amazon.com): vpc/userguide nat-gateway-scenarios, vpc-nat-gateway, configure-subnets, vpc-network-acls, custom-network-acl, nacl-examples, vpc-security-groups; vpc/reachability explanation-codes. No new engine rules: only `portEdges` is exported now.

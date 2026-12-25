@@ -2254,8 +2254,4 @@ export const LANDING_ZONE_LAB: Lab = {
 export const LABS: Lab[] = [PEERING_LAB, PRIVATE_ENDPOINT_LAB, FORCED_TUNNEL_LAB, FIREWALL_DNS_LAB, FQDN_RULE_LAB, NSG_LAB, LB_PROBE_LAB, NAT_LAB, AGW_LAB, WAF_LAB, RESOLVER_LAB, ROUTE_SERVER_LAB, VPN_LAB, B2B_LAB, ER_LAB, FRONT_DOOR_LAB, LANDING_ZONE_LAB, HUB_AND_SPOKE_LAB, FIREWALL_LAB, DNS_LAB, CUSTOM_DNS_LAB, RBAC_LAB, CA_LAB, ENTRA_ROLES_LAB, PIPELINE_LAB, PIPELINE_ACCESS_LAB, COMPLETE_MODE_LAB];
 export const labById = (id: string | undefined) => LABS.find((l) => l.id === id) ?? LABS[0];
 
-export function progress(lab: Lab, c: LabContext) {
-  const done = lab.steps.map((s) => s.done(c));
-  const current = done.findIndex((d) => !d);
-  return { done, current, complete: current === -1, count: done.filter(Boolean).length };
-}
+export { progress } from "../shared/labSteps";

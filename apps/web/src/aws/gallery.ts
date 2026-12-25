@@ -1,0 +1,19 @@
+// Starting points for the AWS sandbox. "Reset sandbox" goes back to the one it started from.
+import { aws } from "@packetwalk/engine";
+import { aclTemplate, publicPrivateTemplate } from "./templates";
+
+export interface AwsGalleryTemplate { id: string; title: string; description: string; build: () => aws.AwsTopology }
+
+export const AWS_GALLERY: AwsGalleryTemplate[] = [
+  { id: "empty", title: "Empty account", description: "No VPCs: build everything yourself.", build: aws.emptyTopology },
+  {
+    id: "public-private", title: "Public and private subnets", build: publicPrivateTemplate,
+    description: "web-1 in a public subnet and app-1 in a private one, which reaches the internet through a NAT gateway. Run curl https://checkip.amazonaws.com on both and compare the addresses.",
+  },
+  {
+    id: "network-acl", title: "Private subnet behind a network ACL", build: aclTemplate,
+    description: "api-1 (TCP 8080) sits behind a custom network ACL that lets the public subnet in, and lets the replies out on ports 1024-65535. Remove the outbound rule and see what breaks.",
+  },
+];
+
+export const awsGalleryById = (id: string | undefined) => AWS_GALLERY.find((g) => g.id === id) ?? AWS_GALLERY[0];

@@ -2,6 +2,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { aws } from "@packetwalk/engine";
 import { EMPTY_TERMINAL, type TerminalSession } from "../shared/terminal";
+import { awsLabById } from "./labs";
 import { testMarks, type AwsLastTest } from "./lastTest";
 import { AWS_KEYS, newSandbox, parseGuide, parseSandbox, parseTopology, type AwsGuide, type AwsMode, type AwsSandbox } from "./saves";
 
@@ -11,10 +12,26 @@ interface AwsStore {
   update: (edit: (draft: aws.AwsTopology) => void) => void;
   /** Run one of the engine's actions. Its new topology is kept, or nothing changes and the refusal comes back. */
   attempt: (action: (t: aws.AwsTopology) => aws.Result) => { id?: string; error?: aws.AwsError };
-  /** Back to the sandbox's starting network. */
+  /** Back to the starting network: the lab's, or the gallery template the sandbox started from. */
   reset: () => void;
-  /** Labs or sandbox, each with its own network and marks. There are no AWS labs before step 2.4, so it's the sandbox until then. */
+  /** Labs or sandbox, each with its own network and marks. */
   mode: AwsMode;
+  /** Going to the labs for the first time starts the first one. */
+  setMode: (mode: AwsMode) => void;
+  /** The lab started last, if any. Its network and marks are kept while the sandbox is open. */
+  labId: string | undefined;
+  labTopology: aws.AwsTopology | null;
+  labVisited: string[];
+  /** Replaces the lab network. The sandbox is kept. */
+  startLab: (id: string) => void;
+  /** Labs finished at least once in this browser. */
+  labsDone: string[];
+  markLabDone: (id: string) => void;
+  /** The step-by-step guide is on. Never in the sandbox. */
+  guided: boolean;
+  setGuided: (on: boolean) => void;
+  sandboxStartId: string;
+  startSandbox: (galleryId: string) => void;
   /** Pages opened and things done, for lab steps: routes without `aws/`. */
   visited: string[];
   markVisited: (route: string) => void;
@@ -85,9 +102,21 @@ export function AwsStoreProvider({ children }: { children: ReactNode }) {
     setAnalysis({ label, result, of: current.current });
     if (result.status !== "not-simulated") recordTest({ label, ...result.walked, marks: aws.analysisMarks(result) });
   };
-  const reset = () => { setLastTest(null); setAnalysis(null); setTerminals({}); setSandbox(newSandbox()); };
+  /** Tests, analyses and terminals belong to one network, so they go when it's replaced or put aside. */
+  const clearSession = () => { setLastTest(null); setAnalysis(null); setTerminals({}); };
+  const startLab = (id: string) => { clearSession(); setGuide((g) => ({ ...g, mode: "lab", labId: id, visited: [] })); setLab(awsLabById(id).template()); };
+  const setMode = (m: AwsMode) => {
+    if (m === mode) return;
+    if (m === "lab" && !lab) { startLab(awsLabById(guide.labId).id); return; }
+    clearSession();
+    setGuide((g) => ({ ...g, mode: m }));
+  };
+  const startSandbox = (galleryId: string) => { clearSession(); setSandbox(newSandbox(galleryId)); setGuide((g) => ({ ...g, mode: "sandbox" })); };
+  const reset = () => { if (mode === "lab") startLab(awsLabById(guide.labId).id); else { clearSession(); setSandbox(newSandbox(sandbox.startId)); } };
+  const markLabDone = (id: string) => setGuide((g) => (g.labsDone.includes(id) ? g : { ...g, labsDone: [...g.labsDone, id] }));
+  const setGuided = (on: boolean) => setGuide((g) => ({ ...g, guided: on }));
 
-  return <Ctx.Provider value={{ topology, update, attempt, reset, mode, visited: mode === "lab" ? guide.visited : sandbox.visited, markVisited, lastTest, recordTest, analysis, analyze, terminals, setTerminal }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ topology, update, attempt, reset, mode, setMode, labId: guide.labId, labTopology: lab, labVisited: guide.visited, startLab, labsDone: guide.labsDone, markLabDone, guided: mode === "lab" && guide.guided, setGuided, sandboxStartId: sandbox.startId, startSandbox, visited: mode === "lab" ? guide.visited : sandbox.visited, markVisited, lastTest, recordTest, analysis, analyze, terminals, setTerminal }}>{children}</Ctx.Provider>;
 }
 
 export function useAwsStore(): AwsStore {

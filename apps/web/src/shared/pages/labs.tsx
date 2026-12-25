@@ -4,7 +4,7 @@ import { useState } from "react";
 import { LAB_LEVELS, nextLab, pairedLab, type LabLevel } from "../labCatalogue";
 import type { LabSource } from "../labSource";
 import { LevelTag } from "../levelTag";
-import { awsHref, CLOUD_NAMES, CLOUDS, href, sharedHref, type Cloud } from "../nav";
+import { awsHref, CLOUD_NAMES, CLOUDS, href, type Cloud } from "../nav";
 import { BladeLayout, Empty } from "../ui";
 
 export function LabsPage({ home, cloud, labs }: { home: string; /** The cloud whose frame this is. */ cloud: Cloud; labs: Record<Cloud, LabSource> }) {
@@ -80,9 +80,7 @@ export function LabsPage({ home, cloud, labs }: { home: string; /** The cloud wh
           </ul>
         </section>
       ))}
-      {!groups.length && (show === "aws" && !labs.aws.groups.length
-        ? <Empty>There are no AWS labs yet. They start once the AWS side can test a connection. Until then, <a href={sharedHref("compare")}>compare Azure and AWS</a>.</Empty>
-        : <Empty>No labs match. Clear the search or pick another level.</Empty>)}
+      {!groups.length && <Empty>No labs match. Clear the search or pick another level.</Empty>}
     </BladeLayout>
   );
 }

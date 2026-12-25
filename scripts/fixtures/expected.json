@@ -273,6 +273,15 @@
       "why": "ExpressRoute connection page ignores its tab, so this menu link does nothing (ErConnectionPage in expressRoute.tsx)"
     }
   ],
+  "awsLabs": [
+    "Give a private subnet internet access",
+    "The network ACL forgot the return traffic"
+  ],
+  "awsGallery": [
+    "Empty account",
+    "Public and private subnets",
+    "Private subnet behind a network ACL"
+  ],
   "awsMenu": [
     {
       "label": "Console Home",

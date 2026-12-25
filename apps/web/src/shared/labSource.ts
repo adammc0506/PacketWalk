@@ -7,7 +7,7 @@ export interface LabSource {
   groups: LabGroup[];
   /** A lab's own text and length, by id. */
   lab: (id: string) => { title: string; goal: string; steps: number };
-  /** The lab this cloud is on, or none if it has no labs yet. */
+  /** The lab this cloud is on (the first one, before any was started), or none if it has no labs. */
   now?: { id: string; /** Steps done. */ count: number; /** Index of the step to do next. */ current: number; complete: boolean };
   /** Ids of finished labs. */
   finished: string[];

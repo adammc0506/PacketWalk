@@ -29,7 +29,7 @@ import { LandingZonesPage } from "./azure/pages/landingZones";
 import { PolicyPage } from "./azure/pages/policy";
 import { useAzureLabs } from "./azure/labSource";
 import { AZURE_MENU } from "./azure/menu";
-import { awsLabs } from "./aws/labSource";
+import { useAwsLabs } from "./aws/labSource";
 import { AwsMain, AwsSearch, RegionLabel } from "./aws/main";
 import { AWS_MENU } from "./aws/menu";
 import { AwsStoreProvider } from "./aws/store";
@@ -130,7 +130,7 @@ function useFrame(address: string) {
 }
 
 /** Both clouds' labs. Read here, not in App, so an edit to a network doesn't redraw the whole frame. */
-const useLabs = () => ({ azure: useAzureLabs(), aws: awsLabs });
+const useLabs = () => ({ azure: useAzureLabs(), aws: useAwsLabs() });
 const Labs = (props: { home: string; cloud: Cloud }) => <LabsPage {...props} labs={useLabs()} />;
 const Landing = (props: { first: Cloud; onEnter: () => void }) => <LandingPage {...props} labs={useLabs()} />;
 

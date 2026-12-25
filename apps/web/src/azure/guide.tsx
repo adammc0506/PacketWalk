@@ -1,7 +1,8 @@
 import { lookupRoute, effectiveRoutes, effectiveSecurityRules, securityVerdict, parseNetworkText, QUICK_BUILD_SYNTAX, toBicep, toQuickBuild, toTerraform, validate } from "@packetwalk/engine";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { GALLERY, galleryById } from "./gallery";
 import { nextLab } from "../shared/labCatalogue";
+import { GuideBar as GuideBarView, LabCard as LabCardView, ModeSwitch as ModeSwitchView } from "../shared/labGuide";
 import { labById, progress } from "./labs";
 import { href, QUICK_BUILD_START, useStore } from "./store";
 
@@ -18,12 +19,7 @@ export function useProgress() {
 /** Labs (guided or challenge) or Sandbox (free building, saved separately). */
 export function ModeSwitch() {
   const { mode, setMode } = useStore();
-  return (
-    <div className="segmented mode-switch" role="group" aria-label="Workspace">
-      <button type="button" aria-pressed={mode === "lab"} onClick={() => setMode("lab")}>Labs</button>
-      <button type="button" aria-pressed={mode === "sandbox"} onClick={() => setMode("sandbox")}>Sandbox</button>
-    </div>
-  );
+  return <ModeSwitchView mode={mode} onPick={setMode} />;
 }
 
 /** The sandbox card on Home: where it started, and the gallery to start again from. */
@@ -157,106 +153,18 @@ export function useStartLab() {
 /** The lab card on Home: Challenge (goal only) or Guided (step list). */
 export function LabCard() {
   const { guided, setGuided, labsDone } = useStore();
-  const LAB = useLab();
+  const lab = useLab();
   const p = useProgress();
   const start = useStartLab();
-  const next = p.complete ? nextLab(LAB.id, labsDone) : undefined;
-  return (
-    <div className="panel challenge">
-      <div className="lab-head">
-        <h2>Lab: {LAB.title}</h2>
-        <div className="segmented" role="group" aria-label="Lab mode">
-          <button type="button" aria-pressed={!guided} onClick={() => setGuided(false)}>Challenge</button>
-          <button type="button" aria-pressed={guided} onClick={() => setGuided(true)}>Guided</button>
-        </div>
-      </div>
-      <p>{LAB.goal}</p>
-      {p.complete && (
-        <div className="banner ok">
-          <strong>Lab complete.</strong> {LAB.doneText}
-          {next && <p className="lab-next"><button type="button" className="cmd primary" onClick={() => start(next)}>Next: {labById(next).title}</button></p>}
-        </div>
-      )}
-      {!guided && (
-        <>
-          <p className="hint">Hint: {LAB.hint}</p>
-          <p className="hint">Stuck? Switch to Guided for a step-by-step walkthrough.</p>
-          <a className="cmd primary" href={href("troubleshoot")}>Open Connection troubleshoot</a>
-        </>
-      )}
-      {guided && (
-        <>
-          <div className="progress" aria-label={`${p.count} of ${LAB.steps.length} steps done`}>
-            <div className="bar" style={{ width: `${(p.count / LAB.steps.length) * 100}%` }} />
-          </div>
-          <ol className="steps">
-            {LAB.steps.map((s, i) => {
-              const state = p.done[i] ? "done" : i === p.current ? "current" : "todo";
-              return (
-                <li key={s.id} className={state}>
-                  <span className="mark" aria-hidden>{p.done[i] ? "✓" : i + 1}</span>
-                  <div>
-                    <strong>{s.title}</strong>
-                    {state === "done" && <span className="sr-only"> (done)</span>}
-                    {state === "current" && (
-                      <>
-                        <p>{s.todo}</p>
-                        <p className="why"><strong>Why: </strong>{s.why}</p>
-                        <a className="cmd primary" href={s.link}>{s.linkLabel}</a>
-                      </>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ol>
-          <p className="hint">Steps tick themselves off when PacketWalk sees the change. "Reset lab" on this page starts again.</p>
-        </>
-      )}
-    </div>
-  );
+  const next = p.complete ? nextLab(lab.id, labsDone) : undefined;
+  return <LabCardView lab={lab} progress={p} guided={guided} setGuided={setGuided} test={{ link: href("troubleshoot"), label: "Open Connection troubleshoot" }}
+    next={next ? { title: labById(next).title, start: () => start(next) } : undefined} />;
 }
 
 /** A slim bar on every other page showing the current guided step. */
 export function GuideBar({ onHome }: { onHome: boolean }) {
   const { guided, setGuided, mode, markLabDone } = useStore();
-  const LAB = useLab();
-  const p = useProgress();
-  // This bar is on every page, so it's also what remembers a finished lab (guided or not).
-  useEffect(() => { if (mode === "lab" && p.complete) markLabDone(LAB.id); }, [mode, p.complete, LAB.id]); // eslint-disable-line react-hooks/exhaustive-deps
-  // When a step ticks, keep its "why" on screen so the learner sees what the change achieved.
-  const [justDone, setJustDone] = useState<number | null>(null);
-  const prev = useRef(p.count);
-  useEffect(() => {
-    if (p.count > prev.current) setJustDone(p.done.lastIndexOf(true));
-    prev.current = p.count;
-  }, [p.count]);
-  if (!guided || onHome) return null;
-  const step = p.complete ? null : LAB.steps[p.current];
-  const done = justDone !== null ? LAB.steps[justDone] : null;
-  return (
-    <>
-    {done && (
-      <div className="guide-done" role="status">
-        <strong>✓ {done.title}.</strong> {done.why}
-        <button type="button" className="link" onClick={() => setJustDone(null)} aria-label="Dismiss">Dismiss</button>
-      </div>
-    )}
-    <div className="guidebar" role="region" aria-label="Lab guide">
-      <span className="guide-count">{p.complete ? "Lab complete" : `Step ${p.current + 1} of ${LAB.steps.length}`}</span>
-      {step ? (
-        <span className="guide-text"><strong>{step.title}:</strong> {step.todo}</span>
-      ) : (
-        <span className="guide-text">{LAB.doneText} Well done.</span>
-      )}
-      <span className="guide-actions">
-        {step && !window.location.hash.endsWith(step.link.replace(/^#/, "")) && <a href={step.link}>Go there</a>}
-        <a href={href()}>Open guide</a>
-        <button type="button" className="link" onClick={() => setGuided(false)}>Hide</button>
-      </span>
-    </div>
-    </>
-  );
+  return <GuideBarView lab={useLab()} progress={useProgress()} guided={guided} setGuided={setGuided} onHome={onHome} home={href()} active={mode === "lab"} onFinished={markLabDone} />;
 }
 
 /** A step's route question on a VM's Effective routes tab: pick the route an IP matches. */

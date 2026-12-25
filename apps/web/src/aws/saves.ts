@@ -1,5 +1,6 @@
 // What the AWS side saves in the browser, apart from Azure's saves. No browser or React here, so the engine's tests can check it.
 import { aws } from "@packetwalk/engine";
+import { awsGalleryById } from "./gallery";
 
 export const AWS_KEYS = {
   /** The lab's network. Written once a lab has been started. */
@@ -13,7 +14,7 @@ export interface AwsGuide { mode: AwsMode; guided: boolean; visited: string[]; l
 export interface AwsSandbox { topology: aws.AwsTopology; startId: string; visited: string[] }
 
 export const newGuide = (): AwsGuide => ({ mode: "sandbox", guided: false, visited: [], labsDone: [] });
-export const newSandbox = (): AwsSandbox => ({ topology: aws.emptyTopology(), startId: "empty", visited: [] });
+export const newSandbox = (startId = "empty"): AwsSandbox => ({ topology: awsGalleryById(startId).build(), startId, visited: [] });
 
 /** The object in a save, or null if there is none or it's damaged. */
 function parse(raw: string | null): Record<string, unknown> | null {

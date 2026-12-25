@@ -978,11 +978,116 @@ async function awsReachability(browser) {
   await s.ctx.close();
 }
 
+/** Step 2.4: both AWS labs played from the Labs page, following each step's own link, then the sandbox's gallery. Azure's own labs stay as they were. */
+async function awsLabs(browser) {
+  const s = await open(browser, fixture("save-lab-half-done.json"));
+  const main = s.page.locator("main");
+  const label = (t) => `aws labs: ${t}`;
+  const button = (name) => main.getByRole("button", { name, exact: true });
+  const submit = (name) => main.locator("form").getByRole("button", { name, exact: true }).click();
+  const field = (name) => main.getByLabel(name, { exact: true });
+  const type = async (line) => { await main.locator(".term-input").fill(line); await main.locator(".term-input").press("Enter"); };
+  const card = (title) => main.locator("button.lab-card").filter({ has: s.page.getByText(title, { exact: true }) });
+  const pick = async (name, option) => { const f = main.getByRole("combobox", { name, exact: true }); await f.selectOption({ label: await f.locator("option", { hasText: option }).first().innerText() }); };
+  const azureLab = () => s.page.evaluate(() => localStorage.getItem("packetwalk.topology.v1"));
+  const azureBefore = await azureLab();
+  const PLAY = {
+    "Give a private subnet internet access": [
+      () => type("curl https://checkip.amazonaws.com"),
+      () => main.getByLabel("Which route would an address take?").fill("198.51.100.20"),
+      async () => {
+        await button("Create NAT gateway").click();
+        await submit("Allocate Elastic IP");
+        await until(async () => /^\d/.test(await main.locator("label", { hasText: "Elastic IP allocation ID" }).locator("option").first().innerText()));
+        await submit("Create NAT gateway");
+      },
+      async () => { await pick("Target", "NAT Gateway"); await submit("Add route"); },
+      () => type("curl https://checkip.amazonaws.com"),
+      async () => { await pick("Source type", "Internet gateways"); await pick("Destination", "app-1"); await field("Destination port").fill("8080"); await submit("Create and analyze path"); },
+    ],
+    "The network ACL forgot the return traffic": [
+      () => type("nc -zv 10.1.1.10 8080"),
+      () => {},
+      async () => { await field("Destination port").fill("8080"); await submit("Create and analyze path"); },
+      async () => {
+        await button("Add new rule").click();
+        await main.getByRole("combobox", { name: "Type", exact: true }).selectOption("Custom TCP");
+        await field("Port range").fill("1024-65535");
+        await field("Destination").fill("10.1.0.0/24");
+        await submit("Save rule");
+      },
+      () => type("nc -zv 10.1.1.10 8080"),
+      () => type("ping 10.1.1.10"),
+    ],
+  };
+  check(JSON.stringify(Object.keys(PLAY)) === JSON.stringify(expected.awsLabs), label("every lab is played"));
+  await go(s, "#/aws");
+  for (const [n, title] of expected.awsLabs.entries()) {
+    await go(s, "#/labs");
+    if (!check((await card(title).count()) === 1, label(`"${title}" is listed`), true)) continue;
+    check((await main.locator("li").filter({ has: s.page.getByText(title, { exact: true }) }).getByText("Same idea in Azure").count()) === 1, label(`"${title}" names its Azure lab`), true);
+    s.dialogs.length = 0;
+    await card(title).click();
+    check(await until(async () => (await main.locator("h2").allTextContents()).includes(`Lab: ${title}`)), label(`"${title}" starts`));
+    check(s.dialogs.length === (n ? 1 : 0), label(`"${title}": asks only when another lab's network would go`), true);
+    if (!n) await button("Guided").click();
+    const steps = PLAY[title];
+    check((await main.locator("ol.steps > li").count()) === steps.length && (await main.locator("ol.steps > li.done").count()) === 0, label(`"${title}" shows ${steps.length} steps, none ticked`), true);
+    for (const [i, act] of steps.entries()) {
+      await go(s, "#/aws");
+      s.where = `${title}, step ${i + 1}`;
+      if (!check((await main.locator("ol.steps > li.done").count()) === i, label(`"${title}": ${i} steps done before step ${i + 1}`), true)) return;
+      await go(s, await main.locator("ol.steps > li.current a.cmd").getAttribute("href"));
+      await headingIs(s, label(`"${title}", step ${i + 1}`), realPage);
+      await act();
+      const want = i + 1 === steps.length ? "Lab complete" : `Step ${i + 2} of ${steps.length}`;
+      if (!check(await until(async () => (await s.page.locator(".guide-count").textContent({ timeout: 1000 }).catch(() => "")) === want), label(`"${title}": step ${i + 1} ticks`), true)) return;
+    }
+    await go(s, "#/aws/map");
+    check((await main.locator(".aws-map .subnet-box").count()) === 2 && (await main.locator(".path-caption").count()) === 1, label(`"${title}": the map draws the network and the last test`), true);
+    await go(s, "#/aws");
+    check(await until(async () => (await main.locator(".banner.ok", { hasText: "Lab complete." }).count()) === 1), label(`"${title}" completes`));
+  }
+  await s.page.reload();
+  await headingIs(s, label("still in the lab after a reload"), (h) => h === "Console Home");
+  check((await main.locator(".banner.ok", { hasText: "Lab complete." }).count()) === 1, label("still complete after a reload"));
+  await go(s, "#/labs");
+  check(await until(async () => (await main.locator(".lab-done").count()) === expected.awsLabs.length), label("both are marked finished"));
+  await go(s, "#/aws");
+  await button("Reset lab").click();
+  check(await until(async () => (await main.locator("ol.steps > li.done").count()) === 0), label("Reset lab starts it again"));
+  // The sandbox and its gallery.
+  await button("Sandbox").click();
+  const listed = await main.locator(".gallery-item strong").allTextContents();
+  check(JSON.stringify(listed) === JSON.stringify(expected.awsGallery), label("the gallery lists its templates"));
+  check((await main.locator(".gallery-item.active strong").innerText()) === expected.awsGallery[0] && (await s.page.locator(".guidebar").count()) === 0, label("the sandbox is its own network, without a guide"));
+  for (const title of [...expected.awsGallery].reverse()) {
+    s.dialogs.length = 0;
+    await main.locator(".gallery-item").filter({ has: s.page.getByText(title, { exact: true }) }).getByRole("button", { name: "Start from this" }).click();
+    check(await until(async () => (await main.locator(".gallery-item.active strong").innerText()) === title) && s.dialogs.length === 1, label(`template "${title}" starts, after asking`));
+    for (const page of ["instances", "subnets", "routetables", "networkacls", "map", "export"]) { await go(s, `#/aws/${page}`); await headingIs(s, label(`template "${title}", ${page}`), realPage); }
+    await go(s, "#/aws/subnets");
+    check((await main.locator("table.grid tbody tr").count()) === (title === expected.awsGallery[0] ? 0 : 2), label(`template "${title}": its subnets are listed`), true);
+    await go(s, "#/aws");
+  }
+  await button("Labs").click();
+  await go(s, "#/aws/vpcs");
+  check((await main.locator("tbody tr", { hasText: "shop" }).count()) === 1, label("the lab's network is kept while the sandbox changes"));
+  check((await azureLab()) === azureBefore, label("the Azure lab is untouched"));
+  // The welcome page starts the first AWS lab.
+  await go(s, "#/welcome");
+  await s.page.getByRole("group", { name: "Pick a cloud" }).getByRole("button", { name: "AWS" }).click();
+  await s.page.getByRole("button", { name: "Start the first lab" }).first().click();
+  check(await until(async () => (await main.locator("h2").allTextContents()).includes(`Lab: ${expected.awsLabs[0]}`)), label("the welcome page starts the first one"));
+  noErrors(s, "aws labs");
+  await s.ctx.close();
+}
+
 (async () => {
   const started = Date.now();
   const browser = await chromium.launch();
   // Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

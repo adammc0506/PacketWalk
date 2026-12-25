@@ -100,8 +100,17 @@ export const LAB_GROUPS: LabGroup[] = [
   },
 ];
 
-/** AWS labs, in the same shape. Lab ids are unique across both clouds. The first two arrive in step 2.4. */
-export const AWS_LAB_GROUPS: LabGroup[] = [];
+/** AWS labs, in the same shape. Lab ids are unique across both clouds. */
+export const AWS_LAB_GROUPS: LabGroup[] = [
+  {
+    id: "aws-basics", title: "VPC basics", icon: "i-vnet",
+    blurb: "Routes, the way out to the internet, and the two kinds of firewall rules. Start here.",
+    labs: [
+      { id: "aws-private-subnet-internet", level: "Starter", skill: "NAT gateways and route tables", pair: "nat-gateway-outbound" },
+      { id: "aws-nacl-return-traffic", level: "Starter", skill: "Network ACLs are stateless, security groups aren't", pair: "nsg-troubleshoot" },
+    ],
+  },
+];
 
 /** The lab in the other cloud that teaches the same idea, whichever side is asked. */
 export function pairedLab(id: string, azure: LabGroup[] = LAB_GROUPS, aws: LabGroup[] = AWS_LAB_GROUPS): { cloud: "azure" | "aws"; id: string } | undefined {
@@ -113,8 +122,8 @@ export function pairedLab(id: string, azure: LabGroup[] = LAB_GROUPS, aws: LabGr
 }
 
 export const LAB_ORDER: string[] = LAB_GROUPS.flatMap((g) => g.labs.map((l) => l.id));
-export const catalogueEntry = (id: string) => LAB_GROUPS.flatMap((g) => g.labs).find((l) => l.id === id);
-export const groupOfLab = (id: string) => LAB_GROUPS.find((g) => g.labs.some((l) => l.id === id));
+export const AWS_LAB_ORDER: string[] = AWS_LAB_GROUPS.flatMap((g) => g.labs.map((l) => l.id));
+export const groupIn = (groups: LabGroup[], id: string) => groups.find((g) => g.labs.some((l) => l.id === id));
 /** The next lab in the suggested order that isn't done yet (looking after `id` first, then from the top). */
 export function nextLab(id: string, done: string[], order: string[] = LAB_ORDER): string | undefined {
   const i = order.indexOf(id);

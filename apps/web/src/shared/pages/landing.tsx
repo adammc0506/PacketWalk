@@ -16,7 +16,7 @@ const WELCOMED_KEY = "packetwalk.welcomed.v1";
  */
 export const FIRST_VISIT = (() => {
   try {
-    return !["packetwalk.welcomed.v1", "packetwalk.topology.v1", "packetwalk.guide.v1", "packetwalk.sandbox.v1", "packetwalk.aws.sandbox.v1"].some((k) => localStorage.getItem(k));
+    return !["packetwalk.welcomed.v1", "packetwalk.topology.v1", "packetwalk.guide.v1", "packetwalk.sandbox.v1", "packetwalk.aws.sandbox.v1", "packetwalk.aws.guide.v1"].some((k) => localStorage.getItem(k));
   } catch {
     return false;
   }
@@ -107,7 +107,7 @@ function Icon({ d }: { d: string }) {
 function AwsPlan() {
   return (
     <section className="lp-section" id="lp-aws">
-      <h2>What's coming to the AWS side</h2>
+      <h2>What's on the AWS side</h2>
       <p className="lp-section-lede">The same engine that explains itself, checked against the AWS documentation. Pages appear in the menu as they're finished.</p>
       <div className="lp-grid">
         {CROSSWALK.map((t) => (
@@ -131,20 +131,53 @@ export function LandingPage({ first, labs, onEnter }: { /** The cloud picked to 
   const aws = cloud === "aws";
   useTitle(`PacketWalk: learn ${CLOUD_NAMES[cloud]} networking hands-on`);
   const home = aws ? awsHref() : href();
-  const { azure } = labs;
-  const azureLabs = azure.groups.flatMap((g) => g.labs);
+  const mine = labs[cloud];
+  const cloudLabs = mine.groups.flatMap((g) => g.labs);
   const go = (to: string) => { markWelcomed(); onEnter(); window.location.hash = to; };
-  const startLab = (id: string) => { azure.begin(id); go(href()); };
-  const startFirstLab = () => startLab(azureLabs[0].id);
-  const openSandbox = () => { azure.openSandbox(); go(href()); };
+  const startLab = (id: string) => { mine.begin(id); go(home); };
+  const startFirstLab = () => startLab(cloudLabs[0].id);
+  const openSandbox = () => { mine.openSandbox(); go(home); };
+
+  const labList = (
+    <section className="lp-section" id="lp-labs">
+      <h2>The labs</h2>
+      <p className="lp-section-lede">{aws ? "Two to begin with. More arrive as the AWS side grows." : "From your first peering to a landing zone. Take a topic in order or jump in anywhere."}</p>
+      <div className="lp-lab-groups">
+        {mine.groups.map((g) => (
+          <section key={g.id} className="lp-lab-group">
+            <h3>{g.title}</h3>
+            <p>{g.blurb}</p>
+            <ol className="lp-labs">
+              {g.labs.map((e) => (
+                <li key={e.id}>
+                  <button type="button" className="lp-lab" onClick={() => startLab(e.id)}>
+                    <span className="lp-lab-text"><strong>{mine.lab(e.id).title}</strong><span>{e.skill}</span></span>
+                    <span className="lp-lab-level">{e.level}</span>
+                  </button>
+                </li>
+              ))}
+              {!aws && g.id === "governance" && (
+                <li>
+                  <button type="button" className="lp-lab" onClick={() => go(href("landingzones"))}>
+                    <span className="lp-lab-text"><strong>Landing zones explained</strong><span>How an organisation lays out Azure, in one interactive page</span></span>
+                    <span className="lp-lab-level">Guide</span>
+                  </button>
+                </li>
+              )}
+            </ol>
+          </section>
+        ))}
+      </div>
+    </section>
+  );
 
   return (
     <div className="lp">
       <header className="lp-nav">
         <a className="lp-brand" href={sharedHref("welcome")}><span className="logo" aria-hidden />PacketWalk</a>
         <nav aria-label="Welcome page">
-          {!aws && <><a href="#lp-features" onClick={(e) => { e.preventDefault(); document.getElementById("lp-features")?.scrollIntoView({ behavior: "smooth" }); }}>Features</a>
-          <a href="#lp-labs" onClick={(e) => { e.preventDefault(); document.getElementById("lp-labs")?.scrollIntoView({ behavior: "smooth" }); }}>Labs</a></>}
+          {!aws && <a href="#lp-features" onClick={(e) => { e.preventDefault(); document.getElementById("lp-features")?.scrollIntoView({ behavior: "smooth" }); }}>Features</a>}
+          <a href="#lp-labs" onClick={(e) => { e.preventDefault(); document.getElementById("lp-labs")?.scrollIntoView({ behavior: "smooth" }); }}>Labs</a>
           <a href={sharedHref("compare")} onClick={markWelcomed}>Azure and AWS compared</a>
           <button type="button" className="lp-btn lp-btn-small" onClick={() => go(home)}>Open the portal</button>
         </nav>
@@ -160,12 +193,12 @@ export function LandingPage({ first, labs, onEnter }: { /** The cloud picked to 
           </div>
           {aws ? <>
           <p className="lp-lede">
-            The AWS side is being built now, one page at a time, and it's early: you can build VPCs with subnets, routes, internet and NAT gateways, instances and firewall rules, and test connections between them, but there are no labs yet.
-            If you know Azure, start with what each thing is called in AWS and what works differently.
+            Build VPCs with subnets, routes, internet and NAT gateways, instances and firewall rules, then test connections and see exactly what stopped them.
+            The AWS side is still being built, one page at a time. Know Azure? <a href={sharedHref("compare")} onClick={markWelcomed}>See what each thing is called in AWS</a> and what works differently.
           </p>
           <div className="lp-cta">
-            <button type="button" className="lp-btn" onClick={() => go(sharedHref("compare"))}>Compare Azure and AWS <span aria-hidden>→</span></button>
-            <button type="button" className="lp-btn lp-btn-ghost" onClick={() => go(awsHref())}>Open the AWS preview</button>
+            <button type="button" className="lp-btn" onClick={startFirstLab}>Start the first lab <span aria-hidden>→</span></button>
+            <button type="button" className="lp-btn lp-btn-ghost" onClick={openSandbox}>Open the sandbox</button>
           </div>
           <p className="lp-small">No account, no AWS bill, no cost.</p>
           </> : <>
@@ -196,9 +229,9 @@ export function LandingPage({ first, labs, onEnter }: { /** The cloud picked to 
         </div>}
       </section>
 
-      {aws ? <AwsPlan /> : <>
+      {aws ? <>{labList}<AwsPlan /></> : <>
       <section className="lp-strip" aria-label="What's inside">
-        <div><strong>{azureLabs.length}</strong><span>guided labs</span></div>
+        <div><strong>{cloudLabs.length}</strong><span>guided labs</span></div>
         <div><strong>100%</strong><span>in your browser</span></div>
         <div><strong>0</strong><span>sign-ups or bills</span></div>
         <div><strong>Bicep + TF</strong><span>export</span></div>
@@ -227,36 +260,7 @@ export function LandingPage({ first, labs, onEnter }: { /** The cloud picked to 
         </ol>
       </section>
 
-      <section className="lp-section" id="lp-labs">
-        <h2>The labs</h2>
-        <p className="lp-section-lede">From your first peering to a landing zone. Take a topic in order or jump in anywhere.</p>
-        <div className="lp-lab-groups">
-          {azure.groups.map((g) => (
-            <section key={g.id} className="lp-lab-group">
-              <h3>{g.title}</h3>
-              <p>{g.blurb}</p>
-              <ol className="lp-labs">
-                {g.labs.map((e) => (
-                  <li key={e.id}>
-                    <button type="button" className="lp-lab" onClick={() => startLab(e.id)}>
-                      <span className="lp-lab-text"><strong>{azure.lab(e.id).title}</strong><span>{e.skill}</span></span>
-                      <span className="lp-lab-level">{e.level}</span>
-                    </button>
-                  </li>
-                ))}
-                {g.id === "governance" && (
-                  <li>
-                    <button type="button" className="lp-lab" onClick={() => go(href("landingzones"))}>
-                      <span className="lp-lab-text"><strong>Landing zones explained</strong><span>How an organisation lays out Azure, in one interactive page</span></span>
-                      <span className="lp-lab-level">Guide</span>
-                    </button>
-                  </li>
-                )}
-              </ol>
-            </section>
-          ))}
-        </div>
-      </section>
+      {labList}
 
       <section className="lp-final">
         <h2>Ready to walk your first packet?</h2>
