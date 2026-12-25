@@ -126,7 +126,7 @@ function DnsSettings({ peering: p }: { peering: aws.VpcPeeringConnection }) {
       <p className="hint">Allow accepter VPC to resolve the DNS of requester VPC.</p>
       <Toggle checked={accepter} onChange={setAccepter} label="Accepter DNS resolution" />
       <p className="hint">Allow requester VPC to resolve the DNS of accepter VPC.</p>
-      <p className="hint">This is about public DNS names. Asked from the other VPC, they give the instance's public address, so the traffic goes over the internet. With this on they give its private address, so it takes the peering connection.</p>
+      <p className="hint">This is about public DNS names. Asked from the other VPC, they give the instance's public address, so the traffic goes over the internet. With this on they give its private address, so it takes the peering connection. Private DNS names resolve without it, unless the VPC has addresses outside 10.0.0.0/8, 172.16.0.0/12 and 192.168.0.0/16: then they need it too.</p>
       <div className="actions"><button className="cmd primary" type="submit" disabled={requester === !!p.requesterDnsResolution && accepter === !!p.accepterDnsResolution}>Save changes</button></div>
     </form>
   );

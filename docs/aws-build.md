@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 4.3c by 23d4d8 at 2026-12-25T10:12:50Z
+Claim: none
 
 ## Claiming a step
 
@@ -182,7 +182,7 @@ Vendor docs, for every step:
 - [x] **4.3a Resolver.** (4.3 was split.) Inbound and outbound endpoints, forward and system rules, rule associations with VPCs, and a DNS server on an instance for them to ask.
   Done when: tests cover the most specific rule, a rule against a private hosted zone, a blocked query, a VPC without any connection to the endpoint's, and a loop.
 - [x] **4.3b Lab.** "The VPC can't resolve on-premises names" (pairs with the DNS Private Resolver lab).
-- [ ] **4.3c Correctness review.** The review that ends milestone 4 (see "Vendor docs", point 5): peering, transit gateways, DNS, endpoints and the Resolver.
+- [x] **4.3c Correctness review.** The review that ends milestone 4 (see "Vendor docs", point 5): peering, transit gateways, DNS, endpoints and the Resolver.
 
 ### Milestone 5: load balancing and firewalls
 
@@ -558,7 +558,7 @@ outbound endpoint, `serverAnswer` is what the far end says, and `DnsAnswer` can 
   AmazonRoute53Resolver (deletes); the hybrid DNS whitepaper; vpc/latest/privatelink vpc-endpoints-s3; CloudFormation ResolverEndpoint, ResolverRule (and TargetAddress), ResolverRuleAssociation. From AWS's re:Post knowledge center, not its docs: route-53-fix-dns-resolution-resolver, route53-dns-servfail-response, route-53-resolver-rules-vpc.
   Terraform's pages in `@pulumi/aws` 7.58. cfn-lint accepts the export (only W3010).
 - The docs disagree on zones: resolver-choose-vpc says an endpoint's addresses are "in different Availability Zones", the values pages only "recommend" it. We allow one zone, with a warning. The Compare row now says so too.
-- Not settled by the docs: which error code each mistake has (the general ones here); two rules for one domain in a VPC (allowed, and the answer is "the domain might not work"); a rule for amazonaws.com, which leaves out "some" subdomains; whether a CNAME record's target is looked up with rules; forwarding to the endpoint's own VPC's DNS server; an inbound
+- Not settled by the docs: which error code each mistake has (the general ones here); two rules for one domain in a VPC (allowed, and the answer is "the domain might not work"); whether a CNAME record's target is looked up with rules; forwarding to the endpoint's own VPC's DNS server; an inbound
   endpoint in a VPC with DNS resolution off; associating a rule whose endpoint is gone (refused); deleting a VPC that uses a rule (the association stays, as with hosted zones); a wildcard as a rule's domain (refused); how a target is picked. All but the refusals say "not simulated" or that AWS doesn't say.
   CloudFormation's ResolverRuleId attribute "isn't applicable" to a system rule, so the export uses `Ref` there: check that when a template is deployed for real.
 - Simplified, and mostly said on screen: every pair of endpoint address and target is tried, one that works is enough, and a broken one gives a warning; only the query over UDP is tested, not TCP; an endpoint works at once. Not simulated: delegation, IPv6, DNS over HTTPS, rule sharing, reverse lookups and their autodefined rules, Reachability
@@ -572,3 +572,18 @@ outbound endpoint, `serverAnswer` is what the far end says, and `DnsAnswer` can 
 - The query is only tested over UDP (see 4.3a), so with UDP alone the name resolves, but the step still wants TCP as well, as AWS does.
 - Pages compared (docs.aws.amazon.com, Route53/latest/DeveloperGuide): resolver, resolver-overview-forward-vpc-to-network, -using-rules, resolver-forwarding-outbound-queries-endpoint-values, -rule-values, resolver-rules-managing.
 - WebFetch may refuse a docs address that hasn't come up in the session. Find the page with WebSearch first, then fetch the link it returns.
+
+**4.3c Correctness review of milestones 3 and 4 (2026-12-25).** Peering, transit gateways, DNS, hosted zones, endpoints and the Resolver were read against their pages. Two rules changed, both in `dns.ts`; tests in `dns.test.ts` and `resolver.test.ts`.
+- Fixed, peering: private DNS names of a peer VPC with a block outside RFC 1918 (100.64.0.0/10, public ranges) only resolve with DNS resolution enabled for that VPC's side of the connection (vpc-peering-basics, "Connections"). Before, they always did. Nothing changes for 10/8, 172.16/12 and 192.168/16, or through a transit gateway.
+- Fixed, Resolver: a forward rule for amazonaws.com now forwards. It was "not simulated", because the guide says that "some" subdomains stay behind; but the same note refers to the autodefined rules page, which lists them, and the engine had that list already. The old test asserted the wrong reading, so it was replaced.
+- Added on screen: private names in the peering connection's DNS hint; that appliance mode needs route propagation in the associated transit gateway route table (vpc-tgw.pdf, a prerequisite of appliance mode). For 5.3: check that prerequisite in the walk when traffic goes through an inspection VPC.
+- Pages compared (docs.aws.amazon.com): vpc/latest/peering vpc-peering-basics, vpc-peering-dns, peering-configurations-partial-access, vpc-pg.pdf (creating, routes, security groups, deleting, quotas); vpc/latest/tgw how-transit-gateways-work, tgw-nacls, transit-gateway-quotas, vpc-tgw.pdf (its first 400,000 characters); vpc/userguide
+  AmazonDNS-concepts, DHCPOptionSetConcepts, DHCPOptionSet, delete-vpc; vpc/latest/privatelink vpc-endpoints-s3, gateway-endpoints, vpc-endpoints-access, vpc-limits-endpoints, interface-endpoints, create-interface-endpoint, aws-privatelink.pdf (first part), aws-services-privatelink-support; AmazonS3 privatelink-interface-endpoints; vpc/reachability
+  explanation-codes; Route53 DeveloperGuide hosted-zone-private-considerations, -public-dns-fallback, DNSLimitations, DomainNameFormat, resolver-overview-forward-vpc-to-network-autodefined-rules, -using-rules, -domain-name-matches and -where-to-forward-queries, resolver-forwarding-inbound-queries-values, resolver-forwarding-outbound-queries-endpoint-values
+  and -rule-values, resolver-rules-managing; APIReference CreateHostedZone, AssociateVPCWithHostedZone, DisassociateVPCFromHostedZone; CLI create-resolver-endpoint; EC2 API CreateVpcEndpoint, DeleteTransitGatewayRouteTable.
+- From 2.4b's list of pages not opened again, now compared, nothing to change: EC2 API CreateSubnet, CreateRoute, DeleteRouteTable; vpc/userguide Route_Replacing_Main_Table, create-network-acl; EC2 UserGuide elastic-ip-addresses-eip, changing-security-group, ec2-instance-mtu.
+- Not opened again (the run's limit on web calls), so milestone 6's review should start with these. From 2.4b: CreateVpc, RunInstances, DeleteInternetGateway, ModifySubnetAttribute, ModifyNetworkInterfaceAttribute, CreateNetworkAcl, IpRange, CreateNetworkInsightsPath; create-subnets, create-vpc-route-table, WorkWithRouteTables, working-with-igw,
+  delete-network-acl, deleting-security-groups; EC2 security-group-rules-reference, managing-users, finding-an-ami-parameter-store; CLI disassociate-nat-gateway-address; the Terraform pages. From milestones 3 and 4: tgw-vpc-attachments (its text was read in the PDF), create-tgw, tgw-best-design-practices; ChangeResourceRecordSets, ResourceRecordSet,
+  CreateResolverRule, UpdateResolverRule, AssociateResolverRule, resolver-forwarding-outbound-queries-managing; the S3 bucket and IAM pages of 4.2a; the SQS page and the CloudFormation pages.
+- The docs disagree: vpc-endpoints-s3 says "You can't delete a gateway endpoint if private DNS is enabled", the S3 guide only names the option for inbound endpoints. We follow the S3 guide, which is more precise. And vpc-tgw.pdf says in one place that only an "identical" route stops a VPC's propagation, in another "identical to, or overlaps with": we keep the second.
+- WebFetch: 14 calls were lost at the start on pages that only this repository names. Search first; one search for a topic brings up most of its guide's pages, and links inside a fetched page can be fetched too.

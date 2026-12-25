@@ -33,7 +33,7 @@ const sizeOk = (cidr: Cidr) => { const { prefix } = parseCidr(cidr); return pref
 // Every list and rule from here to vpcCidrProblem: https://docs.aws.amazon.com/vpc/latest/userguide/vpc-cidr-blocks.html
 /** "You can't specify the following CIDR blocks for your VPCs". */
 const NEVER: [Cidr, string][] = [["0.0.0.0/8", "0.0.0.0/8"], ["127.0.0.0/8", "loopback"], ["169.254.0.0/16", "link-local"], ["224.0.0.0/4", "multicast"]];
-const RFC1918: Cidr[] = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"];
+export const RFC1918: Cidr[] = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"];
 const BENCHMARK = "198.19.0.0/16";
 
 /**

@@ -265,8 +265,17 @@ describe("which rule or zone answers", () => {
     const all = setup({ domain: "." }), kept = setup({ domain: "." }, { domain: "amazonaws.com", type: "SYSTEM" });
     expect(kind(all.t, all.app.i, s3)).toBe("unknown");
     expect(kind(kept.t, kept.app.i, s3)).toBe(aws.serviceOf("s3").address);
-    const some = setup({ domain: "amazonaws.com" });
-    expect(text(some.t, some.app.i, s3)).toContain("doesn't say which");
+  });
+
+  it("a rule for amazonaws.com forwards all of it but the Region's autodefined compute domain", () => {
+    const { t, app } = setup({ domain: "amazonaws.com" });
+    const s3 = ask(t, app.i, "s3.eu-west-2.amazonaws.com");
+    expect(JSON.stringify(s3.answer)).toContain("What it says about other names isn't simulated");
+    expect(s3.test?.request.destinationIp).toBe("10.9.1.10");
+    const ec2 = "ec2-203-0-113-9.eu-west-2.compute.amazonaws.com";
+    expect(ask(t, app.i, ec2).answer).not.toHaveProperty("forwarded");
+    // "Set the enableDnsHostnames flag for the VPC to false" to have those forwarded too.
+    expect(ask(ok(aws.modifyVpcAttribute(t, app.vpc, "enableDnsHostnames", false)), app.i, ec2).answer).toHaveProperty("forwarded");
   });
 
   it("two rules for one domain aren't settled by the docs", () => {

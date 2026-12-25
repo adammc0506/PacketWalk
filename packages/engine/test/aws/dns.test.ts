@@ -10,7 +10,7 @@ const ALL = "0.0.0.0/0";
 const HOST = aws.INTERNET_HOSTS["example.com"];
 
 /** Two VPCs, each with an internet gateway and one instance with a public address that lets everything in. DNS attributes as AWS sets them. */
-function network() {
+function network(netB = "10.2") {
   let t = aws.emptyTopology();
   const add = (name: string, net: string, os: aws.OperatingSystem) => {
     t = ok(aws.createVpc(t, { name, cidr: `${net}.0.0/16` }));
@@ -26,7 +26,7 @@ function network() {
     return { vpc: vpc.id, i: (r as { id: string }).id, table: vpc.mainRouteTableId };
   };
   const a = add("a", "10.1", "Amazon Linux");
-  const b = add("b", "10.2", "Windows");
+  const b = add("b", netB, "Windows");
   return { t, a, b, publicOf: (id: string) => aws.publicIpOf(t, t.instances.find((i) => i.id === id)!)! };
 }
 const attribute = (t: aws.AwsTopology, vpc: string, on: boolean) => ok(aws.modifyVpcAttribute(t, vpc, "enableDnsHostnames", on));
@@ -35,8 +35,8 @@ const ask = (t: aws.AwsTopology, id: string, name: string, server?: string) => a
 const address = (t: aws.AwsTopology, id: string, name: string, server?: string) => { const { answer } = ask(t, id, name, server); return answer && "address" in answer ? answer.address : undefined; };
 const why = (t: aws.AwsTopology, id: string, name: string, server?: string) => { const { answer, failure } = ask(t, id, name, server); return failure ?? JSON.stringify(answer); };
 const out = (t: aws.AwsTopology, id: string, line: string) => aws.runAwsCommand(t, id, line).lines.join("\n");
-const peered = () => {
-  const n = network();
+const peered = (netB?: string) => {
+  const n = network(netB);
   const r = aws.createPeeringConnection(n.t, { vpcId: n.a.vpc, peerVpcId: n.b.vpc });
   const pcx = (r as { id: string }).id;
   return { ...n, pcx, pending: ok(r), t: ok(aws.acceptPeeringConnection(ok(r), pcx)) };
@@ -127,6 +127,20 @@ describe("DNS between VPCs", () => {
     expect(address(on, a.i, "ip-10-2-1-10.eu-west-2.compute.internal")).toBe("10.2.1.10");
     // Without DNS hostnames in the asker's VPC the option has no effect.
     expect(address(attribute(both, b.vpc, false), b.i, nameA)).toBe(publicOf(a.i));
+  });
+
+  it("over peering, private names of a VPC outside RFC 1918 need the option too", () => {
+    for (const net of ["100.64", "203.5"]) {
+      const { t, a, b, pcx } = peered(net);
+      const on = attribute(attribute(t, a.vpc, true), b.vpc, true);
+      const [nameA, nameB] = [a, b].map((x) => aws.privateDnsName(inst(on, x.i)));
+      expect(why(on, a.i, nameB), net).toContain("RFC 1918");
+      expect(address(on, b.i, nameA), net).toBe("10.1.1.10");
+      expect(address(on, b.i, nameB), net).toBe(`${net}.1.10`);
+      // Its own side of the connection is the one that counts.
+      expect(address(ok(aws.setPeeringDnsResolution(on, pcx, { requester: true, accepter: false })), a.i, nameB), net).toBeUndefined();
+      expect(address(ok(aws.setPeeringDnsResolution(on, pcx, { requester: false, accepter: true })), a.i, nameB), net).toBe(`${net}.1.10`);
+    }
   });
 
   it("needs an active connection and both attributes in both VPCs", () => {

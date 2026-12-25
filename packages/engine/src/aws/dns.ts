@@ -1,5 +1,6 @@
 // DNS in a VPC: its two DNS attributes, DHCP option sets, instances' DNS names, and what the Amazon DNS server answers.
-import { dnsServerIp } from "./cidr";
+import { cidrContains } from "../shared/ip";
+import { dnsServerIp, RFC1918 } from "./cidr";
 import { nameTag, noDhcpOptions, noVpc, replace, tagProblem } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
 import { inDomain, lookInZone, vpcsOfZone, zoneForName, zonesOfVpc } from "./hostedZones";
@@ -264,7 +265,8 @@ const LOCAL_DOMAINS = [...AMAZON_DOMAINS, "localhost", "localdomain"];
  * - "Resolver checks for domain names in rules" first (resolver-overview-forward-vpc-to-network-where-to-forward-queries.html), and the most specific rule counts, a private hosted zone's and Amazon's own among them (resolver-overview-forward-vpc-to-network-autodefined-rules.html).
  * - For the same domain name "the VPC Resolver rule takes precedence" over a private hosted zone (hosted-zone-private-considerations.html), and "if you want to override an autodefined rule, you can create a conditional forwarding rule for the same domain name".
  * - With a system rule "VPC Resolver resolves DNS queries for specified subdomains that would otherwise be resolved by DNS resolvers on your network" (resolver-overview-forward-vpc-to-network-using-rules.html): here as if there were no rules.
- * - "VPC Resolver doesn't automatically forward DNS queries for some amazonaws.com subdomains even if you create a forwarding rule for amazonaws.com" (same page), without saying which.
+ * - "VPC Resolver doesn't automatically forward DNS queries for some amazonaws.com subdomains even if you create a forwarding rule for amazonaws.com" (same page). Which ones: it refers to the list of autodefined
+ *   rules, where that's the Region's compute.amazonaws.com. Being more specific, it goes first like any other.
  */
 function forwardAnswer(t: AwsTopology, name: string, asker: Vpc, path: string[], via: Via): DnsAnswer | undefined {
   const rules = rulesFor(rulesOfVpc(t, asker.id), name);
@@ -275,7 +277,6 @@ function forwardAnswer(t: AwsTopology, name: string, asker: Vpc, path: string[],
   const local = !dnsNamesOn(asker) ? [] : [...zonesOfVpc(t, asker.id).map((z) => z.name), ...LOCAL_DOMAINS, ...(service && managed ? [service.host] : [])].filter((d) => inDomain(name, d));
   if (local.some((d) => d.length > specificity(rule.domain))) return undefined;
   if (rules.length > 1) return { unknown: `${rules.map(labelOf).join(" and ")} are both for ${rule.domain} in ${labelOf(asker)}. AWS only says that with more than one rule "the domain might not work". Keep one of them.` };
-  if (rule.domain === "amazonaws.com") return { unknown: `${labelOf(rule)} forwards amazonaws.com, but VPC Resolver doesn't forward some of its subdomains, and AWS's documentation doesn't say which.` };
   if (path.length) return { unknown: `${labelOf(rule)} is about ${name}, but AWS's documentation doesn't say whether a name that a CNAME record leads to is looked up with Resolver rules too.` };
   // "It can cause a loop where the query is continually passed between the inbound and outbound endpoints" (best-practices-resolver-endpoints.html). The answer is SERVFAIL then: https://repost.aws/knowledge-center/route53-dns-servfail-response
   if (via.seen.includes(asker.id)) return { failed: `The query goes round in a loop: ${labelOf(rule)} in ${labelOf(asker)} forwards it, and it comes back in through an inbound endpoint of the same VPC. Don't associate the rule with the inbound endpoint's own VPC.` };
@@ -373,12 +374,14 @@ function regularAnswer(t: AwsTopology, name: string, asker: Vpc | undefined): Dn
     if (!dnsNamesOn(asker)) return { missing: `The Amazon DNS server answers for instances' private names only when the VPC has DNS hostnames (enableDnsHostnames) on. They're off in a new VPC. Turn them on under Edit VPC settings of ${labelOf(asker)}, or use the private address.` };
     if (!privateIp) return { unknown: "Resource names, which have the instance's ID, aren't simulated. Use the private IP DNS name on the instance's page." };
     const ip = undash(privateIp);
-    // "for communication between instances in the same VPC or in connected VPCs" (AmazonDNS-concepts.html).
-    const reachable = t.instances.some((i) => {
-      const home = i.networkInterface.privateIp === ip ? vpcOfInstance(t, i) : undefined;
-      return !!home && (home.id === asker.id || !!activePeering(t, asker.id, home.id) || shareTransitGateway(t, asker.id, home.id));
-    });
-    return reachable ? { address: ip } : { unknown: `No instance in this VPC or one connected to it has the address ${ip}, and AWS's documentation doesn't say what the name gives then.` };
+    // "for communication between instances in the same VPC or in connected VPCs" (AmazonDNS-concepts.html). Over peering there's an exception: "If the IPv4 CIDR block of a VPC in a VPC peering connection falls
+    // outside of the private IPv4 address ranges specified by RFC 1918, private DNS hostnames for that VPC cannot be resolved to private IP addresses", unless DNS resolution is enabled for the connection:
+    // https://docs.aws.amazon.com/vpc/latest/peering/vpc-peering-basics.html ("Connections"). A VPC's block is wholly inside one of those ranges or outside them, so the address tells.
+    const homes = t.instances.flatMap((i) => (i.networkInterface.privateIp === ip ? vpcOfInstance(t, i) ?? [] : []));
+    if (homes.some((home) => seesPrivate(t, asker, home))) return { address: ip };
+    const peer = homes.find((home) => activePeering(t, asker.id, home.id));
+    if (peer && RFC1918.some((c) => cidrContains(c, ip))) return { address: ip };
+    return peer ? { missing: `${ip} is in ${labelOf(peer)}, outside the private ranges of RFC 1918 (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16). Private DNS names of such a peer VPC only resolve with DNS resolution enabled for its side of the VPC peering connection. Turn it on under DNS on the connection's page.` } : { unknown: `No instance in this VPC or one connected to it has the address ${ip}, and AWS's documentation doesn't say what the name gives then.` };
   }
   const unused = unusedRule(t, name, asker);
   if (unused) return { missing: unused };
