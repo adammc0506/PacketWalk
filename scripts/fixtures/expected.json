@@ -277,15 +277,18 @@
     "Give a private subnet internet access",
     "Peer two VPCs",
     "The network ACL forgot the return traffic",
+    "S3 traffic still goes through the NAT",
     "Keep dev apart from prod"
   ],
   "awsLabsWithoutPair": [
+    "S3 traffic still goes through the NAT",
     "Keep dev apart from prod"
   ],
   "awsGallery": [
     "Empty account",
     "Public and private subnets",
     "Three VPCs, two peering connections",
+    "Private subnet with a gateway endpoint for S3",
     "Dev and prod apart, with shared services",
     "Private subnet behind a network ACL"
   ],

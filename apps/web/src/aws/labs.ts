@@ -2,7 +2,7 @@
 import { aws } from "@packetwalk/engine";
 import type { LabStepText, LabText } from "../shared/labSteps";
 import { awsHref } from "../shared/nav";
-import { ACL_LAB_IDS as ACL, aclLab, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, TGW_LAB_IDS as TGW, tgwLab } from "./templates";
+import { ACL_LAB_IDS as ACL, aclLab, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, S3_LAB_IDS as S3, s3Lab, TGW_LAB_IDS as TGW, tgwLab } from "./templates";
 
 export interface AwsLabContext {
   t: aws.AwsTopology;
@@ -247,6 +247,74 @@ export const PEERING_LAB: AwsLab = {
   ],
 };
 
+const S3_IP = aws.serviceOf("s3").address;
+const LS = `aws s3 ls s3://${S3.bucket}`;
+/** The endpoint that S3 traffic from worker-1's subnet goes to, if it goes to one. */
+function s3Endpoint(t: aws.AwsTopology): aws.VpcEndpoint | undefined {
+  const subnet = t.subnets.find((s) => s.id === S3.privateSubnet);
+  const effective = subnet && aws.effectiveRoutes(t, subnet);
+  const target = effective && aws.matchRoute(effective.routes, S3_IP)?.target;
+  return target?.type === "vpc-endpoint" ? t.vpcEndpoints.find((e) => e.id === target.id) : undefined;
+}
+
+/*
+ * From https://docs.aws.amazon.com/vpc/latest/: privatelink/gateway-endpoints.html (the path through a NAT device "does not leave the AWS network"; "Each subnet route table must have a route";
+ * "no additional charge"), privatelink/vpc-endpoints-s3.html ("you must enable both DNS hostnames and DNS resolution"; private addresses at S3; "disconnects open TCP connections"),
+ * userguide/nat-gateway-pricing.html ("each hour that your NAT gateway is available and each gigabyte of data that it processes") and userguide/route-tables-priority.html (the most specific route).
+ */
+export const S3_LAB: AwsLab = {
+  id: "aws-s3-gateway-endpoint",
+  title: "S3 traffic still goes through the NAT",
+  goal: `worker-1 (10.2.1.10) sits in a private subnet and copies large reports to the bucket ${S3.bucket}. It works, but every gigabyte passes through the NAT gateway, which charges for it. Give the traffic to Amazon S3 a way of its own, and leave the rest as it is.`,
+  hint: "A gateway endpoint is a route, not a server. It only helps the subnets whose route table has that route. Which route table does worker-1's subnet use?",
+  doneText: "worker-1 reaches S3 through the gateway endpoint, which AWS doesn't charge for, and the NAT gateway only carries what really goes to the internet. Nothing changed on worker-1: the same command, the same names, another route. An endpoint policy can also limit which buckets may be reached this way.",
+  template: s3Lab,
+  steps: [
+    {
+      id: "see-nat", title: "See which way the traffic goes",
+      todo: `Open worker-1's Terminal and run ${LS}.`,
+      why: "It works, over S3's public endpoint, and S3 sees the NAT gateway's public address. The traffic stays on AWS's network, but the NAT gateway still charges for each gigabyte it processes. The network map draws the path.",
+      link: awsHref("instances", S3.worker, "terminal"), linkLabel: "Open worker-1's terminal",
+      done: (c) => c.visited.includes(`pass-via:${S3.nat}:${S3.worker}:${S3_IP}`),
+    },
+    {
+      id: "read-routes", title: "Find the route it takes",
+      todo: `Open the Routes tab of private-routes, the route table private-a uses. Type ${S3_IP}, the address S3's name gives here, in the box under the table.`,
+      why: "S3 has public addresses, so its traffic takes 0.0.0.0/0 to the NAT gateway like everything else outside the VPC. A more specific route would win.",
+      link: awsHref("routetables", S3.privateTable, "routes"), linkLabel: "Open private-routes",
+      done: (c) => c.visited.includes(`routetables/${S3.privateTable}/routes`),
+    },
+    {
+      id: "dns-settings", title: "Turn on DNS hostnames",
+      todo: "In the settings of the VPC reports, turn on DNS hostnames and save. Leave DNS resolution on.",
+      why: "AWS says a VPC that uses the Amazon DNS server must have both settings on for a gateway endpoint to S3. DNS hostnames are off in a VPC you create, so this one is easy to miss.",
+      link: awsHref("vpcs", S3.vpc, "dns"), linkLabel: "Open the VPC's DNS settings",
+      done: (c) => c.t.vpcs.some((v) => v.id === S3.vpc && aws.dnsNamesOn(v)),
+    },
+    {
+      id: "create-endpoint", title: "Create a gateway endpoint for S3",
+      todo: "Create an endpoint in reports for com.amazonaws.eu-west-2.s3, and tick the route table private-routes.",
+      why: "AWS adds a route to that table: from S3's prefix list, the list of its address ranges, to the endpoint. It's more specific than 0.0.0.0/0, so it wins. Without the tick, or with only another table ticked, worker-1 wouldn't use the endpoint. On a real network, do this in a quiet hour: it breaks open connections to S3.",
+      link: awsHref("endpoints"), linkLabel: "Open Endpoints",
+      done: (c) => !!s3Endpoint(c.t),
+    },
+    {
+      id: "prove-it", title: "Prove the traffic moved",
+      todo: `Run ${LS} on worker-1 again.`,
+      why: "The answer is the same, and the way there isn't: through the endpoint, from worker-1's private address. The map now draws the line to the endpoint instead of the NAT gateway.",
+      link: awsHref("instances", S3.worker, "terminal"), linkLabel: "Open worker-1's terminal",
+      done: (c) => c.t.vpcEndpoints.some((e) => c.visited.includes(`pass-via:${e.id}:${S3.worker}:${S3_IP}`)),
+    },
+    {
+      id: "still-nat", title: "Check what still needs the NAT gateway",
+      todo: `On worker-1, run curl ${CHECK_URL}.`,
+      why: "This still leaves from the NAT gateway's address. The endpoint only carries traffic to S3 in its own Region, so don't delete the NAT gateway while worker-1 needs anything else on the internet.",
+      link: awsHref("instances", S3.worker, "terminal"), linkLabel: "Open worker-1's terminal",
+      done: (c) => c.visited.includes(`pass-via:${S3.nat}:${S3.worker}:${CHECK_ADDRESS}`),
+    },
+  ],
+};
+
 const DEV_IP = "10.40.1.10", PROD_IP = "10.50.1.10", REPO_IP = "10.60.1.10";
 /** The VPC a transit gateway route table sends an address to, if any. */
 function leadsTo(t: aws.AwsTopology, table: aws.TransitGatewayRouteTable | undefined, ip: string): string | undefined {
@@ -331,6 +399,6 @@ export const TGW_LAB: AwsLab = {
   ],
 };
 
-export const AWS_LABS: AwsLab[] = [NAT_LAB, PEERING_LAB, ACL_LAB, TGW_LAB];
+export const AWS_LABS: AwsLab[] = [NAT_LAB, PEERING_LAB, ACL_LAB, S3_LAB, TGW_LAB];
 /** The first lab stands in for one that doesn't exist, such as one in a damaged save. */
 export const awsLabById = (id: string | undefined): AwsLab => AWS_LABS.find((l) => l.id === id) ?? AWS_LABS[0];

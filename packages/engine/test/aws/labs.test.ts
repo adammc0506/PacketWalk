@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { aws } from "../../src";
 import { AWS_GALLERY } from "../../../../apps/web/src/aws/gallery";
-import { ACL_LAB, AWS_LABS, NAT_LAB, PEERING_LAB, TGW_LAB, type AwsLab } from "../../../../apps/web/src/aws/labs";
+import { ACL_LAB, AWS_LABS, NAT_LAB, PEERING_LAB, S3_LAB, TGW_LAB, type AwsLab } from "../../../../apps/web/src/aws/labs";
 import { testMarks } from "../../../../apps/web/src/aws/lastTest";
 import { newSandbox, parseSandbox, parseTopology } from "../../../../apps/web/src/aws/saves";
-import { ACL_LAB_IDS as ACL, aclLab, aclTemplate, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, peeringTemplate, publicPrivateTemplate, TGW_LAB_IDS as TGW, tgwLab, tgwTemplate } from "../../../../apps/web/src/aws/templates";
+import { ACL_LAB_IDS as ACL, aclLab, aclTemplate, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, peeringTemplate, publicPrivateTemplate, S3_LAB_IDS as S3, s3Lab, s3Template, TGW_LAB_IDS as TGW, tgwLab, tgwTemplate } from "../../../../apps/web/src/aws/templates";
 import { AWS_LAB_ORDER } from "../../../../apps/web/src/shared/labCatalogue";
 import { progress } from "../../../../apps/web/src/shared/labSteps";
 
@@ -36,7 +36,7 @@ describe("AWS networks to start from", () => {
     const t = build();
     expect(aws.validate(t)).toEqual([]);
     expect(parseTopology(JSON.stringify(t))).toEqual(t);
-    const ids = [...t.vpcs, ...t.subnets, ...t.routeTables, ...t.securityGroups, ...t.networkAcls, ...t.internetGateways, ...t.natGateways, ...t.peeringConnections, ...t.instances, ...t.elasticIps, ...t.transitGateways, ...t.transitGatewayAttachments, ...t.transitGatewayRouteTables].map((r) => r.id);
+    const ids = [...t.vpcs, ...t.subnets, ...t.routeTables, ...t.securityGroups, ...t.networkAcls, ...t.internetGateways, ...t.natGateways, ...t.peeringConnections, ...t.instances, ...t.elasticIps, ...t.transitGateways, ...t.transitGatewayAttachments, ...t.transitGatewayRouteTables, ...t.vpcEndpoints].map((r) => r.id);
     ids.push(...t.instances.map((i) => i.networkInterface.id), ...t.transitGatewayAttachments.flatMap((a) => a.interfaces.map((n) => n.id)), ...t.natGateways.flatMap((n) => ("networkInterfaceId" in n ? [n.networkInterfaceId] : [])), ...t.securityGroups.flatMap((g) => [...g.inbound, ...g.outbound].map((r) => r.id)));
     expect(new Set(ids).size).toBe(ids.length);
     // The form of a real id: a prefix and 17 hexadecimal digits, as newId makes them.
@@ -216,6 +216,60 @@ describe("lab: peer two VPCs", () => {
     expect(aws.runAwsCommand(t, PCX.app, "ping 10.30.1.10").test?.trace.ok).toBe(false);
     // The terminal's own examples aim at the peer, when there's nobody closer.
     expect(aws.exampleCommands(t, t.instances.find((i) => i.id === PCX.app)!)).toContain(NC);
+  });
+});
+
+describe("lab: S3 traffic still goes through the NAT", () => {
+  const LS = "aws s3 ls s3://packetwalk-reports";
+  const create = (p: Player, ...routeTableIds: string[]) => p.act(aws.createVpcEndpoint(p.t, { vpcId: S3.vpc, service: "s3", routeTableIds }));
+  const way = (t: aws.AwsTopology, command = LS) => aws.runAwsCommand(t, S3.worker, command);
+
+  it("starts working, through the NAT gateway", () => {
+    const r = way(s3Lab());
+    expect(r.lines.join()).toContain("over the public endpoint, from 203.0.113.20");
+    expect(r.test?.trace.hops).toContain(S3.nat);
+  });
+
+  it("can be played to the end, one step at a time", () => {
+    const p = new Player(S3_LAB);
+    const ids = S3_LAB.steps.map((s) => s.id);
+    const done = (n: number) => expect(p.ticked).toEqual(ids.slice(0, n));
+    p.run(S3.worker, LS); done(1);
+    p.open(`routetables/${S3.privateTable}/routes`); done(2);
+    p.act(aws.editVpcSettings(p.t, S3.vpc, { dnsSupport: true, dnsHostnames: true })); done(3);
+    const e = create(p, S3.privateTable); done(4);
+    const r = p.run(S3.worker, LS);
+    expect(r.lines.join()).toContain("through the gateway endpoint");
+    expect(r.test?.trace.hops).toEqual([e]); done(5);
+    expect(p.run(S3.worker, CURL).lines).toContain("203.0.113.20"); done(6);
+    expect(progress(S3_LAB, p).complete).toBe(true);
+  });
+
+  it("no route table, the wrong one, or an endpoint for DynamoDB isn't the fix; adding the right table afterwards is", () => {
+    for (const tables of [[], [S3.publicTable], [s3Lab().vpcs[0].mainRouteTableId]]) {
+      const p = new Player(S3_LAB);
+      const e = create(p, ...tables);
+      p.run(S3.worker, LS);
+      expect(p.ticked).not.toContain("create-endpoint");
+      expect(p.ticked).not.toContain("prove-it");
+      p.act(aws.setEndpointRouteTables(p.t, e, [S3.privateTable]));
+      p.run(S3.worker, LS);
+      expect(p.ticked).toEqual(expect.arrayContaining(["create-endpoint", "prove-it"]));
+    }
+    const p = new Player(S3_LAB);
+    p.act(aws.createVpcEndpoint(p.t, { vpcId: S3.vpc, service: "dynamodb", routeTableIds: [S3.privateTable] }));
+    p.run(S3.worker, LS);
+    expect(p.ticked).toEqual(["see-nat"]);
+  });
+
+  it("without the NAT gateway S3 still works, and the internet doesn't", () => {
+    const t = s3Template();
+    const alone = aws.deleteNatGateway(t, S3.nat);
+    if (alone.error) throw new Error(alone.error.code);
+    expect(way(alone.topology).test?.trace.ok).toBe(true);
+    expect(way(alone.topology, CURL).test?.trace.ok).toBe(false);
+    expect(way(t).test?.trace.hops).not.toContain(S3.nat);
+    expect(way(t, CURL).lines).toContain("203.0.113.20");
   });
 });
 

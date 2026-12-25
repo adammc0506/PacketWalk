@@ -1277,6 +1277,19 @@ async function awsLabs(browser) {
       () => type("nc -zv 10.1.1.10 8080"),
       () => type("ping 10.1.1.10"),
     ],
+    "S3 traffic still goes through the NAT": [
+      () => type("aws s3 ls s3://packetwalk-reports"),
+      () => main.getByLabel("Which route would an address take?").fill("198.51.100.65"),
+      async () => { await main.locator("label.toggle", { hasText: "DNS hostnames" }).click(); await submit("Save"); },
+      async () => {
+        await button("Create endpoint").first().click();
+        await field("Name (optional)").fill("s3-endpoint");
+        await main.getByRole("checkbox", { name: /private-routes/ }).check();
+        await submit("Create endpoint");
+      },
+      () => type("aws s3 ls s3://packetwalk-reports"),
+      () => type("curl https://checkip.amazonaws.com"),
+    ],
     "Keep dev apart from prod": [
       () => type("nc -zv 10.50.1.10 443"),
       () => {},

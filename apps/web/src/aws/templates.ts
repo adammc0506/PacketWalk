@@ -55,13 +55,32 @@ export const NAT_LAB_IDS = { igw: id("igw", "a0"), privateTable: id("rtb", "a2")
 /** app-1's subnet has no route out of the VPC. */
 export const natLab = () => publicAndPrivate("a", "10.0", { vpc: "app", server: "app-1" });
 
-/** The same network, finished: a zonal NAT gateway in the public subnet, and the private subnet's default route to it. */
-export function publicPrivateTemplate(): aws.AwsTopology {
-  const t = natLab();
-  const nat: aws.NatGateway = { ...named("nat", "a1", "nat-a"), vpcId: t.vpcs[0].id, availabilityMode: "zonal", subnetId: t.subnets[0].id, networkInterfaceId: id("eni", "a3"), privateIp: "10.0.0.20" };
+/** `publicAndPrivate` with a zonal NAT gateway in the public subnet, and the private subnet's default route to it. */
+function withNat(n: string, net: string, t: aws.AwsTopology): aws.AwsTopology {
+  const nat: aws.NatGateway = { ...named("nat", `${n}1`, "nat-a"), vpcId: t.vpcs[0].id, availabilityMode: "zonal", subnetId: t.subnets[0].id, networkInterfaceId: id("eni", `${n}3`), privateIp: `${net}.0.20` };
   return {
-    ...t, natGateways: [nat], elasticIps: [{ ...named("eipalloc", "a1", "nat-a"), publicIp: "203.0.113.20", natGatewayId: nat.id }],
-    routeTables: t.routeTables.map((r) => (r.id === NAT_LAB_IDS.privateTable ? { ...r, routes: [{ destination: everywhere, target: { type: "nat-gateway", id: nat.id } }] } : r)),
+    ...t, natGateways: [nat], elasticIps: [{ ...named("eipalloc", `${n}1`, "nat-a"), publicIp: "203.0.113.20", natGatewayId: nat.id }],
+    routeTables: t.routeTables.map((r) => (r.id === id("rtb", `${n}2`) ? { ...r, routes: [{ destination: everywhere, target: { type: "nat-gateway", id: nat.id } }] } : r)),
+  };
+}
+
+/** The same network, finished. */
+export const publicPrivateTemplate = () => withNat("a", "10.0", natLab());
+
+/** Ids in the lab "S3 traffic still goes through the NAT", and its bucket. */
+export const S3_LAB_IDS = { vpc: id("vpc", "f0"), nat: id("nat", "f1"), worker: id("i", "f2"), privateSubnet: id("subnet", "f2"), publicTable: id("rtb", "f1"), privateTable: id("rtb", "f2"), bucket: "packetwalk-reports" };
+
+/** Everything works, the long way round: worker-1 reaches the bucket through the NAT gateway. DNS hostnames are off, as in any VPC you create. */
+export function s3Lab(): aws.AwsTopology {
+  return { ...withNat("f", "10.2", publicAndPrivate("f", "10.2", { vpc: "reports", server: "worker-1" })), buckets: [{ id: S3_LAB_IDS.bucket, tags: [] }] };
+}
+
+/** The same network, finished: a gateway endpoint in the private subnet's route table, and the DNS settings AWS asks for (https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-s3.html). */
+export function s3Template(): aws.AwsTopology {
+  const t = s3Lab(), L = S3_LAB_IDS;
+  return {
+    ...t, vpcs: t.vpcs.map((v) => ({ ...v, enableDnsHostnames: true })),
+    vpcEndpoints: [{ ...named("vpce", "f1", "s3-endpoint"), type: "gateway", vpcId: L.vpc, service: "s3", routeTableIds: [L.privateTable] }],
   };
 }
 

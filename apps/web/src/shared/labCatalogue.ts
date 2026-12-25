@@ -112,6 +112,13 @@ export const AWS_LAB_GROUPS: LabGroup[] = [
     ],
   },
   {
+    id: "aws-endpoints-dns", title: "VPC endpoints and DNS", icon: "i-vpce",
+    blurb: "Reach services such as Amazon S3 from inside a VPC, without a NAT gateway in between.",
+    labs: [
+      { id: "aws-s3-gateway-endpoint", level: "Starter", skill: "Gateway endpoints, prefix lists and the more specific route" },
+    ],
+  },
+  {
     id: "aws-many-vpcs", title: "Connecting many VPCs", icon: "i-tgw",
     blurb: "One transit gateway for all of them, and a say in who can talk to whom.",
     labs: [

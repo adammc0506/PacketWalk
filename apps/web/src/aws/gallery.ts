@@ -1,6 +1,6 @@
 // Starting points for the AWS sandbox. "Reset sandbox" goes back to the one it started from.
 import { aws } from "@packetwalk/engine";
-import { aclTemplate, peeringTemplate, publicPrivateTemplate, tgwTemplate } from "./templates";
+import { aclTemplate, peeringTemplate, publicPrivateTemplate, s3Template, tgwTemplate } from "./templates";
 
 export interface AwsGalleryTemplate { id: string; title: string; description: string; build: () => aws.AwsTopology }
 
@@ -13,6 +13,10 @@ export const AWS_GALLERY: AwsGalleryTemplate[] = [
   {
     id: "peered-vpcs", title: "Three VPCs, two peering connections", build: peeringTemplate,
     description: "app and tools are both peered with data, each with its own routes and a security group rule that names a group in the other VPC. app-1 reaches db-1 on TCP 5432 but not mon-1: peering isn't transitive.",
+  },
+  {
+    id: "s3-gateway-endpoint", title: "Private subnet with a gateway endpoint for S3", build: s3Template,
+    description: "worker-1 reaches the bucket packetwalk-reports through a gateway endpoint, and everything else through a NAT gateway. Run aws s3 ls s3://packetwalk-reports, then curl https://checkip.amazonaws.com, and compare the paths on the map.",
   },
   {
     id: "transit-gateway", title: "Dev and prod apart, with shared services", build: tgwTemplate,

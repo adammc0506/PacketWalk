@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 4.2b by 3d439d6d at 2026-12-25T08:12:45Z
+Claim: none
 
 ## Claiming a step
 
@@ -176,7 +176,7 @@ Vendor docs, for every step:
   Done when: tests cover both DNS attributes being needed, the most specific of overlapping zones, and a name the zone doesn't have (NXDOMAIN, not the public answer).
 - [x] **4.2a Gateway endpoints.** (4.2 was split.) Gateway endpoints for S3 and DynamoDB as routes to AWS's prefix lists, simulated S3 buckets, endpoint policies kept to
   allow or deny a bucket, `aws s3 ls` in the terminal, AWS-managed prefix lists in security group rules.
-- [ ] **4.2b Lab.** "S3 traffic still goes through the NAT": a private subnet whose instance reaches a bucket through a NAT gateway, to be moved to a gateway endpoint.
+- [x] **4.2b Lab.** "S3 traffic still goes through the NAT": a private subnet whose instance reaches a bucket through a NAT gateway, to be moved to a gateway endpoint.
 - [ ] **4.2c Interface endpoints.** With network interfaces, security groups and private DNS, for S3 and at least one service that has no gateway endpoint.
   Done when: tests cover a security group that blocks TCP 443, private DNS with the VPC's DNS attributes off, and use from a peered VPC and through a transit gateway.
 - [ ] **4.3 Resolver.** Inbound and outbound endpoints, forward and system rules, rule associations with VPCs. Lab "The VPC can't resolve
@@ -516,3 +516,11 @@ Web: `pages/endpoints.tsx`, `pages/buckets.tsx`, AWS's own lists on the prefix l
   custom policy. Your own prefix lists can't be a route's destination. The exports take the real list's id as a parameter (CloudFormation) or look it up (Terraform).
 - `shell.test.ts` expects the two new empty lists, as in earlier steps.
 - `label.toggle` hides its check box (it draws a switch beside it). In a list of check boxes use `className="aws-check"` in a `fieldset.aws-groups`. Playwright clicks on a label don't notice a box nobody can see, so look at new forms in a screenshot.
+
+**4.2b Lab: S3 traffic still goes through the NAT (2026-12-25).** `S3_LAB` in `aws/labs.ts`, `s3Lab` and `s3Template` in `aws/templates.ts` (with `withNat`, split out of `publicPrivateTemplate`), a gallery network, and a new lab group "VPC endpoints and DNS" (`aws-endpoints-dns`), where 4.3's lab fits too.
+Played in `labs.test.ts` and in the "aws labs" part of `regression.cjs`. No new engine rules.
+- It starts working, with the long way round, and has a step for DNS hostnames because AWS says both attributes "must" be on. PacketWalk's own traffic doesn't depend on them (see 4.2a), so that step can be done at any time, also after the endpoint.
+- "Create a gateway endpoint" ticks only once private-a's route for S3 leads to an endpoint. Ticking only public-routes gives 4.2a's "not simulated" message, which names the table to use; ticking only the unused main table changes nothing. Both are tested.
+- No Azure pair: the Azure private endpoint labs give a service a private address, which is what 4.2c's interface endpoints do. Service endpoints would be the closest idea, and no Azure lab is about them.
+- Pages compared (docs.aws.amazon.com): vpc/latest/privatelink gateway-endpoints, vpc-endpoints-s3; vpc/userguide nat-gateway-pricing, route-tables-priority; the Well-Architected Framework's cost_data_transfer_implement_services.
+- Seen, not fixed (cosmetic, and shared with Azure's map): the moving packet in `shared/testedPath.tsx` waits its first 0.6 s in the map's top left corner.
