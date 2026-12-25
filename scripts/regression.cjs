@@ -1127,6 +1127,8 @@ async function awsTransit(browser) {
     check((await select("VPC ID").inputValue()) === `vpc-${n}`, label(`the form suggests VPC ${n}, which isn't attached yet`));
     if (n === 1) await select("eu-west-2b").selectOption("");
     await submit("Create transit gateway attachment");
+    // The zones are on the form too, so wait for the attachment's own page: going on before it's drawn left the form open for the next one.
+    check(await until(async () => (await idHere())?.startsWith("tgw-attach-") && (await s.page.locator("nav.res-menu a").count()) > 0), label(`VPC ${n}'s attachment has a page`));
     await shows(n === 1 ? "eu-west-2a" : "eu-west-2a, eu-west-2b", `VPC ${n} is attached`);
     attachments.push(await idHere());
   }
