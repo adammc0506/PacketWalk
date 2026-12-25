@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { aws, parseYaml, yamlToJs } from "../../src";
 import { parseHcl } from "../../src/shared/hcl";
+import { survives } from "./roundTrip";
 
 function ok(r: aws.Result): aws.AwsTopology {
   if (r.error) throw new Error(`${r.error.code}: ${r.error.message}`);
@@ -471,6 +472,7 @@ describe("exporting a Network Load Balancer", () => {
     const dns = n.go((t) => aws.createTargetGroup(t, { name: "dns", vpcId: n.vpc, port: 53, protocol: "UDP", healthCheck: { ...aws.networkHealthCheck("HTTP"), port: 8080 } }));
     const inside = balancer(n, { name: "inside", scheme: "internal", subnetIds: [n.pa], securityGroupIds: [], privateIps: { [n.pa]: "10.0.11.50" }, listener: { port: 53, protocol: "UDP", targetGroupId: dns } });
     const { Resources: r } = yamlToJs(parseYaml(aws.toCloudFormation(n.t))) as { Resources: Record<string, any> };
+    survives(n.t);
     const edge = r.LoadBalancerEdge.Properties;
     expect(edge).toMatchObject({ Type: "network", LoadBalancerAttributes: [{ Key: "load_balancing.cross_zone.enabled", Value: "true" }] });
     expect(edge.Subnets).toBeUndefined();

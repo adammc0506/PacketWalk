@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { aws, parseYaml, yamlToJs } from "../../src";
 import { parseHcl } from "../../src/shared/hcl";
+import { survives } from "./roundTrip";
 
 const code = (r: aws.Result) => r.error?.code;
 const last = (tr: aws.AwsTrace) => tr.steps.filter((s) => s.verdict === "fail").pop();
@@ -334,6 +335,7 @@ describe("saves and exports", () => {
   it("writes CloudFormation, with propagation after the association", () => {
     const o = dc();
     const { Resources: r } = yamlToJs(parseYaml(aws.toCloudFormation(o.n.t))) as { Resources: Record<string, { Type: string; DependsOn?: string | string[]; Properties: Record<string, unknown> }> };
+    survives(o.n.t);
     const of = (type: string) => Object.entries(r).find(([, x]) => x.Type === `AWS::${type}`)!;
     const [line, connection] = of("DirectConnect::Connection"), [gateway, dxg] = of("DirectConnect::DirectConnectGateway"), [association, made] = of("DirectConnect::DirectConnectGatewayAssociation");
     expect(connection.Properties).toMatchObject({ ConnectionName: "dc-line", Location: "EqLD5", Bandwidth: "1Gbps" });

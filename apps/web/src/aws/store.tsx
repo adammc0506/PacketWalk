@@ -4,7 +4,7 @@ import { aws } from "@packetwalk/engine";
 import { EMPTY_TERMINAL, type TerminalSession } from "../shared/terminal";
 import { awsLabById } from "./labs";
 import { refusalMarks, testMarks, type AwsLastTest } from "./lastTest";
-import { AWS_KEYS, newSandbox, parseGuide, parseSandbox, parseTopology, type AwsGuide, type AwsMode, type AwsSandbox } from "./saves";
+import { AWS_KEYS, newSandbox, parseGuide, parseSandbox, parseTopology, sandboxFrom, type AwsGuide, type AwsMode, type AwsSandbox, type StartTemplates } from "./saves";
 
 /** The part of a network that whoever is signed in works on: the same object each time, as pages compare it. */
 const views = new WeakMap<aws.AwsTopology, aws.AwsTopology>();
@@ -43,6 +43,10 @@ interface AwsStore {
   setGuided: (on: boolean) => void;
   sandboxStartId: string;
   startSandbox: (galleryId: string) => void;
+  /** The templates the sandbox was built from, if it was. */
+  sandboxTemplates: StartTemplates | undefined;
+  /** Replaces the sandbox with what CloudFormation templates describe. They have to be without errors. */
+  startSandboxFromTemplates: (templates: StartTemplates) => void;
   /** Pages opened and things done, for lab steps: routes without `aws/`. */
   visited: string[];
   markVisited: (route: string) => void;
@@ -131,11 +135,12 @@ export function AwsStoreProvider({ children }: { children: ReactNode }) {
     setGuide((g) => ({ ...g, mode: m }));
   };
   const startSandbox = (galleryId: string) => { clearSession(); setSandbox(newSandbox(galleryId)); setGuide((g) => ({ ...g, mode: "sandbox" })); };
-  const reset = () => { if (mode === "lab") startLab(awsLabById(guide.labId).id); else { clearSession(); setSandbox(newSandbox(sandbox.startId)); } };
+  const startSandboxFromTemplates = (templates: StartTemplates) => { clearSession(); setSandbox(sandboxFrom(templates)); setGuide((g) => ({ ...g, mode: "sandbox" })); };
+  const reset = () => { if (mode === "lab") startLab(awsLabById(guide.labId).id); else { clearSession(); setSandbox(sandbox.templates ? sandboxFrom(sandbox.templates) : newSandbox(sandbox.startId)); } };
   const markLabDone = (id: string) => setGuide((g) => (g.labsDone.includes(id) ? g : { ...g, labsDone: [...g.labsDone, id] }));
   const setGuided = (on: boolean) => setGuide((g) => ({ ...g, guided: on }));
 
-  return <Ctx.Provider value={{ topology, whole, update, attempt, reset, mode, setMode, labId: guide.labId, labTopology: lab, labVisited: guide.visited, startLab, labsDone: guide.labsDone, markLabDone, guided: mode === "lab" && guide.guided, setGuided, sandboxStartId: sandbox.startId, startSandbox, visited: mode === "lab" ? guide.visited : sandbox.visited, markVisited, lastTest, recordTest, analysis, analyze, terminals, setTerminal }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ topology, whole, update, attempt, reset, mode, setMode, labId: guide.labId, labTopology: lab, labVisited: guide.visited, startLab, labsDone: guide.labsDone, markLabDone, guided: mode === "lab" && guide.guided, setGuided, sandboxStartId: sandbox.startId, startSandbox, sandboxTemplates: sandbox.templates, startSandboxFromTemplates, visited: mode === "lab" ? guide.visited : sandbox.visited, markVisited, lastTest, recordTest, analysis, analyze, terminals, setTerminal }}>{children}</Ctx.Provider>;
 }
 
 export function useAwsStore(): AwsStore {

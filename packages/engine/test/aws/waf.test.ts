@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { aws, parseYaml, yamlToJs } from "../../src";
 import { parseHcl } from "../../src/shared/hcl";
 import { awsSearch } from "../../../../apps/web/src/aws/search";
+import { survives } from "./roundTrip";
 
 function ok(r: aws.Result): aws.AwsTopology {
   if (r.error) throw new Error(`${r.error.code}: ${r.error.message}`);
@@ -322,6 +323,7 @@ describe("export", () => {
 
   it("to CloudFormation", () => {
     const { Resources: r } = yamlToJs(parseYaml(aws.toCloudFormation(net().t))) as { Resources: Record<string, { Type: string; Properties: Record<string, unknown> }> };
+    survives(net().t);
     const of = (type: string) => Object.values(r).filter((x) => x.Type === `AWS::WAFv2::${type}`).map((x) => x.Properties);
     expect(of("IPSet")).toEqual([{ Name: "office", Scope: "REGIONAL", IPAddressVersion: "IPV4", Addresses: ["192.0.2.0/24"] }, { Name: "nobody", Scope: "REGIONAL", IPAddressVersion: "IPV4", Addresses: [] }]);
     const seen = (MetricName: string) => ({ CloudWatchMetricsEnabled: true, MetricName, SampledRequestsEnabled: true });

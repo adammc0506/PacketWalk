@@ -2,6 +2,7 @@ import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { aws, parseYaml, yamlToJs } from "../../src";
 import { parseHcl } from "../../src/shared/hcl";
+import { survives } from "./roundTrip";
 
 const ALL = "0.0.0.0/0";
 const ANY = { source: "ANY", sourcePort: "ANY", direction: "FORWARD", destination: "ANY", destinationPort: "ANY" } as const;
@@ -225,6 +226,7 @@ describe("export", () => {
   const net = () => { const n = build("STRICT_ORDER", "drop_established"); n.list({ domains: [".example.com"], homeNet: ["10.0.0.0/16", "10.1.0.0/16"] }); n.go((t) => aws.updateFirewallPolicy(t, n.policy, { homeNet: ["10.0.0.0/8"] })); return n.t; };
   it("to CloudFormation", () => {
     const text = aws.toCloudFormation(net());
+    survives(net());
     const { Resources: r } = yamlToJs(parseYaml(text)) as { Resources: Record<string, { Type: string; Properties: any }> };
     const of = (type: string) => Object.values(r).find((x) => x.Type === `AWS::NetworkFirewall::${type}`)!.Properties;
     expect(of("RuleGroup").RuleGroup).toEqual({ RuleVariables: { IPSets: { HOME_NET: { Definition: ["10.0.0.0/16", "10.1.0.0/16"] } } }, RulesSource: { RulesSourceList: { GeneratedRulesType: "ALLOWLIST", TargetTypes: ["HTTP_HOST", "TLS_SNI"], Targets: [".example.com"] } }, StatefulRuleOptions: { RuleOrder: "STRICT_ORDER" } });

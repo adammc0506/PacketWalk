@@ -2,6 +2,7 @@ import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { aws, parseYaml, yamlToJs } from "../../src";
 import { parseHcl } from "../../src/shared/hcl";
+import { survives } from "./roundTrip";
 
 const ALL = "0.0.0.0/0";
 const CLIENT = "198.51.100.10", HOST = "198.51.100.200";
@@ -227,6 +228,7 @@ describe("edge associations", () => {
   it("export to CloudFormation and Terraform", () => {
     const n = build();
     const yaml = aws.toCloudFormation(n.t);
+    survives(n.t);
     const { Resources } = yamlToJs(parseYaml(yaml)) as { Resources: Record<string, { Type: string; DependsOn?: string; Properties: Record<string, unknown> }> };
     const [name] = Object.keys(Resources).filter((k) => Resources[k].Type === "AWS::EC2::GatewayRouteTableAssociation");
     expect(Object.keys(Resources[name].Properties)).toEqual(["GatewayId", "RouteTableId"]);

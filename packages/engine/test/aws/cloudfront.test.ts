@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { aws, parseYaml, yamlToJs } from "../../src";
 import { parseHcl } from "../../src/shared/hcl";
 import { awsSearch } from "../../../../apps/web/src/aws/search";
+import { survives } from "./roundTrip";
 
 function ok(r: aws.Result): aws.AwsTopology {
   if (r.error) throw new Error(`${r.error.code}: ${r.error.message}`);
@@ -324,6 +325,7 @@ describe("export", () => {
     n.go((t) => aws.addSecurityGroupRule(t, n.front, "inbound", { protocol: "tcp", from: 443, to: 443, peer: { prefixListId: aws.CLOUDFRONT_LIST.id } }));
     n.go((t) => aws.updateDistribution(t, n.cdn, { defaultRootObject: "home", comment: "The shop" }));
     const text = aws.toCloudFormation(n.t);
+    survives(n.t);
     const { Resources, Parameters } = yamlToJs(parseYaml(text)) as { Resources: Record<string, { Type: string; Properties: any }>; Parameters: Record<string, unknown> };
     const { DistributionConfig: c } = Resources.DistributionShop.Properties;
     expect(c).toMatchObject({ Comment: "The shop", DefaultRootObject: "home", DefaultCacheBehavior: { TargetOriginId: "app", ViewerProtocolPolicy: "allow-all", OriginRequestPolicyId: "216adef6-5c7f-47e4-b989-5492eafa07d3", CachePolicyId: "4135ea2d-6df8-44a3-9df3-4b5a84be39ad" } });

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { aws, parseYaml, yamlToJs } from "../../src";
 import { parseHcl } from "../../src/shared/hcl";
 import { awsSearch } from "../../../../apps/web/src/aws/search";
+import { survives } from "./roundTrip";
 
 function ok(r: aws.Result): aws.AwsTopology {
   if (r.error) throw new Error(`${r.error.code}: ${r.error.message}`);
@@ -362,6 +363,7 @@ describe("exports and search", () => {
     endpoint(n, { name: "files", service: "s3", privateDns: "inbound-only", securityGroupIds: undefined, policy: { effect: "Allow", buckets: ["shop-data"] } });
     change(n);
     const yaml = aws.toCloudFormation(n.t), hcl = aws.toTerraform(n.t);
+    survives(n.t);
     const doc = yamlToJs(parseYaml(yaml)) as { Resources: Record<string, { Type: string; DependsOn?: unknown; Properties: Record<string, unknown> }> };
     parseHcl(hcl);
     return { doc: doc.Resources, yaml, hcl };

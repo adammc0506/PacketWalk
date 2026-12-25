@@ -2,6 +2,7 @@ import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { aws, parseYaml, yamlToJs } from "../../src";
 import { parseHcl } from "../../src/shared/hcl";
+import { survives } from "./roundTrip";
 
 const ALL = "0.0.0.0/0", OFFICE = "192.168.0.0/16";
 const code = (r: aws.Result) => r.error?.code;
@@ -301,6 +302,7 @@ describe("export of a VPN connection on a transit gateway", () => {
   it("CloudFormation: takes the attachment's id as a parameter, and leaves out what needs it until it's there", () => {
     const h = hub({ static: true, ecmp: false });
     const y = yamlToJs(parseYaml(aws.toCloudFormation(h.t))) as { Parameters: Record<string, { Default: string }>; Conditions: Record<string, unknown>; Resources: Record<string, { Type: string; Condition?: string; Properties: Record<string, unknown> }> };
+    survives(h.t);
     if (process.env.EXPORT_DIR) writeFileSync(`${process.env.EXPORT_DIR}/transit-vpn.yaml`, aws.toCloudFormation(h.t));
     const parameter = Object.keys(y.Parameters).find((p) => p.endsWith("AttachmentId"))!;
     expect(y.Parameters[parameter].Default).toBe("");

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { aws, parseYaml, yamlToJs } from "../../src";
 import { parseHcl } from "../../src/shared/hcl";
 import { awsSearch } from "../../../../apps/web/src/aws/search";
+import { survives } from "./roundTrip";
 
 function ok(r: aws.Result): aws.AwsTopology {
   if (r.error) throw new Error(`${r.error.code}: ${r.error.message}`);
@@ -447,6 +448,7 @@ describe("the rest of PacketWalk", () => {
       TargetGroup: "Name VpcId TargetType Protocol Port HealthCheckProtocol HealthCheckPath HealthCheckPort HealthCheckIntervalSeconds HealthCheckTimeoutSeconds HealthyThresholdCount UnhealthyThresholdCount Matcher Targets Tags",
     };
     const text = aws.toCloudFormation(n.t);
+    survives(n.t);
     const { Resources: r } = yamlToJs(parseYaml(text)) as { Resources: Record<string, any> };
     for (const [type, names] of Object.entries(known)) {
       const [one] = Object.values(r).filter((x) => x.Type === `AWS::ElasticLoadBalancingV2::${type}`);

@@ -5,6 +5,7 @@ import { progress } from "../shared/labSteps";
 import { awsHref } from "../shared/nav";
 import { AWS_GALLERY, awsGalleryById } from "./gallery";
 import { awsLabById } from "./labs";
+import { BuildFromTemplate } from "./buildFromTemplate";
 import { useAwsStore } from "./store";
 
 /** The lab in hand, or the first one, not started, and how far it is. */
@@ -51,8 +52,8 @@ export function AwsGuideBar({ onHome }: { onHome: boolean }) {
 }
 
 export function AwsSandboxCard() {
-  const { topology: t, sandboxStartId, startSandbox } = useAwsStore();
-  const start = awsGalleryById(sandboxStartId);
+  const { topology: t, sandboxStartId, sandboxTemplates, startSandbox } = useAwsStore();
+  const start = sandboxTemplates ? { id: "", title: "your CloudFormation template" } : awsGalleryById(sandboxStartId);
   return (
     <section className="panel challenge">
       <div className="lab-head"><h2>Sandbox</h2></div>
@@ -69,6 +70,7 @@ export function AwsSandboxCard() {
           </div>
         ))}
       </div>
+      <BuildFromTemplate />
     </section>
   );
 }

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { aws, parseYaml, yamlToJs } from "../../src";
 import { parseHcl } from "../../src/shared/hcl";
 import { awsSearch } from "../../../../apps/web/src/aws/search";
+import { survives } from "./roundTrip";
 
 function ok(r: aws.Result): aws.AwsTopology {
   if (r.error) throw new Error(`${r.error.code}: ${r.error.message}`);
@@ -286,6 +287,7 @@ describe("export", () => {
 
   it("to CloudFormation, with AWS's prefix list as a parameter", () => {
     const text = aws.toCloudFormation(t);
+    survives(t);
     const doc = yamlToJs(parseYaml(text)) as { Parameters: Record<string, unknown>; Resources: Record<string, { Type: string; Properties: Record<string, unknown> }> };
     const of = (type: string) => Object.values(doc.Resources).filter((r) => r.Type === type).map((r) => r.Properties);
     const [e] = of("AWS::EC2::VPCEndpoint");

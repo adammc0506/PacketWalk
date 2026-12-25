@@ -2,6 +2,7 @@ import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { aws, parseYaml, yamlToJs } from "../../src";
 import { parseHcl } from "../../src/shared/hcl";
+import { survives } from "./roundTrip";
 
 const ALL = "0.0.0.0/0", DC = "192.168.0.0/16", BAD = "DirectConnectClientException";
 const code = (r: aws.Result) => r.error?.code;
@@ -317,6 +318,7 @@ describe("saves and exports", () => {
     const h = hub();
     h.go((t) => aws.createTgwRoute(t, h.main, { destination: "172.16.0.0/12", attachmentId: h.attachment }));
     const out = aws.toCloudFormation(h.t);
+    survives(h.t);
     if (process.env.EXPORT_DIR) writeFileSync(`${process.env.EXPORT_DIR}/dx-transit.yaml`, out);
     const { Resources: r, Parameters: p } = yamlToJs(parseYaml(out)) as { Parameters: Record<string, { Default?: string }>; Resources: Record<string, { Type: string; Condition?: string; Properties: Record<string, unknown> }> };
     const of = (type: string) => Object.entries(r).filter(([, x]) => x.Type === `AWS::${type}`);

@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 8.1 by run-eca7a8 at 2026-12-25T23:13:01Z
+Claim: none
 
 ## Claiming a step
 
@@ -233,8 +233,9 @@ Vendor docs, for every step:
 
 ### Milestone 8: code and pipelines
 
-- [ ] **8.1 Import.** CloudFormation YAML and Terraform aws back into the sandbox, with line-numbered errors.
-  Done when: every AWS template survives export and import in both formats.
+- [x] **8.1a Import CloudFormation.** (8.1 was split.) A YAML template back into the sandbox, with line-numbered errors, parameters, conditions, mappings and the intrinsic functions.
+- [ ] **8.1b Import Terraform.** Terraform aws back into the sandbox, with line-numbered errors, in the same box or beside it.
+  Done when: every AWS template survives export and import in both formats. `test/aws/roundTrip.ts` checks CloudFormation: make it check Terraform too.
 - [ ] **8.2 Stacks and change sets.** Create, update and delete a stack; change sets with Add, Modify, Remove and replacement; drift; rollback
   on failure. Lab "The change set wants to replace the VPC".
 - [ ] **8.3 Pipeline.** Simulated repository and pipeline with source, change set, manual approval and deploy stages, running under an IAM role.
@@ -896,3 +897,17 @@ In `walk.ts`: `overLink`, `overVif`, `vifDown`, `knownBy`, `oneSite`, and `devic
 - Simplified: one zone, where AWS advises a NAT gateway in each. The starter has no shared services account. Not simulated, and said on screen: AWS Control Tower.
 - cfn-lint on the exports of all seven accounts: only W3005, W3010 and W3011. Terraform itself wasn't run.
 - For 8.1: this template is the hardest one to bring back, with seven accounts whose exports take turns. For 8.3: the pipeline's role could be this starter's `NetworkProvisioning`.
+
+**8.1a Import CloudFormation (2026-12-25).** Engine: `cfnTemplate.ts` (sections, parameters, conditions, functions; `Properties` reads a resource's properties), `cloudformationImport.ts` (`parseCloudFormation(text, edgeText)`, one handler per type, `IMPORTED_TYPES`), `shared/yaml.ts` (tags and flow collections over several lines, only for a reader that asks: pipelines still refuse tags). Web: `aws/buildFromTemplate.tsx` on the sandbox card, `sandboxFrom` in `saves.ts`. Tests: `cloudformationImport.test.ts`, `roundTrip.ts`; "aws import" in `regression.cjs`.
+- **Everything is made with the engine's own create actions, in the order of the references**, so AWS's refusals and codes come from there. `deploy` is what 8.2 can start from: it knows each resource's `Ref`, attributes and id here (`there`), undoes a resource that fails halfway, and shows only the first cause.
+- `survives(t)` in `roundTrip.ts` exports, imports and exports again, and compares both templates. It's called in the export test of every feature: **call it for whatever a later step exports.** It isn't called for networks with something of another account.
+- Three kinds of trouble: `TemplateError` (wrong, with a line), `LeftOut` (PacketWalk doesn't have it: a note, and what needs it goes too), `Refused` (AWS says no). A property nobody read is noted as not simulated, so a handler doesn't have to list those.
+- The export's replacements for a changed main route table, default security group and default network ACL go back into their places by the comment above them. Without that comment they're ordinary resources, as they'd be on AWS. In the same way an instance is stopped again, and a peering request stays pending.
+- Parameters that only our export has are known by their descriptions (managed prefix lists, web ACLs in us-east-1, attachments of VPN connections and Direct Connect gateways): **changing a description in `cloudformation.ts` breaks that**, and `survives` shows it. A value from another account is left out with a note. Any other parameter needs a Default.
+- A resource that worked only after something it doesn't refer to gets a note about DependsOn. Resources that ask for an address of their own are made first, and the lists are put in the template's order afterwards.
+- Not in a template, so gone, and said on screen: listening ports, DNS servers and web answers, on-premises networks, tunnels and links that are up, objects in buckets, older policy versions, a transit gateway's default route table. A virtual interface's router belongs to the customer gateway with the same ASN, or to one that's added.
+- Pages used (docs.aws.amazon.com), CloudFormation TemplateReference: intrinsic-function-reference- ref, getatt, sub, join, split, select, getavailabilityzones, cidr, findinmap, conditions; aws-attribute-dependson, aws-properties-name; aws-resource-ec2- vpc, subnet, securitygroup, route, instance (and its networkinterface), eip, natgateway, networkaclentry, prefixlist, transitgateway, vpcendpoint (and dnsoptionsspecification), vpnconnection;
+  -elasticloadbalancingv2- loadbalancer, targetgroup, listenerrule-rulecondition, listener-fixedresponseconfig; -networkfirewall- firewall, rulegroup-statefulruleoptions, firewallpolicy-statefulengineoptions; -cloudfront-distribution- defaultcachebehavior, customoriginconfig; -s3-bucket, -ram-resourceshare, -wafv2-webacl-sqlimatchstatement. User guide: template-anatomy, template-formats, parameters-section-structure, conditions-section-structure, pseudo-parameter-reference, troubleshooting. The other types follow what the exporter's step checked.
+- Not settled by the docs, so left out with a note: private DNS for S3 without DnsOptions, a behavior without AllowedMethods, a fixed response without ContentType. The wording of our errors for a wrong reference or a circle is ours: no page has AWS's.
+- Not simulated, and said on screen: JSON templates, Transform, Rules, Fn::ForEach, Fn::ImportValue, nested stacks.
+- For 8.1b: give Terraform resources the same handlers where the shape allows, or call the same actions. `Stack`, the second pass, the notes and the order are worth sharing: move them out of `cloudformationImport.ts` then. Terraform has `aws_default_*` resources, so it needs no comments.

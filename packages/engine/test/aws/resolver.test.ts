@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { aws, parseYaml, yamlToJs } from "../../src";
 import { awsSearch } from "../../../../apps/web/src/aws/search";
+import { survives } from "./roundTrip";
 
 function ok(r: aws.Result): aws.AwsTopology {
   if (r.error) throw new Error(`${r.error.code}: ${r.error.message}`);
@@ -395,6 +396,7 @@ describe("exports", () => {
 
   it("write endpoints, rules and associations, and leave out a rule without its endpoint", () => {
     const { Resources } = yamlToJs(parseYaml(aws.toCloudFormation(all()))) as { Resources: Record<string, { Type: string; Properties: Record<string, unknown> }> };
+    survives(all());
     const of = (type: string) => Object.values(Resources).filter((r) => r.Type === `AWS::Route53Resolver::${type}`).map((r) => r.Properties);
     // Property names: aws-resource-route53resolver-resolverendpoint.html, -resolverrule.html and -resolverruleassociation.html
     expect(of("ResolverEndpoint")).toEqual([

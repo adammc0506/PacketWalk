@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { aws, parseYaml, yamlToJs } from "../../src";
 import { parseHcl } from "../../src/shared/hcl";
 import { awsSearch } from "../../../../apps/web/src/aws/search";
+import { survives } from "./roundTrip";
 
 const ALL = "0.0.0.0/0";
 const ANY = { source: "ANY", sourcePort: "ANY", direction: "FORWARD", destination: "ANY", destinationPort: "ANY" } as const;
@@ -384,6 +385,7 @@ describe("export", () => {
 
   it("to CloudFormation, with routes that find the endpoint of their zone", () => {
     const text = aws.toCloudFormation(net().t);
+    survives(net().t);
     const { Resources: r } = yamlToJs(parseYaml(text)) as { Resources: Record<string, { Type: string; Properties: any }> };
     const of = (type: string) => Object.values(r).filter((x) => x.Type === `AWS::NetworkFirewall::${type}`).map((x) => x.Properties);
     expect(of("Firewall")).toEqual([{ FirewallName: "inspect", FirewallPolicyArn: { "Fn::GetAtt": ["FirewallPolicyPolicy", "FirewallPolicyArn"] }, VpcId: { Ref: "VpcApp" }, SubnetMappings: [{ SubnetId: { Ref: "SubnetFirewall" } }, { SubnetId: { Ref: "SubnetFirewallB" } }], DeleteProtection: "true", SubnetChangeProtection: "false", FirewallPolicyChangeProtection: "true" }]);

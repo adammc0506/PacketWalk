@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { aws, parseYaml, yamlToJs } from "../../src";
 import { parseHcl } from "../../src/shared/hcl";
+import { survives } from "./roundTrip";
 
 const ALL = "0.0.0.0/0";
 const code = (r: aws.Result) => r.error?.code;
@@ -371,6 +372,7 @@ describe("saves and exports", () => {
     const o = office();
     o.n.go((t) => aws.createRoute(t, o.table, { destination: "172.16.0.0/12", gatewayId: o.vgw }));
     const { Resources: r } = yamlToJs(parseYaml(aws.toCloudFormation(o.n.t))) as { Resources: Record<string, { Type: string; DependsOn?: string; Properties: Record<string, unknown> }> };
+    survives(o.n.t);
     const of = (type: string) => Object.entries(r).filter(([, x]) => x.Type === `AWS::EC2::${type}`);
     const [[vgw]] = of("VPNGateway");
     const [attachment] = of("VPCGatewayAttachment").find(([, x]) => "VpnGatewayId" in x.Properties)!;

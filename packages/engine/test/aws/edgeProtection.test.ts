@@ -2,6 +2,7 @@ import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { aws, parseYaml, yamlToJs } from "../../src";
 import { parseHcl } from "../../src/shared/hcl";
+import { survives } from "./roundTrip";
 
 function ok(r: aws.Result): aws.AwsTopology {
   if (r.error) throw new Error(`${r.error.code}: ${r.error.message}`);
@@ -234,6 +235,7 @@ describe("export", () => {
   it("to two CloudFormation templates, because a stack is in one Region", () => {
     const { t } = all();
     const main = read(aws.toCloudFormation(t)), edge = read(aws.toCloudFormationEdge(t));
+    survives(t);
     expect(Object.values(main.Resources).filter((r) => r.Type.startsWith("AWS::WAFv2::W")).map((r) => r.Properties.Scope ?? r.Type)).toEqual(["REGIONAL", "AWS::WAFv2::WebACLAssociation"]);
     const { DistributionConfig: c } = main.Resources.DistributionShop.Properties;
     expect(c.WebACLId).toEqual({ Ref: "WebAclEdgeArn" });

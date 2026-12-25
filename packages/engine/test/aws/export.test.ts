@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { aws, parseYaml, yamlToJs } from "../../src";
 import { parseHcl, show, type HclBody } from "../../src/shared/hcl";
+import { survives } from "./roundTrip";
 
 function ok(r: aws.Result): aws.AwsTopology {
   if (r.error) throw new Error(`${r.error.code}: ${r.error.message}`);
@@ -224,6 +225,7 @@ describe("CloudFormation export", () => {
     expect(ofType(r, "VPC")[0].p.Tags).toEqual([{ Key: "Name", Value: 'app: "prod" #1 ${x}' }]);
     expect(ofType(r, "Subnet").map((s) => s.id)).toEqual(["SubnetWeb", "SubnetWeb2"]);
     const text = aws.toCloudFormation(t);
+    survives(t);
     expect(text).toContain(`# Left out: the blackhole route for 192.0.2.0/24. Its target, ${gone}, is gone or detached.`);
     expect(ofType(r, "Route").map((x) => x.p.DestinationCidrBlock)).not.toContain("192.0.2.0/24");
     expect(text).toMatch(/# off \(i-\w+\) is stopped in PacketWalk/);

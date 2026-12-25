@@ -3766,11 +3766,66 @@ async function awsSharedTransit(browser) {
   await s.ctx.close();
 }
 
+/** Step 8.1a: a CloudFormation template into the sandbox: the example, errors with their lines, the current network out and in again, a reset, a reload, and a phone. */
+async function awsImport(browser) {
+  const label = (t) => `aws import: ${t}`;
+  const s = await open(browser);
+  const main = s.page.locator("main"), box = main.getByLabel("CloudFormation template", { exact: true }), result = main.locator(".qb-result");
+  const button = (name) => main.getByRole("button", { name, exact: true });
+  const shows = async (text, what) => check(await until(async () => (await main.innerText()).includes(text)), label(what));
+  const says = async (text, what) => check(await until(async () => (await result.innerText().catch(() => "")).includes(text)), label(what));
+  await go(s, "#/aws");
+  check((await box.inputValue()).includes("AWS::EC2::VPC"), label("there's an example to start from"));
+  await box.fill("Resources:\n  Vpc:\n    Type: AWS::EC2::VPC\n    Properties:\n      CidrBlock: 10.0.0.0/8\n");
+  await button("Check template").click();
+  await says("Line 2: Vpc: InvalidVpcRange", "AWS's refusal is shown with its line");
+  await box.fill("Resources:\n  Vpc:\n    Type: AWS::EC2::VPC\n    Properties:\n      CidrBlock: !Ref Nothing\n");
+  await button("Build sandbox from template").click();
+  await says("Line 5: Vpc: Nothing is neither", "a wrong reference is found, and nothing is built");
+  await shows("0 VPCs", "the network is still empty");
+  await box.fill('Resources:\n  Vpc: { Type: AWS::EC2::VPC, Properties: { CidrBlock: 10.33.0.0/16, Tags: [{ Key: Name, Value: pasted }] } }\n  Queue: { Type: AWS::SQS::Queue }\n');
+  await button("Check template").click();
+  await says("Left out: Queue (AWS::SQS::Queue, line 3)", "what PacketWalk doesn't have is listed");
+  await button("Build sandbox from template").click();
+  await shows("Started from your CloudFormation template", "the sandbox says where it came from");
+  await shows("1 VPC", "the VPC is there");
+  await go(s, "#/aws/vpcs");
+  await shows("pasted", "with its name");
+  await s.page.reload();
+  await shows("pasted", "also after a reload");
+  // Out and in again, from a starter with a main route table that was changed.
+  await go(s, "#/aws");
+  const before = await box.inputValue();
+  check(before.includes("AWS::SQS::Queue"), label("the template is still in the box"));
+  const starter = main.getByRole("listitem").filter({ hasText: "Three VPCs, two peering connections" });
+  await starter.getByRole("button", { name: "Start from this" }).click();
+  await shows("3 VPCs", "a starter replaces it");
+  await button("Copy current sandbox as a template").click();
+  check(await until(async () => (await box.inputValue()).includes("AWS::EC2::VPCPeeringConnection")), label("the current sandbox comes as a template"));
+  await button("Build sandbox from template").click();
+  await shows("Started from your CloudFormation template", "it's built from that");
+  await shows("3 VPCs", "with all its VPCs");
+  await go(s, "#/aws/peerings");
+  check(await until(async () => (await main.innerText()).split("Active").length > 2), label("and both peering connections active"));
+  await go(s, "#/aws");
+  await button("Reset sandbox").click();
+  await shows("3 VPCs", "a reset builds it again");
+  for (const route of ["map", "export", "routetables", "instances"]) { await go(s, `#/aws/${route}`); await headingIs(s, label(route), realPage); }
+  await s.page.setViewportSize({ width: 375, height: 667 });
+  await go(s, "#/aws");
+  await button("Check template").click();
+  await says("Looks good", "it checks on a phone");
+  check(await s.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), label("it fits a phone"));
+  if (process.env.SHOTS) await main.locator("section.quick-build").screenshot({ path: `${process.env.SHOTS}/import-phone.png` });
+  noErrors(s, "aws import");
+  await s.ctx.close();
+}
+
 (async () => {
   const started = Date.now();
   const browser = await chromium.launch();
   // ONLY="aws vpn" runs one part, while working on it. Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "aws gateway route table": awsGatewayRouteTable, "aws domain lists": awsDomainLists, "aws central inspection": awsInspection, "aws vpn": awsVpn, "aws direct connect": awsDirectConnect, "aws transit direct connect": awsTransitDirectConnect, "aws transit vpn": awsTransitVpn, "aws iam": awsIam, "aws organization": awsOrganization, "aws landing zone": awsLandingZone, "aws account peering": awsAccountPeering, "aws shared transit gateway": awsSharedTransit, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws import": awsImport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "aws gateway route table": awsGatewayRouteTable, "aws domain lists": awsDomainLists, "aws central inspection": awsInspection, "aws vpn": awsVpn, "aws direct connect": awsDirectConnect, "aws transit direct connect": awsTransitDirectConnect, "aws transit vpn": awsTransitVpn, "aws iam": awsIam, "aws organization": awsOrganization, "aws landing zone": awsLandingZone, "aws account peering": awsAccountPeering, "aws shared transit gateway": awsSharedTransit, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).filter(([name]) => !process.env.ONLY || process.env.ONLY === name).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);
