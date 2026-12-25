@@ -295,3 +295,5 @@ cloud: `main.tsx` passes each one a `LabSource` per cloud (`azure/labSource.ts`,
 - The restrictions table is applied to every block a VPC has, so once it has a 100.64.0.0/10 or public block, no more RFC 1918 blocks can be added. That is what the table says; not checked on real AWS.
 - Simplified: default quotas are fixed; "No preference" always picks eu-west-2a; no default VPC, IPv6, IPAM, tenancy, or replacing a local route's target. The last is said on screen.
 - `shell.test.ts` expected a loaded save to hold only `region`; it now also expects the three empty lists, as 0.4's notes planned. `regression.cjs` has a new part, "aws network", which builds and deletes a VPC.
+- The blank load from 0.2's notes came back once, about a minute after this deploy: `smoke-live.cjs` stopped on its first page. Three more smoke runs and 150 logged loads were all fine. `smoke-live.cjs` now prints which
+  downloads hadn't finished when a page stays blank: read that line first next time.

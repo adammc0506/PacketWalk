@@ -15,11 +15,16 @@ async function open(browser, opts, hash) {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+  // Seen after a few deploys: a load that stays blank (docs/aws-build.md, notes for 0.2 and 1.1). Name what never finished downloading.
+  const waiting = new Map();
+  page.on("request", (r) => waiting.set(r, Date.now()));
+  for (const e of ["requestfinished", "requestfailed"]) page.on(e, (r) => waiting.delete(r));
   await page.goto(base + hash);
   await page.evaluate(() => localStorage.setItem("packetwalk.welcomed.v1", "1"));
   await page.goto(base + hash);
   // A slow first load (just after a deploy) isn't a broken page: give the heading up to 10 s to appear.
-  await page.locator("main h1").first().waitFor({ timeout: 10000 }).catch(() => {});
+  await page.locator("main h1").first().waitFor({ timeout: 10000 })
+    .catch(() => console.log(`note no page after 10 s; unfinished: ${[...waiting].map(([r, t]) => `${r.url()} (${Date.now() - t} ms)`).join(", ") || "nothing"}; errors: ${errors.join(" | ") || "none"}`));
   await page.waitForTimeout(800);
   return { ctx, page, errors };
 }
