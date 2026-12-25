@@ -108,6 +108,7 @@ function PeerLabel({ peer, stale }: { peer: aws.RulePeer; stale: boolean }) {
   if ("groupId" in peer && peer.vpcId) {
     const other = t.securityGroups.find((g) => g.id === peer.groupId);
     const vpc = t.vpcs.find((v) => v.id === peer.vpcId);
+    if (peer.ownerId) return <><span className="mono">{peer.ownerId}/{peer.groupId}</span>{stale ? <strong> (stale)</strong> : ` in ${peer.vpcId}`}</>;
     return <>{other ? <ResourceLink page="securitygroups" of={other} /> : <span className="mono">{peer.groupId}</span>}{stale ? <strong> (stale)</strong> : ` in ${vpc ? aws.nameOf(vpc) || vpc.id : peer.vpcId}`}</>;
   }
   return "groupId" in peer ? <ResourceLink page="securitygroups" of={t.securityGroups.find((g) => g.id === peer.groupId)} /> : <ResourceLink page="prefixlists" of={aws.findPrefixList(t, peer.prefixListId)} />;
@@ -120,6 +121,8 @@ function Rules({ group: g, direction }: { group: aws.SecurityGroup; direction: a
   const [editing, setEditing] = useState<aws.SecurityGroupRule | "new">();
   const [remote, setRemote] = useState("");
   const rules = g[direction];
+  /** Groups in other accounts that the rules name. */
+  const far = [...new Set(rules.flatMap((r) => ("groupId" in r.peer && r.peer.ownerId && !aws.isStaleRule(t, g, r) ? [`${r.peer.ownerId}/${r.peer.groupId}`] : [])))];
   const peerTitle = direction === "inbound" ? "Source" : "Destination";
   const nothing = direction === "inbound" ? "No inbound rules, so no new traffic gets in. Replies to traffic these resources sent still do." : "No outbound rules, so these resources can't start any traffic. Replies still get out.";
   return (
@@ -148,7 +151,7 @@ function Rules({ group: g, direction }: { group: aws.SecurityGroup; direction: a
       )}
       {rules.some((r) => aws.isStaleRule(t, g, r)) && <p className="hint">A stale rule names a group in a VPC that isn't peered with this one any more, or a group that was deleted there. It lets nothing through. AWS doesn't remove it: delete it yourself, or peer the VPCs again.</p>}
       <TryTraffic direction={direction}
-        extra={<label>Security group at the other end<select value={remote} onChange={(e) => setRemote(e.target.value)}><option value="">None of these</option>{t.securityGroups.filter((x) => x.vpcId === g.vpcId || aws.activePeering(t, x.vpcId, g.vpcId)).map((x) => <option key={x.id} value={x.id}>{aws.labelOf(x)}</option>)}</select></label>}
+        extra={<label>Security group at the other end<select value={remote} onChange={(e) => setRemote(e.target.value)}><option value="">None of these</option>{t.securityGroups.filter((x) => x.vpcId === g.vpcId || aws.activePeering(t, x.vpcId, g.vpcId)).map((x) => <option key={x.id} value={x.id}>{aws.labelOf(x)}</option>)}{far.map((id) => <option key={id} value={id.split("/")[1]}>{id}</option>)}</select></label>}
         answer={(s) => {
           const v = aws.securityGroupVerdict(t, [g], direction, { ...s, remoteGroups: remote ? [remote] : [] });
           if (!v.allowed) return "Blocked: no rule in this group allows it. A resource with more than one security group gets the rules of them all.";
@@ -168,7 +171,7 @@ function RuleForm({ group: g, direction, rule, onClose }: { group: aws.SecurityG
   const { error, run } = useAction();
   const [traffic, setTraffic] = useState(() => draftOf(rule));
   const [kind, setKind] = useState<PeerKind>(() => (rule ? (Object.keys(rule.peer)[0] as PeerKind) : "cidr"));
-  const [value, setValue] = useState<string>(() => (rule ? Object.values(rule.peer)[0] : ""));
+  const [value, setValue] = useState<string>(() => (!rule ? "" : "groupId" in rule.peer && rule.peer.ownerId ? `${rule.peer.ownerId}/${rule.peer.groupId}` : Object.values(rule.peer)[0]));
   const [description, setDescription] = useState(rule?.description ?? "");
   const side = direction === "inbound" ? "Source" : "Destination";
   const groups = t.securityGroups.filter((x) => x.vpcId === g.vpcId);
@@ -201,7 +204,7 @@ function RuleForm({ group: g, direction, rule, onClose }: { group: aws.SecurityG
         <label>Description (optional)<input value={description} onChange={(e) => setDescription(e.target.value)} /></label>
       </div>
       <p className="hint">
-        {typed ? "The console doesn't list the groups of a peered VPC, so copy the ID from the group's own page. The peering connection has to be active." : kind === "groupId" ? "Matches every resource that has that group, by its private address. It doesn't copy that group's rules."
+        {typed ? "The console doesn't list the groups of a peered VPC, so copy the ID from the group's own page. For a group in another account, put the account's number in front: 123456789012/sg-1a2b3c4d. The peering connection has to be active." : kind === "groupId" ? "Matches every resource that has that group, by its private address. It doesn't copy that group's rules."
           : kind === "prefixListId" ? "Matches every address in the list. It counts as the list's maximum number of entries, not as one rule. The com.amazonaws ones are AWS's own, for Amazon S3 and Amazon DynamoDB in this Region."
             : "A single address needs /32. 0.0.0.0/0 is any IPv4 address."}
         {rule && ` You can't change the ${side.toLowerCase()} type of a rule: delete it and add another.`}

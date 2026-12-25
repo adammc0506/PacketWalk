@@ -5,6 +5,7 @@ import { nameTag, noDhcpOptions, noVpc, replace, tagProblem } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
 import { inDomain, lookInZone, vpcsOfZone, zoneForName, zonesOfVpc } from "./hostedZones";
 import { publicIpOf, subnetOf } from "./instances";
+import { wholeOf } from "./accounts";
 import { activePeering } from "./peering";
 import { interfaceEndpoints, labelOf, nameOf, newId, REGION, type AwsTopology, type DhcpOptions, type Instance, type LoadBalancer, type ResolverRule, type Vpc, type VpcPeeringConnection } from "./topology";
 import { endpointDnsNames, endpointNamed } from "./interfaceEndpoints";
@@ -150,7 +151,7 @@ export function publicDnsName(t: AwsTopology, i: Instance): string | undefined {
 
 /** Each side's DNS resolution over a peering connection, as far as it works: the connection is active, and both VPCs have both DNS attributes on (vpc-peering-dns.html). */
 export function peeringDns(t: AwsTopology, p: VpcPeeringConnection): { requester: boolean; accepter: boolean } {
-  const works = p.status === "active" && [p.requesterVpcId, p.accepterVpcId].every((id) => { const v = t.vpcs.find((x) => x.id === id); return !!v && dnsNamesOn(v); });
+  const works = p.status === "active" && [p.requesterVpcId, p.accepterVpcId].every((id) => { const v = t.vpcs.find((x) => x.id === id) ?? wholeOf(t).vpcs.find((x) => x.id === id); return !!v && dnsNamesOn(v); });
   return { requester: works && !!p.requesterDnsResolution, accepter: works && !!p.accepterDnsResolution };
 }
 

@@ -1,17 +1,18 @@
 // What the CloudFormation and Terraform exports share: identifiers, images, and what differs from a network AWS has just made.
 import { dnsNamesOn } from "./dns";
-import { activePeering } from "./peering";
+import { activePeering, betweenAccounts } from "./peering";
 import { isDefaultGroup, isStaleRule } from "./securityGroups";
 import { gatewayOf } from "./internetGateways";
 import { newDefaultNetworkAcl } from "./defaults";
 import { isNetwork, targetZone } from "./loadBalancers";
-import { currentAccountId, wholeOf } from "./accounts";
+import { ACCOUNT_ID, accountLabel, currentAccountId, ownerOf, wholeOf } from "./accounts";
+import { FULL_AWS_ACCESS, MEMBER_ROLE, targetName } from "./organizations";
 import { arnOfIdentity } from "./iam";
-import { trustStatements } from "./iamRoles";
+import { accountTrustPolicy, trustStatements } from "./iamRoles";
 import { listOf, type IamDocument, type IamStatement } from "./iamPolicies";
 import { routeState } from "./routes";
 import { AWS_SERVICES, CLOUDFRONT_LIST } from "./services";
-import { labelOf, shownName, type AwsTopology, type CustomerGateway, type Bucket, type Distribution, type ElasticIp, type HostedZone, type IamPolicy, type IamRole, type IamUser, type Instance, type InterfaceEndpoint, type LoadBalancer, type NetworkAcl, type OperatingSystem, type PrefixList, type ResolverRule, type Resource, type Route, type RouteTable, type TargetGroup, type SecurityGroup, type SecurityGroupRule, type TrafficMatch, type TransitGateway, type TransitGatewayRouteTable, type Vpc, type VpcPeeringConnection } from "./topology";
+import { labelOf, shownName, type AwsTopology, type CustomerGateway, type Bucket, type Distribution, type ElasticIp, type HostedZone, type IamPolicy, type IamRole, type IamUser, type Instance, type InterfaceEndpoint, type LoadBalancer, type NetworkAcl, type OperatingSystem, type Organization, type OrganizationAccount, type PrefixList, type ResolverRule, type Resource, type Route, type RouteTable, type TargetGroup, type SecurityGroup, type SecurityGroupRule, type TrafficMatch, type TransitGateway, type TransitGatewayRouteTable, type Vpc, type VpcPeeringConnection } from "./topology";
 
 /**
  * Systems Manager public parameters that always hold the newest image's id. PacketWalk's instances have no image, and an exported one needs one.
@@ -77,12 +78,55 @@ export const exportedPeerings = (t: AwsTopology): VpcPeeringConnection[] => t.pe
 
 /** The secondary CIDR blocks of both VPCs. They go first: while a request is pending, "the owner of the requester VPC cannot add any CIDR block" (vpc-cidr-blocks.html, VPC user guide). */
 export const blocksBefore = (t: AwsTopology, p: VpcPeeringConnection): { vpcId: string; cidr: string }[] =>
-  [p.requesterVpcId, p.accepterVpcId].flatMap((vpcId) => t.vpcs.find((v) => v.id === vpcId)!.cidrs.slice(1).map((cidr) => ({ vpcId, cidr })));
+  [p.requesterVpcId, p.accepterVpcId].flatMap((vpcId) => t.vpcs.find((v) => v.id === vpcId)?.cidrs.slice(1).map((cidr) => ({ vpcId, cidr })) ?? []);
 
 /** The connection a rule needs, because it names a group in a peer VPC: "the VPC peering connection must be in the `active` state" (vpc-peering-security-groups.html). */
 export function peeringForRule(t: AwsTopology, g: SecurityGroup, r: SecurityGroupRule): VpcPeeringConnection | undefined {
   const other = "groupId" in r.peer && r.peer.vpcId !== undefined && r.peer.vpcId !== g.vpcId ? r.peer.vpcId : undefined;
   return other === undefined ? undefined : activePeering(t, g.vpcId, other);
+}
+
+// ---- Another account's side of a peering connection. A template is for one account, so what the other one has is given as a parameter.
+export const FAILED_PEERING_TEXT = (p: VpcPeeringConnection): string => `Left out: the failed peering connection ${commentText(p)}. The CIDR blocks of its VPCs overlap.`;
+/** The connections with another account that this one asked for, or accepts. */
+export const asksPeering = (t: AwsTopology, p: VpcPeeringConnection): boolean => ownerOf(p) === currentAccountId(t);
+export const isAbroad = betweenAccounts;
+export const otherAccount = (t: AwsTopology, p: VpcPeeringConnection): string => accountLabel(t, asksPeering(t, p) ? p.accepterOwnerId! : ownerOf(p));
+export const otherVpc = (p: VpcPeeringConnection, asks: boolean): string => (asks ? p.accepterVpcId : p.requesterVpcId);
+/** DNS resolution is each owner's own ("each AWS account owner must initiate a separate request to modify the peering connection options": API_ModifyVpcPeeringConnectionOptions.html), and a template of this type has no way to do it for the accepter. */
+export const ACCEPTER_DNS_TEXT = (p: VpcPeeringConnection): string => `Left out: DNS resolution of the accepter's side of ${commentText(p)}. A template can't change it from the accepter's account, so turn it on under Edit DNS settings afterwards.`;
+/** Security groups in another account that rules here name, each once, with the connection that leads there. */
+export function foreignGroups(t: AwsTopology): { key: string; group: Resource; peering: VpcPeeringConnection }[] {
+  const found = new Map<string, { key: string; group: Resource; peering: VpcPeeringConnection }>();
+  for (const g of t.securityGroups) for (const r of [...g.inbound, ...g.outbound]) if ("groupId" in r.peer && r.peer.ownerId) {
+    const { groupId } = r.peer, there = wholeOf(t).securityGroups.find((x) => x.id === groupId), p = peeringForRule(t, g, r);
+    if (there && p) found.set(groupId, { key: groupId, group: { id: there.id, tags: [{ key: "Name", value: there.name }] }, peering: p });
+  }
+  return [...found.values()];
+}
+
+// ---- The organization, in the export of its management account only: "This operation can be called only from the organization's management account" (the page of AWS::Organizations::Account).
+export const exportedOrganization = (t: AwsTopology): Organization | undefined => (currentAccountId(t) === ACCOUNT_ID ? t.organization : undefined);
+/** With a Name tag, as the names of other resources come from one. */
+export const named = (x: { id: string; name: string }): Resource => ({ id: x.id, tags: [{ key: "Name", value: x.name }] });
+/** The accounts a template can make: not the management account, which is there, and not a closed one. */
+export const memberAccounts = (o: Organization): OrganizationAccount[] => o.accounts.filter((a) => a.id !== ACCOUNT_ID && !a.closed);
+/** The name of the role Organizations makes in an account, when it isn't the default one. */
+export const memberRoleName = (t: AwsTopology, a: OrganizationAccount): string | undefined => {
+  const roles = wholeOf(t).iamRoles.filter((r) => r.ownerId === a.id && r.trustPolicy === accountTrustPolicy());
+  return roles.some((r) => r.name === MEMBER_ROLE) ? undefined : roles[0]?.name;
+};
+/** Where the organization's own policies are attached, without closed accounts. */
+export const scpTargets = (o: Organization, policyId: string): string[] => o.attachments.filter((a) => a.policyId === policyId && !o.accounts.some((x) => x.id === a.targetId && x.closed)).map((a) => a.targetId);
+export function organizationNotes(o: Organization): string[] {
+  const without = o.scpsEnabled ? [o.rootId, ...o.units.map((u) => u.id), ...o.accounts.filter((a) => !a.closed).map((a) => a.id)].filter((id) => !scpTargets(o, FULL_AWS_ACCESS.id).includes(id)).map((id) => targetName(o, id)) : [];
+  const closed = o.accounts.filter((a) => a.closed).map((a) => a.name);
+  return [
+    "The organization: deploy this in the account that is to manage it, and only if that account isn't in an organization yet. Accounts are real: each needs an email address of its own, and closing one takes 90 days. What's in the accounts is in their own exports.",
+    ...(without.length ? [`AWS attaches FullAWSAccess to everything by itself. In PacketWalk it's detached from ${without.join(", ")}: do that afterwards. Until then a list of what's allowed there doesn't narrow anything.`] : []),
+    ...(o.scpsEnabled ? [] : ["Service control policies are switched off in PacketWalk, but a new organization starts with them on."]),
+    ...(closed.length ? [`Left out: the closed account${closed.length > 1 ? "s" : ""} ${closed.join(", ")}.`] : []),
+  ];
 }
 
 /** A group's rules without the stale ones, which name a group that isn't there or can't be reached. */

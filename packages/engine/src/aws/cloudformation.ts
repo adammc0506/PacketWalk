@@ -17,10 +17,12 @@
 // And aws-resource-iam-managedpolicy.html, aws-resource-iam-user.html and aws-resource-iam-role.html. `Ref` gives a managed policy's ARN, and a user's or role's name.
 // Functions are written in full (`Ref:`, `Fn::GetAtt:`), not as `!Ref`, because our YAML reader has no tags.
 import { cidrCovers } from "./cidr";
-import { POLICY_VERSIONS_TEXT, POLICY_TAGS_TEXT, POLICY_IDS_TEXT, defaultDocument, policiesNameIds, mapTexts, inThisAccount, exportedTrust, DX_ATTACHMENT_TEXT, DX_TEXT, SITE_TEXT, EMPTY_GROUP_TEXT, FIREWALL_TEXT, PROTOCOL_NUMBERS, STATELESS_ACTIONS, EDGE_FILE, EDGE_TEXT, OBJECTS_TEXT, readersOf, goneReaderText, GONE_ORIGIN_TEXT, DISTRIBUTION_TEXT, CLOUDFRONT_POLICIES, balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, wafMetric, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames, VPN_ATTACHMENT_TEXT } from "./exportCommon";
+import { POLICY_VERSIONS_TEXT, POLICY_TAGS_TEXT, POLICY_IDS_TEXT, defaultDocument, policiesNameIds, mapTexts, exportedTrust, DX_ATTACHMENT_TEXT, DX_TEXT, SITE_TEXT, EMPTY_GROUP_TEXT, FIREWALL_TEXT, PROTOCOL_NUMBERS, STATELESS_ACTIONS, EDGE_FILE, EDGE_TEXT, OBJECTS_TEXT, readersOf, goneReaderText, GONE_ORIGIN_TEXT, DISTRIBUTION_TEXT, CLOUDFRONT_POLICIES, balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, wafMetric, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames, VPN_ATTACHMENT_TEXT } from "./exportCommon";
 import { bucketPolicyFor, originBalancer, originBucket } from "./cloudfront";
 import { allowedMethods } from "./edge";
 import { peeringDns } from "./dns";
+import { ACCEPTER_DNS_TEXT, asksPeering, exportedOrganization, FAILED_PEERING_TEXT, foreignGroups, isAbroad, memberAccounts, memberRoleName, named, organizationNotes, otherAccount, otherVpc, scpTargets } from "./exportCommon";
+import { ACCOUNT_ID } from "./accounts";
 import { vpcsOfZone } from "./hostedZones";
 import { vpcsOfRule } from "./resolver";
 import { firewallEndpoint } from "./networkFirewall";
@@ -158,10 +160,18 @@ export function toCloudFormation(topology: AwsTopology): string {
     ...t.transitGatewayDxAttachments.map((a) => { const g = t.dxGateways.find((x) => x.id === a.dxGatewayId)!; return attachmentParameter(a, `${dxGateway(g)} ${tgw(t.transitGateways.find((x) => x.id === a.transitGatewayId)!)}`, g, "the Direct Connect gateway", "direct-connect-gateway"); }),
   ]);
 
+  /**
+   * Peering connections with another account, by id. The requester's template makes the connection, and accepts it with a role of the accepter's account. The accepter's has that role, and gets the connection's ID once it's there:
+   * https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/peer-with-vpc-in-another-account.html
+   */
+  const abroad = new Map(exportedPeerings(t).filter(isAbroad).map((p) => { const name = peering(p), asks = asksPeering(t, p); return [p.id, { p, asks, account: unique(`${name} AccountId`), vpc: asks ? unique(`${name} PeerVpcId`) : "", role: unique(asks ? `${name} RoleArn` : `${name} Role`), connection: asks ? "" : unique(`${name} ConnectionId`), condition: asks ? "" : unique(`Has ${name}`) }] as const; }));
+  const groupsAbroad = new Map(foreignGroups(t).map((f) => [f.key, { ...f, name: unique(`${group(f.group)} Id`), condition: unique(`Has ${group(f.group)}`), account: abroad.get(f.peering.id)!.account }]));
+  const outputs: { [key: string]: Yaml } = {};
+
   const lines: string[] = [];
   const comment = (text: string) => lines.push(`  # ${text}`);
-  const resource = (id: string, type: string, properties: { [key: string]: Yaml | undefined }, dependsOn?: string | string[], condition?: string) =>
-    lines.push(...toYaml({ [id]: { Type: type.includes("::") ? type : `AWS::EC2::${type}`, Condition: condition, DependsOn: dependsOn, ...(Object.values(properties).some((p) => p !== undefined && !(Array.isArray(p) && !p.length)) ? { Properties: properties } : {}) } }, 2));
+  const resource = (id: string, type: string, properties: { [key: string]: Yaml | undefined }, dependsOn?: string | string[], condition?: string, deletionPolicy?: string) =>
+    lines.push(...toYaml({ [id]: { Type: type.includes("::") ? type : `AWS::EC2::${type}`, DeletionPolicy: deletionPolicy, Condition: condition, DependsOn: dependsOn, ...(Object.values(properties).some((p) => p !== undefined && !(Array.isArray(p) && !p.length)) ? { Properties: properties } : {}) } }, 2));
   const vpcRef = (vpcId: string) => ref(vpc(t.vpcs.find((v) => v.id === vpcId)!));
 
   // An unchanged default group or ACL is the one AWS makes with the VPC. A changed one is exported as a new resource, because a template can add
@@ -207,12 +217,27 @@ export function toCloudFormation(topology: AwsTopology): string {
 
   const dnsOption = (on: boolean | undefined) => (on ? { AllowDnsResolutionFromRemoteVpc: true } : undefined);
   for (const p of exportedPeerings(t)) {
+    const far = abroad.get(p.id);
+    if (far && !far.asks) {
+      comment(`${commentText(p)}: the account ${otherAccount(t, p)} asks for this connection, so it's in that account's template, which accepts it with the role below. Deploy this one first, then that one, and then this one again with ${far.connection}.`);
+      const own: Yaml = { "Fn::Sub": `arn:aws:ec2:\${AWS::Region}:\${AWS::AccountId}:vpc/\${${vpc(t.vpcs.find((v) => v.id === p.accepterVpcId)!)}}` };
+      const accept = { Effect: "Allow", Action: "ec2:AcceptVpcPeeringConnection" };
+      resource(far.role, "AWS::IAM::Role", {
+        AssumeRolePolicyDocument: { Version: "2012-10-17", Statement: [{ Effect: "Allow", Principal: { AWS: ref(far.account) }, Action: "sts:AssumeRole" }] },
+        Policies: [{ PolicyName: "accept-peering", PolicyDocument: { Version: "2012-10-17", Statement: [{ ...accept, Resource: own }, { ...accept, Resource: { "Fn::Sub": "arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:vpc-peering-connection/*" }, Condition: { StringEquals: { "ec2:AccepterVpc": own } } }] } }],
+      });
+      outputs[unique(`${far.role} Arn`)] = { Description: `The role that accepts the connection, for the template of ${otherAccount(t, p)}`, Value: getAtt(far.role, "Arn") };
+      outputs[unique(`${peering(p)} VpcId`)] = { Description: `The VPC to peer with, for the template of ${otherAccount(t, p)}`, Value: vpcRef(p.accepterVpcId) };
+      if (p.accepterDnsResolution) comment(ACCEPTER_DNS_TEXT(p));
+      continue;
+    }
     // "If the requester and acceptor VPCs are in the same account, the peering request is accepted without a peering role" (-vpcpeeringconnection.html).
     if (p.status === "pending-acceptance") comment(`${commentText(p)} is waiting to be accepted in PacketWalk. CloudFormation accepts it as part of the deployment.`);
     const dns = peeringDns(t, p);
-    resource(peering(p), "VPCPeeringConnection", { VpcId: vpcRef(p.requesterVpcId), PeerVpcId: vpcRef(p.accepterVpcId), VpcPeeringConnectionOptions: dnsOption(dns.requester), PeerVpcPeeringConnectionOptions: dnsOption(dns.accepter), Tags: tagList(p.tags) }, blocksBefore(t, p).map((b) => blocks.get(`${b.vpcId} ${b.cidr}`)!));
+    resource(peering(p), "VPCPeeringConnection", { VpcId: vpcRef(p.requesterVpcId), PeerVpcId: far ? ref(far.vpc) : vpcRef(p.accepterVpcId), ...(far ? { PeerOwnerId: ref(far.account), PeerRoleArn: ref(far.role) } : {}), VpcPeeringConnectionOptions: dnsOption(dns.requester), PeerVpcPeeringConnectionOptions: far ? undefined : dnsOption(dns.accepter), Tags: tagList(p.tags) }, blocksBefore(t, p).map((b) => blocks.get(`${b.vpcId} ${b.cidr}`)!));
+    if (far) outputs[unique(`${peering(p)} Id`)] = { Description: `The connection, for the template of ${otherAccount(t, p)}`, Value: ref(peering(p)) };
   }
-  for (const p of t.peeringConnections) if (p.status === "failed") comment(`Left out: the failed peering connection ${commentText(p)}. The CIDR blocks of its VPCs overlap.`);
+  for (const p of t.peeringConnections) if (p.status === "failed") comment(FAILED_PEERING_TEXT(p));
 
   for (const g of t.internetGateways) {
     resource(gateway(g), "InternetGateway", { Tags: tagList(g.tags) });
@@ -303,9 +328,9 @@ export function toCloudFormation(topology: AwsTopology): string {
 
   // -- Security groups
   const ports = (m: TrafficMatch) => (m.from === undefined ? {} : { FromPort: m.from, ToPort: m.to });
-  const peerOf = (peer: RulePeer, end: "Source" | "Destination") => ("cidr" in peer ? { CidrIp: peer.cidr } : "groupId" in peer ? { [`${end}SecurityGroupId`]: groupRef(peer.groupId) } : { [`${end}PrefixListId`]: ref(isAwsManagedList(peer.prefixListId) ? listParameters.get(peer.prefixListId)!.name : list(t.prefixLists.find((p) => p.id === peer.prefixListId)!)) });
+  const peerOf = (peer: RulePeer, end: "Source" | "Destination") => ("cidr" in peer ? { CidrIp: peer.cidr } : "groupId" in peer ? (peer.ownerId ? { SourceSecurityGroupId: ref(groupsAbroad.get(peer.groupId)!.name), SourceSecurityGroupOwnerId: ref(groupsAbroad.get(peer.groupId)!.account) } : { [`${end}SecurityGroupId`]: groupRef(peer.groupId) }) : { [`${end}PrefixListId`]: ref(isAwsManagedList(peer.prefixListId) ? listParameters.get(peer.prefixListId)!.name : list(t.prefixLists.find((p) => p.id === peer.prefixListId)!)) });
   const rule = (r: SecurityGroupRule, direction: Direction) => ({ IpProtocol: r.protocol, ...ports(r), ...peerOf(r.peer, direction === "inbound" ? "Source" : "Destination"), Description: r.description });
-  const peeringName = (g: SecurityGroup, r: SecurityGroupRule) => { const p = peeringForRule(t, g, r); return p && peering(p); };
+  const peeringName = (g: SecurityGroup, r: SecurityGroupRule) => { const p = peeringForRule(t, g, r); return p && !abroad.get(p.id)?.connection ? peering(p) : undefined; };
   const namesGroup = (r: SecurityGroupRule) => "groupId" in r.peer;
   const exported = t.securityGroups.filter((g) => !isUntouchedDefaultGroup(g));
   const groupName = (g: SecurityGroup): string => {
@@ -332,8 +357,10 @@ export function toCloudFormation(topology: AwsTopology): string {
   }
   // Rules that name a group are resources of their own: two groups naming each other in embedded rules is "a circular dependency, which CloudFormation doesn't allow" (-securitygroup.html).
   for (const g of exported) for (const direction of ["inbound", "outbound"] as const) for (const r of g[direction].filter(namesGroup)) {
-    const kind = direction === "inbound" ? "Ingress" : "Egress";
-    resource(unique(`${group(g)} ${kind}`), `SecurityGroup${kind}`, { GroupId: groupRef(g.id), ...rule(r, direction) }, peeringName(g, r));
+    const kind = direction === "inbound" ? "Ingress" : "Egress", far = "groupId" in r.peer && r.peer.ownerId ? groupsAbroad.get(r.peer.groupId) : undefined;
+    // "you must specify SourceSecurityGroupOwnerId" for a group of another account (-securitygroupingress.html). The page of -securitygroupegress has no property like it.
+    if (far && direction === "outbound") { comment(`Left out: the outbound rule of ${commentText(g)} to the group ${commentText(far.group)} in ${otherAccount(t, far.peering)}. CloudFormation has no property for that group's account. Add the rule yourself.`); continue; }
+    resource(unique(`${group(g)} ${kind}`), `SecurityGroup${kind}`, { GroupId: groupRef(g.id), ...rule(r, direction) }, peeringName(g, r), far?.condition);
   }
 
   // -- Network ACLs
@@ -436,10 +463,10 @@ export function toCloudFormation(topology: AwsTopology): string {
     for (const r of active) {
       if (r.target.type === "local" || r.target.type === "vpc-endpoint") continue;
       const { type, id } = r.target;
-      const target = type === "vpn-gateway" ? { GatewayId: ref(vpnGateway(t.vpnGateways.find((g) => g.id === id)!)) } : type === "internet-gateway" ? { GatewayId: ref(gateway(t.internetGateways.find((g) => g.id === id)!)) } : type === "vpc-peering-connection" ? { VpcPeeringConnectionId: ref(peering(t.peeringConnections.find((p) => p.id === id)!)) } : type === "firewall-endpoint" ? { VpcEndpointId: endpointRef(id) } : type === "transit-gateway" ? { TransitGatewayId: ref(tgw(t.transitGateways.find((g) => g.id === id)!)) } : { NatGatewayId: ref(nat(t.natGateways.find((n) => n.id === id)!)) };
+      const target = type === "vpn-gateway" ? { GatewayId: ref(vpnGateway(t.vpnGateways.find((g) => g.id === id)!)) } : type === "internet-gateway" ? { GatewayId: ref(gateway(t.internetGateways.find((g) => g.id === id)!)) } : type === "vpc-peering-connection" ? { VpcPeeringConnectionId: ref(abroad.get(id)?.connection || peering(t.peeringConnections.find((p) => p.id === id)!)) } : type === "firewall-endpoint" ? { VpcEndpointId: endpointRef(id) } : type === "transit-gateway" ? { TransitGatewayId: ref(tgw(t.transitGateways.find((g) => g.id === id)!)) } : { NatGatewayId: ref(nat(t.natGateways.find((n) => n.id === id)!)) };
       // "You must declare a dependency on the transit gateway attachment" (-route.html).
       const waitsFor = type === "internet-gateway" || type === "vpn-gateway" ? attachments.get(id) : type === "transit-gateway" ? tgwAttachment(attachmentBetween(t, id, rt.vpcId)!) : undefined;
-      resource(unique(`${table(rt)} Route ${r.destination === "0.0.0.0/0" ? "Default" : r.destination}`), "Route", { RouteTableId: ref(table(rt)), DestinationCidrBlock: r.destination, ...target }, waitsFor);
+      resource(unique(`${table(rt)} Route ${r.destination === "0.0.0.0/0" ? "Default" : r.destination}`), "Route", { RouteTableId: ref(table(rt)), DestinationCidrBlock: r.destination, ...target }, waitsFor, abroad.get(id)?.condition || undefined);
     }
     for (const r of blackhole) comment(blackholeText(t, r));
   }
@@ -551,7 +578,22 @@ export function toCloudFormation(topology: AwsTopology): string {
   }
 
   // -- IAM. The account number in an ARN becomes that of the account it's deployed in. "${!Literal}" is written for a "${Literal}" of the policy's own: https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/intrinsic-function-reference-sub.html
-  const own = (document: unknown) => mapTexts(document, (s) => (inThisAccount(t, s) ? { "Fn::Sub": s.replaceAll("${", "${!").replaceAll(currentAccountId(t), "${AWS::AccountId}") } : s)) as Yaml;
+  const organization = exportedOrganization(t), members = organization ? memberAccounts(organization) : [];
+  const [unit, account, scp] = ["Ou", "Account", "Scp"].map(names);
+  const numbers: [id: string, logicalId: string][] = [[currentAccountId(t), "AWS::AccountId"], ...members.map((a): [string, string] => [a.id, account(named(a))])];
+  const own = (document: unknown) => mapTexts(document, (s) => (numbers.some(([id]) => s.includes(id)) ? { "Fn::Sub": numbers.reduce((text, [id, name]) => text.replaceAll(id, `\${${name}}`), s.replaceAll("${", "${!")) } : s)) as Yaml;
+  if (organization) {
+    // The organization has `RootId`, and Ref gives the ID of an OU, account or policy: the pages of AWS::Organizations::Organization, ::OrganizationalUnit, ::Account and ::Policy under https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/
+    const root = unique("Organization");
+    const target = (id: string): Yaml => { const u = organization.units.find((x) => x.id === id), a = organization.accounts.find((x) => x.id === id); return u ? ref(unit(named(u))) : !a ? getAtt(root, "RootId") : a.id === ACCOUNT_ID ? ref("AWS::AccountId") : ref(account(named(a))); };
+    organizationNotes(organization).forEach(comment);
+    // An OU that still has accounts in it can't be deleted, and accounts are retained by default ("The default DeletionPolicy for resource AWS::Organizations::Account is Retain").
+    resource(root, "AWS::Organizations::Organization", { FeatureSet: "ALL" }, undefined, undefined, "Retain");
+    for (const u of organization.units) resource(unit(named(u)), "AWS::Organizations::OrganizationalUnit", { Name: u.name, ParentId: target(u.parentId) }, undefined, undefined, "Retain");
+    // "If you include multiple accounts in a single template, you must use the DependsOn attribute on each account resource type so that the accounts are created sequentially."
+    members.forEach((a, i) => resource(account(named(a)), "AWS::Organizations::Account", { AccountName: a.name, Email: a.email, ParentIds: [target(a.parentId)], RoleName: memberRoleName(t, a) }, i ? account(named(members[i - 1])) : undefined, undefined, "Retain"));
+    for (const p of organization.policies) resource(scp(named(p)), "AWS::Organizations::Policy", { Name: p.name, Description: p.description, Type: "SERVICE_CONTROL_POLICY", Content: own(JSON.parse(p.document)), TargetIds: scpTargets(organization, p.id).map(target) }, root);
+  }
   const [iamPolicy, iamUser, iamRole] = ["Policy", "User", "Role"].map(names);
   if (policiesNameIds(t)) comment(POLICY_IDS_TEXT);
   for (const p of t.iamPolicies) {
@@ -577,12 +619,21 @@ export function toCloudFormation(topology: AwsTopology): string {
   for (const { name, acl: a } of aclParameters.values()) parameters[name] = { Type: "String", Description: `The ARN of the web ACL ${a.name}, from the outputs of the stack made with ${EDGE_FILE}` };
   // Empty the first time: "Has..." below leaves out what needs it.
   for (const { name, resource: r, what, type } of givenAttachments.values()) parameters[name] = { Type: "String", Default: "", Description: `The ID of the transit gateway attachment of ${shownName(r) || what}, once it's there. To find it: aws ec2 describe-transit-gateway-attachments --filters Name=resource-type,Values=${type}` };
-  const conditions: { [key: string]: Yaml } = Object.fromEntries([...givenAttachments.values()].map(({ name, condition: has }) => [has, { "Fn::Not": [{ "Fn::Equals": [ref(name), ""] }] }]));
-  const given = [...[...listParameters.values()].map((p) => `${p.name}=<pl-...>`), ...[...aclParameters.values()].map((p) => `${p.name}=<arn:aws:wafv2:...>`)];
+  for (const { p, asks, account: number, vpc: far, role, connection } of abroad.values()) {
+    const who = otherAccount(t, p);
+    parameters[number] = { Type: "String", AllowedPattern: "[0-9]{12}", Description: `The number of the account that is ${who} in PacketWalk` };
+    if (asks) {
+      parameters[far] = { Type: "String", Description: `The ID of the VPC to peer with, from the outputs of the stack in that account (${otherVpc(p, asks)} in PacketWalk)` };
+      parameters[role] = { Type: "String", Description: "The ARN of the role that accepts the connection, from the same outputs" };
+    } else parameters[connection] = { Type: "String", Default: "", Description: "The ID of the peering connection, once it's there, from the outputs of the stack in that account" };
+  }
+  for (const f of groupsAbroad.values()) parameters[f.name] = { Type: "String", Default: "", Description: `The ID of the security group ${shownName(f.group)} in ${otherAccount(t, f.peering)}, once it and the peering connection are there` };
+  const conditions: { [key: string]: Yaml } = Object.fromEntries([...givenAttachments.values(), ...[...abroad.values()].filter((x) => x.connection).map((x) => ({ name: x.connection, condition: x.condition })), ...groupsAbroad.values()].map(({ name, condition: has }) => [has, { "Fn::Not": [{ "Fn::Equals": [ref(name), ""] }] }]));
+  const given = [...[...listParameters.values()].map((p) => `${p.name}=<pl-...>`), ...[...aclParameters.values()].map((p) => `${p.name}=<arn:aws:wafv2:...>`), ...[...abroad.values()].flatMap((x) => [`${x.account}=<account number>`, ...(x.asks ? [`${x.vpc}=<vpc-...>`, `${x.role}=<arn:aws:iam::...>`] : [])])];
   const hasResources = lines.some((l) => !l.startsWith("  #"));
   return [
     "# Generated by PacketWalk. Deploy with:",
-    `#   aws cloudformation deploy --region ${REGION.code} --stack-name packetwalk --template-file main.yaml${given.length ? ` --parameter-overrides ${given.join(" ")}` : ""}${t.iamPolicies.length + t.iamUsers.length + t.iamRoles.length ? " --capabilities CAPABILITY_NAMED_IAM" : ""}`,
+    `#   aws cloudformation deploy --region ${REGION.code} --stack-name packetwalk --template-file main.yaml${given.length ? ` --parameter-overrides ${given.join(" ")}` : ""}${t.iamPolicies.length + t.iamUsers.length + t.iamRoles.length ? " --capabilities CAPABILITY_NAMED_IAM" : [...abroad.values()].some((x) => !x.asks) ? " --capabilities CAPABILITY_IAM" : ""}`,
     // "If you have IAM resources with custom names, you must specify CAPABILITY_NAMED_IAM": https://docs.aws.amazon.com/cli/latest/reference/cloudformation/deploy.html
     // The only valid value: https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/format-version-structure.html
     'AWSTemplateFormatVersion: "2010-09-09"',
@@ -590,6 +641,7 @@ export function toCloudFormation(topology: AwsTopology): string {
     ...(Object.keys(parameters).length ? ["Parameters:", ...toYaml(parameters, 2)] : []),
     ...(Object.keys(conditions).length ? ["Conditions:", ...toYaml(conditions, 2)] : []),
     ...(hasResources ? ["Resources:", ...lines] : ["Resources: {}"]),
+    ...(Object.keys(outputs).length ? ["Outputs:", ...toYaml(outputs, 2)] : []),
     "",
   ].join("\n");
 }

@@ -18,9 +18,12 @@ export function AwsExportPage() {
   const edge = !!aws.toCloudFormationEdge(t);
   const format = chosen === "edge" && !edge ? "cloudformation" : chosen;
   const [copied, setCopied] = useState(false);
+  /** Only in the management account's export. */
+  const organization = !!aws.exportedOrganization(t);
+  const abroad = t.peeringConnections.some((p) => p.status !== "failed" && aws.betweenAccounts(p));
   const { file, write } = FORMATS[format];
   const code = write(t);
-  const empty = !edge && ![t.vpcs, t.internetGateways, t.elasticIps, t.prefixLists, t.iamUsers, t.iamRoles, t.iamPolicies].some((list) => list.length);
+  const empty = !edge && !organization && ![t.vpcs, t.internetGateways, t.elasticIps, t.prefixLists, t.iamUsers, t.iamRoles, t.iamPolicies].some((list) => list.length);
 
   const copy = async () => {
     try {
@@ -62,7 +65,8 @@ export function AwsExportPage() {
           {format === "cloudformation" && t.instances.some((i) => i.state === "stopped") && " Stopped instances will be running after deployment."}
         </p>}
         {t.iamUsers.length + t.iamRoles.length + t.iamPolicies.length > 0 && format !== "edge" && <p className="hint">Users have no password or access key in the template, so nobody can sign in with them yet. {format === "cloudformation" ? <>Because the template names IAM users, roles or policies, you have to say that you know with <code>--capabilities CAPABILITY_NAMED_IAM</code>.</> : <>ARNs in your policies get the number of the account you deploy to.</>}</p>}
-        {t.organization && <p className="hint">This is what's in the account {aws.accountLabel(t, aws.currentAccountId(t))}. Switch to another account to export that one. The organization itself (accounts, organizational units and service control policies) isn't in the template yet.</p>}
+        {t.organization && <p className="hint">This is what's in the account {aws.accountLabel(t, aws.currentAccountId(t))}. Switch to another account to export that one. {organization ? "The organization is in it too: its organizational units, accounts and service control policies. Deploying it makes real AWS accounts." : "The organization itself is in the management account's export."}</p>}
+        {abroad && format !== "edge" && <p className="hint">A peering connection with another account takes both exports. What the other one has, such as its VPC's ID, is a {format === "terraform" ? "variable" : "parameter"}. Deploy the accepter's first, then the requester's, and then the accepter's again with the connection's ID.</p>}
         <p className="hint">It hasn't been tested on a real AWS account. Deploying it costs money, above all NAT gateways, instances and public addresses, so delete the {format === "terraform" ? "resources" : "stack"} afterwards.</p>
         <pre className="code" tabIndex={0} aria-label={`${file} contents`}><code>{code}</code></pre>
       </>}

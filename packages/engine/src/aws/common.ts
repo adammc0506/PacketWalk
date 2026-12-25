@@ -6,6 +6,8 @@ import type { Resource, Tag } from "./topology";
 export const QUOTAS = {
   vpcsPerRegion: 5, subnetsPerVpc: 200, cidrsPerVpc: 5, routeTablesPerVpc: 200,
   securityGroupsPerRegion: 2500,
+  /** Requests made from the account that nobody has accepted yet: https://docs.aws.amazon.com/vpc/latest/peering/vpc-peering-connection-quotas.html */
+  outstandingPeeringRequests: 25,
   /** Inbound and outbound are counted apart. A prefix list counts as its maximum number of entries. */
   rulesPerSecurityGroup: 60,
   networkAclsPerVpc: 200,

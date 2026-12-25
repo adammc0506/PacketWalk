@@ -293,13 +293,15 @@ function SiteCard({ gateway: g, y }: { gateway: aws.CustomerGateway; y: number }
 
 function PeeringBadge({ peering: p, vpc, x, y }: { peering: aws.VpcPeeringConnection; vpc: aws.Vpc; x: number; y: number }) {
   const { topology: t } = useAwsStore();
-  const peer = t.vpcs.find((v) => v.id === aws.otherVpcId(p, vpc.id));
+  const peer = t.vpcs.find((v) => v.id === aws.otherVpcId(p, vpc.id)), end = aws.peeringEnd(t, p, aws.otherVpcId(p, vpc.id));
+  /** In another account only its ID and owner are known. */
+  const far = end.mine ? undefined : `${end.vpcId} in ${aws.accountLabel(t, end.ownerId)}`;
   const pending = p.status !== "active";
   return (
     <a href={awsHref("peerings", p.id)}>
-      <title>{`Peering connection ${aws.labelOf(p)} with ${peer ? aws.labelOf(peer) : "a VPC that's gone"}: ${p.status}`}</title>
+      <title>{`Peering connection ${aws.labelOf(p)} with ${peer ? aws.labelOf(peer) : far ?? "a VPC that's gone"}: ${p.status}`}</title>
       <rect x={x} y={y} width={COL} height={36} rx="8" className={`peering-box${pending ? " pending" : ""}${useOnPath(p.id)}`} />
-      <text x={x + 10} y={y + 15} className="az-name">{fit(`⇌ ${peer ? aws.nameOf(peer) || peer.id : "?"}`, 20)}{pending ? " (pending)" : ""}</text>
+      <text x={x + 10} y={y + 15} className="az-name">{fit(`⇌ ${peer ? aws.nameOf(peer) || peer.id : far ? `account ${aws.accountName(t, end.ownerId)}` : "?"}`, 20)}{pending ? " (pending)" : ""}</text>
       <text x={x + 10} y={y + 30} className="vm-ip">{shown(p, 26)}</text>
     </a>
   );

@@ -108,8 +108,9 @@ export interface TrafficMatch {
 /**
  * Who a security group rule is about: a CIDR block, a prefix list or a security group. `vpcId` is there only for a group in another VPC, like `vpcId` in the API (a rule's referenced group):
  * https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ReferencedSecurityGroup.html. It stays when the rule becomes stale.
+ * `ownerId` is the group's account, only when it's another one than the rule's (`userId`, same page).
  */
-export type RulePeer = { cidr: Cidr } | { prefixListId: string } | { groupId: string; vpcId?: string };
+export type RulePeer = { cidr: Cidr } | { prefixListId: string } | { groupId: string; vpcId?: string; ownerId?: string };
 
 /** Security group rules only allow. */
 export interface SecurityGroupRule extends TrafficMatch { id: string; peer: RulePeer; description?: string }
@@ -168,10 +169,16 @@ export interface RegionalNatGateway extends NatGatewayBase {
 }
 export type NatGateway = ZonalNatGateway | RegionalNatGateway;
 
-/** Between two VPCs of the account. The statuses AWS only passes through (initiating-request, provisioning, deleting) or shows for a while afterwards (rejected, deleted) are skipped. */
+/**
+ * Between two VPCs, of one account or of two. `ownerId` is the account that asked for it, the requester's. The statuses AWS only passes through (initiating-request, provisioning, deleting) or shows for a while afterwards (rejected, deleted) are skipped.
+ */
 export interface VpcPeeringConnection extends Resource {
   requesterVpcId: string;
   accepterVpcId: string;
+  /** The accepter's account, only when it's another one than the requester's. */
+  accepterOwnerId?: string;
+  /** The tags in that account: `tags` are the requester's. See `accountView`. */
+  accepterTags?: Tag[];
   status: "pending-acceptance" | "active" | "failed";
   /** `AllowDnsResolutionFromRemoteVpc` of each side: the public DNS names of that side's instances give private addresses in the other VPC. Absent means no. */
   requesterDnsResolution?: boolean;

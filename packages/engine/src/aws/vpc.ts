@@ -20,7 +20,7 @@ import { instanceProblems, instancesInVpc } from "./instances";
 import { internetGatewayProblems } from "./internetGateways";
 import { natGatewayProblems, natGatewaysInVpc } from "./natGateways";
 import { networkAclProblems } from "./networkAcls";
-import { newCidrAndPeerings, peeringProblems, peeringsOf } from "./peering";
+import { newCidrAndPeerings, peeringProblems, peeringsOf, requestFromAbroad } from "./peering";
 import { bucketProblems } from "./buckets";
 import { interfaceEndpointProblems } from "./interfaceEndpoints";
 import { vpcEndpointProblems } from "./vpcEndpoints";
@@ -58,7 +58,7 @@ export function createVpc(t: AwsTopology, input: { name?: string; cidr: string }
  * console does (the API and CLI ask for them to be deleted first):
  * https://docs.aws.amazon.com/vpc/latest/userguide/delete-vpc.html
  * Its peering connections go too: https://docs.aws.amazon.com/vpc/latest/peering/delete-vpc-peering-connection.html, which says so of active ones, and of requests to
- * another account. A custom DHCP option set stays: "If you delete a VPC, the DHCP option set that is associated with the VPC is disassociated" (DHCPOptionSetConcepts.html, VPC user guide). We do the same with a request inside the account. Routes to them, and rules that name the VPC's groups, stay in the other VPC.
+ * another account. A request from another account has to be rejected first (see `requestFromAbroad`). A custom DHCP option set stays: "If you delete a VPC, the DHCP option set that is associated with the VPC is disassociated" (DHCPOptionSetConcepts.html, VPC user guide). We do the same with a request inside the account. Routes to them, and rules that name the VPC's groups, stay in the other VPC.
  * Its virtual private gateway is only detached: of a VPN connection the page says "we recommend that you keep the Site-to-Site VPN connection and the gateways" for use with another VPC.
  * Target groups aren't mentioned there either, and none of their pages says what happens to them: here they stay, without their VPC.
  * delete-vpc.html doesn't mention Route 53 private hosted zones, and a zone can't lose its last VPC (API_DisassociateVPCFromHostedZone.html): a zone here keeps the association with a VPC that's gone, and so does a Resolver rule.
@@ -67,6 +67,8 @@ export function deleteVpc(t: AwsTopology, id: string): Result {
   if (!t.vpcs.some((v) => v.id === id)) return noVpc(id);
   const first = whatToRemove(instancesInVpc(t, id), [...natGatewaysInVpc(t, id), ...attachmentsInVpc(t, id), ...[...interfaceEndpoints(t), ...t.resolverEndpoints, ...t.loadBalancers, ...t.networkFirewalls].filter((e) => e.vpcId === id)]);
   if (first) return refuse("DependencyViolation", `The vpc '${id}' has dependencies and cannot be deleted. ${first}`);
+  const request = requestFromAbroad(t, id);
+  if (request) return refuse("DependencyViolation", `The vpc '${id}' has dependencies and cannot be deleted. ${labelOf(request)} is a peering request from another account that waits for an answer. Reject it first.`);
   const peerings = peeringsOf(t, id);
   const vgw = vpnGatewayOf(t, id);
   return { topology: {

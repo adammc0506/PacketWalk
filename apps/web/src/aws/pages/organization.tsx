@@ -63,7 +63,7 @@ export function AccountsPage() {
             </table>
           </div>
           <HowToGetIn />
-          <p className="hint">Invitations, delegated administrators, IAM Identity Center and resource control policies aren't simulated. Neither is anything shared between accounts yet: each account has its own networks, which meet only over the internet.</p>
+          <p className="hint">Invitations, delegated administrators, IAM Identity Center and resource control policies aren't simulated. Each account has its own networks. They meet over the internet, or over a <a href={awsHref("peerings")}>peering connection</a> that one account asks for and the other accepts. Sharing a transit gateway between accounts isn't simulated yet.</p>
         </>
       )}
     </BladeLayout>

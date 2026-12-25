@@ -14,6 +14,7 @@ import { crossesZones, isNetwork, preservesClientIp } from "./loadBalancers";
 import { addressOf, targetsFor, targetText } from "./loadBalancing";
 import { coveredZones, isPrivateNat, natElasticIp, natSubnetOf } from "./natGateways";
 import { entryLabel, networkAclFor, networkAclVerdict } from "./networkAcls";
+import { wholeOf } from "./accounts";
 import { otherVpcId, peeringsOf } from "./peering";
 import { gatewayTableOf, matchRoute, RESERVED_DESTINATION, routeState, routesOf, routeTableFor, targetLabel } from "./routes";
 import { CLOUDFRONT, SERVICE_PORTS, serviceAt, serviceOf, type AwsService } from "./services";
@@ -1665,7 +1666,8 @@ export class Walk {
 
 /** Test one connection. The last failed step names what broke it, and `summary` says it in a sentence. */
 export function walk(t: AwsTopology, req: AwsWalkRequest): AwsTrace {
-  const w = new Walk(t, req);
+  // Traffic doesn't stop at the edge of an account: a page that only has one account's part gets the same answer as a terminal.
+  const w = new Walk(wholeOf(t), req);
   try { return w.run(); } catch (e) {
     if (e instanceof Stop) return { ...w.end(false, e.symptom, e.summary), ...(e.opened ? { opened: true as const } : {}) };
     throw e;

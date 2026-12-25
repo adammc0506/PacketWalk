@@ -3435,7 +3435,7 @@ async function awsOrganization(browser) {
   check(await until(async () => (await s.page.locator("header .region").innerText()).includes("dev ·")), label("still in dev after a reload"));
   check((await vpcs()) === 1, label("with dev's VPC"));
   await go(s, "#/aws/export");
-  check((await main.innerText()).includes("The organization itself"), label("the export page says what it leaves out"));
+  check((await main.innerText()).includes("The organization itself is in the management account's export"), label("the export page says where the organization is"));
 
   await who.selectOption({ label: "sam" });
   await go(s, "#/aws/accounts");
@@ -3453,11 +3453,136 @@ async function awsOrganization(browser) {
   await s.ctx.close();
 }
 
+/** Step 7.2b: a peering connection from the management account to a member account, accepted there, used by both, and in both exports. */
+async function awsAccountPeering(browser) {
+  const s = await open(browser, "#/aws"), main = s.page.locator("main");
+  const label = (t) => `aws account peering: ${t}`;
+  const button = (name) => main.getByRole("button", { name, exact: true });
+  const submit = (name) => main.locator("form").getByRole("button", { name, exact: true }).click();
+  const field = (name) => main.getByLabel(name, { exact: true });
+  const who = s.page.locator("header .account select");
+  const shot = async (name) => { if (process.env.SHOTS) await s.page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true }); };
+  const shows = async (text, what) => check(await until(async () => (await main.innerText()).includes(text)), label(what));
+  const here = () => s.page.evaluate(() => window.location.hash.split("/").pop());
+  const inDev = async () => { await who.selectOption({ label: "OrganizationAccountAccessRole · dev" }); await until(async () => (await s.page.locator("header .region").innerText()).includes("dev ·")); };
+  const inHome = async () => { await who.selectOption({ label: "sam" }); await until(async () => !(await s.page.locator("header .region").innerText()).includes("dev ·")); };
+  /** A VPC with a subnet. Returns the VPC's id. */
+  const network = async (name, net) => {
+    await go(s, "#/aws/vpcs"); await button("Create VPC").click(); await field("Name tag (optional)").fill(name); await field("IPv4 CIDR block").fill(`${net}.0.0/16`); await submit("Create VPC");
+    await until(async () => (await here()).startsWith("vpc-"));
+    const id = await here();
+    await go(s, "#/aws/subnets"); await button("Create subnet").click(); await field("Subnet name (optional)").fill(name); await field("IPv4 subnet CIDR block").fill(`${net}.1.0/24`); await submit("Create subnet"); await until(async () => (await here()).startsWith("subnet-"));
+    return id;
+  };
+  const route = async (table, to) => { await go(s, `#/aws/routetables/${table}/routes`); await field("Destination").waitFor(); check((await field("Destination").inputValue()) === to, label(`the route form suggests ${to}, the other VPC's block`)); await submit("Add route"); await main.locator("tbody tr", { hasText: to }).waitFor(); };
+  const mainTable = async () => { await go(s, "#/aws/routetables"); return (await main.locator('tbody a[href^="#/aws/routetables/rtb-"]').first().getAttribute("href")).split("/").pop(); };
+
+  await go(s, "#/aws/accounts");
+  await button("Create an organization").click();
+  await button("Add an AWS account").click();
+  await field("AWS account name").fill("dev"); await field("Email address of the account's owner").fill("dev@example.com");
+  await submit("Create AWS account");
+  await main.locator("tbody tr", { hasText: "dev" }).waitFor();
+  const dev = await main.locator("tbody tr", { hasText: "dev" }).locator("td.mono").innerText();
+  await go(s, "#/aws/iamusers"); await button("Create user").click(); await field("User name").fill("sam"); await main.getByLabel("AdministratorAccess", { exact: true }).check(); await submit("Create user");
+  await headingIs(s, label("sam opens"), (h) => h === "sam | Permissions", false);
+  await who.selectOption({ label: "sam" });
+  await network("hub", "10.1");
+  await inDev();
+  const app = await network("app", "10.2");
+  await inHome();
+
+  await go(s, "#/aws/peerings");
+  await button("Create peering connection").first().click();
+  // With one VPC of its own, the only choice is another account.
+  await field("Name (optional)").fill("hub-app");
+  await field("Account ID").fill(dev);
+  await field("VPC ID (Accepter)").fill("vpc-nothere");
+  await submit("Create peering connection");
+  await shows("InvalidVpcID.NotFound", "a VPC that isn't there is refused");
+  await field("VPC ID (Accepter)").fill(app);
+  await shot("xacc-create");
+  await submit("Create peering connection");
+  await until(async () => (await here()).startsWith("pcx-"));
+  const id = await here();
+  await shows("Waiting for the account dev", "the requester waits for the other account");
+  await shows("Shown once the connection is active", "and doesn't see its CIDR blocks yet");
+  check((await button("Accept request").count()) === 0, label("and can't accept it"));
+  await shot("xacc-requester");
+
+  await inDev();
+  await go(s, "#/aws/peerings");
+  await shows("Pending acceptance", "dev has the request");
+  await go(s, `#/aws/peerings/${id}`);
+  check((await button("Delete peering connection").count()) === 0 && (await button("Reject request").count()) === 1, label("dev can reject it, not delete it"));
+  await shot("xacc-accepter");
+  await button("Accept request").click();
+  await shows("The other account adds its own", "active, and dev needs a route of its own");
+  await everyTab(s, "aws account peering accepter", true);
+  await route(await mainTable(), "10.1.0.0/16");
+  await go(s, "#/aws/map");
+  await shows("account management", "dev's map names the other account");
+  await shot("xacc-map");
+
+  await inHome();
+  await route(await mainTable(), "10.2.0.0/16");
+  await go(s, `#/aws/peerings/${id}`);
+  await everyTab(s, "aws account peering requester", true);
+  await go(s, `#/aws/peerings/${id}/dns`);
+  await shows("Only the accepter's account can change it", "each side has its own DNS setting");
+  await go(s, "#/aws/export");
+  await shows("PeerRoleArn", "the export has the connection, with the other account's role as a parameter");
+  await shows("AWS::Organizations::Account", "and the organization");
+  await button("Terraform").click();
+  await shows("peer_owner_id", "Terraform too");
+  await shows('resource "aws_organizations_account" "dev"', "with the account");
+  await shot("xacc-export");
+
+  // A rule that names dev's default group.
+  await inDev();
+  await go(s, "#/aws/securitygroups");
+  const theirs = (await main.locator('tbody a[href^="#/aws/securitygroups/sg-"]').first().getAttribute("href")).split("/").pop();
+  await inHome();
+  await go(s, "#/aws/securitygroups");
+  const mine = (await main.locator('tbody a[href^="#/aws/securitygroups/sg-"]').first().getAttribute("href")).split("/").pop();
+  await go(s, `#/aws/securitygroups/${mine}/inbound`);
+  await button("Add rule").click();
+  await field("Port range").fill("80");
+  await main.getByRole("combobox", { name: "Source type", exact: true }).selectOption("groupId");
+  await main.getByRole("combobox", { name: "Source", exact: true }).selectOption({ label: "A group in a peered VPC (type its ID)" });
+  await field("Security group ID").fill(theirs);
+  await submit("Save rule");
+  await shows("put its account number in front", "a group in another account needs the account's number");
+  await field("Security group ID").fill(`${dev}/${theirs}`);
+  await submit("Save rule");
+  await shows(`${dev}/${theirs} in ${app}`, "with it the rule is there");
+  await shot("xacc-rule");
+  await button("Edit rule 2").click();
+  check((await field("Security group ID").inputValue()) === `${dev}/${theirs}`, label("editing it starts from the same text"));
+  await s.page.reload();
+  await shows(`${dev}/${theirs}`, "and it's still there after a reload");
+
+  await inDev();
+  await go(s, `#/aws/peerings/${id}`);
+  await button("Delete peering connection").click();
+  await headingIs(s, label("dev deletes it"), (h) => h === "Peering connections", false);
+  await inHome();
+  await go(s, `#/aws/securitygroups/${mine}/inbound`);
+  await shows("(stale)", "and the rule in the management account is stale");
+  await s.page.setViewportSize({ width: 375, height: 667 });
+  await go(s, "#/aws/peerings");
+  await button("Create peering connection").first().click();
+  check(await s.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), label("the form fits a phone"));
+  await shot("xacc-phone");
+  noErrors(s, "aws account peering");
+  await s.ctx.close();
+}
+
 (async () => {
   const started = Date.now();
   const browser = await chromium.launch();
   // ONLY="aws vpn" runs one part, while working on it. Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "aws gateway route table": awsGatewayRouteTable, "aws domain lists": awsDomainLists, "aws central inspection": awsInspection, "aws vpn": awsVpn, "aws direct connect": awsDirectConnect, "aws transit direct connect": awsTransitDirectConnect, "aws transit vpn": awsTransitVpn, "aws iam": awsIam, "aws organization": awsOrganization, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "aws gateway route table": awsGatewayRouteTable, "aws domain lists": awsDomainLists, "aws central inspection": awsInspection, "aws vpn": awsVpn, "aws direct connect": awsDirectConnect, "aws transit direct connect": awsTransitDirectConnect, "aws transit vpn": awsTransitVpn, "aws iam": awsIam, "aws organization": awsOrganization, "aws account peering": awsAccountPeering, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).filter(([name]) => !process.env.ONLY || process.env.ONLY === name).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

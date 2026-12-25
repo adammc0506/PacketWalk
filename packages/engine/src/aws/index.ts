@@ -44,7 +44,7 @@ export { organizationArn, regionOf, tagsOfArn } from "./iamActions";
 export { EPHEMERAL_PORTS, INTERNET, INTERNET_CLIENT_IP, portEdges, sourceSubnet, walk, type AwsStepKind, type AwsTrace, type AwsTraceStep, type AwsWalkRequest, type ExplanationCode } from "./walk";
 export * from "./reachability";
 export * from "./terminal";
-export { IMAGE_PARAMETERS, INSTANCE_TYPE } from "./exportCommon";
+export { exportedOrganization, IMAGE_PARAMETERS, INSTANCE_TYPE } from "./exportCommon";
 export * from "./cloudformation";
 export { EDGE_FILE } from "./exportCommon";
 export * from "./terraform";

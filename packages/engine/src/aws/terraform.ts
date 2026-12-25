@@ -3,17 +3,19 @@
 // route_table, default_route_table, route, route_table_association, security_group, default_security_group, vpc_security_group_ingress_rule and _egress_rule, network_acl,
 // default_network_acl, ec2_managed_prefix_list, vpc_dhcp_options, vpc_dhcp_options_association, vpc_peering_connection, ec2_transit_gateway, ec2_transit_gateway_vpc_attachment,
 // ec2_transit_gateway_route_table, _route_table_association, _route_table_propagation and _route, route53_zone, route53_record, vpc_endpoint, route53_resolver_endpoint, route53_resolver_rule, route53_resolver_rule_association, lb, lb_target_group, lb_target_group_attachment, lb_listener, lb_listener_rule, wafv2_ip_set, wafv2_web_acl, wafv2_web_acl_association, s3_bucket, s3_bucket_policy, cloudfront_distribution, cloudfront_origin_access_control, networkfirewall_rule_group, networkfirewall_firewall_policy, networkfirewall_firewall, customer_gateway, vpn_gateway, vpn_connection, vpn_connection_route, vpn_gateway_route_propagation, dx_connection, dx_gateway, dx_gateway_association, dx_private_virtual_interface, instance and ec2_instance_state), and the data source ec2_managed_prefix_list.
+// And vpc_peering_connection_accepter, organizations_organization, _organizational_unit, _account, _policy and _policy_attachment.
 // And iam_policy, iam_user, iam_role, iam_user_policy_attachment and iam_role_policy_attachment, with the data source caller_identity.
 import { cidrCovers } from "./cidr";
 import { POLICY_VERSIONS_TEXT, POLICY_IDS_TEXT, defaultDocument, policiesNameIds, mapTexts, inThisAccount, exportedTrust, SITE_TEXT, DX_TEXT, EMPTY_GROUP_TEXT, FIREWALL_TEXT, PROTOCOL_NUMBERS, STATELESS_ACTIONS, OBJECTS_TEXT, readersOf, goneReaderText, GONE_ORIGIN_TEXT, DISTRIBUTION_TEXT, CLOUDFRONT_POLICIES, balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, wafMetric, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
 import { bucketPolicyFor, originBalancer, originBucket } from "./cloudfront";
 import { allowedMethods } from "./edge";
 import { peeringDns } from "./dns";
+import { asksPeering, exportedOrganization, FAILED_PEERING_TEXT, foreignGroups, isAbroad, memberAccounts, memberRoleName, named, organizationNotes, otherAccount, otherVpc, scpTargets } from "./exportCommon";
 import { vpcsOfZone } from "./hostedZones";
 import { vpcsOfRule } from "./resolver";
 import { firewallEndpoint } from "./networkFirewall";
 import { portBounds } from "./firewallInspection";
-import { currentAccountId } from "./accounts";
+import { ACCOUNT_ID, currentAccountId } from "./accounts";
 import { arnOfPolicy, isRole } from "./iam";
 import { gatewayOf } from "./internetGateways";
 import { gatewayTableOf, isMain } from "./routes";
@@ -92,6 +94,21 @@ export function toTerraform(topology: AwsTopology): string {
   const comment = (text: string) => out.push("", `# ${text}`);
   const dependsOn = (address?: string | string[]): Item => { const all = [address ?? []].flat(); return ["depends_on", all.length ? refs([...new Set(all)]) : undefined]; };
 
+  /** A peering connection with another account: what that one has is a variable. Its accepter "can use the aws_vpc_peering_connection_accepter resource to adopt its side of the connection into management" (vpc_peering_connection_accepter page). */
+  const accepter = names("aws_vpc_peering_connection_accepter", "peering"), groupAbroad = names("group", "group");
+  const variable = (name: string, description: string, optional = false) => out.push("", `variable "${name}" {`, ...hcl([["type", "string"], ["description", str(description)], ...(optional ? [["default", str("")] as Item] : [])], 2), "}");
+  const abroad = new Map(exportedPeerings(t).filter(isAbroad).map((p) => { const asks = asksPeering(t, p), name = (asks ? peering(p) : accepter(p)).split(".")[1]; return [p.id, { p, asks, account: `${name}_account_id`, vpc: `${name}_vpc_id`, connection: `${name}_connection_id` }] as const; }));
+  for (const { p, asks, account, vpc: far, connection } of abroad.values()) {
+    variable(account, `The number of the account that is ${otherAccount(t, p)} in PacketWalk`);
+    if (asks) variable(far, `The ID of the VPC to peer with in that account (${otherVpc(p, asks)} in PacketWalk)`);
+    else variable(connection, "The ID of the peering connection, once that account has asked for it. Leave it empty the first time", true);
+  }
+  const groupsAbroad = new Map(foreignGroups(t).map((f) => [f.key, { ...f, name: `${groupAbroad(f.group).split(".")[1]}_group_id`, account: abroad.get(f.peering.id)!.account }]));
+  for (const f of groupsAbroad.values()) variable(f.name, `The ID of the security group ${nameWords(f.group)} in ${otherAccount(t, f.peering)}, once it and the peering connection are there. Leave it empty until then`, true);
+  /** Something that can only be there once a variable has a value. */
+  const once = (name: string): string => `var.${name} == "" ? 0 : 1`;
+  const blockOnce = (block: string, name: string, items: Item[]): Item => ({ block: `dynamic "${block}"`, items: [["for_each", `var.${name} == "" ? [] : [1]`], { block: "content", items }] });
+
   for (const p of t.prefixLists) resource(list(p), [
     ["name", str(p.name)], ["address_family", str("IPv4")], ["max_entries", p.maxEntries], tagsOf(p.tags),
     ...p.entries.map((e): Item => ({ block: "entry", items: [["cidr", str(e.cidr)], ["description", e.description && str(e.description)]] })),
@@ -134,12 +151,25 @@ export function toTerraform(topology: AwsTopology): string {
 
   const dnsBlock = (block: string, on: boolean): Item[] => (on ? [{ block, items: [["allow_remote_vpc_dns_resolution", true]] }] : []);
   for (const p of exportedPeerings(t)) {
+    const far = abroad.get(p.id), works = far && peeringDns(t, p);
+    if (far && works) {
+      // "Accept the peering (both VPCs need to be in the same AWS account and region)", so never here. The options of one side are set from its own account, and only on an active connection, which the requester's isn't yet.
+      if (far.asks) {
+        comment(`${commentText(p)}: the account ${otherAccount(t, p)} has to accept it, with the connection's ID and its own configuration.`);
+        if (works.requester) comment(`Left out: DNS resolution of the requester's side of ${commentText(p)}. It can only be turned on once the connection is active, so do that afterwards.`);
+        resource(peering(p), [["vpc_id", `${vpcOf(p.requesterVpcId)}.id`], ["peer_vpc_id", `var.${far.vpc}`], ["peer_owner_id", `var.${far.account}`], ["auto_accept", false], tagsOf(p.tags), dependsOn(blocksBefore(t, p).map((b) => blocks.get(`${b.vpcId} ${b.cidr}`)!))]);
+      } else {
+        comment(`${commentText(p)}: the account ${otherAccount(t, p)} asks for this connection. Apply this once without ${far.connection}, so that the VPC is there, and again with it.${p.status === "active" ? "" : " It isn't accepted yet in PacketWalk: set auto_accept to true to accept it."}`);
+        resource(accepter(p), [["count", once(far.connection)], ["vpc_peering_connection_id", `var.${far.connection}`], ["auto_accept", p.status === "active"], tagsOf(p.tags), ...dnsBlock("accepter", works.accepter), dependsOn(blocksBefore(t, p).map((b) => blocks.get(`${b.vpcId} ${b.cidr}`)!))]);
+      }
+      continue;
+    }
     // "auto_accept: Accept the peering (both VPCs need to be in the same AWS account and region)."
     if (p.status === "pending-acceptance") comment(`${commentText(p)} is waiting to be accepted in PacketWalk, and stays that way here. Set auto_accept to true to accept it.`);
     const dns = peeringDns(t, p);
     resource(peering(p), [["vpc_id", `${vpcOf(p.requesterVpcId)}.id`], ["peer_vpc_id", `${vpcOf(p.accepterVpcId)}.id`], ["auto_accept", p.status === "active"], tagsOf(p.tags), ...dnsBlock("requester", dns.requester), ...dnsBlock("accepter", dns.accepter), dependsOn(blocksBefore(t, p).map((b) => blocks.get(`${b.vpcId} ${b.cidr}`)!))]);
   }
-  for (const p of t.peeringConnections) if (p.status === "failed") comment(`Left out: the failed peering connection ${commentText(p)}. The CIDR blocks of its VPCs overlap.`);
+  for (const p of t.peeringConnections) if (p.status === "failed") comment(FAILED_PEERING_TEXT(p));
 
   for (const g of t.internetGateways) resource(gateway(g), [["vpc_id", g.vpcId && `${vpcOf(g.vpcId)}.id`], tagsOf(g.tags)]);
 
@@ -233,19 +263,23 @@ export function toTerraform(topology: AwsTopology): string {
   // unchanged one isn't adopted: its id comes from the VPC (aws_default_security_group, aws_default_network_acl and aws_default_route_table pages).
   const adopted = (g: SecurityGroup) => isDefaultGroup(g) && (!isUntouchedDefaultGroup(g) || g.tags.length > 0);
   const groupId = (id: string): string => {
+    // "AccountId/sg-id", as on AWS: https://github.com/hashicorp/terraform-provider-aws/pull/45971. The resource's page doesn't say it.
+    const far = groupsAbroad.get(id);
+    if (far) return `"\${var.${far.account}}/\${var.${far.name}}"`;
     const g = t.securityGroups.find((x) => x.id === id)!;
     return !isDefaultGroup(g) ? `${group(g)}.id` : adopted(g) ? `${defaultGroup(g)}.id` : `${vpcOf(g.vpcId)}.default_security_group_id`;
   };
   for (const s of managedListsUsed(t)) out.push("", `data "aws_ec2_managed_prefix_list" "${s.key}" {`, ...hcl([["name", str(s.serviceName)]], 2), "}");
   const listId = (id: string) => isAwsManagedList(id) ? `data.aws_ec2_managed_prefix_list.${managedListsUsed(t).find((s) => s.list.id === id)!.key}.id` : `${list(t.prefixLists.find((p) => p.id === id)!)}.id`;
   // "All" needs ports of 0 in an inline rule, and none in a rule of its own.
-  const inline = (g: SecurityGroup, r: SecurityGroupRule, direction: Direction): Item => ({ block: direction === "inbound" ? "ingress" : "egress", items: [
+  const farOf = (r: SecurityGroupRule) => ("groupId" in r.peer ? groupsAbroad.get(r.peer.groupId) : undefined);
+  const inline = (g: SecurityGroup, r: SecurityGroupRule, direction: Direction): Item => { const block = direction === "inbound" ? "ingress" : "egress", far = farOf(r), items: Item[] = [
     ["protocol", str(r.protocol)], ["from_port", r.from ?? 0], ["to_port", r.to ?? 0],
     ...("cidr" in r.peer ? [["cidr_blocks", refs([str(r.peer.cidr)])] as Item] : "prefixListId" in r.peer ? [["prefix_list_ids", refs([listId(r.peer.prefixListId)])] as Item]
       : [(r.peer.groupId === g.id ? ["self", true] : ["security_groups", refs([groupId(r.peer.groupId)])]) as Item]),
     ["description", r.description && str(r.description)],
-  ] });
-  const needsPeering = (g: SecurityGroup, rules: SecurityGroupRule[]) => dependsOn(rules.flatMap((r) => { const p = peeringForRule(t, g, r); return p ? [peering(p)] : []; }));
+  ]; return far ? blockOnce(block, far.name, items) : { block, items }; };
+  const needsPeering = (g: SecurityGroup, rules: SecurityGroupRule[]) => dependsOn(rules.flatMap((r) => { const p = peeringForRule(t, g, r); return p ? [abroad.get(p.id)?.asks === false ? accepter(p) : peering(p)] : []; }));
   for (const g of topology.securityGroups) { const n = staleCount(topology, g); if (n) comment(staleText(g, n)); }
   for (const g of t.securityGroups) {
     if (adopted(g)) resource(defaultGroup(g), [["vpc_id", `${vpcOf(g.vpcId)}.id`], tagsOf(g.tags), ...g.inbound.map((r) => inline(g, r, "inbound")), ...g.outbound.map((r) => inline(g, r, "outbound")), needsPeering(g, [...g.inbound, ...g.outbound])]);
@@ -257,7 +291,7 @@ export function toTerraform(topology: AwsTopology): string {
       // "The from_port and to_port arguments are required unless ip_protocol is set to -1 or icmpv6." AWS ignores them for protocols without ports.
       const all = r.protocol === "-1";
       resource(`aws_vpc_security_group_${kind}_rule.${group(g).split(".")[1]}_${n + 1}`, [
-        ["security_group_id", `${group(g)}.id`], ["ip_protocol", str(r.protocol)], ["from_port", all ? undefined : r.from ?? 0], ["to_port", all ? undefined : r.to ?? 0],
+        ["count", farOf(r) && once(farOf(r)!.name)], ["security_group_id", `${group(g)}.id`], ["ip_protocol", str(r.protocol)], ["from_port", all ? undefined : r.from ?? 0], ["to_port", all ? undefined : r.to ?? 0],
         ...("cidr" in r.peer ? [["cidr_ipv4", str(r.peer.cidr)] as Item] : "prefixListId" in r.peer ? [["prefix_list_id", listId(r.peer.prefixListId)] as Item] : [["referenced_security_group_id", groupId(r.peer.groupId)] as Item]),
         ["description", r.description && str(r.description)], needsPeering(g, [r]),
       ]);
@@ -341,9 +375,11 @@ export function toTerraform(topology: AwsTopology): string {
   const endpointId = (id: string) => { const at = firewallEndpoint(t, id)!; return `one([for s in ${firewall(at.firewall)}.firewall_status[0].sync_states : s.attachment[0].endpoint_id if s.availability_zone == ${str(at.subnet.az)}])`; };
 
   // -- Route tables
-  const target = (r: Route): Item => { const x = r.target; return x.type === "vpn-gateway" ? ["gateway_id", `${vpnGateway(t.vpnGateways.find((g) => g.id === x.id)!)}.id`] : x.type === "internet-gateway" ? ["gateway_id", `${gateway(t.internetGateways.find((g) => g.id === x.id)!)}.id`] : x.type === "vpc-peering-connection" ? ["vpc_peering_connection_id", `${peering(t.peeringConnections.find((p) => p.id === x.id)!)}.id`] : x.type === "firewall-endpoint" ? ["vpc_endpoint_id", endpointId(x.id)] : x.type === "transit-gateway" ? ["transit_gateway_id", `${tgw(t.transitGateways.find((g) => g.id === x.id)!)}.id`] : ["nat_gateway_id", x.type === "local" || x.type === "vpc-endpoint" ? undefined : `${nat(t.natGateways.find((n) => n.id === x.id)!)}.id`]; };
+  /** The connection a route leads to, when another account asked for it. */
+  const acceptedAt = ({ target: x }: Route) => { const far = x.type === "local" ? undefined : abroad.get(x.id); return far && !far.asks ? far : undefined; };
+  const target = (r: Route): Item => { const x = r.target; return x.type === "vpn-gateway" ? ["gateway_id", `${vpnGateway(t.vpnGateways.find((g) => g.id === x.id)!)}.id`] : x.type === "internet-gateway" ? ["gateway_id", `${gateway(t.internetGateways.find((g) => g.id === x.id)!)}.id`] : x.type === "vpc-peering-connection" ? ["vpc_peering_connection_id", acceptedAt(r) ? `var.${acceptedAt(r)!.connection}` : `${peering(t.peeringConnections.find((p) => p.id === x.id)!)}.id`] : x.type === "firewall-endpoint" ? ["vpc_endpoint_id", endpointId(x.id)] : x.type === "transit-gateway" ? ["transit_gateway_id", `${tgw(t.transitGateways.find((g) => g.id === x.id)!)}.id`] : ["nat_gateway_id", x.type === "local" || x.type === "vpc-endpoint" ? undefined : `${nat(t.natGateways.find((n) => n.id === x.id)!)}.id`]; };
   /** The provider's own example has none, but AWS refuses the route until the VPC is attached. */
-  const needsAttachment = (rt: { vpcId: string }, list: Route[], also: string[] = []) => dependsOn([...also, ...list.flatMap((r) => (r.target.type === "transit-gateway" ? [tgwAttachment(attachmentBetween(t, r.target.id, rt.vpcId)!)] : []))]);
+  const needsAttachment = (rt: { vpcId: string }, list: Route[], also: string[] = []) => dependsOn([...also, ...list.flatMap((r) => (r.target.type === "transit-gateway" ? [tgwAttachment(attachmentBetween(t, r.target.id, rt.vpcId)!)] : acceptedAt(r) ? [accepter(acceptedAt(r)!.p)] : []))]);
   for (const rt of t.routeTables) {
     const { active, blackhole } = splitRoutes(t, rt);
     for (const r of blackhole) comment(blackholeText(t, r, ` in ${commentText(rt)}`));
@@ -351,11 +387,11 @@ export function toTerraform(topology: AwsTopology): string {
       // Its page has the routes inline, and says that adopting the table first removes the routes it has: so no separate aws_route resources for this one.
       // Route propagation is an argument here: its own resource "should not be used with a route table that has the `propagating_vgws` argument set" (vpn_gateway_route_propagation page).
       const from = rt.propagatingVgwIds ?? [];
-      if (active.length || rt.tags.length || from.length) resource(mainTable(rt), [["default_route_table_id", `${vpcOf(rt.vpcId)}.default_route_table_id`], ["propagating_vgws", from.length ? refs(from.map((id) => `${vpnGateway(t.vpnGateways.find((g) => g.id === id)!)}.id`)) : undefined], tagsOf(rt.tags), ...active.map((r): Item => ({ block: "route", items: [["cidr_block", str(r.destination)], target(r)] })), needsAttachment(rt, active, needsAssociation(from))]);
+      if (active.length || rt.tags.length || from.length) resource(mainTable(rt), [["default_route_table_id", `${vpcOf(rt.vpcId)}.default_route_table_id`], ["propagating_vgws", from.length ? refs(from.map((id) => `${vpnGateway(t.vpnGateways.find((g) => g.id === id)!)}.id`)) : undefined], tagsOf(rt.tags), ...active.map((r): Item => { const items: Item[] = [["cidr_block", str(r.destination)], target(r)], far = acceptedAt(r); return far ? blockOnce("route", far.connection, items) : { block: "route", items }; }), needsAttachment(rt, active, needsAssociation(from))]);
     } else {
       resource(table(rt), [["vpc_id", `${vpcOf(rt.vpcId)}.id`], tagsOf(rt.tags)]);
       for (const id of rt.propagatingVgwIds ?? []) { const g = vpnGateway(t.vpnGateways.find((x) => x.id === id)!); resource(`aws_vpn_gateway_route_propagation.${table(rt).split(".")[1]}`, [["vpn_gateway_id", `${g}.id`], ["route_table_id", `${table(rt)}.id`], dependsOn(needsAssociation([id]))]); }
-      for (const r of active) resource(`aws_route.${table(rt).split(".")[1]}_${r.destination === "0.0.0.0/0" ? "default" : identifier(`to ${r.destination}`)}`, [["route_table_id", `${table(rt)}.id`], ["destination_cidr_block", str(r.destination)], target(r), needsAttachment(rt, [r])]);
+      for (const r of active) resource(`aws_route.${table(rt).split(".")[1]}_${r.destination === "0.0.0.0/0" ? "default" : identifier(`to ${r.destination}`)}`, [["count", acceptedAt(r) && once(acceptedAt(r)!.connection)], ["route_table_id", `${table(rt)}.id`], ["destination_cidr_block", str(r.destination)], target(r), needsAttachment(rt, [r])]);
     }
   }
   for (const s of t.subnets) {
@@ -502,16 +538,32 @@ export function toTerraform(topology: AwsTopology): string {
 
   // -- IAM. The account number in an ARN becomes that of the account it's deployed in.
   const iamPolicy = names("aws_iam_policy", "policy"), iamUser = names("aws_iam_user", "user"), iamRole = names("aws_iam_role", "role");
+  const organization = exportedOrganization(t), members = organization ? memberAccounts(organization) : [];
+  const unit = names("aws_organizations_organizational_unit", "ou"), accountOf = names("aws_organizations_account", "account"), scp = names("aws_organizations_policy", "scp");
+  /** Member accounts by number, so that a policy that names one gets the number of the account that's made. */
+  const member = new Map(members.map((a) => [a.id, accountOf(named(a))])), memberNumbers = new RegExp(member.size ? [...member.keys()].join("|") : "$^", "g");
   const REFERENCE = "\u0000";
   /** A policy as an argument. A text that starts with REFERENCE is an expression, not a text. */
   const json = (document: unknown): string => {
-    const text = JSON.stringify(document, null, 2).replace(/"(?:[^"\\]|\\.)*"/g, (x) => { const s = JSON.parse(x) as string; return s.startsWith(REFERENCE) ? s.slice(1) : str(s).replaceAll(currentAccountId(t), "${data.aws_caller_identity.current.account_id}"); });
+    const text = JSON.stringify(document, null, 2).replace(/"(?:[^"\\]|\\.)*"/g, (x) => { const s = JSON.parse(x) as string; return s.startsWith(REFERENCE) ? s.slice(1) : str(s).replaceAll(currentAccountId(t), "${data.aws_caller_identity.current.account_id}").replace(memberNumbers, (id) => `\${${member.get(id)}.id}`); });
     return `jsonencode(${text})`;
   };
-  const documents: unknown[] = [t.iamPolicies.map(defaultDocument), t.iamRoles.map((r) => exportedTrust(t, r, () => "").document)];
+  const documents: unknown[] = [t.iamPolicies.map(defaultDocument), t.iamRoles.map((r) => exportedTrust(t, r, () => "").document), organization?.policies.map((p) => JSON.parse(p.document))];
   let account = false;
   mapTexts(documents, (s) => { account ||= inThisAccount(t, s); });
   if (account) out.push("", 'data "aws_caller_identity" "current" {}');
+  if (organization) {
+    const org = "aws_organizations_organization.organization", attachment = uniqueNames(identifier);
+    const target = (id: string): string => { const u = organization.units.find((x) => x.id === id); return u ? `${unit(named(u))}.id` : id === ACCOUNT_ID ? `${org}.master_account_id` : member.has(id) ? `${member.get(id)}.id` : `${org}.roots[0].id`; };
+    organizationNotes(organization).forEach(comment);
+    resource(org, [["feature_set", str("ALL")], ["enabled_policy_types", organization.scpsEnabled ? refs([str("SERVICE_CONTROL_POLICY")]) : undefined]]);
+    for (const u of organization.units) resource(unit(named(u)), [["name", str(u.name)], ["parent_id", target(u.parentId)]]);
+    for (const a of members) { const role = memberRoleName(t, a); resource(accountOf(named(a)), [["name", str(a.name)], ["email", str(a.email)], ["parent_id", target(a.parentId)], ["role_name", role && str(role)]]); }
+    for (const p of organization.policies) {
+      resource(scp(named(p)), [["name", str(p.name)], ["description", p.description && str(p.description)], ["type", str("SERVICE_CONTROL_POLICY")], ["content", json(JSON.parse(p.document))], dependsOn(org)]);
+      for (const id of scpTargets(organization, p.id)) resource(`aws_organizations_policy_attachment.${attachment(`${p.name} ${named({ id, name: organization.units.find((x) => x.id === id)?.name ?? organization.accounts.find((x) => x.id === id)?.name ?? "root" }).tags[0].value}`)}`, [["policy_id", `${scp(named(p))}.id`], ["target_id", target(id)]]);
+    }
+  }
   if (policiesNameIds(t)) comment(POLICY_IDS_TEXT);
   for (const p of t.iamPolicies) {
     if (p.versions.length > 1) comment(POLICY_VERSIONS_TEXT(p));

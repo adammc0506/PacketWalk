@@ -2,6 +2,7 @@
 import { cidrContains } from "../shared/ip";
 import { canonicalCidr } from "./cidr";
 import { noGroup, noPrefixList, noVpc, QUOTAS, replace } from "./common";
+import { ownerOf, wholeOf } from "./accounts";
 import { activePeering } from "./peering";
 import { refuse, type AwsError, type Result } from "./errors";
 import { findPrefixList } from "./services";
@@ -82,10 +83,11 @@ export const ruleCount = (t: AwsTopology, rules: SecurityGroupRule[]): number =>
 /**
  * "a rule that references a deleted security group in the same VPC or in a peer VPC, or that references a security group in a peer VPC for which the VPC peering
  * connection has been deleted". It stays until someone removes it, and works again if the VPCs are peered again: vpc-peering-security-groups.html, as above.
+ * A group in another account is looked up there: its owner can delete it without asking.
  */
 export function isStaleRule(t: AwsTopology, group: SecurityGroup, { peer }: Pick<SecurityGroupRule, "peer">): boolean {
   if (!("groupId" in peer)) return false;
-  const other = t.securityGroups.find((g) => g.id === peer.groupId);
+  const other = (peer.ownerId ? wholeOf(t) : t).securityGroups.find((g) => g.id === peer.groupId);
   return !other || (other.vpcId !== group.vpcId && !activePeering(t, group.vpcId, other.vpcId));
 }
 
@@ -101,15 +103,20 @@ function checkRule(t: AwsTopology, group: SecurityGroup, input: SecurityGroupRul
     if (!cidr) return refuse("InvalidPermission.Malformed", `'${peer.cidr.trim()}' isn't an IPv4 CIDR block, such as 203.0.113.0/24. A single address needs /32.`);
     peer = { cidr };
   } else if ("groupId" in peer) {
-    const { groupId } = peer;
-    const other = t.securityGroups.find((g) => g.id === groupId);
+    // "To reference a security group that is in another AWS account but the same Region, include the account number with the ID of the security group. For example, 123456789012/sg-1a2b3c4d" (vpc-peering-security-groups.html).
+    const [, given, groupId] = /^(?:(\d{12})\/)?([^]*)$/.exec(peer.groupId)!;
+    const account = given ?? peer.ownerId, ownerId = account && account !== ownerOf(group) ? account : undefined;
+    const other = ownerId ? wholeOf(t).securityGroups.find((g) => g.id === groupId && ownerOf(g) === ownerId) : t.securityGroups.find((g) => g.id === groupId);
     const mayBeStale = stored && !!peer.vpcId && peer.vpcId !== group.vpcId;
-    if (!other && !mayBeStale) return noGroup(groupId);
+    if (!other && !mayBeStale) {
+      const elsewhere = ownerId ? undefined : wholeOf(t).securityGroups.find((g) => g.id === groupId);
+      return elsewhere ? refuse("InvalidGroup.NotFound", `The security group '${groupId}' does not exist in this account. For a group in another account, put its account number in front, as in 123456789012/sg-1a2b3c4d.`) : noGroup(groupId);
+    }
     // The same VPC, or one it's peered with ("Security group referencing" on security-group-rules.html), and then "the VPC peering connection must be in the `active`
     // state": https://docs.aws.amazon.com/vpc/latest/peering/vpc-peering-security-groups.html
     if (other && other.vpcId !== group.vpcId) {
       if (!activePeering(t, group.vpcId, other.vpcId) && !mayBeStale) return refuse("InvalidGroup.NotFound", `You have specified two resources that belong to different networks: ${groupId} isn't in ${group.vpcId}, or in a VPC with an active peering connection to it.`);
-      peer = { groupId, vpcId: other.vpcId };
+      peer = { groupId, vpcId: other.vpcId, ...(ownerId ? { ownerId } : {}) };
     } else if (other) peer = { groupId };
   } else if (!findPrefixList(t, peer.prefixListId)) return noPrefixList(peer.prefixListId);
   const description = input.description?.trim();
