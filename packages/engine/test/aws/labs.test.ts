@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { aws } from "../../src";
 import { AWS_GALLERY } from "../../../../apps/web/src/aws/gallery";
-import { ACL_LAB, ALB_LAB, AWS_LABS, NAT_LAB, PEERING_LAB, RESOLVER_LAB, S3_LAB, TGW_LAB, type AwsLab } from "../../../../apps/web/src/aws/labs";
+import { ACL_LAB, ALB_LAB, AWS_LABS, INSPECT_LAB, NAT_LAB, PEERING_LAB, RESOLVER_LAB, S3_LAB, TGW_LAB, type AwsLab } from "../../../../apps/web/src/aws/labs";
 import { httpMark, lookupMark, testMarks } from "../../../../apps/web/src/aws/lastTest";
 import { newSandbox, parseSandbox, parseTopology } from "../../../../apps/web/src/aws/saves";
-import { ACL_LAB_IDS as ACL, aclLab, aclTemplate, ALB_LAB_IDS as ALB, albLab, albTemplate, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, peeringTemplate, publicPrivateTemplate, RESOLVER_LAB_IDS as RES, resolverLab, resolverTemplate, S3_LAB_IDS as S3, s3Lab, s3Template, TGW_LAB_IDS as TGW, tgwLab, tgwTemplate } from "../../../../apps/web/src/aws/templates";
+import { ACL_LAB_IDS as ACL, aclLab, aclTemplate, ALB_LAB_IDS as ALB, albLab, albTemplate, INSPECT_LAB_IDS as FW, inspectLab, inspectTemplate, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, peeringTemplate, publicPrivateTemplate, RESOLVER_LAB_IDS as RES, resolverLab, resolverTemplate, S3_LAB_IDS as S3, s3Lab, s3Template, TGW_LAB_IDS as TGW, tgwLab, tgwTemplate } from "../../../../apps/web/src/aws/templates";
 import { AWS_LAB_ORDER } from "../../../../apps/web/src/shared/labCatalogue";
 import { progress } from "../../../../apps/web/src/shared/labSteps";
 
@@ -38,7 +38,7 @@ describe("AWS networks to start from", () => {
     expect(aws.validate(t)).toEqual([]);
     expect(parseTopology(JSON.stringify(t))).toEqual(t);
     const ids = [...t.vpcs, ...t.subnets, ...t.routeTables, ...t.securityGroups, ...t.networkAcls, ...t.internetGateways, ...t.natGateways, ...t.peeringConnections, ...t.instances, ...t.elasticIps, ...t.transitGateways, ...t.transitGatewayAttachments, ...t.transitGatewayRouteTables, ...t.vpcEndpoints].map((r) => r.id);
-    ids.push(...t.instances.map((i) => i.networkInterface.id), ...t.loadBalancers.flatMap((l) => l.interfaces.map((n) => n.id)), ...t.transitGatewayAttachments.flatMap((a) => a.interfaces.map((n) => n.id)), ...t.natGateways.flatMap((n) => ("networkInterfaceId" in n ? [n.networkInterfaceId] : [])), ...t.securityGroups.flatMap((g) => [...g.inbound, ...g.outbound].map((r) => r.id)));
+    ids.push(...t.instances.map((i) => i.networkInterface.id), ...t.loadBalancers.flatMap((l) => l.interfaces.map((n) => n.id)), ...t.transitGatewayAttachments.flatMap((a) => a.interfaces.map((n) => n.id)), ...t.networkFirewalls.flatMap((f) => f.interfaces.flatMap((n) => [n.id, n.endpointId])), ...t.natGateways.flatMap((n) => ("networkInterfaceId" in n ? [n.networkInterfaceId] : [])), ...t.securityGroups.flatMap((g) => [...g.inbound, ...g.outbound].map((r) => r.id)));
     expect(new Set(ids).size).toBe(ids.length);
     // The form of a real id: a prefix and 17 hexadecimal digits, as newId makes them.
     for (const id of ids) expect(id).toMatch(/^[a-z]+(-attach|-rtb)?-[0-9a-f]{17}$/);
@@ -495,5 +495,105 @@ describe("lab: keep dev apart from prod", () => {
   it("is what the gallery's network does", () => {
     const t = tgwTemplate();
     for (const [from, command, want] of [[TGW.dev, REPO, true], [TGW.prod, REPO, true], [TGW.repo, DEV, true], [TGW.repo, PROD, true], [TGW.dev, PROD, false], [TGW.prod, DEV, false]] as const) expect(ok(t, from, command), `${from} ${command}`).toBe(want);
+  });
+});
+
+describe("lab: inspect traffic between VPCs", () => {
+  const DB = "nc -zv 10.120.1.10 5432", SSH = "nc -zv 10.120.1.10 22";
+  const [app, data] = [FW.appVpc, FW.dataVpc].map((v) => aws.attachmentBetween(inspectLab(), FW.hub, v)!.id);
+  const ids = INSPECT_LAB.steps.map((s) => s.id);
+  const toFirewall = (p: Player, destination = "0.0.0.0/0") => p.act(aws.createTgwRoute(p.t, FW.spokesTable, { destination, attachmentId: FW.inspectionAttachment }));
+  const stop = (p: Player, a: string, table: string = FW.spokesTable) => p.act(aws.setTgwPropagation(p.t, table, a, false));
+  const appliance = (p: Player, on = true) => p.act(aws.modifyVpcAttachment(p.t, FW.inspectionAttachment, { applianceMode: on }));
+  const rule = (p: Player, more: Partial<aws.StatefulRule> = {}) => p.act(aws.saveStatefulRule(p.t, FW.rules, { action: "DROP", protocol: "TCP", source: "10.110.0.0/16", sourcePort: "ANY", direction: "FORWARD", destination: "10.120.0.0/16", destinationPort: "22", ...more }));
+  const at = (p: Player, command: string) => p.run(FW.app, command).test!.trace;
+
+  it("starts with app and data in touch directly, for everything", () => {
+    const p = new Player(INSPECT_LAB);
+    for (const command of [DB, SSH]) expect(at(p, command)).toMatchObject({ ok: true, hops: [FW.hub] });
+    expect(p.t.subnets.find((s) => s.id === p.t.instances[0].subnetId)!.az).not.toBe(p.t.subnets.find((s) => s.id === p.t.instances[1].subnetId)!.az);
+  });
+
+  it("can be played to the end, one step at a time", () => {
+    const p = new Player(INSPECT_LAB);
+    const done = (n: number) => expect(p.ticked).toEqual(ids.slice(0, n));
+    expect(at(p, DB).ok).toBe(true); done(1);
+    p.open(`tgwroutetables/${FW.spokesTable}/routes`); done(2);
+    toFirewall(p); done(3);
+    // As the step says, the more specific routes still win.
+    expect(at(p, DB)).toMatchObject({ ok: true, hops: [FW.hub] }); done(3);
+    stop(p, app); done(3);
+    // One direction only: the firewall gets a reply to a request it never saw.
+    expect(at(p, DB)).toMatchObject({ ok: false }); done(3);
+    stop(p, data); done(4);
+    const lost = at(p, DB);
+    expect(lost.summary).toContain("goes through the firewall between-vpcs in eu-west-2a, but the reply comes back in eu-west-2b"); done(5);
+    appliance(p); done(6);
+    expect(at(p, DB)).toMatchObject({ ok: true, hops: [FW.hub, FW.endpointA, FW.hub] }); done(7);
+    expect(at(p, SSH).ok).toBe(true); done(7);
+    rule(p); done(8);
+    expect(at(p, SSH).steps.at(-1)).toMatchObject({ kind: "network-firewall", verdict: "fail" }); done(9);
+    expect(at(p, DB).ok).toBe(true);
+    expect(progress(INSPECT_LAB, p).complete).toBe(true);
+    // The network that comes out is the gallery's.
+    const shape = (t: aws.AwsTopology) => [t.transitGatewayRouteTables, t.transitGatewayAttachments, t.firewallRuleGroups];
+    expect(shape(p.t)).toEqual(shape(inspectTemplate()));
+  });
+
+  it("static routes for the VPCs' own blocks do both routing steps at once; a route for one direction does neither", () => {
+    const p = new Player(INSPECT_LAB);
+    toFirewall(p, "10.120.0.0/16");
+    expect(p.ticked).toEqual([]);
+    toFirewall(p, "10.110.0.0/16");
+    expect(p.ticked).toEqual(["add-default", "close-direct"]);
+  });
+
+  it("deleting the wrong propagations, or only one, isn't the fix", () => {
+    const wrong = new Player(INSPECT_LAB);
+    toFirewall(wrong);
+    for (const a of [app, data]) stop(wrong, a, FW.inspectionTable);
+    expect(wrong.ticked).toEqual(["add-default"]);
+    const none = new Player(INSPECT_LAB);
+    for (const a of [app, data]) stop(none, a);
+    expect(at(none, DB).steps.at(-1)).toMatchObject({ kind: "transit-gateway-route-table" });
+    expect(none.ticked).toEqual([]);
+  });
+
+  it("can be finished with appliance mode on from the start", () => {
+    const p = new Player(INSPECT_LAB);
+    appliance(p); rule(p);
+    p.open(`tgwroutetables/${FW.spokesTable}/routes`);
+    toFirewall(p); stop(p, app); stop(p, data);
+    expect(p.ticked).not.toContain("see-zones");
+    at(p, DB); at(p, SSH);
+    expect(progress(INSPECT_LAB, p).complete).toBe(true);
+  });
+
+  it("appliance mode on app or data doesn't help", () => {
+    const p = new Player(INSPECT_LAB);
+    toFirewall(p); stop(p, app); stop(p, data);
+    for (const a of [app, data]) p.act(aws.modifyVpcAttachment(p.t, a, { applianceMode: true }));
+    expect(at(p, DB).ok).toBe(false);
+    expect(p.ticked).not.toContain("appliance-mode");
+  });
+
+  it("a reject rule, or one for everything else, blocks SSH too; an alert, another port or the other direction doesn't", () => {
+    const after = (more: Partial<aws.StatefulRule>) => { const p = new Player(INSPECT_LAB); rule(p, more); return p.ticked; };
+    for (const more of [{ action: "REJECT" as const }, { protocol: "IP" as const, destinationPort: "ANY" }]) expect(after(more), JSON.stringify(more)).toEqual(["block-ssh"]);
+    for (const more of [{ action: "ALERT" as const }, { destinationPort: "2222" }, { source: "10.120.0.0/16", destination: "10.110.0.0/16" }]) expect(after(more), JSON.stringify(more)).toEqual([]);
+    // Dropping everything after taking the pass rule away costs the database its connection.
+    const p = new Player(INSPECT_LAB);
+    p.act(aws.deleteStatefulRule(p.t, FW.rules, 1));
+    rule(p, { protocol: "IP", destinationPort: "ANY" });
+    expect(p.ticked).toEqual([]);
+  });
+
+  it("is what the gallery's network does, until appliance mode is off", () => {
+    const t = inspectTemplate();
+    const ok = (x: aws.AwsTopology, command: string) => aws.runAwsCommand(x, FW.app, command).test!.trace.ok;
+    expect([ok(t, DB), ok(t, SSH)]).toEqual([true, false]);
+    const off = aws.modifyVpcAttachment(t, FW.inspectionAttachment, { applianceMode: false });
+    if (off.error) throw new Error(off.error.code);
+    expect(ok(off.topology, DB)).toBe(false);
   });
 });

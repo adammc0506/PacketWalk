@@ -280,7 +280,8 @@
     "S3 traffic still goes through the NAT",
     "The VPC can't resolve on-premises names",
     "Every target is unhealthy behind the ALB",
-    "Keep dev apart from prod"
+    "Keep dev apart from prod",
+    "Inspect traffic between VPCs"
   ],
   "awsLabsWithoutPair": [
     "S3 traffic still goes through the NAT",
@@ -294,6 +295,7 @@
     "Names from another network's DNS server",
     "Web servers behind an Application Load Balancer",
     "Dev and prod apart, with shared services",
+    "Traffic between VPCs through a firewall",
     "Private subnet behind a network ACL"
   ],
   "awsMenu": [

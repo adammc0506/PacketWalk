@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 5.3d by 47d5a0 at 2026-12-25T16:12Z
+Claim: none
 
 ## Claiming a step
 
@@ -204,7 +204,7 @@ Vendor docs, for every step:
   Done when: tests cover a domain that's on the list and one that isn't. Then update the hint on the rule groups page, which says "Not simulated yet: domain lists".
 - [x] **5.3c Central inspection.** Traffic from a transit gateway through a firewall in an inspection VPC and back (`outOfTransit`), to another VPC and to the internet, with appliance mode and symmetric routing.
   Done when: tests cover appliance mode on and off for VPCs in different zones.
-- [ ] **5.3d Lab.** "Inspect traffic between VPCs", in the lab group `aws-many-vpcs`, with a gallery network.
+- [x] **5.3d Lab.** "Inspect traffic between VPCs", in the lab group `aws-many-vpcs`, with a gallery network.
 
 ### Milestone 6: hybrid
 
@@ -729,3 +729,12 @@ appliance mode scenarios and the propagation rule. The same code handles a firew
 - Not settled by the docs: which zone appliance mode takes when only some VPCs propagate to the attachment's route table (counted as the flow hash); that TGW_ATTACH_VPC_AZ_RESTRICTION is the analyzer's code for a reply that comes back in another zone (from its description, "it comes from an Availability Zone where the attachment has a different network interface").
 - Simplified, and said in the step: where a flow hash could pick several zones, only the one PacketWalk takes is checked, so a mistake in another zone's route tables doesn't show for that connection. A zone picked at random, without appliance mode, does count as broken unless all zones lead to one endpoint. Not simulated: two transit gateways on one inspection VPC, two firewalls on one stretch,
   a transit gateway route table that sends traffic back to the inspection VPC it came from, and transit gateway-attached firewalls.
+
+**5.3d Lab: Inspect traffic between VPCs (2026-12-25).** `INSPECT_LAB` in `aws/labs.ts`, `inspectLab` and `inspectTemplate` in `aws/templates.ts` (`throughInspection`), a gallery network ("Traffic between VPCs through a firewall"), paired with `force-through-firewall`. Played in `labs.test.ts` and in the "aws labs" part of `regression.cjs`. No new engine rules. Milestone 5 is done.
+- app-1 is in zone a and db-1 in zone b, so the lab needs appliance mode. It starts with app and data propagated to the table they share. Static routes for their own /16 blocks count too: they do two steps at once. No internet and no NAT gateways, to keep it small.
+- New mark in `lastTest.ts`: `other-zone:src:dst:what`, for a reply that reaches an appliance in another zone. `fail-at:reply-transit-gateway-attachment` alone can't tell that from one propagation too few. The existing marks are unchanged.
+- "See the database stop answering" also ticks when appliance mode was on first and the connection went through the firewall, so the lab can always be finished.
+- app and data are attached in one zone each. AWS recommends several; with one instance each it would only add empty subnets.
+- Whoever adds a lab after this one changes the last lab's block (10.120.0.0/16) in `regression.cjs`.
+- Pages compared (docs.aws.amazon.com): reference-architecture-diagrams network-firewall-inspection-models nwfw-combined; vpc/latest/tgw how-transit-gateways-work; network-firewall/latest/developerguide vpc-config-tgw-multi-az, asymmetric-routing, suricata-rule-evaluation-order, troubleshooting-rules; its APIReference StatefulEngineOptions; the multi-VPC whitepaper's centralized-network-security-for-vpc-to-vpc-and-on-premises-to-vpc-traffic. Read with WebFetch, from copies up to eight weeks old.
+- Seen on the map, in both clouds, for 9.1: the moving dot of a tested path sits in the top left corner for the 0.6 s before its animation begins (`shared/testedPath.tsx`).

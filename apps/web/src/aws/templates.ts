@@ -293,3 +293,78 @@ export function tgwTemplate(): aws.AwsTopology {
     transitGatewayRouteTables: [...t.transitGatewayRouteTables, { ...named("tgw-rtb", "a1", "isolated"), transitGatewayId: L.hub, propagatingIds: t.transitGatewayAttachments.filter((a) => a.vpcId === L.sharedVpc).map((a) => a.id), routes: [] }],
   };
 }
+
+/** Ids and addresses in the lab "Inspect traffic between VPCs". Firewalls, their policies and rule groups have ids of another form. */
+export const INSPECT_LAB_IDS = {
+  hub: id("tgw", "4a0"), spokesTable: id("tgw-rtb", "4a1"), inspectionTable: id("tgw-rtb", "4a2"), inspectionAttachment: id("tgw-attach", "4c0"),
+  appVpc: id("vpc", "4a0"), dataVpc: id("vpc", "4b0"), inspectionVpc: id("vpc", "4c0"), app: id("i", "4a1"), db: id("i", "4b1"), appIp: "10.110.1.10", dbIp: "10.120.1.10",
+  firewall: "00000000-0000-0000-0000-0000000004c1", policy: "00000000-0000-0000-0000-0000000004c2", rules: "00000000-0000-0000-0000-0000000004c3",
+  endpointA: id("vpce", "4c1"), endpointB: id("vpce", "4c2"),
+};
+
+/**
+ * app-1 in zone a, db-1 in zone b, and an inspection VPC with a firewall in both zones, all on one transit gateway. "One subnet is ... dedicated to AWS Transit Gateway attachment and the other subnet is dedicated to the
+ * firewall endpoint", and "the Transit Gateway subnets require a separate VPC route table to ensure the traffic is forwarded to firewall endpoint within the same Availability Zone":
+ * https://docs.aws.amazon.com/whitepapers/latest/building-scalable-secure-multi-vpc-network-infrastructure/centralized-network-security-for-vpc-to-vpc-and-on-premises-to-vpc-traffic.html
+ * The arguments are what the lab changes: the transit gateway route table that app and data use, appliance mode, and the firewall's rules.
+ */
+function throughInspection(spokes: Pick<aws.TransitGatewayRouteTable, "propagatingIds" | "routes">, applianceMode: boolean, more: aws.StatefulRule[]): aws.AwsTopology {
+  const L = INSPECT_LAB_IDS;
+  const fromVpcs = (end: string, port: number): aws.SecurityGroupRule => ({ id: id("sgr", end), protocol: "tcp", from: port, to: port, peer: { cidr: "10.0.0.0/8" } });
+  const app = smallVpc("4a", "10.110", "app", "app-1", 8080, []);
+  const dataA = smallVpc("4b", "10.120", "data", "db-1", 5432, [fromVpcs("4b11", 5432), fromVpcs("4b13", 22)]);
+  const data: aws.AwsTopology = {
+    ...dataA, subnets: dataA.subnets.map((s) => ({ ...s, ...named("subnet", "4b1", "data-b"), az: "eu-west-2b" })),
+    instances: dataA.instances.map((i) => ({ ...i, listening: [{ protocol: "tcp", port: 5432 }, { protocol: "tcp", port: 22 }] })),
+  };
+  // Only what a new VPC comes with: nothing but the firewall belongs in here.
+  const bare = smallVpc("4c", "10.100", "inspection", "none", 0, []);
+  const toHub: aws.RouteTarget = { type: "transit-gateway", id: L.hub };
+  const zones = ([["a", "0", L.endpointA], ["b", "16", L.endpointB]] as const).map(([zone, start, endpoint], i) => {
+    const door: aws.RouteTable = { ...named("rtb", `4c${i + 1}`, `tgw-${zone}-routes`), vpcId: L.inspectionVpc, routes: [{ destination: everywhere, target: { type: "firewall-endpoint", id: endpoint } }] };
+    const subnet = (end: string, name: string, third: number, routeTableId: string): aws.Subnet => ({ ...named("subnet", end, `${name}-${zone}`), vpcId: L.inspectionVpc, az: `eu-west-2${zone}`, cidr: `10.100.${third}.${start}/28`, routeTableId });
+    return { door, endpoint, tgw: subnet(`4c${i + 1}`, "tgw", 0, door.id), firewall: subnet(`4c${i + 3}`, "firewall", 1, id("rtb", "4c3")) };
+  });
+  const back: aws.RouteTable = { ...named("rtb", "4c3", "firewall-routes"), vpcId: L.inspectionVpc, routes: [{ destination: everywhere, target: toHub }] };
+  const address = (s: aws.Subnet, last: number) => s.cidr.replace(/\d+\/\d+$/, (x) => String(parseInt(x) + last));
+  const attachment = (end: string, name: string, vpcId: string, table: string, subnets: aws.Subnet[]): aws.TransitGatewayAttachment => ({
+    ...named("tgw-attach", end, `${name}-attachment`), transitGatewayId: L.hub, vpcId, applianceMode: vpcId === L.inspectionVpc && applianceMode, routeTableId: table,
+    interfaces: subnets.map((s, i) => ({ subnetId: s.id, id: id("eni", `${end.slice(0, 2)}${i + 2}`), privateIp: address(s, s.cidr.endsWith("/28") ? 4 : 20) })),
+  });
+  return {
+    ...aws.emptyTopology(), vpcs: [app, data, bare].flatMap((t) => t.vpcs), networkAcls: [app, data, bare].flatMap((t) => t.networkAcls), instances: [...app.instances, ...data.instances],
+    securityGroups: [...app.securityGroups, ...data.securityGroups, ...bare.securityGroups.filter((g) => g.name === "default")],
+    subnets: [...app.subnets, ...data.subnets, ...zones.flatMap((z) => [z.tgw, z.firewall])],
+    routeTables: [...[app, data].flatMap((t) => t.routeTables).map((r) => ({ ...r, routes: [{ destination: "10.0.0.0/8", target: toHub }] })), ...bare.routeTables, ...zones.map((z) => z.door), back],
+    // Without default association and propagation: a new VPC would otherwise join by itself, with a direct way to the others.
+    transitGateways: [named("tgw", "4a0", "hub")],
+    transitGatewayAttachments: [
+      attachment("4a0", "app", L.appVpc, L.spokesTable, app.subnets), attachment("4b0", "data", L.dataVpc, L.spokesTable, data.subnets),
+      attachment("4c0", "inspection", L.inspectionVpc, L.inspectionTable, zones.map((z) => z.tgw)),
+    ],
+    transitGatewayRouteTables: [
+      { ...named("tgw-rtb", "4a1", "spokes"), transitGatewayId: L.hub, ...spokes },
+      { ...named("tgw-rtb", "4a2", "after-inspection"), transitGatewayId: L.hub, propagatingIds: [id("tgw-attach", "4a0"), id("tgw-attach", "4b0")], routes: [] },
+    ],
+    networkFirewalls: [{
+      id: L.firewall, tags: [], name: "between-vpcs", vpcId: L.inspectionVpc, policyId: L.policy, deleteProtection: true, subnetChangeProtection: true, policyChangeProtection: true,
+      interfaces: zones.map((z, i) => ({ subnetId: z.firewall.id, id: id("eni", `4c${i + 4}`), privateIp: address(z.firewall, 4), endpointId: z.endpoint })),
+    }],
+    firewallPolicies: [{ id: L.policy, tags: [], name: "between-vpcs-policy", ruleOrder: "DEFAULT_ACTION_ORDER", statelessDefaultAction: "forward", statelessGroups: [], statefulGroups: [{ id: L.rules, priority: 1 }] }],
+    firewallRuleGroups: [{
+      id: L.rules, tags: [], name: "app-to-data", type: "STATEFUL", ruleOrder: "DEFAULT_ACTION_ORDER", capacity: 100,
+      rules: [{ sid: 1, action: "PASS", protocol: "TCP", source: "10.110.0.0/16", sourcePort: "ANY", direction: "FORWARD", destination: "10.120.0.0/16", destinationPort: "5432" }, ...more],
+    }],
+  };
+}
+
+/** The firewall is ready, and nothing goes through it: app and data propagate to the table they both use, so each has a direct way to the other. */
+export const inspectLab = () => throughInspection({ propagatingIds: [id("tgw-attach", "4a0"), id("tgw-attach", "4b0")], routes: [] }, false, []);
+
+/**
+ * The same network, finished. The table of app and data "sends all the traffic (0.0.0.0/0) to the Inspection VPC" (https://docs.aws.amazon.com/reference-architecture-diagrams/latest/network-firewall-inspection-models/nwfw-combined.html),
+ * and "you must enable appliance mode on the transit gateway VPC attachment for any VPC where Network Firewall endpoints reside" (https://docs.aws.amazon.com/network-firewall/latest/developerguide/vpc-config-tgw-multi-az.html).
+ */
+export const inspectTemplate = () => throughInspection({ propagatingIds: [], routes: [{ destination: everywhere, attachmentId: INSPECT_LAB_IDS.inspectionAttachment }] }, true, [
+  { sid: 2, action: "DROP", protocol: "TCP", source: "10.110.0.0/16", sourcePort: "ANY", direction: "FORWARD", destination: "10.120.0.0/16", destinationPort: "22" },
+]);

@@ -128,9 +128,10 @@ export const AWS_LAB_GROUPS: LabGroup[] = [
   },
   {
     id: "aws-many-vpcs", title: "Connecting many VPCs", icon: "i-tgw",
-    blurb: "One transit gateway for all of them, and a say in who can talk to whom.",
+    blurb: "One transit gateway for all of them, a say in who can talk to whom, and a firewall in between.",
     labs: [
       { id: "aws-tgw-isolate-dev", level: "Intermediate", skill: "Transit gateway route tables: associations and propagations" },
+      { id: "aws-inspect-between-vpcs", level: "Advanced", skill: "A central firewall, routes in both directions, and appliance mode", pair: "force-through-firewall" },
     ],
   },
 ];

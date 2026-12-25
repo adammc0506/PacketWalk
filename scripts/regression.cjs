@@ -1355,9 +1355,30 @@ async function awsLabs(browser) {
       () => type("nc -zv 10.50.1.10 443"),
       async () => { await type("nc -zv 10.60.1.10 443"); await go(s, "#/aws/instances/i-000000000000001b1/terminal"); await type("nc -zv 10.60.1.10 443"); },
     ],
+    "Inspect traffic between VPCs": [
+      () => type("nc -zv 10.120.1.10 5432"),
+      () => {},
+      async () => { await field("CIDR").fill("0.0.0.0/0"); await pick("Choose attachment", "inspection"); await submit("Create static route"); },
+      async () => { await button("Delete the propagation of app, 10.110.0.0/16").click(); await button("Delete the propagation of data, 10.120.0.0/16").click(); },
+      async () => { await type("nc -zv 10.120.1.10 5432"); check(await until(async () => (await main.locator('.term [role="log"]').innerText()).includes("Appliance mode keeps both in one zone")), label("the terminal explains the two zones")); },
+      async () => { await main.getByRole("checkbox", { name: "Appliance mode support", exact: true }).check(); await submit("Modify transit gateway attachment"); },
+      async () => {
+        await type("nc -zv 10.120.1.10 5432");
+        await until(async () => (await main.locator('.term [role="log"]').innerText()).includes("succeeded"));
+        await go(s, "#/aws/map");
+        check((await main.locator(".aws-map .firewall-box.on-path.ok").count()) === 1 && (await main.locator(".aws-map .tgw-box.on-path.ok").count()) === 3, label("the map shows the detour through one firewall endpoint"));
+      },
+      async () => {
+        await button("Add rule").click();
+        await main.getByRole("combobox", { name: "Action", exact: true }).selectOption("DROP");
+        for (const [name, value] of [["Source", "10.110.0.0/16"], ["Destination", "10.120.0.0/16"], ["Destination port", "22"]]) await main.getByRole("textbox", { name, exact: true }).fill(value);
+        await submit("Save rule");
+      },
+      () => type("nc -zv 10.120.1.10 22"),
+    ],
   };
   /** Subnets in each lab's network and each gallery template: two, unless it's listed here. */
-  const SUBNETS = { "Every target is unhealthy behind the ALB": 4, "Web servers behind an Application Load Balancer": 4, "Peer two VPCs": 3, "The VPC can't resolve on-premises names": 3, "Names from another network's DNS server": 3, "Three VPCs, two peering connections": 3, "Keep dev apart from prod": 3, "Dev and prod apart, with shared services": 3 };
+  const SUBNETS = { "Every target is unhealthy behind the ALB": 4, "Web servers behind an Application Load Balancer": 4, "Peer two VPCs": 3, "The VPC can't resolve on-premises names": 3, "Names from another network's DNS server": 3, "Three VPCs, two peering connections": 3, "Keep dev apart from prod": 3, "Dev and prod apart, with shared services": 3, "Inspect traffic between VPCs": 6, "Traffic between VPCs through a firewall": 6 };
   check(JSON.stringify(Object.keys(PLAY)) === JSON.stringify(expected.awsLabs), label("every lab is played"));
   await go(s, "#/aws");
   for (const [n, title] of expected.awsLabs.entries()) {
@@ -1413,7 +1434,7 @@ async function awsLabs(browser) {
   await button("Labs").click();
   await go(s, "#/aws/vpcs");
   // The last lab's own VPCs.
-  check((await main.locator("tbody tr").count()) === 3 && (await main.locator("tbody tr", { hasText: "10.50.0.0/16" }).count()) === 1, label("the lab's network is kept while the sandbox changes"));
+  check((await main.locator("tbody tr").count()) === 3 && (await main.locator("tbody tr", { hasText: "10.120.0.0/16" }).count()) === 1, label("the lab's network is kept while the sandbox changes"));
   check((await azureLab()) === azureBefore, label("the Azure lab is untouched"));
   // The welcome page starts the first AWS lab.
   await go(s, "#/welcome");

@@ -20,11 +20,12 @@ export interface AwsLastTest {
  * - `test:src:dst`, whatever came of it
  * - `pass:src:dst:what`, `pass-via:<gateway id>:src:dst`, and `egress:src:<public address>` when it left the account
  * - `fail-at:<kind of step>:src:dst:what`, with `reply-` before the kind when the request arrived but its reply didn't
+ * - `other-zone:src:dst:what` too, when a transit gateway brought the reply to an appliance in another zone than the request
  */
 export function testMarks({ request: q, trace }: Pick<AwsLastTest, "request" | "trace">): string[] {
   const pair = `${q.source}:${q.destinationIp}`;
   const what = q.protocol === "icmp" ? "icmp" : `${q.protocol}-${q.port}`;
   if (trace.ok) return [`test:${pair}`, `pass:${pair}:${what}`, ...trace.hops.map((h) => `pass-via:${h}:${pair}`), ...(trace.egressIp ? [`egress:${q.source}:${trace.egressIp}`] : [])];
   const failed = [...trace.steps].reverse().find((s) => s.verdict === "fail");
-  return [`test:${pair}`, ...(failed ? [`fail-at:${failed.reply ? "reply-" : ""}${failed.kind}:${pair}:${what}`] : [])];
+  return [`test:${pair}`, ...(failed ? [`fail-at:${failed.reply ? "reply-" : ""}${failed.kind}:${pair}:${what}`] : []), ...(failed?.reply && failed.code === "TGW_ATTACH_VPC_AZ_RESTRICTION" ? [`other-zone:${pair}:${what}`] : [])];
 }

@@ -2,7 +2,7 @@
 import { aws } from "@packetwalk/engine";
 import type { LabStepText, LabText } from "../shared/labSteps";
 import { awsHref } from "../shared/nav";
-import { ACL_LAB_IDS as ACL, aclLab, ALB_LAB_IDS as ALB, albLab, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, RESOLVER_LAB_IDS as RES, resolverLab, S3_LAB_IDS as S3, s3Lab, TGW_LAB_IDS as TGW, tgwLab } from "./templates";
+import { ACL_LAB_IDS as ACL, aclLab, ALB_LAB_IDS as ALB, albLab, INSPECT_LAB_IDS as FW, inspectLab, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, RESOLVER_LAB_IDS as RES, resolverLab, S3_LAB_IDS as S3, s3Lab, TGW_LAB_IDS as TGW, tgwLab } from "./templates";
 
 export interface AwsLabContext {
   t: aws.AwsTopology;
@@ -556,6 +556,107 @@ export const TGW_LAB: AwsLab = {
   ],
 };
 
-export const AWS_LABS: AwsLab[] = [NAT_LAB, PEERING_LAB, ACL_LAB, S3_LAB, RESOLVER_LAB, ALB_LAB, TGW_LAB];
+/** The address is routed to the inspection VPC by the table that the VPC's attachment is associated with. */
+const sentToFirewall = (t: aws.AwsTopology, vpcId: string, ip: string) => leadsTo(t, tableOf(t, vpcId), ip) === FW.inspectionVpc;
+const tableOf = (t: aws.AwsTopology, vpcId: string) => t.transitGatewayRouteTables.find((r) => r.id === aws.attachmentBetween(t, FW.hub, vpcId)?.routeTableId);
+/** It has a static route of its own to the inspection VPC, whether or not a more specific one still wins from it. */
+const knowsInspection = (t: aws.AwsTopology, vpcId: string, ip: string) => {
+  const table = tableOf(t, vpcId);
+  return !!table && aws.tgwRoutesOf(t, table).some((r) => r.type === "static" && r.state === "active" && r.attachmentId === FW.inspectionAttachment && !!aws.matchTgwRoute([r], ip));
+};
+const bothWays = (test: typeof sentToFirewall) => (t: aws.AwsTopology) => test(t, FW.appVpc, FW.dbIp) && test(t, FW.dataVpc, FW.appIp);
+const applianceMode = (t: aws.AwsTopology) => !!t.transitGatewayAttachments.find((a) => a.id === FW.inspectionAttachment)?.applianceMode;
+const wentThroughFirewall = (c: AwsLabContext) => [FW.endpointA, FW.endpointB].some((e) => c.visited.includes(`pass-via:${e}:${FW.app}:${FW.dbIp}`));
+/** The firewall's policy lets a TCP connection from app-1 to this port of db-1 through. */
+function policyLetsIn(t: aws.AwsTopology, port: number): boolean {
+  const policy = t.firewallPolicies.find((p) => p.id === t.networkFirewalls.find((f) => f.id === FW.firewall)?.policyId);
+  if (!policy) return false;
+  const { request, reply } = aws.inspectConnection(t, policy, { protocol: "tcp", srcIp: FW.appIp, dstIp: FW.dbIp, srcPort: 50000, dstPort: port });
+  return request.ok && reply.ok;
+}
+
+/*
+ * What the steps say comes from these pages in https://docs.aws.amazon.com/:
+ * reference-architecture-diagrams/latest/network-firewall-inspection-models/nwfw-combined.html (east-west traffic: which table sends what where),
+ * vpc/latest/tgw/how-transit-gateways-work.html ("the most specific route"; without appliance mode the transit gateway "attempts to keep traffic ... in the originating Availability Zone"; with it, "the same network interface for the return traffic"),
+ * network-firewall/latest/developerguide/asymmetric-routing.html ("the traffic must be routed to the Network Firewall endpoint in both directions"), vpc-config-tgw-multi-az.html ("you must enable appliance mode"),
+ * suricata-rule-evaluation-order.html (pass, drop, reject, alert) and troubleshooting-rules.html ("The stateful default action for a policy configured to use action order is pass").
+ */
+export const INSPECT_LAB: AwsLab = {
+  id: "aws-inspect-between-vpcs",
+  title: "Inspect traffic between VPCs",
+  goal: `The security team wants everything between the VPCs app and data to go through the firewall between-vpcs. It's ready, in a VPC of its own on the transit gateway hub, but nothing goes through it yet. Send the traffic there in both directions, keep app-1 (${FW.appIp}) working with the database on db-1 (${FW.dbIp}, TCP 5432), and have the firewall block SSH from app to data.`,
+  hint: "Follow the packet, then follow the reply. A firewall that keeps track of connections has to see both, at the same endpoint. app-1 is in eu-west-2a and db-1 in eu-west-2b, and the firewall has an endpoint in each. The inspection VPC's own route tables are right.",
+  doneText: "Everything between app and data goes through the firewall, both ways and by the same endpoint, and SSH from app to data is blocked there. Give the next VPC the same treatment: associate its attachment with spokes, and let it propagate to after-inspection only.",
+  template: inspectLab,
+  steps: [
+    {
+      id: "see-direct", title: "See app reach the database",
+      todo: `Open app-1's Terminal and run nc -zv ${FW.dbIp} 5432. Then look at the path on the map.`,
+      why: "It works, and the path goes from app straight to data. The inspection VPC isn't part of it, so the firewall never sees this connection.",
+      link: awsHref("instances", FW.app, "terminal"), linkLabel: "Open app-1's terminal",
+      done: (c) => c.visited.includes(`pass:${FW.app}:${FW.dbIp}:tcp-5432`),
+    },
+    {
+      id: "read-table", title: "Find the way around the firewall",
+      todo: "Open the Routes tab of spokes, the transit gateway route table that app and data are both associated with.",
+      why: "app and data propagate their CIDR blocks to it, so each has a direct route to the other. The inspection VPC uses the other table, after-inspection, which knows the way to both. That's what a packet needs once the firewall has let it through.",
+      link: awsHref("tgwroutetables", FW.spokesTable, "routes"), linkLabel: "Open spokes",
+      done: (c) => c.visited.includes(`tgwroutetables/${FW.spokesTable}/routes`),
+    },
+    {
+      id: "add-default", title: "Give it a route to the firewall",
+      todo: "In spokes, create a static route for 0.0.0.0/0 to the attachment of inspection.",
+      why: "Nothing changes yet: the propagated routes are more specific, so they still win. That makes this a safe first move, because no address is without a route at any moment.",
+      link: awsHref("tgwroutetables", FW.spokesTable, "routes"), linkLabel: "Open spokes' routes",
+      done: (c) => bothWays(knowsInspection)(c.t),
+    },
+    {
+      id: "close-direct", title: "Take the direct routes away",
+      todo: "On the Propagations tab of spokes, delete the propagation of app and the one of data.",
+      why: "Both, or the firewall sees one direction only and the connection breaks. With the direct routes gone, all that's left is 0.0.0.0/0, to the firewall. Leave the propagations to after-inspection alone.",
+      link: awsHref("tgwroutetables", FW.spokesTable, "propagations"), linkLabel: "Open spokes' propagations",
+      done: (c) => bothWays(sentToFirewall)(c.t),
+    },
+    {
+      id: "see-zones", title: "See the database stop answering",
+      todo: `Run nc -zv ${FW.dbIp} 5432 on app-1 again, and read the explanation.`,
+      why: "The routes are right and it still times out. A transit gateway tries to keep traffic in the zone it came from: the request goes to the firewall endpoint in eu-west-2a, and the reply, from db-1's zone, to the one in eu-west-2b. That one never saw the request.",
+      link: awsHref("instances", FW.app, "terminal"), linkLabel: "Open app-1's terminal",
+      // Whoever turned on appliance mode first can't see this any more.
+      done: (c) => c.visited.includes(`other-zone:${FW.app}:${FW.dbIp}:tcp-5432`) || (applianceMode(c.t) && wentThroughFirewall(c)),
+    },
+    {
+      id: "appliance-mode", title: "Keep both directions in one zone",
+      todo: "On the attachment of inspection, turn on Appliance mode support and save.",
+      why: "The transit gateway now picks one zone of the inspection VPC for each connection and uses it for the reply too. AWS requires it on the attachment of a VPC with firewall endpoints in several zones. It's off unless you ask for it, and connections within one zone work without it, so it's easy to miss. app and data don't need it.",
+      link: awsHref("tgwattachments", FW.inspectionAttachment, "subnets"), linkLabel: "Open inspection's attachment",
+      done: (c) => applianceMode(c.t),
+    },
+    {
+      id: "prove-it", title: "Prove it goes through the firewall",
+      todo: `Run nc -zv ${FW.dbIp} 5432 on app-1 once more. The map now shows the detour.`,
+      why: "The connection passes the transit gateway twice: once on the way to the firewall, by the table spokes, and once on the way from it, by after-inspection.",
+      link: awsHref("instances", FW.app, "terminal"), linkLabel: "Open app-1's terminal",
+      done: (c) => applianceMode(c.t) && bothWays(sentToFirewall)(c.t) && wentThroughFirewall(c),
+    },
+    {
+      id: "block-ssh", title: "Block SSH",
+      todo: "In the rule group app-to-data, add a rule: Drop, TCP, source 10.110.0.0/16, destination 10.120.0.0/16, destination port 22. Leave the source port at ANY.",
+      why: "The group already passes TCP 5432, but that never kept anything else out. This policy uses action order, where traffic that no rule matches passes too. Only a drop or reject rule blocks something.",
+      link: awsHref("rulegroups", FW.rules, "rules"), linkLabel: "Open app-to-data's rules",
+      done: (c) => !policyLetsIn(c.t, 22) && policyLetsIn(c.t, 5432),
+    },
+    {
+      id: "prove-block", title: "Prove SSH is blocked",
+      todo: `Run nc -zv ${FW.dbIp} 22 on app-1. Try 5432 again too: it still works.`,
+      why: "db-1 listens on port 22 and its security group lets all of 10.0.0.0/8 in, so it's the firewall that stops this, as the explanation says.",
+      link: awsHref("instances", FW.app, "terminal"), linkLabel: "Open app-1's terminal",
+      done: (c) => c.visited.includes(`fail-at:network-firewall:${FW.app}:${FW.dbIp}:tcp-22`),
+    },
+  ],
+};
+
+export const AWS_LABS: AwsLab[] = [NAT_LAB, PEERING_LAB, ACL_LAB, S3_LAB, RESOLVER_LAB, ALB_LAB, TGW_LAB, INSPECT_LAB];
 /** The first lab stands in for one that doesn't exist, such as one in a damaged save. */
 export const awsLabById = (id: string | undefined): AwsLab => AWS_LABS.find((l) => l.id === id) ?? AWS_LABS[0];
