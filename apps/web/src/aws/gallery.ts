@@ -1,6 +1,6 @@
 // Starting points for the AWS sandbox. "Reset sandbox" goes back to the one it started from.
 import { aws } from "@packetwalk/engine";
-import { aclTemplate, albTemplate, inspectTemplate, peeringTemplate, publicPrivateTemplate, resolverTemplate, s3Template, tgwTemplate } from "./templates";
+import { aclTemplate, albTemplate, inspectTemplate, peeringTemplate, publicPrivateTemplate, resolverTemplate, s3Template, tgwTemplate, vpnTemplate } from "./templates";
 
 export interface AwsGalleryTemplate { id: string; title: string; description: string; build: () => aws.AwsTopology }
 
@@ -33,6 +33,10 @@ export const AWS_GALLERY: AwsGalleryTemplate[] = [
   {
     id: "central-inspection", title: "Traffic between VPCs through a firewall", build: inspectTemplate,
     description: "app and data reach each other only through AWS Network Firewall in an inspection VPC, by way of a transit gateway. app-1 reaches db-1 on TCP 5432, and the firewall drops TCP 22. Turn off appliance mode on inspection's attachment and see what breaks.",
+  },
+  {
+    id: "vpn-branch", title: "A branch over a Site-to-Site VPN", build: vpnTemplate,
+    description: "A branch with two networks reaches orders-1 on TCP 443 through a virtual private gateway, with static routing and route propagation. Open the customer gateway's Test from on premises tab, then take one tunnel down, and then the other.",
   },
   {
     id: "network-acl", title: "Private subnet behind a network ACL", build: aclTemplate,

@@ -134,6 +134,13 @@ export const AWS_LAB_GROUPS: LabGroup[] = [
       { id: "aws-inspect-between-vpcs", level: "Advanced", skill: "A central firewall, routes in both directions, and appliance mode", pair: "force-through-firewall" },
     ],
   },
+  {
+    id: "aws-hybrid", title: "Connecting your own sites", icon: "i-vgw",
+    blurb: "Join offices and data centres to your VPCs, and find out which direction is missing a route.",
+    labs: [
+      { id: "aws-vpn-branch", level: "Intermediate", skill: "Site-to-Site VPN: route propagation and static IP prefixes", pair: "vpn-branch" },
+    ],
+  },
 ];
 
 /** The lab in the other cloud that teaches the same idea, whichever side is asked. */

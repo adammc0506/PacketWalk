@@ -281,7 +281,8 @@
     "The VPC can't resolve on-premises names",
     "Every target is unhealthy behind the ALB",
     "Keep dev apart from prod",
-    "Inspect traffic between VPCs"
+    "Inspect traffic between VPCs",
+    "The branch can't reach the VPC"
   ],
   "awsLabsWithoutPair": [
     "S3 traffic still goes through the NAT",
@@ -296,6 +297,7 @@
     "Web servers behind an Application Load Balancer",
     "Dev and prod apart, with shared services",
     "Traffic between VPCs through a firewall",
+    "A branch over a Site-to-Site VPN",
     "Private subnet behind a network ACL"
   ],
   "awsMenu": [

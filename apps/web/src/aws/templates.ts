@@ -368,3 +368,39 @@ export const inspectLab = () => throughInspection({ propagatingIds: [id("tgw-att
 export const inspectTemplate = () => throughInspection({ propagatingIds: [], routes: [{ destination: everywhere, attachmentId: INSPECT_LAB_IDS.inspectionAttachment }] }, true, [
   { sid: 2, action: "DROP", protocol: "TCP", source: "10.110.0.0/16", sourcePort: "ANY", direction: "FORWARD", destination: "10.120.0.0/16", destinationPort: "22" },
 ]);
+
+/** Ids and addresses in the lab "The branch can't reach the VPC". The two hosts are on premises, so their ids are PacketWalk's own. */
+export const VPN_LAB_IDS = {
+  vpc: id("vpc", "5a0"), subnet: id("subnet", "5a1"), mainTable: id("rtb", "5a0"), privateTable: id("rtb", "5a1"), vgw: id("vgw", "5a0"), cgw: id("cgw", "5a0"), vpn: id("vpn", "5a0"),
+  orders: id("i", "5a1"), office: id("host", "5a1"), till: id("host", "5a2"), ordersIp: "10.130.1.10", officeIp: "192.168.10.20", tillIp: "192.168.20.20",
+};
+
+/**
+ * A VPC and a branch with two networks, joined by a VPN connection with static routing. Everything on the way in is right: both tunnels are up, the branch's device knows the VPC and the security group lets the branch in.
+ * orders-1's subnet is associated with a route table of its own, not with the main one, "explicitly associate each new subnet that you create with one of the custom route tables you've created":
+ * https://docs.aws.amazon.com/vpc/latest/userguide/subnet-route-tables.html
+ * The arguments are what the lab changes: the route tables with route propagation, and the connection's static IP prefixes.
+ */
+function branchOverVpn(propagatingTables: string[], staticRoutes: string[]): aws.AwsTopology {
+  const L = VPN_LAB_IDS;
+  const t = smallVpc("5a", "10.130", "orders", "orders-1", 443, [{ id: id("sgr", "5a11"), protocol: "tcp", from: 443, to: 443, peer: { cidr: "192.168.0.0/16" } }]);
+  const table = (end: string, name: string): aws.RouteTable => ({ ...named("rtb", end, name), vpcId: L.vpc, routes: [], ...(propagatingTables.includes(id("rtb", end)) ? { propagatingVgwIds: [L.vgw] } : {}) });
+  return {
+    ...t, routeTables: [table("5a0", "orders-main"), table("5a1", "orders-private")], subnets: t.subnets.map((s) => ({ ...s, routeTableId: L.privateTable })),
+    vpnGateways: [{ ...named("vgw", "5a0", "orders-vgw"), amazonSideAsn: aws.DEFAULT_AMAZON_ASN, vpcId: L.vpc }],
+    customerGateways: [{
+      ...named("cgw", "5a0", "branch"), ipAddress: "198.51.100.77", bgpAsn: aws.DEFAULT_CUSTOMER_ASN,
+      site: { cidrs: ["192.168.10.0/24", "192.168.20.0/24"], hosts: [{ id: L.office, name: "office-1", ip: L.officeIp, listening: [] }, { id: L.till, name: "till-1", ip: L.tillIp, listening: [] }] },
+    }],
+    vpnConnections: [{
+      ...named("vpn", "5a0", "to-branch"), customerGatewayId: L.cgw, vpnGatewayId: L.vgw, staticRoutesOnly: true, staticRoutes, deviceRoutes: ["10.130.0.0/16"],
+      tunnels: [{ outsideIp: "203.0.113.30", insideCidr: "169.254.10.0/30", up: true }, { outsideIp: "203.0.113.31", insideCidr: "169.254.10.4/30", up: true }],
+    }],
+  };
+}
+
+/** Route propagation is on in the main route table, which orders-1's subnet doesn't use, and the connection has one of the branch's two blocks. */
+export const vpnLab = () => branchOverVpn([VPN_LAB_IDS.mainTable], ["192.168.10.0/24"]);
+
+/** The same network, finished: "Select the route table that's associated with the subnet", and "specify each IP prefix for the private network of your VPN connection" (https://docs.aws.amazon.com/vpn/latest/s2svpn/SetUpVPNConnections.html). */
+export const vpnTemplate = () => branchOverVpn([VPN_LAB_IDS.mainTable, VPN_LAB_IDS.privateTable], ["192.168.10.0/24", "192.168.20.0/24"]);

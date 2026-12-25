@@ -1,8 +1,8 @@
 // The AWS labs: their steps, and what ticks each one. No React here, so the engine's tests can play them.
-import { aws } from "@packetwalk/engine";
+import { aws, cidrContains } from "@packetwalk/engine";
 import type { LabStepText, LabText } from "../shared/labSteps";
 import { awsHref } from "../shared/nav";
-import { ACL_LAB_IDS as ACL, aclLab, ALB_LAB_IDS as ALB, albLab, INSPECT_LAB_IDS as FW, inspectLab, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, RESOLVER_LAB_IDS as RES, resolverLab, S3_LAB_IDS as S3, s3Lab, TGW_LAB_IDS as TGW, tgwLab } from "./templates";
+import { ACL_LAB_IDS as ACL, aclLab, ALB_LAB_IDS as ALB, albLab, INSPECT_LAB_IDS as FW, inspectLab, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, RESOLVER_LAB_IDS as RES, resolverLab, S3_LAB_IDS as S3, s3Lab, TGW_LAB_IDS as TGW, tgwLab, VPN_LAB_IDS as VPN, vpnLab } from "./templates";
 
 export interface AwsLabContext {
   t: aws.AwsTopology;
@@ -657,6 +657,89 @@ export const INSPECT_LAB: AwsLab = {
   ],
 };
 
-export const AWS_LABS: AwsLab[] = [NAT_LAB, PEERING_LAB, ACL_LAB, S3_LAB, RESOLVER_LAB, ALB_LAB, TGW_LAB, INSPECT_LAB];
+/** orders-1's subnet sends this address to a virtual private gateway that knows a way there, by whichever kind of route. */
+function overVpn(t: aws.AwsTopology, ip: string): boolean {
+  const subnet = t.subnets.find((s) => s.id === VPN.subnet);
+  const effective = subnet && aws.effectiveRoutes(t, subnet);
+  const target = effective && aws.matchRoute(effective.routes, ip)?.target;
+  return target?.type === "vpn-gateway" && aws.vpnGatewayRoutes(t, target.id).some((r) => cidrContains(r.destination, ip));
+}
+const reachedOrders = (c: AwsLabContext, host: string) => c.visited.includes(`pass:${host}:${VPN.ordersIp}:tcp-443`);
+
+/*
+ * What the steps say comes from these pages in https://docs.aws.amazon.com/:
+ * vpn/latest/s2svpn/SetUpVPNConnections.html ("Select the route table that's associated with the subnet"; "the static IP prefixes that you specify for your VPN configuration are propagated to the route table when the status of the VPN connection is UP"; "specify each IP prefix"),
+ * vpn/latest/s2svpn/vpn-route-priority.html ("Only IP prefixes that are known to the virtual private gateway, whether through BGP advertisements or a static route entry, can receive traffic from your VPC"),
+ * vpn/latest/s2svpn/vpn-edit-static-routes.html, vpn/latest/s2svpn/vpn-static-dynamic.html ("the device uses BGP to advertise its routes to the virtual private gateway") and
+ * vpc/latest/userguide/subnet-route-tables.html ("When a subnet does not have an explicit routing table associated with it, the main routing table is used by default").
+ */
+export const VPN_LAB: AwsLab = {
+  id: "aws-vpn-branch",
+  title: "The branch can't reach the VPC",
+  goal: `A Site-to-Site VPN joins a branch to the VPC orders. Both tunnels are up, but nobody at the branch gets an answer from orders-1 (${VPN.ordersIp}, TCP 443). Make it work for office-1 (${VPN.officeIp}) in the office, and for till-1 (${VPN.tillIp}) on the shop floor.`,
+  hint: "A tunnel that's up says nothing about routes. The request and the reply each need one, and in the VPC it's the route table of orders-1's own subnet that counts. With static routing, AWS only knows the branch's networks that somebody typed in.",
+  doneText: "Both of the branch's networks reach orders-1. Route propagation is on in the route table that the subnet uses, and the connection lists every block at the branch. With dynamic routing (BGP) the branch's device would advertise its blocks by itself, so a new one there needs no change to the connection. Route propagation has to be on either way.",
+  template: vpnLab,
+  steps: [
+    {
+      id: "see-failure", title: "See the branch get no answer",
+      todo: `On the customer gateway branch, open Test from on premises. Test from office-1 to ${VPN.ordersIp}, TCP 443, and read the steps.`,
+      why: "The request goes through the tunnel and arrives at orders-1. It's the reply that gets lost, in the VPC. From the branch both look the same: no answer.",
+      link: awsHref("customergateways", VPN.cgw, "test"), linkLabel: "Test from the branch",
+      done: (c) => c.visited.includes(`test:${VPN.office}:${VPN.ordersIp}`),
+    },
+    {
+      id: "read-tunnels", title: "Rule out the tunnels",
+      todo: "Open the Tunnel details tab of the VPN connection to-branch.",
+      why: "Both tunnels are up, so the VPN itself works. That's the first thing to check when a site can't connect, and here it isn't the cause.",
+      link: awsHref("vpnconnections", VPN.vpn, "tunnels"), linkLabel: "Open to-branch's tunnels",
+      done: (c) => c.visited.includes(`vpnconnections/${VPN.vpn}/tunnels`),
+    },
+    {
+      id: "read-routes", title: "Read the routes orders-1 uses",
+      todo: "Open the Routes tab of orders-private, the route table that orders-1's subnet is associated with.",
+      why: `It has the local route only, so a reply to ${VPN.officeIp} has nowhere to go. Someone did turn on route propagation, but in orders-main, the VPC's main route table. A subnet with a route table of its own doesn't use that one.`,
+      link: awsHref("routetables", VPN.privateTable, "routes"), linkLabel: "Open orders-private",
+      done: (c) => c.visited.includes(`routetables/${VPN.privateTable}/routes`),
+    },
+    {
+      id: "propagate", title: "Let the VPN's routes into that table",
+      todo: "On the Route propagation tab of orders-private, turn on propagation from orders-vgw. Then look at its Routes tab.",
+      why: "The connection's static IP prefixes now appear in the table by themselves while the connection is up. You could also add the route by hand, but then every later change has to be made twice.",
+      link: awsHref("routetables", VPN.privateTable, "propagation"), linkLabel: "Open orders-private's propagation",
+      done: (c) => overVpn(c.t, VPN.officeIp),
+    },
+    {
+      id: "prove-office", title: "Test from the office again",
+      todo: `Test from office-1 to ${VPN.ordersIp}, TCP 443, once more.`,
+      why: "The reply now takes the propagated route for 192.168.10.0/24 to the virtual private gateway, and goes back through the tunnel.",
+      link: awsHref("customergateways", VPN.cgw, "test"), linkLabel: "Test from the branch",
+      done: (c) => reachedOrders(c, VPN.office),
+    },
+    {
+      id: "see-till", title: "Now try the shop floor",
+      todo: `On the same tab, choose till-1 under From and test ${VPN.ordersIp}, TCP 443.`,
+      why: `Same branch, same tunnel, and still no answer. ${VPN.tillIp} isn't in 192.168.10.0/24, and that's the only block that was propagated.`,
+      link: awsHref("customergateways", VPN.cgw, "test"), linkLabel: "Test from the branch",
+      done: (c) => c.visited.includes(`test:${VPN.till}:${VPN.ordersIp}`),
+    },
+    {
+      id: "add-prefix", title: "Tell AWS about the other network",
+      todo: "On the Static routes tab of to-branch, add 192.168.20.0/24 on a line of its own, and save. Keep 192.168.10.0/24.",
+      why: "With static routing the virtual private gateway only knows the prefixes listed here, and drops what's for any other. So a route in the route table alone wouldn't be enough. Because propagation is on, the new prefix gets there without another step.",
+      link: awsHref("vpnconnections", VPN.vpn, "routes"), linkLabel: "Open to-branch's static routes",
+      done: (c) => overVpn(c.t, VPN.officeIp) && overVpn(c.t, VPN.tillIp),
+    },
+    {
+      id: "prove-it", title: "Prove the shop floor works too",
+      todo: `Test from till-1 to ${VPN.ordersIp}, TCP 443, again. Then look at the path on the map.`,
+      why: "The branch's device already sent all of 10.130.0.0/16 into the tunnel, and the security group already let in 192.168.0.0/16. Only the way back was missing.",
+      link: awsHref("customergateways", VPN.cgw, "test"), linkLabel: "Test from the branch",
+      done: (c) => reachedOrders(c, VPN.till),
+    },
+  ],
+};
+
+export const AWS_LABS: AwsLab[] = [NAT_LAB, PEERING_LAB, ACL_LAB, S3_LAB, RESOLVER_LAB, ALB_LAB, TGW_LAB, INSPECT_LAB, VPN_LAB];
 /** The first lab stands in for one that doesn't exist, such as one in a damaged save. */
 export const awsLabById = (id: string | undefined): AwsLab => AWS_LABS.find((l) => l.id === id) ?? AWS_LABS[0];

@@ -1376,9 +1376,23 @@ async function awsLabs(browser) {
       },
       () => type("nc -zv 10.120.1.10 22"),
     ],
+    "The branch can't reach the VPC": [
+      () => submit("Test connection"),
+      () => {},
+      () => {},
+      async () => {
+        await main.getByRole("checkbox", { name: /^Propagate from orders-vgw/ }).check();
+        await go(s, "#/aws/routetables/rtb-000000000000005a1/routes");
+        check(await until(async () => (await main.locator("tbody tr", { hasText: "192.168.10.0/24" }).getByText("By route propagation").count()) === 1), label("the static prefix is propagated to the subnet's table"));
+      },
+      () => submit("Test connection"),
+      async () => { await pick("From", "till-1"); await submit("Test connection"); },
+      async () => { await main.locator("form textarea").fill("192.168.10.0/24\n192.168.20.0/24"); await submit("Save changes"); },
+      async () => { await pick("From", "till-1"); await submit("Test connection"); check(await until(async () => (await main.locator(".banner.ok").innerText().catch(() => "")).startsWith("Reachable")), label("till-1 reaches orders-1")); },
+    ],
   };
   /** Subnets in each lab's network and each gallery template: two, unless it's listed here. */
-  const SUBNETS = { "Every target is unhealthy behind the ALB": 4, "Web servers behind an Application Load Balancer": 4, "Peer two VPCs": 3, "The VPC can't resolve on-premises names": 3, "Names from another network's DNS server": 3, "Three VPCs, two peering connections": 3, "Keep dev apart from prod": 3, "Dev and prod apart, with shared services": 3, "Inspect traffic between VPCs": 6, "Traffic between VPCs through a firewall": 6 };
+  const SUBNETS = { "Every target is unhealthy behind the ALB": 4, "Web servers behind an Application Load Balancer": 4, "Peer two VPCs": 3, "The VPC can't resolve on-premises names": 3, "Names from another network's DNS server": 3, "Three VPCs, two peering connections": 3, "Keep dev apart from prod": 3, "Dev and prod apart, with shared services": 3, "Inspect traffic between VPCs": 6, "Traffic between VPCs through a firewall": 6, "The branch can't reach the VPC": 1, "A branch over a Site-to-Site VPN": 1 };
   check(JSON.stringify(Object.keys(PLAY)) === JSON.stringify(expected.awsLabs), label("every lab is played"));
   await go(s, "#/aws");
   for (const [n, title] of expected.awsLabs.entries()) {
@@ -1434,7 +1448,7 @@ async function awsLabs(browser) {
   await button("Labs").click();
   await go(s, "#/aws/vpcs");
   // The last lab's own VPCs.
-  check((await main.locator("tbody tr").count()) === 3 && (await main.locator("tbody tr", { hasText: "10.120.0.0/16" }).count()) === 1, label("the lab's network is kept while the sandbox changes"));
+  check((await main.locator("tbody tr").count()) === 1 && (await main.locator("tbody tr", { hasText: "10.130.0.0/16" }).count()) === 1, label("the lab's network is kept while the sandbox changes"));
   check((await azureLab()) === azureBefore, label("the Azure lab is untouched"));
   // The welcome page starts the first AWS lab.
   await go(s, "#/welcome");

@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { aws } from "../../src";
 import { AWS_GALLERY } from "../../../../apps/web/src/aws/gallery";
-import { ACL_LAB, ALB_LAB, AWS_LABS, INSPECT_LAB, NAT_LAB, PEERING_LAB, RESOLVER_LAB, S3_LAB, TGW_LAB, type AwsLab } from "../../../../apps/web/src/aws/labs";
+import { ACL_LAB, ALB_LAB, AWS_LABS, INSPECT_LAB, NAT_LAB, PEERING_LAB, RESOLVER_LAB, S3_LAB, TGW_LAB, VPN_LAB, type AwsLab } from "../../../../apps/web/src/aws/labs";
 import { httpMark, lookupMark, testMarks } from "../../../../apps/web/src/aws/lastTest";
 import { newSandbox, parseSandbox, parseTopology } from "../../../../apps/web/src/aws/saves";
-import { ACL_LAB_IDS as ACL, aclLab, aclTemplate, ALB_LAB_IDS as ALB, albLab, albTemplate, INSPECT_LAB_IDS as FW, inspectLab, inspectTemplate, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, peeringTemplate, publicPrivateTemplate, RESOLVER_LAB_IDS as RES, resolverLab, resolverTemplate, S3_LAB_IDS as S3, s3Lab, s3Template, TGW_LAB_IDS as TGW, tgwLab, tgwTemplate } from "../../../../apps/web/src/aws/templates";
+import { ACL_LAB_IDS as ACL, aclLab, aclTemplate, ALB_LAB_IDS as ALB, albLab, albTemplate, INSPECT_LAB_IDS as FW, inspectLab, inspectTemplate, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, peeringTemplate, publicPrivateTemplate, RESOLVER_LAB_IDS as RES, resolverLab, resolverTemplate, S3_LAB_IDS as S3, s3Lab, s3Template, TGW_LAB_IDS as TGW, tgwLab, tgwTemplate, VPN_LAB_IDS as VPN, vpnLab, vpnTemplate } from "../../../../apps/web/src/aws/templates";
 import { AWS_LAB_ORDER } from "../../../../apps/web/src/shared/labCatalogue";
 import { progress } from "../../../../apps/web/src/shared/labSteps";
 
@@ -595,5 +595,87 @@ describe("lab: inspect traffic between VPCs", () => {
     const off = aws.modifyVpcAttachment(t, FW.inspectionAttachment, { applianceMode: false });
     if (off.error) throw new Error(off.error.code);
     expect(ok(off.topology, DB)).toBe(false);
+  });
+});
+
+describe("lab: the branch can't reach the VPC", () => {
+  const ids = VPN_LAB.steps.map((s) => s.id);
+  /** What the customer gateway's "Test from on premises" tab does. */
+  const from = (p: Player, host: string) => {
+    const request: aws.AwsWalkRequest = { source: host, destinationIp: VPN.ordersIp, protocol: "tcp", port: 443 };
+    const trace = aws.walk(p.t, request);
+    p.visited.push(...testMarks({ request, trace }));
+    return trace;
+  };
+  const propagate = (p: Player, table: string = VPN.privateTable) => p.act(aws.setVgwRoutePropagation(p.t, table, VPN.vgw, true));
+  const prefixes = (p: Player, ...cidrs: string[]) => p.act(aws.setVpnStaticRoutes(p.t, VPN.vpn, cidrs));
+
+  it("starts with requests that arrive and replies that have no route, for both of the branch's networks", () => {
+    const p = new Player(VPN_LAB);
+    for (const host of [VPN.office, VPN.till]) expect(from(p, host).steps.at(-1)).toMatchObject({ kind: "route-table", verdict: "fail", reply: true });
+    expect(p.t.vpnConnections[0].tunnels.every((n) => n.up)).toBe(true);
+  });
+
+  it("can be played to the end, one step at a time", () => {
+    const p = new Player(VPN_LAB);
+    const done = (n: number) => expect(p.ticked).toEqual(ids.slice(0, n));
+    expect(from(p, VPN.office).ok).toBe(false); done(1);
+    p.open(`vpnconnections/${VPN.vpn}/tunnels`); done(2);
+    p.open(`routetables/${VPN.privateTable}/routes`); done(3);
+    propagate(p); done(4);
+    expect(from(p, VPN.office).ok).toBe(true); done(5);
+    expect(from(p, VPN.till).steps.at(-1)).toMatchObject({ kind: "route-table", reply: true }); done(6);
+    prefixes(p, "192.168.10.0/24", "192.168.20.0/24"); done(7);
+    expect(from(p, VPN.till).ok).toBe(true); done(8);
+    expect(progress(VPN_LAB, p).complete).toBe(true);
+    // The network that comes out is the gallery's.
+    expect(p.t).toEqual(vpnTemplate());
+  });
+
+  it("the main route table has the route, and it's no use to a subnet with a table of its own", () => {
+    const t = vpnLab();
+    const main = t.routeTables.find((r) => r.id === t.vpcs[0].mainRouteTableId)!;
+    expect(aws.propagatedRoutes(t, main).map((r) => r.destination)).toEqual(["192.168.10.0/24"]);
+    // Letting the subnet use the main table is a fix too.
+    const p = new Player(VPN_LAB);
+    p.act(aws.associateRouteTable(p.t, VPN.subnet, undefined));
+    expect(p.ticked).toEqual(["propagate"]);
+  });
+
+  it("a route by hand works for the block the gateway knows, and isn't enough for the other", () => {
+    const p = new Player(VPN_LAB);
+    p.act(aws.createRoute(p.t, VPN.privateTable, { destination: "192.168.0.0/16", gatewayId: VPN.vgw }));
+    expect(p.ticked).toEqual(["propagate"]);
+    expect(from(p, VPN.office).ok).toBe(true);
+    expect(from(p, VPN.till).steps.at(-1)).toMatchObject({ kind: "vpn-gateway", reply: true });
+    expect(p.ticked).not.toContain("add-prefix");
+  });
+
+  it("one prefix for the whole branch works, and replacing one block by the other doesn't", () => {
+    const whole = new Player(VPN_LAB);
+    propagate(whole); prefixes(whole, "192.168.0.0/16");
+    expect([from(whole, VPN.office).ok, from(whole, VPN.till).ok]).toEqual([true, true]);
+    const swapped = new Player(VPN_LAB);
+    propagate(swapped); prefixes(swapped, "192.168.20.0/24");
+    expect(swapped.ticked).not.toContain("add-prefix");
+    expect(from(swapped, VPN.office).ok).toBe(false);
+  });
+
+  it("a connection with BGP instead finishes it as well, as the last text says", () => {
+    const p = new Player(VPN_LAB);
+    propagate(p);
+    p.act(aws.deleteVpnConnection(p.t, VPN.vpn));
+    const vpn = p.act(aws.createVpnConnection(p.t, { customerGatewayId: VPN.cgw, vpnGatewayId: VPN.vgw }));
+    p.act(aws.setTunnels(p.t, vpn, [true, true]));
+    expect([from(p, VPN.office).ok, from(p, VPN.till).ok]).toEqual([true, true]);
+    expect(p.ticked).toContain("add-prefix");
+  });
+
+  it("the gallery's network keeps working on one tunnel, and stops without any", () => {
+    const p = new Player({ ...VPN_LAB, template: vpnTemplate });
+    p.act(aws.setTunnels(p.t, VPN.vpn, [false, true]));
+    expect([from(p, VPN.office).ok, from(p, VPN.till).ok]).toEqual([true, true]);
+    p.act(aws.setTunnels(p.t, VPN.vpn, [false, false]));
+    expect(from(p, VPN.office).ok).toBe(false);
   });
 });

@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 6.1c by 6cdab2 at 2026-12-25T17:42:58Z
+Claim: none
 
 ## Claiming a step
 
@@ -211,7 +211,7 @@ Vendor docs, for every step:
 - [x] **6.1a Site-to-Site VPN on a virtual private gateway.** (6.1 was split.) Customer gateways with a simulated on-premises network, virtual private gateways, connections with two tunnels, static or BGP, route propagation into VPC
   route tables, tests both ways.
 - [x] **6.1b VPN on a transit gateway.** A VPN connection as a transit gateway attachment: association, propagation (BGP only; static routes by hand), the walk in both directions between on premises and several VPCs, and ECMP.
-- [ ] **6.1c Lab.** "The branch can't reach the VPC" (pairs with the Azure lab `vpn-branch`), with a gallery network.
+- [x] **6.1c Lab.** "The branch can't reach the VPC" (pairs with the Azure lab `vpn-branch`), with a gallery network.
 - [ ] **6.2 Direct Connect.** Connection, private and transit virtual interfaces, Direct Connect gateway, allowed prefixes, preference over VPN
   (verify). A gallery template with VPN as backup.
 
@@ -764,3 +764,10 @@ appliance mode scenarios and the propagation rule. The same code handles a firew
 - Not settled by the docs, so our choice, each with a comment: the zone where traffic from a VPN enters a VPC (the destination's own, if attached there); a static route to a connection that's down shows as a blackhole (from an answer on re:Post); which of two BGP connections with different ASNs wins (the older one); one ASN on both sides (refused as not simulated); whether blackhole routes are advertised (no).
 - Not simulated, and said in the step: traffic between two sites over a transit gateway, a firewall or NAT gateway between a VPN connection and a VPC, ECMP between two customer gateways (they're separate networks here), Reachability Analyzer to an address on premises. Attaching an existing connection to another gateway isn't there either.
 - For 6.1c: besides 6.1a's faults these work: no static route in the transit gateway's route table, no association, no propagation from the VPC into the VPN's table. For 6.2: a Direct Connect gateway attachment ranks between VPC and VPN in `tgwRoutesOf`.
+
+**6.1c Lab: The branch can't reach the VPC (2026-12-25).** `VPN_LAB` in `aws/labs.ts`, `vpnLab` and `vpnTemplate` in `aws/templates.ts` (`branchOverVpn`), a gallery network ("A branch over a Site-to-Site VPN"), paired with `vpn-branch`, in a new lab group `aws-hybrid`. Played in `labs.test.ts` and in the "aws labs" part of `regression.cjs`. No new engine rules or marks.
+- Two faults, both on the way back: route propagation is on in the main route table while the subnet has one of its own, and the static IP prefixes lack the branch's second network. Everything on the way in is right from the start.
+- Other fixes count too: the subnet back on the main table, a route by hand, one prefix for the whole branch, or a new connection with BGP. A route by hand to a prefix the gateway doesn't know doesn't, as in vpn-route-priority.html.
+- Whoever adds a lab after this one changes the last lab's block (10.130.0.0/16) and the number of VPCs (1) in `regression.cjs`. A label around a textarea has the textarea's text in its name for Playwright: use `form textarea`.
+- For 6.2: a Direct Connect lab or template belongs in `aws-hybrid`; `branchOverVpn` is a start for the one with VPN as backup.
+- Pages compared (docs.aws.amazon.com): vpn/latest/s2svpn SetUpVPNConnections, vpn-route-priority, vpn-edit-static-routes, vpn-static-dynamic; vpc/latest/userguide subnet-route-tables. Read with WebFetch, from copies up to six weeks old.
