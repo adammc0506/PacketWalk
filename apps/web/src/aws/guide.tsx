@@ -53,7 +53,7 @@ export function AwsGuideBar({ onHome }: { onHome: boolean }) {
 
 export function AwsSandboxCard() {
   const { topology: t, sandboxStartId, sandboxTemplates, startSandbox } = useAwsStore();
-  const start = sandboxTemplates ? { id: "", title: "your CloudFormation template" } : awsGalleryById(sandboxStartId);
+  const start = sandboxTemplates ? { id: "", title: sandboxTemplates.format === "terraform" ? "your Terraform configuration" : "your CloudFormation template" } : awsGalleryById(sandboxStartId);
   return (
     <section className="panel challenge">
       <div className="lab-head"><h2>Sandbox</h2></div>

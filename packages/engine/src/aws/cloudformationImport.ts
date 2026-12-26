@@ -3,9 +3,10 @@
 // A default isn't written here when the action has it already, with its page. Reading the template itself is in cfnTemplate.ts.
 import { ACCOUNT_ID } from "./accounts";
 import { createBucket, setBucketReader } from "./buckets";
-import { entry, evaluator, LeftOut, Properties, readTemplate, referencesIn, TemplateError, type Template, type TemplateParameter, type TemplateResource } from "./cfnTemplate";
+import { evaluator, readTemplate, referencesIn, type Template, type TemplateParameter, type TemplateResource } from "./cfnTemplate";
 import { bucketDomain, createDistribution, distributionArn, saveBehavior, saveOrigin, setDefaultBehavior, setDistributionEnabled, setDistributionWebAcl, bucketOrigin } from "./cloudfront";
 import { newUuid } from "./common";
+import { deployer, finished, randomPart, Refused, Stack, type Deployment, type Named, type ImportIssue, type ImportResult, type Made } from "./deployment";
 import { associateDxGateway, createDxConnection, createDxGateway, createPrivateVif, createTransitVif } from "./directConnect";
 import { associateDhcpOptions, createDhcpOptions, modifyVpcAttribute, NO_DHCP_OPTIONS, privateDnsName, publicDnsName } from "./dns";
 import { allowedMethods } from "./edge";
@@ -28,6 +29,7 @@ import { attachScp, createAccount, createOrganization, createOrganizationalUnit,
 import { acceptPeeringConnection, createPeeringConnection, setPeeringDnsResolution } from "./peering";
 import { createPrefixList } from "./prefixLists";
 import { associateResolverRule, createResolverEndpoint, createResolverRule } from "./resolver";
+import { entry, LeftOut, nodeSource, Properties, TemplateError } from "./properties";
 import { createResourceShare, enableOrganizationSharing } from "./resourceShares";
 import { createRoute, type TargetInput } from "./routeActions";
 import { addSecurityGroupRule, createSecurityGroup, type SecurityGroupRuleInput } from "./securityGroups";
@@ -39,53 +41,26 @@ import { createVpcEndpoint, policyDocument } from "./vpcEndpoints";
 import { attachVpnGateway, createCustomerGateway, createVpnConnection, createVpnGateway, setVgwRoutePropagation, setVpnStaticRoutes } from "./vpn";
 import { associateWebAcl, createIpSet, createWebAcl, managedRuleName, saveWebAclRule, WAF_STRING_MATCHES, WAF_TRANSFORMATIONS } from "./waf";
 
-export interface ImportIssue { /** Which file: absent for main.yaml. */ file?: string; line: number; message: string }
-export interface ImportResult { topology: AwsTopology; errors: ImportIssue[]; /** What was left out, filled in or can't be known from a template. */ notes: string[] }
-
-/** AWS said no. */
-class Refused extends Error {}
-/** It needs something that failed for a reason of its own, which is told there. */
-class Waiting extends Error {}
-
-/** A resource that was made: what `Ref` gives, and its attributes. `id`: its id here. */
-interface Made { ref: string; id?: string; attributes?: Record<string, () => string | string[] | undefined> }
-
-class Stack {
-  t = emptyTopology();
-  notes = new Set<string>();
-  /** What has to wait until everything is there. */
-  last: (() => void)[] = [];
-  /** What an ARN stands for here. */
-  byArn = new Map<string, string>();
-  /** Origin access controls, by id. */
-  controls = new Set<string>();
-  /** Turns ids into the names of the template. */
-  naming: ((message: string) => string)[] = [];
-
-  /** Do something, and give the new thing's id. */
-  act(action: (t: AwsTopology) => Result): string {
-    const r = action(this.t);
-    if (r.error) throw new Refused(`${r.error.code}: ${r.error.message}`);
-    this.t = r.topology;
-    return r.id ?? "";
-  }
-  tag(id: string, p: Properties, key = "Tags"): void {
-    const tags: Tag[] = p.each(key).map((x) => ({ key: x.need("Key"), value: x.text("Value") ?? "" }));
-    if (tags.length) this.act((t) => setTags(t, id, tags));
-  }
-  /** An id from an ARN, or what was given. */
-  id = (value: string): string => this.byArn.get(value) ?? value;
-  change<K extends keyof AwsTopology>(list: K, id: string, to: (x: AwsTopology[K] extends (infer R)[] ? R : never) => unknown): void {
-    this.t = { ...this.t, [list]: (this.t[list] as unknown as Resource[]).map((x) => (x.id === id ? to(x as never) : x)) };
-  }
-}
-
 /** "By default, CloudFormation generates a unique physical ID to name a resource. For example, [...] MyStack-MyBucket-abcdefghijk1": aws-properties-name.html. `most`: how long a name may be. */
-const generated = (r: TemplateResource, most = 60): string => `packetwalk-${r.id}`.slice(0, most - 13) + `-${newUuid().replace(/-/g, "").slice(0, 12)}`;
+const generated = (r: Named, most = 60): string => `packetwalk-${r.id}`.slice(0, most - 13) + `-${randomPart()}`;
 
-type Handler = (s: Stack, p: Properties, r: TemplateResource) => Made;
-const made = (id: string, attributes: Made["attributes"] = {}, ref = id): Made => ({ ref, id, attributes });
-const notSimulated = (what: string, line: number) => new LeftOut(what, line);
+/** `r` has the comments above a resource, which only matter for a few types. */
+export type Handler = (s: Stack, p: Properties, r: TemplateResource) => Made;
+export const made = (id: string, attributes: Made["attributes"] = {}, ref = id): Made => ({ ref, id, attributes });
+export const notSimulated = (what: string, line: number) => new LeftOut(what, line);
+
+/** A route in a table, and where it goes to. */
+export function addRoute(s: Stack, table: string, p: Properties): string {
+  const destination = p.text("DestinationCidrBlock");
+  if (!destination) throw notSimulated(`a route without ${p.called("DestinationCidrBlock")} (to a prefix list, or IPv6)`, p.line);
+  const keys = { GatewayId: "gatewayId", NatGatewayId: "natGatewayId", VpcPeeringConnectionId: "vpcPeeringConnectionId", TransitGatewayId: "transitGatewayId", VpcEndpointId: "vpcEndpointId" } as const;
+  const given = (Object.keys(keys) as (keyof typeof keys)[]).filter((k) => p.has(k));
+  if (!given.length) throw notSimulated(`a route to ${p.keys().filter((k) => !["RouteTableId", "DestinationCidrBlock"].includes(k)).map((k) => p.called(k))[0] ?? "nothing"}`, p.line);
+  // "You must also specify exactly one of the resources as the target" (-route.html).
+  if (given.length > 1) throw new TemplateError(`A route has one target, not ${given.map((k) => p.called(k)).join(" and ")}.`, p.line);
+  s.act((t) => createRoute(t, table, { destination, [keys[given[0]]]: p.need(given[0]) } as unknown as { destination: string } & TargetInput));
+  return destination;
+}
 
 const ec2: Record<string, Handler> = {
   VPC(s, p) {
@@ -100,7 +75,7 @@ const ec2: Record<string, Handler> = {
     return made(id, { VpcId: () => id, CidrBlock: () => vpc().cidrs[0], DefaultNetworkAcl: () => vpc().defaultNetworkAclId, DefaultSecurityGroup: () => s.t.securityGroups.find((g) => g.vpcId === id && g.name === "default")!.id });
   },
   VPCCidrBlock(s, p) {
-    if (!p.has("CidrBlock")) throw notSimulated("a block without CidrBlock (IPv6, or from IPAM)", p.line);
+    if (!p.has("CidrBlock")) throw notSimulated(`a block without ${p.called("CidrBlock")} (IPv6, or from IPAM)`, p.line);
     const vpc = p.need("VpcId"), cidr = p.need("CidrBlock");
     s.act((t) => associateVpcCidr(t, vpc, cidr));
     return { ref: `${vpc}|${cidr}` };
@@ -119,7 +94,7 @@ const ec2: Record<string, Handler> = {
   },
   VPCGatewayAttachment(s, p) {
     const vpc = p.need("VpcId"), igw = p.text("InternetGatewayId"), vgw = p.text("VpnGatewayId");
-    if (!igw && !vgw) throw new TemplateError("Give an InternetGatewayId or a VpnGatewayId.", p.line);
+    if (!igw && !vgw) throw new TemplateError(`Give an ${p.called("InternetGatewayId")} or a ${p.called("VpnGatewayId")}.`, p.line);
     if (igw) s.act((t) => attachInternetGateway(t, igw, vpc));
     if (vgw) s.act((t) => attachVpnGateway(t, vgw, vpc));
     return { ref: `${igw ? "IGW" : "VGW"}|${vpc}` };
@@ -133,14 +108,7 @@ const ec2: Record<string, Handler> = {
     return made(id, { RouteTableId: () => id });
   },
   Route(s, p) {
-    const table = p.need("RouteTableId"), destination = p.text("DestinationCidrBlock");
-    if (!destination) throw notSimulated("a route without DestinationCidrBlock (to a prefix list, or IPv6)", p.line);
-    const keys = { GatewayId: "gatewayId", NatGatewayId: "natGatewayId", VpcPeeringConnectionId: "vpcPeeringConnectionId", TransitGatewayId: "transitGatewayId", VpcEndpointId: "vpcEndpointId" } as const;
-    const given = (Object.keys(keys) as (keyof typeof keys)[]).filter((k) => p.has(k));
-    if (!given.length) throw notSimulated(`a route to ${p.keys().find((k) => !["RouteTableId", "DestinationCidrBlock"].includes(k)) ?? "nothing"}`, p.line);
-    // "You must also specify exactly one of the resources as the target" (-route.html).
-    if (given.length > 1) throw new TemplateError(`A route has one target, not ${given.join(" and ")}.`, p.line);
-    s.act((t) => createRoute(t, table, { destination, [keys[given[0]]]: p.need(given[0]) } as unknown as { destination: string } & TargetInput));
+    const table = p.need("RouteTableId"), destination = addRoute(s, table, p);
     return { ref: `${table}|${destination}`, attributes: { CidrBlock: () => destination } };
   },
   SubnetRouteTableAssociation(s, p) {
@@ -177,7 +145,7 @@ const ec2: Record<string, Handler> = {
     if (!vpc) throw new TemplateError("The property VpcId is missing. Without it AWS takes the default VPC, and PacketWalk has none.", p.line);
     // As with the main route table.
     const own = /^The default security group .* has changed rules\./m.test(r.comment) ? s.t.securityGroups.find((g) => g.vpcId === vpc && g.name === "default")?.id : undefined;
-    const name = p.text("GroupName") ?? generated(r), description = p.need("GroupDescription");
+    const name = s.named(p, "GroupName", r), description = p.need("GroupDescription");
     const id = own ?? s.act((t) => createSecurityGroup(t, { vpcId: vpc, name, description }));
     if (own) s.change("securityGroups", own, (g) => ({ ...g, inbound: [], outbound: [] }));
     for (const x of p.each("SecurityGroupIngress")) s.act((t) => addSecurityGroupRule(t, id, "inbound", ruleOf(x)));
@@ -204,7 +172,7 @@ const ec2: Record<string, Handler> = {
     if (!p.has("CidrBlock")) throw notSimulated("a rule without CidrBlock (IPv6)", p.line);
     // "Required if specifying 6 (TCP) or 17 (UDP)", and Icmp for 1 (-networkaclentry.html). The action refuses it when it's missing.
     const ports = p.inside("PortRange"), icmp = p.inside("Icmp"), action = p.choice("RuleAction", ["allow", "deny"]);
-    if (!action) throw new TemplateError("The property RuleAction is missing.", p.line);
+    if (!action) throw p.missing("RuleAction");
     s.act((t) => addNetworkAclEntry(t, acl, egress ? "outbound" : "inbound", { number, protocol: p.need("Protocol"), from: icmp ? icmp.number("Type") : ports?.number("From"), to: icmp ? icmp.number("Code") : ports?.number("To"), cidr: p.need("CidrBlock"), action }));
     return { ref: `${acl}|${number}|${egress}` };
   },
@@ -247,7 +215,7 @@ const ec2: Record<string, Handler> = {
     p.choice("Type", ["ipsec.1"]);
     const id = s.act((t) => createCustomerGateway(t, { ipAddress: p.need("IpAddress"), bgpAsn: p.number("BgpAsnExtended") ?? p.number("BgpAsn"), deviceName: p.text("DeviceName") }));
     s.tag(id, p);
-    s.notes.add("The networks behind customer gateways are simulated, so a template doesn't have them. Add their address blocks and servers on each customer gateway's page.");
+    s.notes.add(`The networks behind customer gateways are simulated, so ${s.where} doesn't have them. Add their address blocks and servers on each customer gateway's page.`);
     return made(id, { CustomerGatewayId: () => id });
   },
   VPNGateway(s, p) {
@@ -260,7 +228,7 @@ const ec2: Record<string, Handler> = {
     p.choice("Type", ["ipsec.1"]);
     const id = s.act((t) => createVpnConnection(t, { customerGatewayId: p.need("CustomerGatewayId"), vpnGatewayId: p.text("VpnGatewayId"), transitGatewayId: p.text("TransitGatewayId"), staticRoutesOnly: p.flag("StaticRoutesOnly") }));
     s.tag(id, p);
-    s.notes.add("The tunnels of VPN connections start down: the device on premises isn't in a template. Bring them up on each connection's page.");
+    s.notes.add(`The tunnels of VPN connections start down: the device on premises isn't in ${s.where}. Bring them up on each connection's page.`);
     return made(id, { VpnConnectionId: () => id });
   },
   VPNConnectionRoute(s, p) {
@@ -276,7 +244,7 @@ const ec2: Record<string, Handler> = {
   TransitGateway(s, p) {
     const on = (key: string) => { const v = p.choice(key, ["enable", "disable"]); return v && v === "enable"; };
     const asn = p.number("AmazonSideAsn");
-    if (asn !== undefined && asn !== 64512) throw notSimulated(`AmazonSideAsn ${asn}: transit gateways here always have 64512, the default`, p.lineOf("AmazonSideAsn"));
+    if (asn !== undefined && asn !== 64512) throw notSimulated(`${p.called("AmazonSideAsn")} ${asn}: transit gateways here always have 64512, the default`, p.lineOf("AmazonSideAsn"));
     const id = s.act((t) => createTransitGateway(t, { description: p.text("Description"), defaultAssociation: on("DefaultRouteTableAssociation"), defaultPropagation: on("DefaultRouteTablePropagation"), vpnEcmp: on("VpnEcmpSupport"), autoAccept: on("AutoAcceptSharedAttachments") }));
     s.tag(id, p);
     return made(id, { Id: () => id });
@@ -304,7 +272,7 @@ const ec2: Record<string, Handler> = {
   },
   TransitGatewayRoute(s, p) {
     const table = p.need("TransitGatewayRouteTableId"), destination = p.need("DestinationCidrBlock"), blackhole = p.flag("Blackhole"), attachmentId = p.text("TransitGatewayAttachmentId");
-    if (!attachmentId === !blackhole) throw new TemplateError("A route goes to an attachment, or it's a blackhole: give TransitGatewayAttachmentId, or Blackhole: true.", p.line);
+    if (!attachmentId === !blackhole) throw new TemplateError(`A route goes to an attachment, or it's a blackhole: give ${p.called("TransitGatewayAttachmentId")}, or ${p.called("Blackhole")} as true.`, p.line);
     s.act((t) => createTgwRoute(t, table, { destination, attachmentId }));
     return { ref: `${table}_${destination}` };
   },
@@ -322,29 +290,34 @@ const ec2: Record<string, Handler> = {
     s.tag(id, p);
     // Last, because a target has to be running when it's registered.
     if (/ is stopped in PacketWalk\./.test(r.comment)) s.last.push(() => s.act((t) => stopInstance(t, id)));
-    s.notes.add("What listens on an instance isn't in a template, so nothing does yet. Set the listening ports on each instance's page. A DNS server or web server answers are gone too.");
+    notListening(s);
     const i = () => s.t.instances.find((x) => x.id === id)!;
     return made(id, { InstanceId: () => id, PrivateIp: () => i().networkInterface.privateIp, PublicIp: () => publicIpOf(s.t, i()), PrivateDnsName: () => privateDnsName(i()), PublicDnsName: () => publicDnsName(s.t, i()), VpcId: () => s.t.subnets.find((x) => x.id === subnet)!.vpcId });
   },
-  VPCEndpoint(s, p) {
-    // "Default: Gateway" (-vpcendpoint.html).
-    const type = p.choice("VpcEndpointType", ["Gateway", "Interface"]) ?? "Gateway", name = p.need("ServiceName"), vpcId = p.need("VpcId");
-    const key = type === "Gateway" ? AWS_SERVICES.find((x) => x.serviceName === name)?.key : INTERFACE_SERVICES.find((k) => serviceOf(k).serviceName === name);
-    if (!key) throw notSimulated(`${type === "Gateway" ? "a gateway" : "an interface"} endpoint for ${name}`, p.lineOf("ServiceName"));
-    const policy = p.has("PolicyDocument") ? endpointPolicy(p.json("PolicyDocument"), p.lineOf("PolicyDocument")) : undefined;
-    if (type === "Gateway") {
-      const id = s.act((t) => createVpcEndpoint(t, { vpcId, service: key, routeTableIds: p.texts("RouteTableIds"), policy }));
-      s.tag(id, p);
-      return made(id, { Id: () => id });
-    }
-    const only = p.inside("DnsOptions")?.choice("PrivateDnsOnlyForInboundResolverEndpoint", ["OnlyInboundResolver", "AllResolvers"]), dns = p.flag("PrivateDnsEnabled");
-    // -vpcendpoint-dnsoptionsspecification.html has no default.
-    if (dns && key === "s3" && !only) throw notSimulated("private DNS for Amazon S3 without DnsOptions.PrivateDnsOnlyForInboundResolverEndpoint: AWS's documentation doesn't say what applies then", p.lineOf("PrivateDnsEnabled"));
-    const id = s.act((t) => createInterfaceEndpoint(t, { vpcId, service: key as InterfaceService, subnetIds: p.texts("SubnetIds"), securityGroupIds: p.texts("SecurityGroupIds"), privateDns: dns ? (only === "OnlyInboundResolver" ? "inbound-only" : "all") : undefined, policy }));
-    s.tag(id, p);
-    return made(id, { Id: () => id, NetworkInterfaceIds: () => { const e = s.t.vpcEndpoints.find((x) => x.id === id)!; return e.type === "interface" ? e.interfaces.map((n) => n.id) : []; } });
-  },
+  VPCEndpoint: (s, p) => vpcEndpoint(s, p, p.inside("DnsOptions")?.choice("PrivateDnsOnlyForInboundResolverEndpoint", ["OnlyInboundResolver", "AllResolvers"])),
 };
+
+export const notListening = (s: Stack) => { s.notes.add(`What listens on an instance isn't in ${s.where}, so nothing does yet. Set the listening ports on each instance's page. A DNS server or web server answers are gone too.`); };
+
+/** `only`: who gets an endpoint's private DNS names, which matters for Amazon S3. */
+export function vpcEndpoint(s: Stack, p: Properties, only: "OnlyInboundResolver" | "AllResolvers" | undefined): Made {
+  // "Default: Gateway" (-vpcendpoint.html).
+  const type = p.choice("VpcEndpointType", ["Gateway", "Interface"]) ?? "Gateway", name = p.need("ServiceName"), vpcId = p.need("VpcId");
+  const key = type === "Gateway" ? AWS_SERVICES.find((x) => x.serviceName === name)?.key : INTERFACE_SERVICES.find((k) => serviceOf(k).serviceName === name);
+  if (!key) throw notSimulated(`${type === "Gateway" ? "a gateway" : "an interface"} endpoint for ${name}`, p.lineOf("ServiceName"));
+  const policy = p.has("PolicyDocument") ? endpointPolicy(p.json("PolicyDocument"), p.lineOf("PolicyDocument")) : undefined;
+  if (type === "Gateway") {
+    const id = s.act((t) => createVpcEndpoint(t, { vpcId, service: key, routeTableIds: p.texts("RouteTableIds"), policy }));
+    s.tag(id, p);
+    return made(id, { Id: () => id });
+  }
+  const dns = p.flag("PrivateDnsEnabled");
+  // -vpcendpoint-dnsoptionsspecification.html has no default.
+  if (dns && key === "s3" && !only) throw notSimulated("private DNS for Amazon S3 without DnsOptions.PrivateDnsOnlyForInboundResolverEndpoint: AWS's documentation doesn't say what applies then", p.lineOf("PrivateDnsEnabled"));
+  const id = s.act((t) => createInterfaceEndpoint(t, { vpcId, service: key as InterfaceService, subnetIds: p.texts("SubnetIds"), securityGroupIds: p.texts("SecurityGroupIds"), privateDns: dns ? (only === "OnlyInboundResolver" ? "inbound-only" : "all") : undefined, policy }));
+  s.tag(id, p);
+  return made(id, { Id: () => id, NetworkInterfaceIds: () => { const e = s.t.vpcEndpoints.find((x) => x.id === id)!; return e.type === "interface" ? e.interfaces.map((n) => n.id) : []; } });
+}
 
 /** An embedded rule, or one of its own. The end that's named goes by the direction: Source... or Destination... */
 function ruleOf(p: Properties): SecurityGroupRuleInput {
@@ -357,7 +330,7 @@ function ruleOf(p: Properties): SecurityGroupRuleInput {
 }
 
 /** Which operating system an image is: PacketWalk's own images are known by their Systems Manager parameter. Of another one only its name can tell. */
-function systemOf(s: Stack, p: Properties, r: TemplateResource): OperatingSystem {
+export function systemOf(s: Stack, p: Properties, r: Named): OperatingSystem {
   let image: string | undefined;
   try { image = p.text("ImageId"); } catch (e) { if (!(e instanceof LeftOut)) throw e; }
   const systems = Object.keys(IMAGE_PARAMETERS) as OperatingSystem[], exact = systems.find((os) => image?.includes(IMAGE_PARAMETERS[os]));
@@ -371,7 +344,7 @@ function systemOf(s: Stack, p: Properties, r: TemplateResource): OperatingSystem
 function endpointPolicy(json: string, line: number): EndpointPolicy | undefined {
   const no = () => notSimulated("this endpoint policy. PacketWalk has policies that allow or deny whole buckets", line);
   let doc: IamDocument;
-  try { doc = JSON.parse(json) as IamDocument; } catch { throw new TemplateError("PolicyDocument isn't valid JSON.", line); }
+  try { doc = JSON.parse(json) as IamDocument; } catch { throw new TemplateError("The policy document isn't valid JSON.", line); }
   const statements = listOf(doc.Statement), full = JSON.stringify(policyDocument(undefined).Statement[0]);
   const sorted = (x: object) => JSON.stringify(Object.fromEntries(Object.entries(x).sort(([a], [b]) => a.localeCompare(b))));
   const isFull = (x: object) => sorted(x) === sorted(JSON.parse(full) as object);
@@ -387,7 +360,7 @@ function endpointPolicy(json: string, line: number): EndpointPolicy | undefined 
 }
 
 const ELB_ACTIONS = "actions that forward to one target group or give a fixed response";
-function listenerAction(s: Stack, all: Properties[], line: number): ListenerAction {
+export function listenerAction(s: Stack, all: Properties[], line: number): ListenerAction {
   const [a, ...more] = all;
   if (!a) throw new TemplateError("An action is missing.", line);
   const type = a.need("Type");
@@ -395,26 +368,26 @@ function listenerAction(s: Stack, all: Properties[], line: number): ListenerActi
   if (type === "forward") {
     const groups = a.inside("ForwardConfig")?.each("TargetGroups") ?? [], arn = a.text("TargetGroupArn") ?? groups[0]?.text("TargetGroupArn");
     if (groups.length > 1) throw notSimulated(`several target groups in one action. PacketWalk has ${ELB_ACTIONS}`, a.line);
-    if (!arn) throw new TemplateError("A forward action needs a TargetGroupArn.", a.line);
+    if (!arn) throw new TemplateError(`A forward action needs a ${a.called("TargetGroupArn")}.`, a.line);
     return { type: "forward", targetGroupId: s.id(arn) };
   }
   const c = a.inside("FixedResponseConfig");
-  if (!c) throw new TemplateError("A fixed-response action needs a FixedResponseConfig.", a.line);
+  if (!c) throw new TemplateError(`A fixed-response action needs a ${a.called("FixedResponseConfig")}.`, a.line);
   // -listener-fixedresponseconfig.html: not required, and it has no default.
   const contentType = c.text("ContentType");
-  if (!contentType) throw notSimulated("a fixed response without ContentType: AWS's documentation doesn't say what it is then", c.line);
+  if (!contentType) throw notSimulated(`a fixed response without ${c.called("ContentType")}: AWS's documentation doesn't say what it is then`, c.line);
   return { type: "fixed-response", statusCode: c.need("StatusCode"), contentType, messageBody: c.text("MessageBody") ?? "" };
 }
 
 const elb: Record<string, Handler> = {
   TargetGroup(s, p, r) {
     const targetType = p.choice("TargetType", ["instance", "ip"]), protocol = p.choice("Protocol", ["HTTP", "TCP", "UDP", "TCP_UDP"]);
-    if (!protocol) throw new TemplateError("The property Protocol is missing.", p.line);
+    if (!protocol) throw p.missing("Protocol");
     p.choice("ProtocolVersion", ["HTTP1"]); p.flag("HealthCheckEnabled");
     const checks = p.choice("HealthCheckProtocol", ["HTTP", "TCP"]), port = p.text("HealthCheckPort");
     const set = <K extends keyof HealthCheck>(key: K, v: HealthCheck[K] | undefined) => (v === undefined ? {} : { [key]: v });
     const id = s.act((t) => createTargetGroup(t, {
-      name: p.text("Name") ?? generated(r, 32), vpcId: p.need("VpcId"), targetType, protocol, port: p.needNumber("Port"),
+      name: s.named(p, "Name", r, 32), vpcId: p.need("VpcId"), targetType, protocol, port: p.needNumber("Port"),
       healthCheck: {
         ...(protocol !== "HTTP" ? networkHealthCheck(checks) : checks === "TCP" ? { protocol: checks } : {}), ...set("path", p.text("HealthCheckPath")), ...set("port", port === undefined || port === "traffic-port" ? undefined : Number(port)), ...set("matcher", p.inside("Matcher")?.text("HttpCode")),
         ...set("interval", p.number("HealthCheckIntervalSeconds")), ...set("timeout", p.number("HealthCheckTimeoutSeconds")), ...set("healthyThreshold", p.number("HealthyThresholdCount")), ...set("unhealthyThreshold", p.number("UnhealthyThresholdCount")),
@@ -437,7 +410,7 @@ const elb: Record<string, Handler> = {
     if (!subnetIds.length) throw new TemplateError("Give the load balancer Subnets or SubnetMappings.", p.line);
     const vpcId = s.t.subnets.find((x) => x.id === subnetIds[0])?.vpcId ?? "", by = (key: string) => Object.fromEntries(mappings.flatMap((m) => { const v = m.text(key); return v ? [[m.need("SubnetId"), v]] : []; }));
     const id = s.act((t) => createLoadBalancer(t, {
-      type, name: p.text("Name") ?? generated(r, 32), vpcId, subnetIds, scheme: p.choice("Scheme", ["internet-facing", "internal"]), allocationIds: by("AllocationId"), privateIps: by("PrivateIPv4Address"),
+      type, name: s.named(p, "Name", r, 32), vpcId, subnetIds, scheme: p.choice("Scheme", ["internet-facing", "internal"]), allocationIds: by("AllocationId"), privateIps: by("PrivateIPv4Address"),
       // Without any, a Network Load Balancer has none, and never will (see `LoadBalancer` in topology.ts).
       securityGroupIds: p.has("SecurityGroups") || type === "network" ? p.texts("SecurityGroups") : undefined,
     }));
@@ -484,7 +457,7 @@ const only = (p: Properties, words: Record<string, WafAction>): WafAction => {
 const WAF_WORDS: Record<string, WafAction> = { Allow: "allow", Block: "block", Count: "count" };
 
 /** A statement, the other way round from `allOf` in cloudformation.ts. */
-function wafStatements(s: Stack, p: Properties, depth = 0): WafStatement[] {
+export function wafStatements(s: Stack, p: Properties, depth = 0): WafStatement[] {
   const [key] = p.keys(), x = key ? p.inside(key) : undefined;
   if (key === "AndStatement" && depth === 0 && x) return x.each("Statements").flatMap((one) => wafStatements(s, one, 1));
   if (key === "NotStatement" && x) { const inner = x.inside("Statement"), [one] = inner ? wafStatements(s, inner, 2) : []; if (one && !one.negated) return [{ ...one, negated: true }]; }
@@ -504,43 +477,43 @@ function wafStatements(s: Stack, p: Properties, depth = 0): WafStatement[] {
 }
 
 /** `edge`: the template is for us-east-1. "For CLOUDFRONT, you must create your WAFv2 resources in the US East (N. Virginia) Region, us-east-1" (aws-resource-wafv2-webacl.html). */
-const wafScope = (p: Properties, edge: boolean) => {
+const wafScope = (s: Stack, p: Properties, edge: boolean) => {
   const scope = p.choice("Scope", ["REGIONAL", "CLOUDFRONT"]);
-  if (!scope) throw new TemplateError("The property Scope is missing.", p.line);
-  if ((scope === "CLOUDFRONT") !== edge) throw edge ? notSimulated("a regional resource in us-east-1", p.lineOf("Scope")) : new Refused(`WAFInvalidParameterException: The scope CLOUDFRONT is only for us-east-1, and this template is for ${REGION.code}. Put it in a template of its own, in the box for us-east-1.`);
+  if (!scope) throw p.missing("Scope");
+  if ((scope === "CLOUDFRONT") !== edge) throw edge ? notSimulated("a regional resource in us-east-1", p.lineOf("Scope")) : new Refused(`WAFInvalidParameterException: The scope CLOUDFRONT is only for us-east-1, and ${s.where === "a template" ? `this template is for ${REGION.code}. Put it in a template of its own, in the box for us-east-1` : `this resource is in ${REGION.code}. Give it region = "us-east-1"`}.`);
   return edge ? "cloudfront" as const : "regional" as const;
 };
 const wafArn = (kind: string, scope: "regional" | "cloudfront", name: string, id: string) => `arn:aws:wafv2:${scope === "cloudfront" ? "us-east-1" : REGION.code}:${ACCOUNT_ID}:${scope === "cloudfront" ? "global" : "regional"}/${kind}/${name}/${id}`;
 
-const waf = (edge: boolean): Record<string, Handler> => ({
+export const waf = (edge: boolean): Record<string, Handler> => ({
   IPSet(s, p, r) {
-    const scope = wafScope(p, edge), name = p.text("Name") ?? generated(r);
+    const scope = wafScope(s, p, edge), name = s.named(p, "Name", r);
     p.choice("IPAddressVersion", ["IPV4"]);
     const id = s.act((t) => createIpSet(t, { name, addresses: p.texts("Addresses"), scope })), arn = wafArn("ipset", scope, name, id);
     s.tag(id, p); s.byArn.set(arn, id);
     return made(id, { Arn: () => arn, Id: () => id }, `${name}|${id}|${edge ? "CLOUDFRONT" : "REGIONAL"}`);
   },
   WebACL(s, p, r) {
-    const scope = wafScope(p, edge), name = p.text("Name") ?? generated(r), standard = p.inside("DefaultAction");
-    if (!standard) throw new TemplateError("The property DefaultAction is missing.", p.line);
+    const scope = wafScope(s, p, edge), name = s.named(p, "Name", r), standard = p.inside("DefaultAction");
+    if (!standard) throw p.missing("DefaultAction");
     p.raw("VisibilityConfig");
     const defaultAction = only(standard, { Allow: "allow", Block: "block" }) as "allow" | "block";
     const id = s.act((t) => createWebAcl(t, { name, defaultAction, scope })), arn = wafArn("webacl", scope, name, id);
     for (const x of p.each("Rules")) {
       const base = { name: x.need("Name"), priority: x.needNumber("Priority") }, statement = x.inside("Statement");
       x.raw("VisibilityConfig");
-      if (!statement) throw new TemplateError(`The rule ${base.name} has no Statement.`, x.line);
+      if (!statement) throw new TemplateError(`The rule ${base.name} has no ${x.called("Statement")}.`, x.line);
       const managed = statement.inside("ManagedRuleGroupStatement");
       let rule: WafRule;
       if (managed) {
         managed.choice("VendorName", ["AWS"]);
         const group = managed.choice("Name", ["AWSManagedRulesCommonRuleSet", "AWSManagedRulesSQLiRuleSet"])!, override = x.inside("OverrideAction");
         const ruleActions = Object.fromEntries(managed.each("RuleActionOverrides").map((o) => [o.need("Name"), only(o.inside("ActionToUse") ?? o, WAF_WORDS)]));
-        if (override) { const [key] = override.keys(); override.inside(key); if (key !== "None" && key !== "Count") throw notSimulated(`OverrideAction ${key}`, override.line); }
+        if (override) { const [key] = override.keys(); override.inside(key); if (key !== "None" && key !== "Count") throw notSimulated(`${x.called("OverrideAction")} ${key}`, override.line); }
         rule = { type: "managed", ...base, name: base.name || managedRuleName(group), group, ...(override?.keys()[0] === "Count" ? { overrideToCount: true } : {}), ruleActions };
       } else {
         const action = x.inside("Action");
-        if (!action) throw new TemplateError(`The rule ${base.name} has no Action.`, x.line);
+        if (!action) throw new TemplateError(`The rule ${base.name} has no ${x.called("Action")}.`, x.line);
         rule = { type: "own", ...base, statements: wafStatements(s, statement), action: only(action, WAF_WORDS) };
       }
       s.act((t) => saveWebAclRule(t, id, rule));
@@ -559,68 +532,76 @@ const waf = (edge: boolean): Record<string, Handler> => ({
 const cloudfront: Record<string, Handler> = {
   OriginAccessControl(s, p) {
     const c = p.inside("OriginAccessControlConfig");
-    if (!c) throw new TemplateError("The property OriginAccessControlConfig is missing.", p.line);
-    c.need("Name"); c.text("Description"); c.choice("OriginAccessControlOriginType", ["s3"]); c.choice("SigningBehavior", ["always"]); c.choice("SigningProtocol", ["sigv4"]);
-    const id = `E${newUuid().replace(/-/g, "").slice(0, 13).toUpperCase()}`;
-    s.controls.add(id);
-    return { ref: id, attributes: { Id: () => id } };
+    if (!c) throw p.missing("OriginAccessControlConfig");
+    return originAccessControl(s, c);
   },
   Distribution(s, p, r) {
     const c = p.inside("DistributionConfig");
-    if (!c) throw new TemplateError("The property DistributionConfig is missing.", p.line);
-    const origins = c.each("Origins").map((o): DistributionOrigin => {
-      const id = o.need("Id"), domain = o.need("DomainName"), path = o.text("OriginPath") || undefined, control = o.text("OriginAccessControlId"), custom = o.inside("CustomOriginConfig");
-      const bucket = s.t.buckets.find((b) => [bucketDomain(b.id), `${b.id}.s3.amazonaws.com`].includes(domain.toLowerCase()));
-      // AWS takes any other server too.
-      if (custom ? !s.t.loadBalancers.some((l) => loadBalancerDnsName(l).toLowerCase() === domain.toLowerCase()) : !bucket) throw notSimulated(`the origin ${domain}, which isn't a load balancer or a bucket of this template`, o.line);
-      if (!custom) {
-        o.inside("S3OriginConfig")?.text("OriginAccessIdentity");
-        return { ...bucketOrigin(bucket!.id, { id, accessControl: !!control && s.controls.has(control) }), ...(path ? { path } : {}) };
-      }
-      const protocol = custom.choice("OriginProtocolPolicy", ["http-only", "https-only", "match-viewer"]), headers = o.each("OriginCustomHeaders").map((h) => ({ name: h.need("HeaderName"), value: h.text("HeaderValue") ?? "" }));
-      if (!protocol) throw new TemplateError("CustomOriginConfig needs an OriginProtocolPolicy.", custom.line);
-      custom.texts("OriginSSLProtocols");
-      return { id, type: "load-balancer", domainName: domain, protocol, httpPort: custom.number("HTTPPort") ?? 80, httpsPort: custom.number("HTTPSPort") ?? 443, ...(path ? { path } : {}), ...(headers.length ? { customHeaders: headers } : {}) };
-    });
-    if (!origins.length) throw new TemplateError("A distribution needs an origin.", c.line);
-    const standard = c.inside("DefaultCacheBehavior");
-    if (!standard) throw new TemplateError("A distribution needs a DefaultCacheBehavior.", c.line);
-    const behavior = (b: Properties): CacheBehavior => {
-      // The page has three choices, and no default.
-      const allowed = b.texts("AllowedMethods").sort().join(), methods = (["read", "read-options", "all"] as const).find((m) => [...allowedMethods({ methods: m } as CacheBehavior)].sort().join() === allowed), viewerProtocol = b.choice("ViewerProtocolPolicy", ["allow-all", "redirect-to-https", "https-only"]);
-      if (!methods) throw notSimulated(`AllowedMethods ${allowed || "left out"}. Give GET and HEAD, those and OPTIONS, or all seven`, b.lineOf("AllowedMethods"));
-      if (!viewerProtocol) throw new TemplateError("A behavior needs a ViewerProtocolPolicy.", b.line);
-      if (b.text("CachePolicyId") !== CLOUDFRONT_POLICIES.CachingDisabled) s.notes.add(`${r.id} (line ${r.line}): caching isn't simulated, so every request goes to the origin.`);
-      const wanted = b.text("OriginRequestPolicyId"), originRequestPolicy = (["AllViewer", "AllViewerExceptHostHeader"] as const).find((k) => CLOUDFRONT_POLICIES[k] === wanted);
-      if (wanted && !originRequestPolicy) throw notSimulated(`the origin request policy ${wanted}`, b.lineOf("OriginRequestPolicyId"));
-      return { originId: b.need("TargetOriginId"), viewerProtocol, methods, ...(originRequestPolicy ? { originRequestPolicy } : {}) };
-    };
-    const id = s.act((t) => createDistribution(t, { origin: origins[0], comment: c.text("Comment"), defaultRootObject: c.text("DefaultRootObject") }));
-    for (const o of origins.slice(1)) s.act((t) => saveOrigin(t, id, o));
-    s.act((t) => setDefaultBehavior(t, id, behavior(standard)));
-    for (const b of c.each("CacheBehaviors")) s.act((t) => saveBehavior(t, id, { ...behavior(b), pathPattern: b.need("PathPattern") }));
-    const enabled = c.flag("Enabled"), acl = c.text("WebACLId");
-    if (enabled === undefined) throw new TemplateError("The property DistributionConfig.Enabled is missing.", c.line);
-    s.act((t) => setDistributionEnabled(t, id, enabled));
-    if (acl) s.act((t) => setDistributionWebAcl(t, id, s.id(acl)));
-    s.tag(id, p);
-    return made(id, { Id: () => id, DomainName: () => s.t.distributions.find((d) => d.id === id)!.domainName });
+    if (!c) throw p.missing("DistributionConfig");
+    return distribution(s, p, c, r);
   },
 };
+export function originAccessControl(s: Stack, c: Properties): Made {
+  c.need("Name"); c.text("Description"); c.choice("OriginAccessControlOriginType", ["s3"]); c.choice("SigningBehavior", ["always"]); c.choice("SigningProtocol", ["sigv4"]);
+  const id = `E${newUuid().replace(/-/g, "").slice(0, 13).toUpperCase()}`;
+  s.controls.add(id);
+  return { ref: id, attributes: { Id: () => id } };
+}
+/** `c`: where the configuration is, apart from the tags. `plain`: what a behavior can have that makes no difference here. */
+export function distribution(s: Stack, p: Properties, c: Properties, r: Named, plain: string[] = []): Made {
+  const origins = c.each("Origins").map((o): DistributionOrigin => {
+    const id = o.need("Id"), domain = o.need("DomainName"), path = o.text("OriginPath") || undefined, control = o.text("OriginAccessControlId"), custom = o.inside("CustomOriginConfig");
+    const bucket = s.t.buckets.find((b) => [bucketDomain(b.id), `${b.id}.s3.amazonaws.com`].includes(domain.toLowerCase()));
+    // AWS takes any other server too.
+    if (custom ? !s.t.loadBalancers.some((l) => loadBalancerDnsName(l).toLowerCase() === domain.toLowerCase()) : !bucket) throw notSimulated(`the origin ${domain}, which isn't a load balancer or a bucket of this template`, o.line);
+    if (!custom) {
+      o.inside("S3OriginConfig")?.text("OriginAccessIdentity");
+      return { ...bucketOrigin(bucket!.id, { id, accessControl: !!control && s.controls.has(control) }), ...(path ? { path } : {}) };
+    }
+    const protocol = custom.choice("OriginProtocolPolicy", ["http-only", "https-only", "match-viewer"]), headers = o.each("OriginCustomHeaders").map((h) => ({ name: h.need("HeaderName"), value: h.text("HeaderValue") ?? "" }));
+    if (!protocol) throw new TemplateError(`The origin ${id} needs an ${custom.called("OriginProtocolPolicy")}.`, custom.line);
+    custom.texts("OriginSSLProtocols");
+    return { id, type: "load-balancer", domainName: domain, protocol, httpPort: custom.number("HTTPPort") ?? 80, httpsPort: custom.number("HTTPSPort") ?? 443, ...(path ? { path } : {}), ...(headers.length ? { customHeaders: headers } : {}) };
+  });
+  if (!origins.length) throw new TemplateError("A distribution needs an origin.", c.line);
+  const standard = c.inside("DefaultCacheBehavior");
+  if (!standard) throw new TemplateError(`A distribution needs a ${c.called("DefaultCacheBehavior")}.`, c.line);
+  const behavior = (b: Properties): CacheBehavior => {
+    plain.forEach((k) => b.raw(k));
+    // The page has three choices, and no default.
+    const allowed = b.texts("AllowedMethods").sort().join(), methods = (["read", "read-options", "all"] as const).find((m) => [...allowedMethods({ methods: m } as CacheBehavior)].sort().join() === allowed), viewerProtocol = b.choice("ViewerProtocolPolicy", ["allow-all", "redirect-to-https", "https-only"]);
+    if (!methods) throw notSimulated(`${b.called("AllowedMethods")} ${allowed || "left out"}. Give GET and HEAD, those and OPTIONS, or all seven`, b.lineOf("AllowedMethods"));
+    if (!viewerProtocol) throw new TemplateError(`A behavior needs a ${b.called("ViewerProtocolPolicy")}.`, b.line);
+    if (b.text("CachePolicyId") !== CLOUDFRONT_POLICIES.CachingDisabled) s.notes.add(`${r.id} (line ${r.line}): caching isn't simulated, so every request goes to the origin.`);
+    const wanted = b.text("OriginRequestPolicyId"), originRequestPolicy = (["AllViewer", "AllViewerExceptHostHeader"] as const).find((k) => CLOUDFRONT_POLICIES[k] === wanted);
+    if (wanted && !originRequestPolicy) throw notSimulated(`the origin request policy ${wanted}`, b.lineOf("OriginRequestPolicyId"));
+    return { originId: b.need("TargetOriginId"), viewerProtocol, methods, ...(originRequestPolicy ? { originRequestPolicy } : {}) };
+  };
+  const id = s.act((t) => createDistribution(t, { origin: origins[0], comment: c.text("Comment"), defaultRootObject: c.text("DefaultRootObject") }));
+  for (const o of origins.slice(1)) s.act((t) => saveOrigin(t, id, o));
+  s.act((t) => setDefaultBehavior(t, id, behavior(standard)));
+  for (const b of c.each("CacheBehaviors")) s.act((t) => saveBehavior(t, id, { ...behavior(b), pathPattern: b.need("PathPattern") }));
+  const enabled = c.flag("Enabled"), acl = c.text("WebACLId");
+  if (enabled === undefined) throw c.missing("Enabled");
+  s.act((t) => setDistributionEnabled(t, id, enabled));
+  if (acl) s.act((t) => setDistributionWebAcl(t, id, s.id(acl)));
+  s.tag(id, p);
+  return made(id, { Id: () => id, DomainName: () => s.t.distributions.find((d) => d.id === id)!.domainName });
+}
 
 const s3: Record<string, Handler> = {
   Bucket(s, p, r) {
     // "must contain only lowercase letters, numbers, periods (.), and dashes (-)" (aws-resource-s3-bucket.html).
-    const name = p.text("BucketName") ?? generated(r).toLowerCase();
+    const name = p.text("BucketName") ?? s.named(p, "BucketName", r).toLowerCase();
     s.act((t) => createBucket(t, { name }));
     s.tag(name, p);
-    s.notes.add("Buckets come without objects: those aren't in a template. Add them on each bucket's page.");
+    s.notes.add(`Buckets come without objects: those aren't in ${s.where}. Add them on each bucket's page.`);
     return made(name, { Arn: () => `arn:aws:s3:::${name}`, DomainName: () => `${name}.s3.amazonaws.com`, RegionalDomainName: () => bucketDomain(name) });
   },
   BucketPolicy(s, p) {
     const bucket = p.need("Bucket"), line = p.lineOf("PolicyDocument");
     let doc: IamDocument;
-    try { doc = JSON.parse(p.json("PolicyDocument")) as IamDocument; } catch (e) { if (e instanceof SyntaxError) throw new TemplateError("PolicyDocument isn't valid JSON.", line); throw e; }
+    try { doc = JSON.parse(p.json("PolicyDocument")) as IamDocument; } catch (e) { if (e instanceof SyntaxError) throw new TemplateError("The policy document isn't valid JSON.", line); throw e; }
     const readers = listOf(doc.Statement).flatMap((x) => {
       const arns = x.Condition?.StringEquals?.["AWS:SourceArn"] ?? x.Condition?.StringEquals?.["aws:SourceArn"];
       const plain = x.Effect === "Allow" && listOf(x.Principal?.Service).join() === "cloudfront.amazonaws.com" && listOf(x.Action).join() === "s3:GetObject" && listOf(x.Resource as string | string[]).join() === `arn:aws:s3:::${bucket}/*` && Object.keys(x.Condition ?? {}).join() === "StringEquals";
@@ -645,11 +626,11 @@ const route53: Record<string, Handler> = {
   },
   RecordSet(s, p) {
     const type = p.choice("Type", ["A", "CNAME"]), name = p.need("Name"), byName = p.text("HostedZoneName")?.replace(/\.$/, "").toLowerCase();
-    if (!type) throw new TemplateError("The property Type is missing.", p.line);
+    if (!type) throw p.missing("Type");
     const odd = ["AliasTarget", "SetIdentifier", "Weight", "Failover", "GeoLocation", "MultiValueAnswer"].find((k) => p.has(k));
     if (odd) throw notSimulated(`${odd}. PacketWalk has ${DNS}`, p.lineOf(odd));
     const zone = p.text("HostedZoneId") ?? s.t.hostedZones.find((z) => z.name === byName)?.id;
-    if (!zone) throw new TemplateError("Give the record a HostedZoneId.", p.line);
+    if (!zone) throw new TemplateError(`Give the record a ${p.called("HostedZoneId")}.`, p.line);
     s.act((t) => saveRecord(t, zone, { name, type, ttl: p.needNumber("TTL"), values: p.texts("ResourceRecords") }));
     return { ref: name };
   },
@@ -657,14 +638,14 @@ const route53: Record<string, Handler> = {
 const resolver: Record<string, Handler> = {
   ResolverEndpoint(s, p) {
     const direction = p.choice("Direction", ["INBOUND", "OUTBOUND"]), addresses = p.each("IpAddresses").map((x) => ({ subnetId: x.need("SubnetId"), ip: x.text("Ip") }));
-    if (!direction) throw new TemplateError("The property Direction is missing.", p.line);
+    if (!direction) throw p.missing("Direction");
     const id = s.act((t) => createResolverEndpoint(t, { direction, name: p.text("Name"), vpcId: t.subnets.find((x) => x.id === addresses[0]?.subnetId)?.vpcId ?? "", securityGroupIds: p.texts("SecurityGroupIds"), addresses }));
     s.tag(id, p);
     return made(id, { ResolverEndpointId: () => id, Direction: () => direction, IpAddressCount: () => String(addresses.length), Name: () => p.text("Name") });
   },
   ResolverRule(s, p) {
     const type = p.choice("RuleType", ["FORWARD", "SYSTEM"]);
-    if (!type) throw new TemplateError("The property RuleType is missing.", p.line);
+    if (!type) throw p.missing("RuleType");
     const id = s.act((t) => createResolverRule(t, { type, domain: p.need("DomainName"), name: p.text("Name"), resolverEndpointId: p.text("ResolverEndpointId"), targets: p.each("TargetIps").map((x) => ({ ip: x.need("Ip"), port: x.number("Port") })) }));
     s.tag(id, p);
     return made(id, { ResolverRuleId: () => id, DomainName: () => p.text("DomainName") });
@@ -675,10 +656,10 @@ const resolver: Record<string, Handler> = {
 const directConnect: Record<string, Handler> = {
   Connection(s, p) {
     const bandwidth = p.choice("Bandwidth", ["1Gbps", "10Gbps", "100Gbps", "400Gbps"]);
-    if (!bandwidth) throw new TemplateError("The property Bandwidth is missing.", p.line);
+    if (!bandwidth) throw p.missing("Bandwidth");
     const id = s.act((t) => createDxConnection(t, { name: p.need("ConnectionName"), location: p.need("Location"), bandwidth })), arn = `arn:aws:directconnect:${REGION.code}:${ACCOUNT_ID}:dxcon/${id}`;
     s.tag(id, p); s.byArn.set(arn, id);
-    s.notes.add("Direct Connect connections and virtual interfaces start down: the cross connect and the router on premises aren't in a template. Bring them up on their pages.");
+    s.notes.add(`Direct Connect connections and virtual interfaces start down: the cross connect and the router on premises aren't in ${s.where}. Bring them up on their pages.`);
     return made(id, { ConnectionId: () => id, ConnectionArn: () => arn }, arn);
   },
   DirectConnectGateway(s, p) {
@@ -691,20 +672,24 @@ const directConnect: Record<string, Handler> = {
     const attachment = s.act((t) => associateDxGateway(t, gateway, other, p.texts("AllowedPrefixesToDirectConnectGateway")));
     return { ref: `${gateway}|${other}`, id: attachment || undefined, attributes: { AssociationId: () => `${gateway}|${other}` } };
   },
-  PrivateVirtualInterface: (s, p) => virtualInterface(s, p, false),
-  TransitVirtualInterface: (s, p) => virtualInterface(s, p, true),
+  PrivateVirtualInterface: (s, p) => virtualInterface(s, p, false, peerOf(p)),
+  TransitVirtualInterface: (s, p) => virtualInterface(s, p, true, peerOf(p)),
 };
-function virtualInterface(s: Stack, p: Properties, transit: boolean): Made {
+interface BgpPeer { bgpAsn: number; amazonAddress?: string; customerAddress?: string }
+function peerOf(p: Properties): BgpPeer {
   const [peer, ...more] = p.each("BgpPeers");
   if (!peer || more.length) throw notSimulated("a virtual interface without exactly one BGP peer", p.line);
   peer.choice("AddressFamily", ["ipv4"]);
-  const bgpAsn = peer.needNumber("Asn"), amazonAddress = peer.text("AmazonAddress"), customerAddress = peer.text("CustomerAddress"), gateway = p.text("DirectConnectGatewayId"), vgw = transit ? undefined : p.text("VirtualGatewayId");
+  return { bgpAsn: peer.needNumber("Asn"), amazonAddress: peer.text("AmazonAddress"), customerAddress: peer.text("CustomerAddress") };
+}
+export function virtualInterface(s: Stack, p: Properties, transit: boolean, { bgpAsn, amazonAddress, customerAddress }: BgpPeer): Made {
+  const gateway = p.text("DirectConnectGatewayId"), vgw = transit ? undefined : p.text("VirtualGatewayId");
   // Whose router it is isn't AWS's business, so a template doesn't say. The site with the same ASN is the likeliest.
   let site = s.t.customerGateways.find((g) => g.bgpAsn === bgpAsn) ?? s.t.customerGateways[0];
   if (!site) {
     s.act((t) => createCustomerGateway(t, { name: "on-premises", ipAddress: "203.0.113.250", bgpAsn }));
     site = s.t.customerGateways[s.t.customerGateways.length - 1];
-    s.notes.add("The router at the other end of the virtual interfaces belongs to a simulated network. The template has no customer gateway for that, so one called on-premises was added.");
+    s.notes.add(`The router at the other end of the virtual interfaces belongs to a simulated network. ${s.where === "a template" ? "The template" : "The configuration"} has no customer gateway for that, so one called on-premises was added.`);
   }
   const input = { name: p.need("VirtualInterfaceName"), connectionId: s.id(p.need("ConnectionId")), vlan: p.needNumber("Vlan"), bgpAsn, customerGatewayId: site.id };
   const id = s.act((t) => (transit ? createTransitVif(t, { ...input, dxGatewayId: s.id(gateway ?? "") }) : createPrivateVif(t, { ...input, ...(gateway ? { dxGatewayId: s.id(gateway) } : {}), ...(vgw ? { vpnGatewayId: vgw } : {}) })));
@@ -716,10 +701,10 @@ function virtualInterface(s: Stack, p: Properties, transit: boolean): Made {
 const firewall: Record<string, Handler> = {
   RuleGroup(s, p) {
     const name = p.need("RuleGroupName"), type = p.choice("Type", ["STATELESS", "STATEFUL"]), capacity = p.needNumber("Capacity"), g = p.inside("RuleGroup"), from = g?.inside("RulesSource");
-    if (!type) throw new TemplateError("The property Type is missing.", p.line);
-    if (!g || !from) throw new TemplateError("The property RuleGroup.RulesSource is missing.", p.line);
+    if (!type) throw p.missing("Type");
+    if (!g || !from) throw p.missing("RuleGroup.RulesSource");
     let id: string;
-    const homeNet = g.inside("RuleVariables")?.inside("IPSets")?.inside("HOME_NET")?.texts("Definition");
+    const homeNet = g.inside("RuleVariables")?.namedSet("IPSets", "HOME_NET");
     if (type === "STATELESS") {
       id = s.act((t) => createFirewallRuleGroup(t, { name, type, capacity }));
       const protocols = Object.entries(PROTOCOL_NUMBERS) as [StatelessRule["protocols"][number], number][], actions = Object.entries(STATELESS_ACTIONS) as [StatelessRule["action"], string][];
@@ -733,12 +718,12 @@ const firewall: Record<string, Handler> = {
     } else {
       // "DEFAULT_ACTION_ORDER is the default behavior" (aws-properties-networkfirewall-rulegroup-statefulruleoptions.html, and -firewallpolicy-statefulengineoptions.html for a policy).
       const ruleOrder = g.inside("StatefulRuleOptions")?.choice("RuleOrder", ["DEFAULT_ACTION_ORDER", "STRICT_ORDER"]) ?? "DEFAULT_ACTION_ORDER", list = from.inside("RulesSourceList");
-      if (from.has("RulesString")) throw notSimulated("rules in Suricata's own format (RulesString)", from.line);
+      if (from.has("RulesString")) throw notSimulated(`rules in Suricata's own format (${from.called("RulesString")})`, from.line);
       const domainList = list && { action: list.choice("GeneratedRulesType", ["ALLOWLIST", "DENYLIST", "REJECTLIST", "ALERTLIST"])!, protocols: list.texts("TargetTypes") as ("HTTP_HOST" | "TLS_SNI")[], domains: list.texts("Targets"), ...(homeNet ? { homeNet } : {}) };
       id = s.act((t) => createFirewallRuleGroup(t, { name, type, capacity, ruleOrder, domainList }));
       const rules = from.each("StatefulRules").map((x): StatefulRule => {
         const h = x.inside("Header"), [option, ...more] = x.each("RuleOptions");
-        if (!h) throw new TemplateError("A stateful rule needs a Header.", x.line);
+        if (!h) throw new TemplateError(`A stateful rule needs a ${x.called("Header")}.`, x.line);
         if (more.length || option?.text("Keyword") !== "sid") throw notSimulated("rule options other than sid", x.line);
         return { sid: Number(option.texts("Settings")[0]), action: x.choice("Action", ["PASS", "DROP", "REJECT", "ALERT"])!, protocol: h.choice("Protocol", ["IP", "TCP", "UDP", "ICMP"])!, source: h.need("Source"), sourcePort: h.need("SourcePort"), direction: h.choice("Direction", ["FORWARD", "ANY"])!, destination: h.need("Destination"), destinationPort: h.need("DestinationPort") };
       });
@@ -752,14 +737,14 @@ const firewall: Record<string, Handler> = {
   },
   FirewallPolicy(s, p) {
     const name = p.need("FirewallPolicyName"), f = p.inside("FirewallPolicy");
-    if (!f) throw new TemplateError("The property FirewallPolicy is missing.", p.line);
+    if (!f) throw p.missing("FirewallPolicy");
     const [whole, parts] = ["StatelessDefaultActions", "StatelessFragmentDefaultActions"].map((k) => f.texts(k).join());
     const action = (Object.entries(STATELESS_ACTIONS) as [StatelessRule["action"], string][]).find(([, a]) => a === whole)?.[0];
     if (!action || whole !== parts) throw notSimulated("these stateless default actions. PacketWalk has one for whole packets and fragments alike: aws:pass, aws:drop or aws:forward_to_sfe", f.line);
     const ruleOrder = f.inside("StatefulEngineOptions")?.choice("RuleOrder", ["DEFAULT_ACTION_ORDER", "STRICT_ORDER"]) ?? "DEFAULT_ACTION_ORDER", stateful = f.texts("StatefulDefaultActions");
     if (stateful.length > 1 || (stateful[0] && !["aws:drop_strict", "aws:drop_established"].includes(stateful[0]))) throw notSimulated(`the stateful default action ${stateful.join(", ")}`, f.lineOf("StatefulDefaultActions"));
     const id = s.act((t) => createFirewallPolicy(t, { name, ruleOrder, statelessDefaultAction: action, statefulDefaultAction: stateful[0]?.slice(4) as "drop_strict" | "drop_established" | undefined }));
-    const homeNet = f.inside("PolicyVariables")?.inside("RuleVariables")?.inside("HOME_NET")?.texts("Definition");
+    const homeNet = f.inside("PolicyVariables")?.namedSet("RuleVariables", "HOME_NET");
     if (homeNet) s.act((t) => updateFirewallPolicy(t, id, { homeNet }));
     for (const key of ["StatelessRuleGroupReferences", "StatefulRuleGroupReferences"]) for (const x of f.each(key)) s.act((t) => addRuleGroupToPolicy(t, id, s.id(x.need("ResourceArn")), x.number("Priority")));
     s.tag(id, p);
@@ -780,18 +765,18 @@ const firewall: Record<string, Handler> = {
 const iam: Record<string, Handler> = {
   ManagedPolicy(s, p, r) {
     p.choice("Path", ["/"]);
-    const id = s.act((t) => createPolicy(t, { name: p.text("ManagedPolicyName") ?? generated(r), description: p.text("Description"), document: p.json("PolicyDocument") })), arn = arnOfPolicy(s.t.iamPolicies.find((x) => x.id === id)!);
+    const id = s.act((t) => createPolicy(t, { name: s.named(p, "ManagedPolicyName", r), description: p.text("Description"), document: p.json("PolicyDocument") })), arn = arnOfPolicy(s.t.iamPolicies.find((x) => x.id === id)!);
     return made(id, { PolicyArn: () => arn }, arn);
   },
   User(s, p, r) {
     p.choice("Path", ["/"]);
-    const id = s.act((t) => createUser(t, { name: p.text("UserName") ?? generated(r), policyArns: p.texts("ManagedPolicyArns") })), user = s.t.iamUsers.find((x) => x.id === id)!;
+    const id = s.act((t) => createUser(t, { name: s.named(p, "UserName", r), policyArns: p.texts("ManagedPolicyArns") })), user = s.t.iamUsers.find((x) => x.id === id)!;
     s.tag(id, p);
     return made(id, { Arn: () => arnOfIdentity(user) }, user.name);
   },
   Role(s, p, r) {
     p.choice("Path", ["/"]);
-    const id = s.act((t) => createRole(t, { name: p.text("RoleName") ?? generated(r), description: p.text("Description"), trustPolicy: p.json("AssumeRolePolicyDocument"), policyArns: p.texts("ManagedPolicyArns") })), role = s.t.iamRoles.find((x) => x.id === id)!;
+    const id = s.act((t) => createRole(t, { name: s.named(p, "RoleName", r), description: p.text("Description"), trustPolicy: p.json("AssumeRolePolicyDocument"), policyArns: p.texts("ManagedPolicyArns") })), role = s.t.iamRoles.find((x) => x.id === id)!;
     s.tag(id, p);
     return made(id, { Arn: () => arnOfIdentity(role), RoleId: () => id }, role.name);
   },
@@ -835,6 +820,7 @@ const ram: Record<string, Handler> = {
 };
 
 const SERVICES: Record<string, Record<string, Handler>> = { EC2: ec2, ElasticLoadBalancingV2: elb, CloudFront: cloudfront, S3: s3, Route53: route53, Route53Resolver: resolver, DirectConnect: directConnect, NetworkFirewall: firewall, IAM: iam, Organizations: organizations, RAM: ram };
+export const handlersFor = (service: string): Record<string, Handler> => (service === "WAFv2" ? waf(false) : SERVICES[service]);
 const handlersOf = (service: string, edge: boolean) => (service === "WAFv2" ? waf(edge) : edge ? undefined : SERVICES[service]);
 /** For the page: which types can be brought in. */
 export const IMPORTED_TYPES: string[] = Object.entries({ ...SERVICES, WAFv2: waf(false) }).flatMap(([service, types]) => Object.keys(types).map((x) => `AWS::${service}::${x}`));
@@ -844,15 +830,7 @@ const picksAddress = (r: TemplateResource): boolean => /PrivateIpAddress|Private
 
 /** Make everything in a template, on top of what's in `s`. */
 function deploy(s: Stack, template: Template, edge: boolean, issue: (line: number, message: string) => void): void {
-  const byId = new Map(template.resources.map((r) => [r.id, r])), there = new Map<string, Made>();
-  type State = "made" | "busy" | "failed" | "waiting" | "skipped" | "left out";
-  const states = new Map<string, State>();
-  /** Why something waits, until it works. */
-  const refusals = new Map<string, string>();
-  const names = new Map<string, string>();
-  /** AWS's messages name things by id. Nobody knows those yet, so they get the names in the template. */
-  const readable = (message: string) => [...names].reduce((m, [id, name]) => m.replaceAll(id, name), message);
-
+  const items = template.resources.map((r) => ({ ...r, needs: referencesIn(r.properties), waits: r.dependsOn, picksAddress: picksAddress(r), label: `${r.id} (${r.type}, line ${r.line})` })), ids = new Set(items.map((r) => r.id));
   /** Parameters that PacketWalk's export has because a template can't know their values: known by what the export writes in their descriptions. */
   const given = (p: TemplateParameter): string | undefined => {
     if (!template.ours) return undefined;
@@ -874,86 +852,34 @@ function deploy(s: Stack, template: Template, edge: boolean, issue: (line: numbe
     return undefined;
   };
   const { evaluate, condition } = evaluator(template, {
-    given, isResource: (id) => byId.has(id),
+    given, isResource: (id) => ids.has(id),
     resource(id, attribute, line) {
       const m = settle(id);
       if (attribute === undefined) return m.ref;
-      const v = m.attributes?.[attribute]?.();
+      const v = m.attributes?.[attribute]?.() as string | string[] | undefined;
       if (v === undefined) throw new LeftOut(`the attribute ${attribute} of ${id}, which PacketWalk doesn't have`, line);
       return v;
     },
   });
-  /** A resource that something else needs. */
-  function settle(id: string): Made {
-    make(byId.get(id)!);
-    const m = there.get(id), r = byId.get(id)!, state = states.get(id);
-    if (m) return m;
-    if (state === "skipped") throw new TemplateError(`${id} is needed here, but its condition ${r.condition} is false, so it isn't made.`, r.line);
-    if (state === "left out") throw new LeftOut(`${id}, which was left out`, r.line);
-    throw new Waiting();
-  }
-
-  function make(r: TemplateResource): void {
-    const state = states.get(r.id);
-    if (state === "busy") { states.set(r.id, "failed"); issue(r.line, `${r.id} and what it depends on form a circle, so none of them can come first.`); return; }
-    if (state && state !== "waiting") return;
-    states.set(r.id, "busy");
-    const stop = (as: State) => { if (states.get(r.id) !== "failed") states.set(r.id, as); };
-    let before = s.t;
-    try {
-      if (r.condition !== undefined && !condition(r.condition, r.line)) { stop("skipped"); return; }
+  // Of one that isn't made nothing is needed either.
+  const wanted = (r: TemplateResource): boolean => { try { return r.condition === undefined || condition(r.condition, r.line); } catch { return true; } };
+  const { settle, run } = deployer(s, issue, () => plan);
+  const plan: Deployment<(typeof items)[number]> = {
+    items: items.map((r) => { const [, service, name] = r.type.split("::"), useful = () => wanted(r) && !!handlersOf(service, edge)?.[name]; return { ...r, get needs() { return useful() ? r.needs : []; }, get waits() { return useful() ? r.waits : []; } }; }),
+    // "In some cases, you must explicitly declare dependencies": https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html
+    advice: "a DependsOn",
+    skipped: (r) => `${r.id} is needed here, but its condition ${r.condition} is false, so it isn't made.`,
+    make(r) {
+      if (r.condition !== undefined && !condition(r.condition, r.line)) return undefined;
       const [, service, name] = r.type.split("::"), handler = handlersOf(service, edge)?.[name];
       if (!handler) throw new LeftOut(edge && SERVICES[service]?.[name] ? `${r.type} in us-east-1: PacketWalk simulates ${REGION.code}` : `the type ${r.type}`, r.line);
-      // What it needs comes first, also what's only named in DependsOn.
-      for (const id of [...r.dependsOn, ...referencesIn(r.properties)]) if (byId.has(id)) make(byId.get(id)!);
-      if (states.get(r.id) === "failed") return;
-      const waitsFor = r.dependsOn.find((id) => ["failed", "waiting"].includes(states.get(id) ?? ""));
-      if (waitsFor) throw new Waiting();
-      before = s.t;
-      const p = new Properties(r.properties, evaluate, r.line), m = handler(s, p, r);
-      there.set(r.id, m);
-      if (m.id) names.set(m.id, r.id);
-      stop("made");
-      const unread = p.unread();
-      if (unread.length) s.notes.add(`${r.id} (line ${r.line}): not simulated, so left out: ${unread.join(", ")}.`);
-    } catch (e) {
-      // Nothing of a resource stays when it fails halfway. What it needs is made before `before`.
-      s.t = before;
-      if (e instanceof LeftOut) { stop("left out"); s.notes.add(`Left out: ${r.id} (${r.type}, line ${r.line}). Not here: ${e.message}.`); }
-      else if (e instanceof TemplateError) { stop("failed"); issue(e.line, `${r.id}: ${e.message}`); }
-      else if (e instanceof Refused) { stop("waiting"); refusals.set(r.id, e.message); }
-      else if (e instanceof Waiting) stop("waiting");
-      else throw e;
-    }
-  }
-
-  const order = [...template.resources.filter(picksAddress), ...template.resources.filter((r) => !picksAddress(r))];
-  for (const r of order) make(r);
-  // What was refused may only have been too early: AWS makes resources side by side, unless the template says what comes first.
-  const early = new Set<string>();
-  for (let again = true; again;) {
-    again = false;
-    for (const r of order) if (states.get(r.id) === "waiting") {
-      const refused = refusals.has(r.id);
-      refusals.delete(r.id);
-      make(r);
-      if (states.get(r.id) === "made") { again = true; if (refused) early.add(r.id); }
-    }
-  }
-  // "In some cases, you must explicitly declare dependencies": https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html
-  if (early.size) s.notes.add(`${[...early].join(", ")}: this needs something in the template that it doesn't refer to, such as the attachment of a gateway. PacketWalk made that first, but AWS may not: add a DependsOn.`);
-  for (const [id, message] of refusals) issue(byId.get(id)!.line, `${id}: ${readable(message)}`);
-  const skipped = template.resources.filter((r) => states.get(r.id) === "skipped");
+      const p = new Properties(nodeSource(r.properties, evaluate), r.line), done = handler(s, p, r);
+      return { made: done, unread: p.unread() };
+    },
+  };
+  const { skipped } = run();
   if (skipped.length) s.notes.add(`Not made, because the condition is false: ${skipped.map((r) => r.id).join(", ")}.`);
   template.notes.forEach((n) => s.notes.add(n));
-
-  for (const f of s.last.splice(0)) f();
-  // In the order of the template, whatever was made first.
-  const at = new Map(template.resources.flatMap((r, i) => { const id = there.get(r.id)?.id; return id ? [[id, i] as const] : []; }));
-  // What the template doesn't name, such as a VPC's defaults, keeps its place.
-  const inOrder = (list: Resource[]) => { const named = list.filter((x) => at.has(x.id)).sort((a, b) => at.get(a.id)! - at.get(b.id)!); return list.map((x) => (at.has(x.id) ? named.shift()! : x)); };
-  s.t = Object.fromEntries(Object.entries(s.t).map(([k, x]) => [k, Array.isArray(x) ? inOrder(x as Resource[]) : (x as unknown)])) as unknown as AwsTopology;
-  s.naming.push(readable);
 }
 
 /**
@@ -961,15 +887,12 @@ function deploy(s: Stack, template: Template, edge: boolean, issue: (line: numbe
  * It's what a stack would make in an empty account: VPCs come with their defaults, public addresses and ids are new, and whatever a template doesn't have is noted.
  */
 export function parseCloudFormation(source: string, edgeSource = ""): ImportResult {
-  const s = new Stack(), errors: ImportIssue[] = [];
+  const s = new Stack("a template", (p, key, r, most) => p.text(key) ?? generated(r, most)), errors: ImportIssue[] = [];
   const run = (from: string, edge: boolean) => {
     const issue = (line: number, message: string) => errors.push({ ...(edge ? { file: EDGE_FILE } : {}), line, message });
     try { deploy(s, readTemplate(from), edge, issue); } catch (e) { if (e instanceof TemplateError) issue(e.line, e.message); else throw e; }
   };
   if (edgeSource.trim()) run(edgeSource, true);
   run(source, false);
-  // What no single resource shows.
-  if (!errors.length) for (const e of validate(s.t)) errors.push({ line: 1, message: s.naming.reduce((m, f) => f(m), `${e.code}: ${e.message}`) });
-  errors.sort((a, b) => (a.file ?? "").localeCompare(b.file ?? "") || a.line - b.line);
-  return { topology: s.t, errors, notes: [...s.notes] };
+  return finished(s, errors);
 }

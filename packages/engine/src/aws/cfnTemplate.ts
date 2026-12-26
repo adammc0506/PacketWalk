@@ -4,18 +4,10 @@ import { intToIp, parseCidr } from "../shared/ip";
 import { parseYaml, YamlError, type YamlNode } from "../shared/yaml";
 import { ACCOUNT_ID } from "./accounts";
 import { canonicalCidr } from "./cidr";
+import { entry, isEmpty, LeftOut, TemplateError, text, type MapNode } from "./properties";
 import { AVAILABILITY_ZONES, REGION } from "./topology";
 
-/** Something wrong with the template, at a line. */
-export class TemplateError extends Error { constructor(message: string, public line: number) { super(message); } }
-/** Something that can't be brought in because PacketWalk doesn't have it, or doesn't know its value. What needs it is left out, with a note. */
-export class LeftOut extends Error { constructor(message: string, public line: number) { super(message); } }
-
-export type MapNode = Extract<YamlNode, { kind: "map" }>;
-export const text = (value: string, line: number, quoted = true): YamlNode => ({ kind: "scalar", line, col: 1, value, quoted });
 const list = (values: string[], line: number): YamlNode => ({ kind: "seq", line, col: 1, items: values.map((v) => text(v, line)) });
-export const entry = (n: YamlNode | undefined, key: string): YamlNode | undefined => (n?.kind === "map" ? n.entries.find((e) => e.key === key)?.value : undefined);
-const isEmpty = (n: YamlNode): boolean => n.kind === "scalar" && !n.quoted && !n.value;
 
 export interface TemplateResource { id: string; type: string; line: number; node: MapNode; properties?: YamlNode; dependsOn: string[]; condition?: string; /** The comments right above it. */ comment: string }
 export interface TemplateParameter { id: string; type: string; line: number; default?: YamlNode; description: string }
@@ -227,68 +219,4 @@ export function evaluator(template: Template, around: Surroundings) {
     return { ...n, entries: n.entries.flatMap((x) => { const value = evaluate(x.value); return value ? [{ ...x, value }] : []; }) };
   }
   return { evaluate, condition, scalar };
-}
-
-/**
- * A resource's properties, or a part of them. Functions are worked out when a property is read, and `unread` tells which ones nobody asked for: those aren't simulated.
- */
-export class Properties {
-  private read = new Set<string>();
-  private parts: Properties[] = [];
-  constructor(private node: YamlNode | undefined, private evaluate: (n: YamlNode) => YamlNode | undefined, public line: number, private path = "") {
-    if (node && node.kind !== "map") throw new TemplateError(`${path || "Properties"} has names with a value each.`, node.line);
-  }
-  private name = (key: string) => (this.path ? `${this.path}.${key}` : key);
-  has = (key: string): boolean => !!this.raw(key, false);
-  raw(key: string, count = true): YamlNode | undefined { if (count) this.read.add(key); const n = entry(this.node, key); return n && this.evaluate(n); }
-  lineOf = (key: string): number => entry(this.node, key)?.line ?? this.line;
-  text(key: string): string | undefined {
-    const v = this.raw(key);
-    if (v && v.kind !== "scalar") throw new TemplateError(`${this.name(key)} has to be a single value.`, v.line);
-    return v?.value;
-  }
-  need(key: string): string {
-    const v = this.text(key);
-    if (v === undefined || v === "") throw new TemplateError(`The property ${this.name(key)} is missing.`, this.lineOf(key));
-    return v;
-  }
-  number(key: string): number | undefined {
-    const v = this.text(key);
-    if (v === undefined) return undefined;
-    if (!/^-?\d+$/.test(v)) throw new TemplateError(`${this.name(key)} has to be a whole number, not '${v}'.`, this.lineOf(key));
-    return Number(v);
-  }
-  needNumber(key: string): number { this.need(key); return this.number(key)!; }
-  flag(key: string): boolean | undefined {
-    const v = this.text(key)?.toLowerCase();
-    if (v === undefined) return undefined;
-    if (v !== "true" && v !== "false") throw new TemplateError(`${this.name(key)} has to be true or false, not '${v}'.`, this.lineOf(key));
-    return v === "true";
-  }
-  /** One of a few words. A word that AWS has and PacketWalk doesn't leaves the resource out. */
-  choice<T extends string>(key: string, words: readonly T[]): T | undefined {
-    const v = this.text(key);
-    if (v === undefined) return undefined;
-    if (!words.includes(v as T)) throw new LeftOut(`${this.name(key)} '${v}'. PacketWalk has ${words.join(", ")}`, this.lineOf(key));
-    return v as T;
-  }
-  private list(key: string): YamlNode[] { const v = this.raw(key); return !v || isEmpty(v) ? [] : v.kind === "seq" ? v.items : [v]; }
-  texts = (key: string): string[] => this.list(key).map((v) => { if (v.kind !== "scalar") throw new TemplateError(`${this.name(key)} is a list of single values.`, v.line); return v.value; });
-  private part(n: YamlNode, path: string): Properties { const p = new Properties(n, (x) => x, n.line, path); this.parts.push(p); return p; }
-  inside(key: string): Properties | undefined { const v = this.raw(key); return v && !isEmpty(v) ? this.part(v, this.name(key)) : undefined; }
-  each = (key: string): Properties[] => this.list(key).map((v) => this.part(v, this.name(key)));
-  /** A policy or the like. Plain true, false and numbers are that in JSON too, and everything else is text. */
-  json(key: string): string {
-    const v = this.raw(key);
-    if (!v) throw new TemplateError(`The property ${this.name(key)} is missing.`, this.line);
-    // Types of "Json" also take the JSON as a text.
-    return v.kind === "scalar" ? v.value : JSON.stringify(toJson(v), null, 2);
-  }
-  keys = (): string[] => (this.node?.kind === "map" ? this.node.entries.map((e) => e.key) : []);
-  unread = (): string[] => [...new Set([...this.keys().filter((k) => !this.read.has(k)).map(this.name), ...this.parts.flatMap((p) => p.unread())])];
-}
-export function toJson(n: YamlNode): unknown {
-  if (n.kind === "seq") return n.items.map(toJson);
-  if (n.kind === "map") return Object.fromEntries(n.entries.map((e) => [e.key, toJson(e.value)]));
-  return n.quoted ? n.value : /^(true|false)$/i.test(n.value) ? n.value.toLowerCase() === "true" : /^-?\d+(\.\d+)?$/.test(n.value) ? Number(n.value) : n.value;
 }

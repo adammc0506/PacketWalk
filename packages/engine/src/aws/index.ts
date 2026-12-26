@@ -49,4 +49,7 @@ export { exportedOrganization, IMAGE_PARAMETERS, INSTANCE_TYPE } from "./exportC
 export * from "./cloudformation";
 export { EDGE_FILE } from "./exportCommon";
 export * from "./terraform";
-export * from "./cloudformationImport";
+export { type ImportIssue, type ImportResult } from "./deployment";
+export { IMPORTED_TYPES, parseCloudFormation } from "./cloudformationImport";
+export { IMPORTED_RESOURCES, parseTerraform } from "./terraformImport";
+export { TERRAFORM_FUNCTIONS } from "./terraformConfig";

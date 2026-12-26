@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 8.1b by 3f8b3c at 2026-12-25T23:43:00Z
+Claim: none
 
 ## Claiming a step
 
@@ -234,7 +234,7 @@ Vendor docs, for every step:
 ### Milestone 8: code and pipelines
 
 - [x] **8.1a Import CloudFormation.** (8.1 was split.) A YAML template back into the sandbox, with line-numbered errors, parameters, conditions, mappings and the intrinsic functions.
-- [ ] **8.1b Import Terraform.** Terraform aws back into the sandbox, with line-numbered errors, in the same box or beside it.
+- [x] **8.1b Import Terraform.** Terraform aws back into the sandbox, with line-numbered errors, in the same box or beside it.
   Done when: every AWS template survives export and import in both formats. `test/aws/roundTrip.ts` checks CloudFormation: make it check Terraform too.
 - [ ] **8.2 Stacks and change sets.** Create, update and delete a stack; change sets with Add, Modify, Remove and replacement; drift; rollback
   on failure. Lab "The change set wants to replace the VPC".
@@ -911,3 +911,14 @@ In `walk.ts`: `overLink`, `overVif`, `vifDown`, `knownBy`, `oneSite`, and `devic
 - Not settled by the docs, so left out with a note: private DNS for S3 without DnsOptions, a behavior without AllowedMethods, a fixed response without ContentType. The wording of our errors for a wrong reference or a circle is ours: no page has AWS's.
 - Not simulated, and said on screen: JSON templates, Transform, Rules, Fn::ForEach, Fn::ImportValue, nested stacks.
 - For 8.1b: give Terraform resources the same handlers where the shape allows, or call the same actions. `Stack`, the second pass, the notes and the order are worth sharing: move them out of `cloudformationImport.ts` then. Terraform has `aws_default_*` resources, so it needs no comments.
+
+**8.1b Import Terraform (2026-12-26).** Engine: `shared/hclSyntax.ts` (the whole expression syntax as a tree; `shared/hcl.ts` stays as it is for Azure), `terraformConfig.ts` (variables, locals, `count`, `for_each`, dynamic blocks, functions), `terraformImport.ts` (`parseTerraform(text)`, `KINDS`: one entry per resource type, `IMPORTED_RESOURCES`). Moved out of the CloudFormation import: `deployment.ts` (`Stack`, `deployer`) and `properties.ts` (`Properties`). Web: a CloudFormation | Terraform switch in `buildFromTemplate.tsx`, `format` in `StartTemplates` (absent: CloudFormation, so older saves are what they were). Tests: `terraformImport.test.ts`, `roundTrip.ts`; "aws import terraform" in `regression.cjs`.
+- **`survives(t)` checks both formats now**, for every starter, lab and export test. A resource that a later step exports needs an entry in `KINDS`.
+- Where a resource is the same thing as a CloudFormation type, `as(service, type, spelling)` sends it through that type's handler: `Arguments` asks for `CidrBlock` and reads `cidr_block`. A handler that both use names a property in a message with `p.called(...)` or `p.missing(...)`, so that each format sees its own words.
+- Two passes, as in Terraform: which instances there are is settled before anything is made (`planning`), and what's only known afterwards can't be a `count` or a key of `for_each`. A for_each's values may be, and are worked out again then (`Each`).
+- Expressions are worked out when an argument is read. So `user_data = file(...)` only gives a note, and an unknown function leaves out just what needs it.
+- Differences from CloudFormation that are easy to miss: a new security group has no outbound rule, `aws_default_*` empties what it takes over, a `health_check` block has 3 checks each way instead of AWS's 5 and 2, hosted zones and groups say "Managed by Terraform", a subnet can be associated with the main table explicitly.
+- Pages used, developer.hashicorp.com/terraform/language: expressions/references, for, splat, conditionals, strings, operators, types, dynamic-blocks; block/resource, block/variable, data-sources, values/locals, and functions/<name> for each function in `FUNCTIONS` (`max` and `can` are described on the pages of `min` and `try`). Their examples are the tests. The rest of the functions are left out until somebody reads their pages. Provider arguments, defaults and attributes: `@pulumi/aws` 7.58, which carries the provider's pages, as before (every type in `KINDS`, and the data sources caller_identity, region, partition, availability_zones, ec2_managed_prefix_list).
+- Not settled by the docs, so our choice: the wording of our errors; a default provider with another Region is an error, because its Availability Zones wouldn't exist here; `ip_protocol = "-1"` with ports is let through with a note; the older splat (`.*`) takes only names after it, as its page says.
+- Not simulated, and said on screen: modules, several files and .tfvars, JSON syntax, `%{ }` directives, regular expressions, data sources that look something up. Not checked: variable validation. PacketWalk makes at most 200 of one resource. Terraform itself wasn't run: it isn't here.
+- For 8.2: `deployer` in `deployment.ts` knows every resource's id, what it needs and what failed. For milestone 8's correctness review: `terraformImport.ts` against the provider's pages.

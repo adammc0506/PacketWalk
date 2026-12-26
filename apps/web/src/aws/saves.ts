@@ -13,13 +13,14 @@ export type AwsMode = "lab" | "sandbox";
 export interface AwsGuide { mode: AwsMode; guided: boolean; visited: string[]; labId?: string; labsDone: string[] }
 /** The `startId` of a sandbox that was built from templates, which are then in `templates`. */
 export const FROM_TEMPLATE = "template";
-/** CloudFormation: main.yaml, and the one for us-east-1 or an empty text. */
-export interface StartTemplates { main: string; edge: string }
+/** CloudFormation: main.yaml, and the one for us-east-1 or an empty text. With `format` it's a Terraform configuration, all in `main`. */
+export interface StartTemplates { main: string; edge: string; format?: "terraform" }
+export const readTemplates = (x: StartTemplates): aws.ImportResult => (x.format === "terraform" ? aws.parseTerraform(x.main) : aws.parseCloudFormation(x.main, x.edge));
 export interface AwsSandbox { topology: aws.AwsTopology; startId: string; visited: string[]; templates?: StartTemplates }
 
 export const newGuide = (): AwsGuide => ({ mode: "sandbox", guided: false, visited: [], labsDone: [] });
 export const newSandbox = (startId = "empty"): AwsSandbox => ({ topology: awsGalleryById(startId).build(), startId, visited: [] });
-export const sandboxFrom = (templates: StartTemplates): AwsSandbox => ({ topology: aws.parseCloudFormation(templates.main, templates.edge).topology, startId: FROM_TEMPLATE, visited: [], templates });
+export const sandboxFrom = (templates: StartTemplates): AwsSandbox => ({ topology: readTemplates(templates).topology, startId: FROM_TEMPLATE, visited: [], templates });
 
 /** The object in a save, or null if there is none or it's damaged. */
 function parse(raw: string | null): Record<string, unknown> | null {

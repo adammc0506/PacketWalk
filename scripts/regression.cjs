@@ -3821,11 +3821,69 @@ async function awsImport(browser) {
   await s.ctx.close();
 }
 
+/** A Terraform configuration in the same box, apart from CloudFormation's text. */
+async function awsImportTerraform(browser) {
+  const label = (t) => `aws import terraform: ${t}`;
+  const s = await open(browser);
+  const main = s.page.locator("main"), box = main.getByLabel("Terraform configuration", { exact: true }), yaml = main.getByLabel("CloudFormation template", { exact: true }), result = main.locator(".qb-result");
+  const button = (name) => main.getByRole("button", { name, exact: true });
+  const shows = async (text, what) => check(await until(async () => (await main.innerText()).includes(text)), label(what));
+  const says = async (text, what) => check(await until(async () => (await result.innerText().catch(() => "")).includes(text)), label(what));
+  const terraform = () => main.locator("section.quick-build").getByRole("button", { name: "Terraform", exact: true }).click();
+  await go(s, "#/aws");
+  await yaml.fill('resource "aws_vpc" "a" {\n  cidr_block = "10.0.0.0/16"\n}\n');
+  await button("Check template").click();
+  await says("This looks like Terraform", "Terraform in CloudFormation's box is recognised");
+  await terraform();
+  check((await box.inputValue()).includes('resource "aws_vpc"'), label("there's an example to start from"));
+  await button("Check configuration").click();
+  await says("Looks good: 1 VPC, 2 subnets, 1 internet gateway", "which is right");
+  await box.fill('resource "aws_vpc" "a" {\n  cidr_block = "10.0.0.0/8"\n}\n');
+  await button("Check configuration").click();
+  await says("Line 1: aws_vpc.a: InvalidVpcRange", "AWS's refusal is shown with its line");
+  await box.fill('resource "aws_vpc" "a" {\n  cidr_block = var.nothing\n}\n');
+  await button("Build sandbox from configuration").click();
+  await says("Line 2: aws_vpc.a: The variable nothing isn't", "a wrong reference is found, and nothing is built");
+  await shows("0 VPCs", "the network is still empty");
+  await box.fill('variable "names" {\n  type = set(string)\n  default = ["one", "two"]\n}\nresource "aws_vpc" "a" {\n  for_each = var.names\n  cidr_block = "10.${length(each.key)}.0.0/16"\n  tags = { Name = "tf-${each.key}" }\n}\nresource "aws_sqs_queue" "q" {}\n');
+  await button("Build sandbox from configuration").click();
+  await shows("Started from your Terraform configuration", "the sandbox says where it came from");
+  await go(s, "#/aws/vpcs");
+  await shows("tf-two", "for_each made its VPCs");
+  await s.page.reload();
+  await shows("tf-one", "also after a reload");
+  await go(s, "#/aws");
+  check((await box.inputValue()).includes("aws_sqs_queue"), label("the configuration is still in the box"));
+  await button("Check configuration").click();
+  await says("Left out: aws_sqs_queue.q (line 10)", "what PacketWalk doesn't have is listed");
+  await main.getByRole("listitem").filter({ hasText: "Three VPCs, two peering connections" }).getByRole("button", { name: "Start from this" }).click();
+  await shows("3 VPCs", "a starter replaces it");
+  await button("Copy current sandbox as Terraform").click();
+  check(await until(async () => (await box.inputValue()).includes("aws_vpc_peering_connection")), label("the current sandbox comes as Terraform"));
+  await button("Build sandbox from configuration").click();
+  await shows("Started from your Terraform configuration", "it's built from that");
+  await shows("3 VPCs", "with all its VPCs");
+  await go(s, "#/aws/peerings");
+  check(await until(async () => (await main.innerText()).split("Active").length > 2), label("and both peering connections active"));
+  await go(s, "#/aws");
+  await button("Reset sandbox").click();
+  await shows("3 VPCs", "a reset builds it again");
+  for (const route of ["map", "export", "routetables", "instances"]) { await go(s, `#/aws/${route}`); await headingIs(s, label(route), realPage); }
+  await s.page.setViewportSize({ width: 375, height: 667 });
+  await go(s, "#/aws");
+  await button("Check configuration").click();
+  await says("Looks good", "it checks on a phone");
+  check(await s.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), label("it fits a phone"));
+  if (process.env.SHOTS) await main.locator("section.quick-build").screenshot({ path: `${process.env.SHOTS}/import-terraform-phone.png` });
+  noErrors(s, "aws import terraform");
+  await s.ctx.close();
+}
+
 (async () => {
   const started = Date.now();
   const browser = await chromium.launch();
   // ONLY="aws vpn" runs one part, while working on it. Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws import": awsImport, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "aws gateway route table": awsGatewayRouteTable, "aws domain lists": awsDomainLists, "aws central inspection": awsInspection, "aws vpn": awsVpn, "aws direct connect": awsDirectConnect, "aws transit direct connect": awsTransitDirectConnect, "aws transit vpn": awsTransitVpn, "aws iam": awsIam, "aws organization": awsOrganization, "aws landing zone": awsLandingZone, "aws account peering": awsAccountPeering, "aws shared transit gateway": awsSharedTransit, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws import": awsImport, "aws import terraform": awsImportTerraform, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "aws gateway route table": awsGatewayRouteTable, "aws domain lists": awsDomainLists, "aws central inspection": awsInspection, "aws vpn": awsVpn, "aws direct connect": awsDirectConnect, "aws transit direct connect": awsTransitDirectConnect, "aws transit vpn": awsTransitVpn, "aws iam": awsIam, "aws organization": awsOrganization, "aws landing zone": awsLandingZone, "aws account peering": awsAccountPeering, "aws shared transit gateway": awsSharedTransit, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).filter(([name]) => !process.env.ONLY || process.env.ONLY === name).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

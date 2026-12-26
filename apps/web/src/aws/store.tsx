@@ -45,7 +45,7 @@ interface AwsStore {
   startSandbox: (galleryId: string) => void;
   /** The templates the sandbox was built from, if it was. */
   sandboxTemplates: StartTemplates | undefined;
-  /** Replaces the sandbox with what CloudFormation templates describe. They have to be without errors. */
+  /** Replaces the sandbox with what CloudFormation templates or a Terraform configuration describe. They have to be without errors. */
   startSandboxFromTemplates: (templates: StartTemplates) => void;
   /** Pages opened and things done, for lab steps: routes without `aws/`. */
   visited: string[];
