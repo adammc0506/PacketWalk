@@ -51,5 +51,6 @@ export { EDGE_FILE } from "./exportCommon";
 export * from "./terraform";
 export { type ImportIssue, type ImportResult } from "./deployment";
 export { IMPORTED_TYPES, parseCloudFormation } from "./cloudformationImport";
+export * from "./stacks";
 export { IMPORTED_RESOURCES, parseTerraform } from "./terraformImport";
 export { TERRAFORM_FUNCTIONS } from "./terraformConfig";

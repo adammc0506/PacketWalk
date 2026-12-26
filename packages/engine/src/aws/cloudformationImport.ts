@@ -42,7 +42,7 @@ import { attachVpnGateway, createCustomerGateway, createVpnConnection, createVpn
 import { associateWebAcl, createIpSet, createWebAcl, managedRuleName, saveWebAclRule, WAF_STRING_MATCHES, WAF_TRANSFORMATIONS } from "./waf";
 
 /** "By default, CloudFormation generates a unique physical ID to name a resource. For example, [...] MyStack-MyBucket-abcdefghijk1": aws-properties-name.html. `most`: how long a name may be. */
-const generated = (r: Named, most = 60): string => `packetwalk-${r.id}`.slice(0, most - 13) + `-${randomPart()}`;
+export const generated = (r: Named, most = 60, stack = "packetwalk"): string => `${stack}-${r.id}`.slice(0, most - 13) + `-${randomPart()}`;
 
 /** `r` has the comments above a resource, which only matter for a few types. */
 export type Handler = (s: Stack, p: Properties, r: TemplateResource) => Made;
@@ -148,17 +148,17 @@ const ec2: Record<string, Handler> = {
     const name = s.named(p, "GroupName", r), description = p.need("GroupDescription");
     const id = own ?? s.act((t) => createSecurityGroup(t, { vpcId: vpc, name, description }));
     if (own) s.change("securityGroups", own, (g) => ({ ...g, inbound: [], outbound: [] }));
-    for (const x of p.each("SecurityGroupIngress")) s.act((t) => addSecurityGroupRule(t, id, "inbound", ruleOf(x)));
+    for (const x of p.each("SecurityGroupIngress")) s.act((t) => addSecurityGroupRule(t, id, "inbound", ruleOf(s, x)));
     // "if you do not add egress rules, we add egress rules that allow all outbound IPv4 and IPv6 traffic. Otherwise, we do not add them" (same page).
-    const egress = p.each("SecurityGroupEgress").map(ruleOf);
+    const egress = p.each("SecurityGroupEgress").map((x) => ruleOf(s, x));
     if (egress.length || own) s.change("securityGroups", id, (g) => ({ ...g, outbound: [] }));
     // A rule to the localhost is that page's own way to have none.
     for (const x of egress) if (!("cidr" in x.peer && x.peer.cidr === "127.0.0.1/32" && x.protocol === "-1")) s.act((t) => addSecurityGroupRule(t, id, "outbound", x));
     s.tag(id, p);
     return made(id, { GroupId: () => id, VpcId: () => vpc });
   },
-  SecurityGroupIngress: (s, p) => ({ ref: s.act((t) => addSecurityGroupRule(t, p.need("GroupId"), "inbound", ruleOf(p))) }),
-  SecurityGroupEgress: (s, p) => ({ ref: s.act((t) => addSecurityGroupRule(t, p.need("GroupId"), "outbound", ruleOf(p))) }),
+  SecurityGroupIngress: (s, p) => ({ ref: s.act((t) => addSecurityGroupRule(t, p.need("GroupId"), "inbound", ruleOf(s, p))) }),
+  SecurityGroupEgress: (s, p) => ({ ref: s.act((t) => addSecurityGroupRule(t, p.need("GroupId"), "outbound", ruleOf(s, p))) }),
   NetworkAcl(s, p, r) {
     const vpc = p.need("VpcId");
     const own = /^The default network ACL .* has changed rules\./m.test(r.comment) ? s.t.vpcs.find((v) => v.id === vpc)?.defaultNetworkAclId : undefined;
@@ -200,7 +200,7 @@ const ec2: Record<string, Handler> = {
   },
   VPCPeeringConnection(s, p, r) {
     const owner = p.text("PeerOwnerId"), region = p.text("PeerRegion"), dns = { requester: p.inside("VpcPeeringConnectionOptions")?.flag("AllowDnsResolutionFromRemoteVpc"), accepter: p.inside("PeerVpcPeeringConnectionOptions")?.flag("AllowDnsResolutionFromRemoteVpc") };
-    if (owner && owner !== ACCOUNT_ID) throw notSimulated("a VPC in another account", p.lineOf("PeerOwnerId"));
+    if (owner && owner !== s.account) throw notSimulated("a VPC in another account", p.lineOf("PeerOwnerId"));
     if (region && region !== REGION.code) throw notSimulated(`a VPC in ${region}`, p.lineOf("PeerRegion"));
     const id = s.act((t) => createPeeringConnection(t, { vpcId: p.need("VpcId"), peerVpcId: p.need("PeerVpcId") }));
     // "If the requester and acceptor VPCs are in the same account, the peering request is accepted without a peering role" (-vpcpeeringconnection.html). PacketWalk's export says so when it wasn't accepted here.
@@ -320,9 +320,9 @@ export function vpcEndpoint(s: Stack, p: Properties, only: "OnlyInboundResolver"
 }
 
 /** An embedded rule, or one of its own. The end that's named goes by the direction: Source... or Destination... */
-function ruleOf(p: Properties): SecurityGroupRuleInput {
+function ruleOf(s: Stack, p: Properties): SecurityGroupRuleInput {
   const group = p.text("SourceSecurityGroupId") ?? p.text("DestinationSecurityGroupId"), list = p.text("SourcePrefixListId") ?? p.text("DestinationPrefixListId"), cidr = p.text("CidrIp"), owner = p.text("SourceSecurityGroupOwnerId");
-  if (owner && owner !== ACCOUNT_ID) throw notSimulated("a security group in another account", p.lineOf("SourceSecurityGroupOwnerId"));
+  if (owner && owner !== s.account) throw notSimulated("a security group in another account", p.lineOf("SourceSecurityGroupOwnerId"));
   const given = [group, list, cidr].filter((x) => x !== undefined);
   if (!given.length) throw notSimulated("a rule without CidrIp, a security group's ID or a prefix list (IPv6, or a group by name)", p.line);
   if (given.length > 1) throw new TemplateError("A rule names one source or destination: a CIDR block, a prefix list or a security group.", p.line);
@@ -480,6 +480,7 @@ export function wafStatements(s: Stack, p: Properties, depth = 0): WafStatement[
 const wafScope = (s: Stack, p: Properties, edge: boolean) => {
   const scope = p.choice("Scope", ["REGIONAL", "CLOUDFRONT"]);
   if (!scope) throw p.missing("Scope");
+  if (s.live && scope === "CLOUDFRONT") throw notSimulated(`the scope CLOUDFRONT, whose stack has to be in us-east-1. Stacks here are in ${REGION.code}`, p.lineOf("Scope"));
   if ((scope === "CLOUDFRONT") !== edge) throw edge ? notSimulated("a regional resource in us-east-1", p.lineOf("Scope")) : new Refused(`WAFInvalidParameterException: The scope CLOUDFRONT is only for us-east-1, and ${s.where === "a template" ? `this template is for ${REGION.code}. Put it in a template of its own, in the box for us-east-1` : `this resource is in ${REGION.code}. Give it region = "us-east-1"`}.`);
   return edge ? "cloudfront" as const : "regional" as const;
 };
@@ -828,11 +829,15 @@ export const IMPORTED_TYPES: string[] = Object.entries({ ...SERVICES, WAFv2: waf
 /** Resources that ask for an address of their own go first, so that one AWS picks doesn't take it. */
 const picksAddress = (r: TemplateResource): boolean => /PrivateIpAddress|PrivateIPv4Address|\bIp\b/.test(JSON.stringify(r.properties ?? ""));
 
+/** For a stack: what `Ref` gives for its parameters and pseudo parameters, and what has to happen after each resource, such as the check that whoever makes the stack may make it. */
+export interface StackSettings { parameters: Record<string, string>; pseudo: Record<string, string>; made(before: AwsTopology): void }
+
 /** Make everything in a template, on top of what's in `s`. */
-function deploy(s: Stack, template: Template, edge: boolean, issue: (line: number, message: string) => void): void {
+export function deploy(s: Stack, template: Template, edge: boolean, issue: (line: number, message: string, refused?: true) => void, stack?: StackSettings) {
   const items = template.resources.map((r) => ({ ...r, needs: referencesIn(r.properties), waits: r.dependsOn, picksAddress: picksAddress(r), label: `${r.id} (${r.type}, line ${r.line})` })), ids = new Set(items.map((r) => r.id));
   /** Parameters that PacketWalk's export has because a template can't know their values: known by what the export writes in their descriptions. */
   const given = (p: TemplateParameter): string | undefined => {
+    if (stack) return stack.parameters[p.id];
     if (!template.ours) return undefined;
     const list = /^The ID of AWS's own prefix list (\S+)\. /.exec(p.description)?.[1], acl = /^The ARN of the web ACL (.+), from the outputs of the stack made with/.exec(p.description)?.[1];
     if (list) return AWS_PREFIX_LISTS.find((x) => x.name === list)?.id;
@@ -852,13 +857,13 @@ function deploy(s: Stack, template: Template, edge: boolean, issue: (line: numbe
     return undefined;
   };
   const { evaluate, condition } = evaluator(template, {
-    given, isResource: (id) => ids.has(id),
+    given, isResource: (id) => ids.has(id), pseudo: stack?.pseudo,
     resource(id, attribute, line) {
       const m = settle(id);
-      if (attribute === undefined) return m.ref;
+      if (attribute === undefined) return s.here(m.ref);
       const v = m.attributes?.[attribute]?.() as string | string[] | undefined;
       if (v === undefined) throw new LeftOut(`the attribute ${attribute} of ${id}, which PacketWalk doesn't have`, line);
-      return v;
+      return typeof v === "string" ? s.here(v) : v;
     },
   });
   // Of one that isn't made nothing is needed either.
@@ -873,13 +878,15 @@ function deploy(s: Stack, template: Template, edge: boolean, issue: (line: numbe
       if (r.condition !== undefined && !condition(r.condition, r.line)) return undefined;
       const [, service, name] = r.type.split("::"), handler = handlersOf(service, edge)?.[name];
       if (!handler) throw new LeftOut(edge && SERVICES[service]?.[name] ? `${r.type} in us-east-1: PacketWalk simulates ${REGION.code}` : `the type ${r.type}`, r.line);
-      const p = new Properties(nodeSource(r.properties, evaluate), r.line), done = handler(s, p, r);
+      const before = s.t, p = new Properties(nodeSource(r.properties, evaluate), r.line), done = handler(s, p, r);
+      stack?.made(before);
       return { made: done, unread: p.unread() };
     },
   };
-  const { skipped } = run();
+  const outcome = run(), { skipped } = outcome;
   if (skipped.length) s.notes.add(`Not made, because the condition is false: ${skipped.map((r) => r.id).join(", ")}.`);
   template.notes.forEach((n) => s.notes.add(n));
+  return { ...outcome, evaluate, condition };
 }
 
 /**

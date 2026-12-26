@@ -34,6 +34,7 @@ import { ReachabilityPage } from "./pages/reachability";
 import { ResolverEndpointPage, ResolverEndpointsPage, ResolverRulePage, ResolverRulesPage } from "./pages/resolver";
 import { RouteTablePage, RouteTablesPage } from "./pages/routeTables";
 import { SecurityGroupPage, SecurityGroupsPage } from "./pages/securityGroups";
+import { StackPage, StacksPage } from "./pages/stacks";
 import { SubnetPage, SubnetsPage } from "./pages/subnets";
 import { AttachmentPage, AttachmentsPage, TgwRouteTablePage, TgwRouteTablesPage, TransitGatewayPage, TransitGatewaysPage } from "./pages/transitGateways";
 import { IpSetPage, IpSetsPage, WebAclPage, WebAclsPage } from "./pages/webAcls";
@@ -101,6 +102,7 @@ function AwsPage({ route: [kind, id, tab] }: { route: string[] }) {
   if (kind === "scps") return id ? <ScpPage key={id} id={id} tab={tab} /> : <ScpsPage />;
   if (kind === "landingzones") return <AwsLandingZonesPage />;
   if (kind === "reachability") return <ReachabilityPage />;
+  if (kind === "stacks") return id ? <StackPage key={id} id={id} tab={tab} /> : <StacksPage />;
   if (kind === "export") return <AwsExportPage />;
   return <AwsNotFoundPage />;
 }

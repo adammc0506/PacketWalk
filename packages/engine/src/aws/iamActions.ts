@@ -23,6 +23,8 @@ const balancerPart = (l: LoadBalancer, id = l.id) => `${l.type === "network" ? "
 const balancerArn = (l: LoadBalancer, id = l.id) => arn("elasticloadbalancing", `loadbalancer/${balancerPart(l, id)}`);
 const listenerArn = (l: LoadBalancer, x: Listener) => arn("elasticloadbalancing", `listener/${balancerPart(l)}/${x.id}`);
 const ruleArn = (l: LoadBalancer, x: Listener, rule: string) => arn("elasticloadbalancing", `listener-rule/${balancerPart(l)}/${x.id}/${rule}`);
+/** arn:${Partition}:cloudformation:${Region}:${Account}:stack/${StackName}/${Id}: https://docs.aws.amazon.com/service-authorization/latest/reference/list_cloudformation.html */
+const stackArn = (name: string, id: string) => arn("cloudformation", `stack/${name}/${id}`);
 const groupArn = (g: FirewallRuleGroup) => arn("network-firewall", `${g.type === "STATELESS" ? "stateless" : "stateful"}-rulegroup/${g.name}`);
 
 type Lists = { [K in keyof AwsTopology as AwsTopology[K] extends Resource[] ? K : never]: AwsTopology[K] };
@@ -47,6 +49,7 @@ const KINDS: Record<keyof Lists, Kind> = {
   firewallRuleGroups: other("network-firewall", groupArn),
   iamUsers: other("iam", (r: AwsTopology["iamUsers"][number]) => userArn(r.name), "TagUser", "UntagUser"), iamPolicies: other("iam", (r: AwsTopology["iamPolicies"][number]) => policyArn(r.name), "TagPolicy", "UntagPolicy"),
   iamRoles: other("iam", (r: AwsTopology["iamRoles"][number]) => roleArn(r.name), "TagRole", "UntagRole"),
+  stacks: other("cloudformation", (r: AwsTopology["stacks"][number]) => stackArn(r.name, r.id)),
 };
 
 /**
@@ -402,6 +405,14 @@ export function requiredActions(before: AwsTopology, after: AwsTopology, apiActi
     else if (was.defaultVersion !== now.defaultVersion) need("iam:SetDefaultPolicyVersion", it(now.id));
   }
 
+  // ---- CloudFormation, which makes the other calls with the caller's credentials. A deleted stack stays in the list.
+  const stacks = list("stacks");
+  for (const s of stacks.added) need("cloudformation:CreateStack", { arn: stackArn(s.name, "*") });
+  for (const { was, now } of stacks.changed) {
+    if (was.events.length !== now.events.length) need("cloudformation:DeleteStack", it(now.id));
+    if (was.terminationProtection !== now.terminationProtection) need("cloudformation:UpdateTerminationProtection", it(now.id));
+  }
+
   // ---- Resource shares. One that goes takes its associations along, and so does a transit gateway that's deleted.
   const shares = list("resourceShares");
   for (const s of shares.added) need("ram:CreateResourceShare", { arn: arn("ram", "resource-share/*"), tags: s.tags, requestTags: s.tags });
@@ -458,6 +469,13 @@ function organizationActions(was: Organization | undefined, now: Organization | 
 export function organizationArn(o: Pick<Organization, "id">, id: string): string {
   if (id === "p-FullAWSAccess") return `arn:aws:organizations::aws:policy/service_control_policy/${id}`;
   return arn("organizations", id.startsWith("p-") ? `policy/${o.id}/service_control_policy/${id}` : `${id.startsWith("r-") ? "root" : id.startsWith("ou-") ? "ou" : "account"}/${o.id}/${id}`, "");
+}
+
+/** What each ARN is here, with the first account's number: the way back for a template that names something by its ARN. */
+export function idsByArn(t: AwsTopology): Map<string, string> {
+  const all = (Object.keys(KINDS) as (keyof Lists)[]).flatMap((k) => (t[k] as Resource[]).map((r): [string, string] => [(KINDS[k].arn as (r: Resource) => string)(r), r.id]));
+  const o = t.organization;
+  return new Map([...all, ...t.loadBalancers.flatMap((l) => l.listeners.map((x): [string, string] => [listenerArn(l, x), x.id])), ...(o ? [o.id, ...o.units.map((u) => u.id)].map((id): [string, string] => [organizationArn(o, id), id]) : [])]);
 }
 
 /** The tags of the resource with this ARN, if it's here. */

@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 8.2 by 5569978c at 2026-12-26T00:42Z
+Claim: none
 
 ## Claiming a step
 
@@ -236,8 +236,10 @@ Vendor docs, for every step:
 - [x] **8.1a Import CloudFormation.** (8.1 was split.) A YAML template back into the sandbox, with line-numbered errors, parameters, conditions, mappings and the intrinsic functions.
 - [x] **8.1b Import Terraform.** Terraform aws back into the sandbox, with line-numbered errors, in the same box or beside it.
   Done when: every AWS template survives export and import in both formats. `test/aws/roundTrip.ts` checks CloudFormation: make it check Terraform too.
-- [ ] **8.2 Stacks and change sets.** Create, update and delete a stack; change sets with Add, Modify, Remove and replacement; drift; rollback
-  on failure. Lab "The change set wants to replace the VPC".
+- [x] **8.2a Stacks: create and delete.** (8.2 was split.) A stack from a template on top of the network, with parameters, outputs, events, rollback on failure or keeping what worked, deletion policies, failed deletions with retained resources, and termination protection.
+- [ ] **8.2b Updates and change sets.** Update a stack directly and through a change set, with Add, Modify and Remove, replacement (True, False, Conditional) by each property's "Update requires", cleanup of what was replaced, and rollback of an update.
+  Done when: tests cover a tag that changes in place, a VPC whose CidrBlock replaces it and what refers to it, a removed resource with and without DeletionPolicy, and an update that fails and is rolled back. Then update the hint on the Stacks page ("Updates, change sets and drift aren't simulated yet") and in `stacks.ts`.
+- [ ] **8.2c Drift and lab.** Drift detection for a stack and its resources (IN_SYNC, MODIFIED, DELETED, NOT_CHECKED), and the lab "The change set wants to replace the VPC" (pairs with "What-if wants to delete your peering"), with a gallery network.
 - [ ] **8.3 Pipeline.** Simulated repository and pipeline with source, change set, manual approval and deploy stages, running under an IAM role.
 
 ### Finish
@@ -922,3 +924,14 @@ In `walk.ts`: `overLink`, `overVif`, `vifDown`, `knownBy`, `oneSite`, and `devic
 - Not settled by the docs, so our choice: the wording of our errors; a default provider with another Region is an error, because its Availability Zones wouldn't exist here; `ip_protocol = "-1"` with ports is let through with a note; the older splat (`.*`) takes only names after it, as its page says.
 - Not simulated, and said on screen: modules, several files and .tfvars, JSON syntax, `%{ }` directives, regular expressions, data sources that look something up. Not checked: variable validation. PacketWalk makes at most 200 of one resource. Terraform itself wasn't run: it isn't here.
 - For 8.2: `deployer` in `deployment.ts` knows every resource's id, what it needs and what failed. For milestone 8's correctness review: `terraformImport.ts` against the provider's pages.
+
+**8.2a Stacks: create and delete (2026-12-26).** Engine: `stacks.ts` (`createStack`, `deleteStack`, `setTerminationProtection`, `previewTemplate`), `stackDeletion.ts` (how each type is deleted; a test fails when a type that can be made can't be deleted). Changed: `deploy` in `cloudformationImport.ts` takes `StackSettings`, `deployer` says what was made, refused and left out. State: `stacks`, empty in older saves. Web: `pages/stacks.tsx`, `stackSamples.ts`. Tests: `stacks.test.ts`; "aws stacks" in `regression.cjs`.
+- A stack runs the import's handlers on the network that's there (`Stack.live`). Comments of PacketWalk's own export count for nothing then, and ARNs of what's there are known through `idsByArn`. `shell.test.ts` lists every collection in a save, so `stacks` was added to it.
+- **Permissions are checked call by call inside** (`authorize` after each resource, in `made`), so a missing one makes the resource fail, as on AWS, and the result has `authorized` so that the store doesn't check it all again. 8.3's role can go in there: the API has it as RoleARN. In a member account each step goes through `mergeAccount`, for the account's number.
+- `StackResource` has what 8.2b needs: `properties` with the functions worked out, `needs`, and `id` here next to the physical ID.
+- Deleting goes by the API's rules, not the console's: a VPC with a subnet in it is refused (API_DeleteVpc.html), while the VPC page's own Delete takes the rest along.
+- A template that PacketWalk can't make completely is refused, with what's missing. Wrong properties are refused at once too. On AWS those leave a failed stack behind (validate-stack-deployments.html), but the page doesn't say with which status.
+- Pages used (docs.aws.amazon.com), CloudFormation UserGuide: cfn-console-create-stack, cfn-console-delete-stack, cfn-console-view-stack-data-resources, view-stack-events, stack-failure-options, troubleshooting, validate-stack-deployments, parameters-section-structure, cloudformation-supplied-parameter-types, outputs-section-structure, cloudformation-limits, control-access-with-iam. APIReference: API_CreateStack, API_DeleteStack, CommonErrors. TemplateReference: aws-attribute-deletionpolicy, aws-attribute-dependson, aws-resource-organizations-account. CLI: update-termination-protection. Also service-authorization list_cloudformation, EC2 API_DeleteVpc, and Microsoft Learn bicep/deployment-stacks for the Compare row.
+- Not settled by the docs, so our choice: that Retain also keeps a resource when its creation is rolled back (it follows from what the page says about RetainExceptOnCreate); the code ValidationError for termination protection; which DHCP option set a VPC has after its association is deleted (the default one); the wording of reasons.
+- Simplified: no times on events; everything that doesn't depend on a failure is made before the rollback, as stack-failure-options.html has it; the last ten deleted stacks are kept instead of 90 days. Not simulated: stack-level tags and the aws:cloudformation tags, service roles, stack policies, nested stacks, Fn::ImportValue (the export's name is shown), us-east-1. Retry and roll back for a stack in CREATE_FAILED come with 8.2b.
+- WebFetch only opens pages that a WebSearch in the same session returned: search first, then fetch.

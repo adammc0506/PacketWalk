@@ -694,6 +694,47 @@ export interface Organization {
   ramSharing?: true;
 }
 
+/** A resource of a stack. */
+export interface StackResource {
+  /** Its name in the template. */
+  logicalId: string;
+  /** "AWS::EC2::VPC". */
+  type: string;
+  /** What `Ref` gives. */
+  physicalId: string;
+  /** Its id here. Absent for what isn't a resource of its own in PacketWalk, such as a route or an association. */
+  id?: string;
+  /** Its properties as they were when it was made, with the functions worked out. */
+  properties: Record<string, unknown>;
+  /** The logical ids of what it refers to or depends on: those are deleted after it. */
+  needs: string[];
+  /** Absent: Delete. */
+  deletionPolicy?: "Retain" | "RetainExceptOnCreate";
+  status: "CREATE_COMPLETE" | "CREATE_FAILED" | "DELETE_COMPLETE" | "DELETE_FAILED" | "DELETE_SKIPPED";
+  reason?: string;
+}
+/** What happened, oldest first. Without a time: PacketWalk does everything at once. */
+export interface StackEvent { logicalId: string; type: string; physicalId?: string; status: string; reason?: string }
+/** A CloudFormation stack. Its id is the last part of its stack ID, which is an ARN. The states that it only passes through are in its events. Rules: stacks.ts. */
+export interface CfnStack extends Resource {
+  /** Unique among the stacks that aren't deleted. Can't be changed. */
+  name: string;
+  description?: string;
+  /** The YAML as it was typed. */
+  template: string;
+  /** `noEcho`: not to be shown. */
+  parameters: { key: string; value: string; noEcho?: true }[];
+  outputs: { key: string; value: string; description?: string; exportName?: string }[];
+  status: "CREATE_COMPLETE" | "CREATE_FAILED" | "ROLLBACK_COMPLETE" | "ROLLBACK_FAILED" | "DELETE_FAILED" | "DELETE_COMPLETE";
+  reason?: string;
+  /** In the order they were made. */
+  resources: StackResource[];
+  events: StackEvent[];
+  terminationProtection?: true;
+  /** What PacketWalk left out, or what may go differently on AWS. */
+  notes: string[];
+}
+
 /** Everything in the simulated AWS account, or in all accounts of its organization. */
 export interface AwsTopology {
   region: string;
@@ -737,6 +778,7 @@ export interface AwsTopology {
   iamUsers: IamUser[];
   iamPolicies: IamPolicy[];
   iamRoles: IamRole[];
+  stacks: CfnStack[];
   /** The IAM user who makes the changes, by id. Absent: the account's root user. */
   signedInAs?: string;
   /** The role that user has switched to, by id. Its permissions count instead of the user's. */
@@ -746,7 +788,7 @@ export interface AwsTopology {
   whole?: AwsTopology;
 }
 
-export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayVpnAttachments: [], transitGatewayDxAttachments: [], transitGatewayRouteTables: [], resourceShares: [], customerGateways: [], vpnGateways: [], vpnConnections: [], dxConnections: [], virtualInterfaces: [], dxGateways: [], instances: [], elasticIps: [], vpcEndpoints: [], buckets: [], resolverEndpoints: [], resolverRules: [], loadBalancers: [], targetGroups: [], webAcls: [], ipSets: [], distributions: [], networkFirewalls: [], firewallPolicies: [], firewallRuleGroups: [], iamUsers: [], iamPolicies: [], iamRoles: [] });
+export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayVpnAttachments: [], transitGatewayDxAttachments: [], transitGatewayRouteTables: [], resourceShares: [], customerGateways: [], vpnGateways: [], vpnConnections: [], dxConnections: [], virtualInterfaces: [], dxGateways: [], instances: [], elasticIps: [], vpcEndpoints: [], buckets: [], resolverEndpoints: [], resolverRules: [], loadBalancers: [], targetGroups: [], webAcls: [], ipSets: [], distributions: [], networkFirewalls: [], firewallPolicies: [], firewallRuleGroups: [], iamUsers: [], iamPolicies: [], iamRoles: [], stacks: [] });
 
 /**
  * Fill in what a save from an older version lacks. Everything already in it is kept.

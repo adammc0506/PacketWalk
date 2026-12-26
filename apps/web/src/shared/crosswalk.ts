@@ -242,6 +242,11 @@ export const CROSSWALK: CrossTopic[] = [
       sources: [`${LEARN}azure-resource-manager/templates/deployment-modes`, `${AWS}AWSCloudFormation/latest/UserGuide/stacks.html`],
     },
     {
+      id: "stacks", azure: { name: "Deployment stacks" }, aws: { name: "CloudFormation stacks", page: "stacks", built: true },
+      difference: "Both keep what a template made together. An Azure deployment stack is optional, and by default it lets go of resources that leave the template, without deleting them. In AWS every template is deployed as a stack, and deletes what it made along with it, unless a resource has a deletion policy that keeps it.",
+      sources: [`${LEARN}azure-resource-manager/bicep/deployment-stacks`, `${AWS}AWSCloudFormation/latest/UserGuide/cfn-console-delete-stack.html`, `${AWS}AWSCloudFormation/latest/TemplateReference/aws-attribute-deletionpolicy.html`],
+    },
+    {
       id: "pipelines", azure: { name: "DevOps (repo, pipelines)", page: "devops" }, aws: { name: "Pipelines and change sets", page: "pipelines" },
       difference: "Azure's what-if and a CloudFormation change set answer the same question before you deploy: what will this change?",
       sources: [`${LEARN}azure-resource-manager/bicep/deploy-what-if`, `${AWS}AWSCloudFormation/latest/UserGuide/stacks.html`],

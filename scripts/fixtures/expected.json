@@ -526,6 +526,11 @@
       "heading": "Reachability Analyzer"
     },
     {
+      "label": "Stacks",
+      "address": "#/aws/stacks",
+      "heading": "Stacks"
+    },
+    {
       "label": "Export template",
       "address": "#/aws/export",
       "heading": "Export template"

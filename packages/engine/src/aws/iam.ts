@@ -177,13 +177,14 @@ export function judge(t: AwsTopology, who: IamUser | IamRole, a: Asked, target?:
  * The refusal, as on https://docs.aws.amazon.com/IAM/latest/UserGuide/troubleshoot_access-denied.html: "User: user is not authorized to perform: action on resource: resource because context".
  * EC2 has a code of its own, UnauthorizedOperation, and its sentence in front (https://docs.aws.amazon.com/AWSEC2/latest/APIReference/errors-overview.html). AWS may add an encoded message with the details there.
  * The services with a JSON API say AccessDeniedException (Direct Connect's is on https://docs.aws.amazon.com/directconnect/latest/APIReference/CommonErrors.html), the others AccessDenied.
+ * CloudFormation's is on https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/CommonErrors.html
  * AWS RAM's is on https://docs.aws.amazon.com/ram/latest/userguide/tshoot-access-denied.html
  * An SCP that denies is "a service control policy" there, with its ARN: the same page. Organizations has AccessDeniedException: https://docs.aws.amazon.com/organizations/latest/APIReference/API_AttachPolicy.html
  * For a role it starts "User: arn:aws:sts::111122223333:assumed-role/Testrole/Diego": https://docs.aws.amazon.com/IAM/latest/UserGuide/troubleshoot_roles.html
  */
 export function denied(actor: Actor, action: string, resource: string | undefined, d: Judgement): AwsError {
   const service = action.split(":")[0];
-  const code = service === "ec2" ? "UnauthorizedOperation" : ["wafv2", "network-firewall", "route53resolver", "directconnect", "organizations", "ram"].includes(service) ? "AccessDeniedException" : "AccessDenied";
+  const code = service === "ec2" ? "UnauthorizedOperation" : ["wafv2", "network-firewall", "route53resolver", "directconnect", "organizations", "ram", "cloudformation"].includes(service) ? "AccessDeniedException" : "AccessDenied";
   const why = d.decision === "explicit-deny" ? `with an explicit deny in ${d.scp ? "a service control" : "an identity-based"} policy: ${d.policy!.arn}` : `because no ${d.scp ? "service control" : "identity-based"} policy allows the ${action} action`;
   return { code, message: `${service === "ec2" ? "You are not authorized to perform this operation. " : ""}User: ${actor.arn} is not authorized to perform: ${action}${resource ? ` on resource: ${resource}` : ""} ${why}` };
 }

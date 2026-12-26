@@ -762,3 +762,5 @@ label.check input { width: auto; }
 .az-name { font-size: 11.5px; fill: var(--text-2); }
 /* Long text in a table of the AWS side, such as a refusal. */
 .grid td.aws-long { overflow-wrap: anywhere; min-width: 200px; white-space: normal; }
+/* What a stack's parameter is for, under its field. */
+.stack-param small { font-weight: 400; margin: 4px 0 0; }

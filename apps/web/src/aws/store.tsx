@@ -103,7 +103,7 @@ export function AwsStoreProvider({ children }: { children: ReactNode }) {
     const r = action(before);
     // The actions an edit needs follow from its outcome, so something wrong with the edit itself comes first here.
     if (r.error) return { error: r.error };
-    const denied = aws.authorize(before, r.topology, r.apiAction);
+    const denied = r.authorized ? null : aws.authorize(before, r.topology, r.apiAction);
     if (denied) { mark(refusalMarks(aws.currentAccountId(before), denied)); return { error: denied }; }
     const next = aws.mergeAccount(current.current, r.topology);
     // The map and the analysis are about one account's network.

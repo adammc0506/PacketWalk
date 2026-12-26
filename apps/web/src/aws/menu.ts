@@ -107,8 +107,10 @@ export const AWS_MENU: MenuGroup[] = [
   { id: "networkmanager", label: "Network Manager", links: [
     link("reachability", "Reachability Analyzer", "i-watch"),
   ] },
-  // PacketWalk's own page. "Template" is CloudFormation's word: https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-formats.html
+  // The second is PacketWalk's own page. "Template" is CloudFormation's word: https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-formats.html
   { id: "code", label: "Code", links: [
+    // "On the Stacks page, choose Create stack": https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-console-create-stack.html
+    link("stacks", "Stacks", "i-code"),
     link("export", "Export template", "i-code"),
   ] },
 ];

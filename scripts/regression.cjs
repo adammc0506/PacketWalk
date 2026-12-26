@@ -3879,11 +3879,103 @@ async function awsImportTerraform(browser) {
   await s.ctx.close();
 }
 
+/** Step 8.2a: CloudFormation stacks: one that works, one that's rolled back, one that can't be deleted at first, one that keeps a bucket. */
+async function awsStacks(browser) {
+  const s = await open(browser, "#/aws"), main = s.page.locator("main");
+  const label = (t) => `aws stacks: ${t}`;
+  const button = (name) => main.getByRole("button", { name, exact: true });
+  const field = (name) => main.getByLabel(name, { exact: true });
+  const shows = async (text, what) => check(await until(async () => (await main.innerText()).includes(text)), label(what));
+  const shot = async (name) => { if (process.env.SHOTS) await s.page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true }); };
+  const here = () => s.page.evaluate(() => window.location.hash);
+  const start = async (example) => { await go(s, "#/aws/stacks"); await button("Create stack").click(); await button(example).click(); };
+  const submit = async () => { await button("Submit").click(); await until(async () => /stacks\/[0-9a-f-]{36}/.test(await here())); return (await here()).split("/")[3]; };
+  const tab = async (id, name) => { await go(s, `#/aws/stacks/${id}/${name}`); await main.locator(".blade-content").waitFor(); };
+
+  await go(s, "#/aws/stacks");
+  await shows("No stacks yet", "there are none at first");
+  await start("A VPC with a web server");
+  const cidr = main.locator("form label", { hasText: "VpcCidr" }).locator("input");
+  check((await cidr.inputValue()) === "10.20.0.0/16", label("a parameter starts with its default"));
+  await cidr.fill("192.168.0.0/16");
+  await button("Submit").click();
+  await shows("Malformed input-Parameter VpcCidr must look like 10.20.0.0/16", "a value that breaks its pattern is refused");
+  await cidr.fill("10.21.0.0/16");
+  await shot("stack-create");
+  const web = await submit();
+  await shows("CREATE_COMPLETE", "the stack is created");
+  await everyTab(s, "aws stack", false);
+  await tab(web, "outputs");
+  await shows("WebAddress", "it has its outputs");
+  await tab(web, "resources");
+  await shot("stack-resources");
+  await main.locator("tr", { hasText: "AWS::EC2::VPC" }).first().locator("a").click();
+  await shows("10.21.0.0/16", "a resource leads to its page, with the parameter's value");
+  await go(s, "#/aws/map");
+  await shows("web-vpc", "and it's on the map");
+
+  await start("One that fails");
+  const broken = await submit();
+  await shows("ROLLBACK_COMPLETE", "a stack that fails is rolled back");
+  await tab(broken, "events");
+  await shows("InvalidSubnet.Range", "with the reason");
+  await shot("stack-events");
+  await go(s, "#/aws/vpcs");
+  check(!(await main.innerText()).includes("10.30.0.0/16"), label("and nothing of it is left"));
+
+  await tab(web, "info");
+  await button("Activate termination protection").click();
+  await shows("Activated", "termination protection goes on");
+  await button("Delete").click();
+  await shows("has termination protection", "and stops a deletion");
+  await button("Deactivate termination protection").click();
+
+  await start("For a VPC you have");
+  check(await until(async () => (await main.locator("form select").innerText()).includes("web-vpc")), label("a parameter offers the VPCs there are"));
+  const extras = await submit();
+  await tab(web, "info");
+  await button("Delete").click();
+  await until(async () => (await here()).endsWith("/events"));
+  await tab(web, "info");
+  await shows("DELETE_FAILED", "a VPC that another stack uses can't be deleted");
+  await shows("Still in it", "with the reason");
+  await shot("stack-failed");
+  await s.page.reload();
+  await shows("DELETE_FAILED", "also after a reload");
+  await tab(extras, "info");
+  await button("Delete").click();
+  await tab(extras, "resources");
+  await shows("DELETE_SKIPPED", "the bucket is kept");
+  await tab(web, "info");
+  await button("Retry delete").click();
+  await tab(web, "info");
+  await shows("The stack is deleted", "and now the first one goes");
+  await go(s, "#/aws/vpcs");
+  check(!(await main.innerText()).includes("web-vpc"), label("with its VPC"));
+  await go(s, "#/aws/buckets");
+  await shows("extras-logs-", "the bucket is still there");
+  await go(s, "#/aws/stacks");
+  await button("Deleted").click();
+  await shows("DELETE_COMPLETE", "deleted stacks can be listed");
+  await go(s, "#/aws/stacks/nothing");
+  await shows("No stack at this address", "a wrong address says so");
+
+  await s.page.setViewportSize({ width: 375, height: 667 });
+  for (const at of ["#/aws/stacks", `#/aws/stacks/${broken}/events`, `#/aws/stacks/${broken}/resources`, `#/aws/stacks/${broken}/template`]) {
+    await go(s, at);
+    if (at === "#/aws/stacks") await button("Create stack").click();
+    check(await s.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), label(`${at.split("/")[4] ?? "the form"} fits a phone`));
+    if (at === "#/aws/stacks") await shot("stack-phone");
+  }
+  noErrors(s, "aws stacks");
+  await s.ctx.close();
+}
+
 (async () => {
   const started = Date.now();
   const browser = await chromium.launch();
   // ONLY="aws vpn" runs one part, while working on it. Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws import": awsImport, "aws import terraform": awsImportTerraform, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "aws gateway route table": awsGatewayRouteTable, "aws domain lists": awsDomainLists, "aws central inspection": awsInspection, "aws vpn": awsVpn, "aws direct connect": awsDirectConnect, "aws transit direct connect": awsTransitDirectConnect, "aws transit vpn": awsTransitVpn, "aws iam": awsIam, "aws organization": awsOrganization, "aws landing zone": awsLandingZone, "aws account peering": awsAccountPeering, "aws shared transit gateway": awsSharedTransit, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws import": awsImport, "aws import terraform": awsImportTerraform, "aws stacks": awsStacks, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "aws gateway route table": awsGatewayRouteTable, "aws domain lists": awsDomainLists, "aws central inspection": awsInspection, "aws vpn": awsVpn, "aws direct connect": awsDirectConnect, "aws transit direct connect": awsTransitDirectConnect, "aws transit vpn": awsTransitVpn, "aws iam": awsIam, "aws organization": awsOrganization, "aws landing zone": awsLandingZone, "aws account peering": awsAccountPeering, "aws shared transit gateway": awsSharedTransit, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).filter(([name]) => !process.env.ONLY || process.env.ONLY === name).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);
