@@ -18,6 +18,7 @@ import { createLoadBalancer, createTargetGroup, loadBalancerArn, loadBalancerDns
 import { addNetworkAclEntry, associateNetworkAcl, createNetworkAcl } from "./networkAcls";
 import { attachScp, createOrganization, createScp } from "./organizations";
 import { acceptPeeringConnection, createPeeringConnection, setPeeringDnsResolution } from "./peering";
+import { pipelineFrom, repositoryFrom } from "./pipelineTemplates";
 import { LeftOut, nodeSource, Properties, TemplateError, type Source } from "./properties";
 import { createResourceShare, enableOrganizationSharing, updateResourceShare, type ResourceShareInput } from "./resourceShares";
 import { addSecurityGroupRule, createSecurityGroup, type SecurityGroupRuleInput } from "./securityGroups";
@@ -377,6 +378,10 @@ const KINDS: Record<string, Kind> = {
   wafv2_ip_set: inWaf("IPSet", {}),
   wafv2_web_acl: inWaf("WebACL", { IPSetReferenceStatement: "ip_set_reference_statement", Rules: "rule", Statements: "statement", TextTransformations: "text_transformation", RuleActionOverrides: "rule_action_override" }),
   wafv2_web_acl_association: as("WAFv2", "WebACLAssociation"),
+
+  // The resource's id is what `terraform import` takes: the repository's name (codecommit_repository page). What a pipeline's id is, the pages read don't say: here it's PacketWalk's own.
+  codecommit_repository: own((s, p) => { const m = repositoryFrom(s, p, "Description"); return { ...m, attributes: { ...m.attributes, id: m.attributes!.Name, repository_name: m.attributes!.Name } }; }),
+  codepipeline: own((s, p, r) => { const m = pipelineFrom(s, p, r, true); return { ...m, attributes: { ...m.attributes, name: () => m.ref } }; }, { Stages: "stage", Actions: "action", Triggers: "trigger" }),
 
   s3_bucket: as("S3", "Bucket", { BucketName: "bucket" }, (s, m) => ({ bucket: () => m.id, bucket_domain_name: m.attributes!.DomainName, bucket_regional_domain_name: m.attributes!.RegionalDomainName })),
   s3_bucket_policy: as("S3", "BucketPolicy", { PolicyDocument: "policy" }),

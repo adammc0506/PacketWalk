@@ -1,6 +1,6 @@
 // What changing a property does to a resource of a stack: "Update requires" on each type's page, such as https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-vpc.html
 // The table comes from AWS's CloudFormation resource specification (https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-resource-specification-format.html, UpdateType) and its newer resource schemas (createOnlyProperties: https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-schema.html), read on 2026-12-30, which agree on it.
-// Compared with their pages: Instance, VPC, Subnet, SecurityGroup, SecurityGroupIngress, Route, SubnetRouteTableAssociation, VPCGatewayAttachment, EIP, NatGateway, TransitGatewayRouteTable, TransitGatewayVpcAttachment, TargetGroup, LoadBalancer, ResolverRule and Account.
+// Compared with their pages: Instance, VPC, Subnet, SecurityGroup, SecurityGroupIngress, Route, SubnetRouteTableAssociation, VPCGatewayAttachment, EIP, NatGateway, TransitGatewayRouteTable, TransitGatewayVpcAttachment, TargetGroup, LoadBalancer, ResolverRule, Account, Repository and Pipeline.
 // Where they differ the page counts: Tags of a TransitGatewayRouteTable and Domain of an EIP need "No interruption" there.
 
 /** RequiresRecreation: https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_ResourceTargetDefinition.html */
@@ -82,6 +82,9 @@ const BEHAVIORS: Record<string, { always: string; conditionally?: string }> = {
   "AWS::Organizations::Policy": { always: "Type" },
   // ---- RAM
   "AWS::RAM::ResourceShare": { always: "" },
+  // ---- CodeCommit and CodePipeline, read on their pages. A repository keeps its files when it's renamed.
+  "AWS::CodeCommit::Repository": { always: "" },
+  "AWS::CodePipeline::Pipeline": { always: "Name" },
   // ---- WAFv2
   "AWS::WAFv2::IPSet": { always: "Name Scope" },
   "AWS::WAFv2::WebACL": { always: "Name Scope" },

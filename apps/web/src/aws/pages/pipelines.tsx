@@ -33,24 +33,18 @@ export function PipelinesPage() {
           </table>
         </div>
       )}
-      <p className="hint">Simulated here: a CodeCommit source, CloudFormation change sets and manual approvals. On AWS a pipeline also needs an S3 bucket for its artifacts, and its role needs access to that. PacketWalk leaves both out.</p>
+      <p className="hint">Simulated here: a CodeCommit source, CloudFormation change sets and manual approvals. On AWS a pipeline also needs an S3 bucket for its artifacts, and its role needs access to that. PacketWalk doesn't check either, and the <a href={awsHref("export")}>export</a> adds what's missing.</p>
     </BladeLayout>
   );
 }
 
-/** What the form had, from the stages it made. */
-function settingsOf(p: aws.Pipeline): aws.StandardPipeline {
-  const all = p.stages.flatMap((s) => s.actions), pick = <K extends aws.PipelineAction["kind"]>(kind: K) => all.find((a): a is Extract<aws.PipelineAction, { kind: K }> => a.kind === kind);
-  const set = pick("change-set")!, approval = pick("approval");
-  return { repositoryName: pick("source")!.repositoryName, stackName: set.stackName, templatePath: set.templatePath, configurationPath: set.configurationPath, roleArn: set.roleArn, acknowledgeIam: set.acknowledgeIam, approval: approval && { comments: approval.comments }, separate: p.stages.length > 2 };
-}
 const NEW = "new";
 
 /** Create pipeline, and Edit for one that's there. */
 function PipelineForm({ pipeline: p, onClose }: { pipeline?: aws.Pipeline; onClose: () => void }) {
   const { topology: t } = useAwsStore();
   const { error, run, clear } = useAction();
-  const was = p && settingsOf(p), trusted = (service: string) => t.iamRoles.filter((r) => aws.trustsService(r, service)), arn = aws.arnOfIdentity;
+  const was = p && aws.standardSettings(p.stages), trusted = (service: string) => t.iamRoles.filter((r) => aws.trustsService(r, service)), arn = aws.arnOfIdentity;
   const forStacks = trusted(aws.CLOUDFORMATION), forPipeline = trusted(aws.CODEPIPELINE);
   const [name, setName] = useState("network"), [service, setService] = useState(p?.roleArn ?? NEW), [repositoryName, setRepository] = useState(was?.repositoryName ?? t.repositories[0]?.name ?? "");
   const files = t.repositories.find((r) => r.name === repositoryName)?.files.map((f) => f.path) ?? [];
@@ -113,7 +107,8 @@ export function PipelinePage({ id, tab = "pipeline" }: { id: string; tab?: strin
       actions={<><Cmd onClick={() => run((d) => aws.startPipeline(d, id))}>Release change</Cmd><Cmd onClick={() => setEditing(true)}>Edit</Cmd>
         <DeleteButton label="Delete pipeline" back={awsHref("pipelines")} run={run} action={(d) => aws.deletePipeline(d, id)} confirmText={`Delete ${p.name}? The stack it deployed, the repository and the roles stay.`} /></>}>
       <Refusal error={error} onDismiss={clear} />
-      {editing && <PipelineForm key={p.version} pipeline={p} onClose={() => setEditing(false)} />}
+      {editing && (aws.standardSettings(p.stages) ? <PipelineForm key={p.version} pipeline={p} onClose={() => setEditing(false)} />
+        : <div className="banner info" role="status">This pipeline came from a template, and its stages are different from the ones this form makes. Change the template instead. <button className="cmd" type="button" onClick={() => setEditing(false)}>Close</button></div>)}
       {tab === "pipeline" && p.stages.map((s) => <Stage key={s.name} pipeline={p} stage={s} run={run} />)}
       {tab === "history" && <History pipeline={p} run={run} />}
       {tab === "settings" && <Settings pipeline={p} />}
@@ -202,9 +197,10 @@ function History({ pipeline: p, run }: { pipeline: aws.Pipeline; run: Run }) {
 }
 
 function Settings({ pipeline: p }: { pipeline: aws.Pipeline }) {
-  const s = settingsOf(p), rows: [string, ReactNode][] = [
-    ["Service role", <RoleLink arn={p.roleArn} />], ["Role for CloudFormation", <RoleLink arn={s.roleArn} />], ["Execution mode", "Superseded"], ["Version", p.version],
-    ["Repository", s.repositoryName], ["Branch", aws.BRANCH], ["Template", s.templatePath], ["Template configuration", s.configurationPath ?? "–"], ["Stack", s.stackName], ["Capabilities", s.acknowledgeIam ? "CAPABILITY_NAMED_IAM" : "–"], ["Manual approval", s.approval ? "Yes" : "No"],
+  const s = aws.standardSettings(p.stages), { topology: t } = useAwsStore(), bucket = t.buckets.find((b) => b.id === p.artifactBucket);
+  const rows: [string, ReactNode][] = [
+    ["Service role", <RoleLink arn={p.roleArn} />], ["Execution mode", "Superseded"], ["Version", p.version], ["Artifact bucket", bucket ? <a href={awsHref("buckets", bucket.id)}>{bucket.id}</a> : p.artifactBucket ?? "Not simulated"],
+    ...(s ? [["Role for CloudFormation", <RoleLink arn={s.roleArn} />], ["Repository", s.repositoryName], ["Branch", aws.BRANCH], ["Template", s.templatePath], ["Template configuration", s.configurationPath ?? "–"], ["Stack", s.stackName], ["Capabilities", s.acknowledgeIam ? "CAPABILITY_NAMED_IAM" : "–"], ["Manual approval", s.approval ? "Yes" : "No"]] as [string, ReactNode][] : []),
   ];
   return (
     <>

@@ -1,6 +1,7 @@
 // Making what a template or configuration describes, whatever its format: in the order of what needs what, each with the action that makes it in the console. For CloudFormation see cloudformationImport.ts, for Terraform terraformImport.ts.
 import { ACCOUNT_ID, inAccount } from "./accounts";
 import { newUuid } from "./common";
+import { startNew } from "./codePipeline";
 import type { Result } from "./errors";
 import { LeftOut, TemplateError, type Properties } from "./properties";
 import { emptyTopology, type AwsTopology, type Resource } from "./topology";
@@ -27,6 +28,8 @@ export class Stack {
   account = ACCOUNT_ID;
   /** It's a stack in a network that's there already, and not a network of its own. */
   live = false;
+  /** Something is made on the side, to compare it: that's no request to AWS, so nobody needs permission for it. */
+  aside = false;
   /** What has to wait until everything is there. */
   last: (() => void)[] = [];
   /** What an ARN stands for here. */
@@ -160,5 +163,5 @@ export function deployer<R extends DeployItem>(s: Stack, issue: (line: number, m
 export function finished(s: Stack, errors: ImportIssue[]): ImportResult {
   if (!errors.length) for (const e of validate(s.t)) errors.push({ line: 1, message: s.naming.reduce((m, f) => f(m), `${e.code}: ${e.message}`) });
   errors.sort((a, b) => (a.file ?? "").localeCompare(b.file ?? "") || a.line - b.line);
-  return { topology: s.t, errors, notes: [...s.notes] };
+  return { topology: errors.length ? s.t : startNew(s.t), errors, notes: [...s.notes] };
 }

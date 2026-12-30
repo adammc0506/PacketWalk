@@ -15,8 +15,10 @@
 // And aws-resource-directconnect-connection.html, -directconnectgateway.html, -directconnectgatewayassociation.html, -privatevirtualinterface.html and -transitvirtualinterface.html, with aws-properties-directconnect-privatevirtualinterface-bgppeer.html.
 // And aws-resource-networkfirewall-rulegroup.html, -firewallpolicy.html (with aws-properties-networkfirewall-firewallpolicy-firewallpolicy.html) and -firewall.html.
 // And aws-resource-iam-managedpolicy.html, aws-resource-iam-user.html and aws-resource-iam-role.html. `Ref` gives a managed policy's ARN, and a user's or role's name.
+// And aws-resource-codecommit-repository.html and aws-resource-codepipeline-pipeline.html: see pipelineTemplates.ts.
 // Functions are written in full (`Ref:`, `Fn::GetAtt:`), not as `!Ref`, because our YAML reader has no tags.
 import { cidrCovers } from "./cidr";
+import { exportedPipelines, pipelineNotes, repositoryNotes, withArtifacts, writtenAction } from "./pipelineTemplates";
 import { POLICY_VERSIONS_TEXT, POLICY_TAGS_TEXT, POLICY_IDS_TEXT, defaultDocument, policiesNameIds, mapTexts, exportedTrust, DX_ATTACHMENT_TEXT, DX_TEXT, SITE_TEXT, EMPTY_GROUP_TEXT, FIREWALL_TEXT, PROTOCOL_NUMBERS, STATELESS_ACTIONS, EDGE_FILE, EDGE_TEXT, OBJECTS_TEXT, readersOf, goneReaderText, GONE_ORIGIN_TEXT, DISTRIBUTION_TEXT, CLOUDFRONT_POLICIES, balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, wafMetric, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames, VPN_ATTACHMENT_TEXT } from "./exportCommon";
 import { bucketPolicyFor, originBalancer, originBucket } from "./cloudfront";
 import { allowedMethods } from "./edge";
@@ -28,7 +30,7 @@ import { vpcsOfRule } from "./resolver";
 import { firewallEndpoint } from "./networkFirewall";
 import { portBounds } from "./firewallInspection";
 import { currentAccountId } from "./accounts";
-import { arnOfPolicy, isRole } from "./iam";
+import { arnOfIdentity, arnOfPolicy, isRole } from "./iam";
 import { gatewayOf } from "./internetGateways";
 import { networkAclFor } from "./networkAcls";
 import { gatewayTableOf, isMain, routeTableFor } from "./routes";
@@ -140,7 +142,8 @@ export function toCloudFormationEdge(t: AwsTopology): string {
   ].join("\n");
 }
 
-export function toCloudFormation(topology: AwsTopology): string {
+export function toCloudFormation(network: AwsTopology): string {
+  const topology = withArtifacts(network);
   const t: AwsTopology = { ...topology, securityGroups: topology.securityGroups.map((g) => liveRules(topology, g)) };
   const unique = uniqueNames(logicalId);
   for (const os of Object.keys(IMAGE_PARAMETERS) as OperatingSystem[]) unique(imageParameter(os));
@@ -633,6 +636,23 @@ export function toCloudFormation(topology: AwsTopology): string {
     notes.forEach(comment);
     resource(iamRole(r), "AWS::IAM::Role", { RoleName: r.name, Description: r.description, AssumeRolePolicyDocument: own(document), ManagedPolicyArns: attached(r.policyArns), Tags: tagList(r.tags) });
   }
+
+  // -- CodeCommit and CodePipeline. A repository's `Name` is an attribute (its page), because `Ref` gives its ID.
+  const [repository, pipeline] = ["Repository", "Pipeline"].map(names);
+  for (const r of t.repositories) {
+    repositoryNotes(r).forEach(comment);
+    resource(repository(r), "AWS::CodeCommit::Repository", { RepositoryName: r.name, RepositoryDescription: r.description, Tags: tagList(r.tags) });
+  }
+  pipelineNotes(t).forEach(comment);
+  const roleRef = (arn: string): Yaml => getAtt(iamRole(t.iamRoles.find((r) => arnOfIdentity(r) === arn)!), "Arn");
+  const configured = (key: string, value: string): Yaml => { const r = key === "RepositoryName" && t.repositories.find((x) => x.name === value); return r ? getAtt(repository(r), "Name") : key === "RoleArn" ? roleRef(value) : value; };
+  for (const p of exportedPipelines(t)) resource(pipeline(p), "AWS::CodePipeline::Pipeline", {
+    Name: p.name, RoleArn: roleRef(p.roleArn), ArtifactStore: { Type: "S3", Location: t.buckets.some((b) => b.id === p.artifactBucket) ? ref(bucket(t.buckets.find((b) => b.id === p.artifactBucket)!)) : p.artifactBucket! },
+    Stages: p.stages.map((s) => ({ Name: s.name, Actions: s.actions.map(writtenAction).map((a) => ({
+      Name: a.name, ActionTypeId: { Category: a.category, Owner: "AWS", Provider: a.provider, Version: "1" }, RunOrder: a.runOrder, Configuration: a.configuration.length ? Object.fromEntries(a.configuration.map(([k, v]) => [k, configured(k, v)])) : undefined,
+      InputArtifacts: a.inputs.length ? a.inputs.map((x) => ({ Name: x })) : undefined, OutputArtifacts: a.outputs.length ? a.outputs.map((x) => ({ Name: x })) : undefined,
+    })) })), Tags: tagList(p.tags),
+  });
 
   const parameters: { [key: string]: Yaml } = {};
   if (t.instances.length) {

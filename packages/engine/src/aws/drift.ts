@@ -19,11 +19,11 @@ type Values = Record<string, unknown>;
 
 /**
  * "Resources that don't support drift detection are assigned a drift status of NOT_CHECKED." The types of PacketWalk's stacks with "No" under Drift detection on resource-import-supported-resources.html, or that aren't on that list
- * (NetworkAclEntry, VPNGatewayRoutePropagation and RecordSet). Read on 2026-12-30.
+ * (NetworkAclEntry, VPNGatewayRoutePropagation, RecordSet and CodeCommit's Repository). Read on 2026-12-30.
  */
 const UNSUPPORTED = [
   "AWS::EC2::SecurityGroupIngress", "AWS::EC2::SecurityGroupEgress", "AWS::EC2::SubnetRouteTableAssociation", "AWS::EC2::VPCEndpoint", "AWS::EC2::VPCGatewayAttachment",
-  "AWS::EC2::NetworkAclEntry", "AWS::EC2::VPNGatewayRoutePropagation", "AWS::Route53::RecordSet",
+  "AWS::EC2::NetworkAclEntry", "AWS::EC2::VPNGatewayRoutePropagation", "AWS::Route53::RecordSet", "AWS::CodeCommit::Repository",
 ];
 export const supportsDrift = (type: string): boolean => !UNSUPPORTED.includes(type);
 
@@ -157,6 +157,7 @@ const DEEP: Record<string, Deep> = {
     "DistributionConfig/Enabled": (x) => x.enabled, "DistributionConfig/Comment": (x) => x.comment, "DistributionConfig/DefaultRootObject": (x) => x.defaultRootObject, "DistributionConfig/WebACLId": (x) => x.webAclId,
     "DistributionConfig/Origins": (x) => x.origins, "DistributionConfig/DefaultCacheBehavior": (x) => x.defaultBehavior, "DistributionConfig/CacheBehaviors": (x) => x.behaviors, Tags: (x) => tagsOf(x.tags),
   }),
+  "AWS::CodePipeline::Pipeline": deep((t, id) => t.pipelines.find((x) => x.id === id), { RoleArn: (x) => x.roleArn, ArtifactStore: (x) => [x.artifactBucket], Stages: (x) => x.stages, Tags: (x) => tagsOf(x.tags) }),
   "AWS::S3::BucketPolicy": deep((t, id) => t.buckets.find((x) => x.id === id && !!x.readableBy?.length), { PolicyDocument: (x) => [...x.readableBy!].sort() }),
   "AWS::NetworkFirewall::RuleGroup": deep((t, id) => t.firewallRuleGroups.find((x) => x.id === id), {
     RuleGroupName: (x) => x.name, Capacity: (x) => x.capacity, "RuleGroup/RulesSource": (x) => [x.rules, x.type === "STATEFUL" && x.domainList ? { ...x.domainList, homeNet: undefined } : undefined], "RuleGroup/RuleVariables": (x) => [x.type === "STATEFUL" ? x.domainList?.homeNet : undefined],
@@ -223,6 +224,7 @@ const single = (x: unknown): string | undefined => (["string", "number", "boolea
 function compareDeep(a: Around, { find, parts: properties }: Deep, live: unknown): PropertyDifference[] {
   const { r, s } = a, out: PropertyDifference[] = [], [, service, name] = r.type.split("::"), said = JSON.stringify(r.properties), given = (id: string) => said.includes(JSON.stringify(id));
   s.t = without(a.t, r);
+  s.aside = true;
   const node = fromJson(r.properties, 1), made = handlersFor(service)[name](s, new Properties(nodeSource(node, (n) => n), 1), { id: r.logicalId, type: r.type, line: 1, node: { kind: "map", line: 1, col: 1, entries: [] }, properties: node, dependsOn: [], comment: "" });
   const wanted = find(s.t, made.id ?? made.ref);
   for (const [path, read] of Object.entries(properties)) {

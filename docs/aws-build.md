@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 8.3b by baf061d4 at 2026-12-30T20:12Z
+Claim: none
 
 ## Claiming a step
 
@@ -241,7 +241,7 @@ Vendor docs, for every step:
   Done when: tests cover a tag that changes in place, a VPC whose CidrBlock replaces it and what refers to it, a removed resource with and without DeletionPolicy, and an update that fails and is rolled back. Then update the hint on the Stacks page ("Updates, change sets and drift aren't simulated yet") and in `stacks.ts`.
 - [x] **8.2c Drift and lab.** Drift detection for a stack and its resources (IN_SYNC, MODIFIED, DELETED, NOT_CHECKED), and the lab "The change set wants to replace the VPC" (pairs with "What-if wants to delete your peering"), with a gallery network.
 - [x] **8.3a Pipeline.** (8.3 was split.) A CodeCommit repository and a CodePipeline pipeline with source, change set, manual approval and deploy stages, running under a service role and passing CloudFormation another one, with a gallery network.
-- [ ] **8.3b Repositories and pipelines in the exports.** `AWS::CodeCommit::Repository` and `AWS::CodePipeline::Pipeline` (with the artifact bucket and the permissions for it that a real one needs) in CloudFormation, the same in Terraform, and both imports. A stack type needs its lines in `stackDeletion.ts`, `updateBehaviors.ts` and `drift.ts`.
+- [x] **8.3b Repositories and pipelines in the exports.** `AWS::CodeCommit::Repository` and `AWS::CodePipeline::Pipeline` (with the artifact bucket and the permissions for it that a real one needs) in CloudFormation, the same in Terraform, and both imports. A stack type needs its lines in `stackDeletion.ts`, `updateBehaviors.ts` and `drift.ts`.
   Done when: the gallery's pipeline survives export and import in both formats. Then take away the hint on the export page ("aren't in the export yet").
 - [ ] **8.3c Correctness review.** The review that ends milestone 8 (see "Vendor docs", point 5): IAM, Organizations, RAM, imports, stacks, change sets, drift and pipelines. 8.2b's notes say which property tables weren't compared page by page.
 
@@ -967,3 +967,14 @@ In `walk.ts`: `overLink`, `overVif`, `vifDown`, `knownBy`, `oneSite`, and `devic
 - Of the CloudFormation permissions that the service role needs, the reads (Describe*, GetTemplate, ValidateTemplate) aren't checked.
 - Not simulated: the artifact bucket, other sources and action modes, QUEUED and PARALLEL, transitions, stage rollback, stop and wait, the seven days of an approval, tags and a stack policy in a configuration file (refused with the reason).
 - `regression.cjs`, "shared pages": it assumed that the last link on the Compare page is an Azure one. It opens an Azure page first now; its checks are the same.
+
+**8.3b Repositories and pipelines in the exports (2026-12-30).** Engine: `pipelineTemplates.ts` has both directions for both formats (`writtenAction`, `withArtifacts`, `repositoryFrom`, `pipelineFrom`). Also `updateRepository` in `codeCommit.ts`; `startNew`, `mayUseArtifacts`, `artifactPolicy` and `standardSettings` in `codePipeline.ts`. State: `artifactBucket` on a pipeline, absent unless a template gave one. Web: hints on the export page, the bucket under a pipeline's Settings. Tests: `pipelineTemplates.test.ts`; more in "aws pipelines" of `regression.cjs`.
+- **`withArtifacts` runs first in both exports.** It gives a pipeline a bucket and its service role a policy for it, when they're missing, so everything after it writes them like any other bucket and policy, and a second export is the same as the first.
+- A pipeline from a template is made with `later`, and `startNew` runs it when the import or the stack is done. Without files in the repository its first run fails at the source, as it would on AWS.
+- **`Stack.aside`:** drift and updates in place make a resource on the side to compare it. The actions of CodeCommit and CodePipeline check permissions themselves, so they'd ask for CreatePipeline there. A new type whose action does that too has to look at `aside`.
+- A pipeline can deploy the stack that it's in: `advance` and `work` stop when it was edited or deleted meanwhile.
+- The form only edits stages that it could have made (`standardSettings`). For others it says to change the template.
+- Pages used (docs.aws.amazon.com), CloudFormation TemplateReference: aws-resource-codepipeline-pipeline, -artifactstore, -actiondeclaration, aws-resource-codecommit-repository; UserGuide: resource-import-supported-resources (Pipeline supports drift detection, Repository isn't on the list). CodePipeline userguide: action-reference-CloudFormation, action-reference-CodeCommit, action-requirements, how-to-custom-role, structure-configuration-examples, update-change-detection, welcome-introducing-artifacts; API_PipelineDeclaration. CodeCommit: API_UpdateRepositoryName, and list_codecommit in the Service Authorization Reference.
+- **Terraform's own pages couldn't be opened** (the registry needs JavaScript, GitHub was rate limited). Argument names come from the provider's schema for 6.25.0, in the npm package @cdktf/provider-aws, and from docs.w3cub.com's copy of the two pages, which is older. 8.3c can compare them with the pages.
+- Not settled by the docs, so our choice: the names of the policy and of the artifact (SourceOutput, as in an example). The condition on aws:ResourceAccount in AWS's default policy is left out, because PacketWalk doesn't simulate that key.
+- Left out of an import, with a note: other providers and action modes, ParameterOverrides, roles and Regions of an action, triggers, disabled transitions, QUEUED and PARALLEL, branches other than main. Not simulated: `Code` of a repository, clone URLs, RestartExecutionOnUpdate, the pipeline's attribute Version. An EventBridge rule isn't exported: the pipelines poll, which is CodePipeline's default.

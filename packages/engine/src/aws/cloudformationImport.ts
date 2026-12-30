@@ -18,6 +18,7 @@ import { arnOfIdentity, arnOfPolicy, createPolicy, createUser } from "./iam";
 import { listOf, type IamDocument } from "./iamPolicies";
 import { organizationArn } from "./iamActions";
 import { createRole } from "./iamRoles";
+import { pipelineFrom, repositoryFrom } from "./pipelineTemplates";
 import { publicIpOf, runInstance, stopInstance } from "./instances";
 import { createInterfaceEndpoint } from "./interfaceEndpoints";
 import { associateGatewayRouteTable, attachInternetGateway, createInternetGateway } from "./internetGateways";
@@ -821,7 +822,11 @@ const ram: Record<string, Handler> = {
   },
 };
 
-const SERVICES: Record<string, Record<string, Handler>> = { EC2: ec2, ElasticLoadBalancingV2: elb, CloudFront: cloudfront, S3: s3, Route53: route53, Route53Resolver: resolver, DirectConnect: directConnect, NetworkFirewall: firewall, IAM: iam, Organizations: organizations, RAM: ram };
+/** pipelineTemplates.ts, where Terraform's are as well. */
+const codeCommit: Record<string, Handler> = { Repository: (s, p) => repositoryFrom(s, p, "RepositoryDescription") };
+const codePipeline: Record<string, Handler> = { Pipeline: (s, p, r) => pipelineFrom(s, p, r, false) };
+
+const SERVICES: Record<string, Record<string, Handler>> = { EC2: ec2, ElasticLoadBalancingV2: elb, CloudFront: cloudfront, S3: s3, Route53: route53, Route53Resolver: resolver, DirectConnect: directConnect, NetworkFirewall: firewall, IAM: iam, Organizations: organizations, RAM: ram, CodeCommit: codeCommit, CodePipeline: codePipeline };
 export const handlersFor = (service: string): Record<string, Handler> => (service === "WAFv2" ? waf(false) : SERVICES[service]);
 const handlersOf = (service: string, edge: boolean) => (service === "WAFv2" ? waf(edge) : edge ? undefined : SERVICES[service]);
 /** For the page: which types can be brought in. */

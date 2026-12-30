@@ -4,6 +4,7 @@
 import { currentAccountId } from "./accounts";
 import { evaluator, readTemplate, referencesIn, type TemplateResource } from "./cfnTemplate";
 import { deploy, IMPORTED_TYPES } from "./cloudformationImport";
+import { startNew } from "./codePipeline";
 import { newUuid } from "./common";
 import type { ImportIssue, Made } from "./deployment";
 import { refuse, type AwsError, type Result } from "./errors";
@@ -222,10 +223,11 @@ function applyUpdate(t: AwsTopology, stack: CfnStack, read: ReadInput, source: s
   events.push(own("UPDATE_COMPLETE", reason));
   // What was left out of a resource that didn't change is still left out.
   const stays = stack.notes.filter((n) => { const id = /^([A-Za-z0-9]+)(?: \(line \d+\))?: /.exec(n)?.[1]; return !id || (now.has(id) && !acts.has(id)); });
-  return finish(topology, {
+  const complete = finish(topology, {
     ...(template.description ? { description: template.description } : { description: undefined }), template: source, parameters: [...template.parameters.keys()].map((key) => ({ key, value: values[key], ...(secret.has(key) ? { noEcho: true as const } : {}) })),
     outputs, status: "UPDATE_COMPLETE", ...(reason ? { reason } : {}), resources, notes: [...new Set([...stays, ...s.notes])],
   });
+  return complete.error ? complete : { ...complete, topology: startNew(complete.topology) };
 }
 
 /** Without a template, the stack's own is used again (UsePreviousTemplate). A parameter that isn't given keeps the value it has (UsePreviousValue), or with `defaults` gets its default from the template, as in a request that says nothing about it: https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_Parameter.html */

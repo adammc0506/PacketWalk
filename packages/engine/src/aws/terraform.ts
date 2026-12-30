@@ -4,6 +4,7 @@
 // default_network_acl, ec2_managed_prefix_list, vpc_dhcp_options, vpc_dhcp_options_association, vpc_peering_connection, ec2_transit_gateway, ec2_transit_gateway_vpc_attachment,
 // ec2_transit_gateway_route_table, _route_table_association, _route_table_propagation and _route, route53_zone, route53_record, vpc_endpoint, route53_resolver_endpoint, route53_resolver_rule, route53_resolver_rule_association, lb, lb_target_group, lb_target_group_attachment, lb_listener, lb_listener_rule, wafv2_ip_set, wafv2_web_acl, wafv2_web_acl_association, s3_bucket, s3_bucket_policy, cloudfront_distribution, cloudfront_origin_access_control, networkfirewall_rule_group, networkfirewall_firewall_policy, networkfirewall_firewall, customer_gateway, vpn_gateway, vpn_connection, vpn_connection_route, vpn_gateway_route_propagation, dx_connection, dx_gateway, dx_gateway_association, dx_private_virtual_interface, instance and ec2_instance_state), and the data source ec2_managed_prefix_list.
 // And ec2_transit_gateway_vpc_attachment_accepter, ram_resource_share, ram_resource_association, ram_principal_association and ram_sharing_with_organization, and vpc_peering_connection_accepter, organizations_organization, _organizational_unit, _account, _policy and _policy_attachment.
+// And codecommit_repository and codepipeline: see pipelineTemplates.ts.
 // And iam_policy, iam_user, iam_role, iam_user_policy_attachment and iam_role_policy_attachment, with the data source caller_identity.
 import { cidrCovers } from "./cidr";
 import { POLICY_VERSIONS_TEXT, POLICY_IDS_TEXT, defaultDocument, policiesNameIds, mapTexts, inThisAccount, exportedTrust, SITE_TEXT, DX_TEXT, EMPTY_GROUP_TEXT, FIREWALL_TEXT, PROTOCOL_NUMBERS, STATELESS_ACTIONS, OBJECTS_TEXT, readersOf, goneReaderText, GONE_ORIGIN_TEXT, DISTRIBUTION_TEXT, CLOUDFRONT_POLICIES, balancerText, subnetMappings, vpcOfAddress, exportedTargetGroups, exportedTargets, wafMetric, GONE_TARGETS_TEXT, LONE_GROUP_TEXT, targetZoneValue, BUCKET_TEXT, ENDPOINT_ADDRESS_TEXT, ENDPOINT_DNS_TEXT, endpointDns, exportedRules, LONE_RULE_TEXT, managedListsUsed, blackholeText, blocksBefore, commentText, dnsAttributes, exportedPeerings, gatewayForInstance, goneAttachmentText, HOSTNAMES_TEXT, IMAGE_PARAMETERS, INSTANCE_TYPE, LONE_ZONE_TEXT, isUntouchedDefaultAcl, isUntouchedDefaultGroup, liveRules, namesById, nameWords, peeringForRule, splitRoutes, staleCount, staleText, TGW_DEFAULTS_TEXT, uniqueNames } from "./exportCommon";
@@ -16,7 +17,8 @@ import { vpcsOfRule } from "./resolver";
 import { firewallEndpoint } from "./networkFirewall";
 import { portBounds } from "./firewallInspection";
 import { ACCOUNT_ID, accountLabel, currentAccountId, ownerOf } from "./accounts";
-import { arnOfPolicy, isRole } from "./iam";
+import { arnOfIdentity, arnOfPolicy, isRole } from "./iam";
+import { exportedPipelines, pipelineNotes, repositoryNotes, withArtifacts, writtenAction } from "./pipelineTemplates";
 import { gatewayOf } from "./internetGateways";
 import { gatewayTableOf, isMain } from "./routes";
 import { isDefaultGroup } from "./securityGroups";
@@ -73,7 +75,8 @@ function wafStatement(statements: WafStatement[], arnOf: (ipSetId: string) => st
   return all.length > 1 ? statement("and_statement", all) : all[0];
 }
 
-export function toTerraform(topology: AwsTopology): string {
+export function toTerraform(network: AwsTopology): string {
+  const topology = withArtifacts(network);
   const t: AwsTopology = { ...topology, securityGroups: topology.securityGroups.map((g) => liveRules(topology, g)) };
   // An identifier has to be unique for its resource type only.
   const names = (type: string, fallback: string) => { const name = namesById(uniqueNames(identifier), (r: Resource) => nameWords(r).replace(/[^A-Za-z0-9]+/g, " ").trim() || fallback); return (r: Resource) => `${type}.${name(r)}`; };
@@ -608,9 +611,11 @@ export function toTerraform(topology: AwsTopology): string {
     resource(iamPolicy(p), [["name", str(p.name)], ["description", p.description && str(p.description)], ["policy", json(defaultDocument(p))], tagsOf(p.tags)]);
   }
   const policyAttachment = { user: uniqueNames(identifier), role: uniqueNames(identifier) };
+  const attachedTo = new Map<string, string[]>();
   const attach = (kind: "user" | "role", address: string, arns: string[]) => arns.forEach((arn) => {
-    const p = t.iamPolicies.find((x) => arnOfPolicy(x) === arn);
-    resource(`aws_iam_${kind}_policy_attachment.${policyAttachment[kind](`${address.split(".")[1]} ${arn.split("/").pop()}`)}`, [[kind, `${address}.name`], ["policy_arn", p ? `${iamPolicy(p)}.arn` : str(arn)]]);
+    const p = t.iamPolicies.find((x) => arnOfPolicy(x) === arn), attachment = `aws_iam_${kind}_policy_attachment.${policyAttachment[kind](`${address.split(".")[1]} ${arn.split("/").pop()}`)}`;
+    attachedTo.set(address, [...(attachedTo.get(address) ?? []), attachment]);
+    resource(attachment, [[kind, `${address}.name`], ["policy_arn", p ? `${iamPolicy(p)}.arn` : str(arn)]]);
   });
   for (const u of t.iamUsers) { resource(iamUser(u), [["name", str(u.name)], tagsOf(u.tags)]); attach("user", iamUser(u), u.policyArns); }
   for (const r of t.iamRoles) {
@@ -618,6 +623,28 @@ export function toTerraform(topology: AwsTopology): string {
     notes.forEach(comment);
     resource(iamRole(r), [["name", str(r.name)], ["description", r.description && str(r.description)], ["assume_role_policy", json(document)], tagsOf(r.tags)]);
     attach("role", iamRole(r), r.policyArns);
+  }
+  // -- CodeCommit and CodePipeline: codecommit_repository and codepipeline pages. A pipeline runs at once, so it waits for its role's policies.
+  const repository = names("aws_codecommit_repository", "repository"), pipeline = names("aws_codepipeline", "pipeline");
+  for (const r of t.repositories) {
+    repositoryNotes(r).forEach(comment);
+    resource(repository(r), [["repository_name", str(r.name)], ["description", r.description && str(r.description)], tagsOf(r.tags)]);
+  }
+  pipelineNotes(t).forEach(comment);
+  const roleOf = (arn: string): string => iamRole(t.iamRoles.find((r) => arnOfIdentity(r) === arn)!);
+  const configured = (key: string, value: string): string => { const r = key === "RepositoryName" && t.repositories.find((x) => x.name === value); return r ? `${repository(r)}.repository_name` : key === "RoleArn" ? `${roleOf(value)}.arn` : str(value); };
+  for (const p of exportedPipelines(t)) {
+    const store = t.buckets.find((b) => b.id === p.artifactBucket), roles = [p.roleArn, ...p.stages.flatMap((s) => s.actions.flatMap((a) => (a.kind === "change-set" ? [a.roleArn] : [])))].map(roleOf);
+    resource(pipeline(p), [
+      ["name", str(p.name)], ["role_arn", `${roleOf(p.roleArn)}.arn`], tagsOf(p.tags),
+      { block: "artifact_store", items: [["type", str("S3")], ["location", store ? `${bucket(store)}.bucket` : str(p.artifactBucket!)]] },
+      ...p.stages.map((s): Item => ({ block: "stage", items: [["name", str(s.name)], ...s.actions.map(writtenAction).map((a): Item => ({ block: "action", items: [
+        ["name", str(a.name)], ["category", str(a.category)], ["owner", str("AWS")], ["provider", str(a.provider)], ["version", str("1")], ["run_order", a.runOrder],
+        ["input_artifacts", a.inputs.length ? refs(a.inputs.map(str)) : undefined], ["output_artifacts", a.outputs.length ? refs(a.outputs.map(str)) : undefined],
+        ["configuration", a.configuration.length ? `{\n${a.configuration.map(([k, v]) => `  ${k.padEnd(Math.max(...a.configuration.map(([x]) => x.length)))} = ${configured(k, v)}`).join("\n")}\n}` : undefined],
+      ] }))] })),
+      dependsOn(roles.flatMap((r) => attachedTo.get(r) ?? [])),
+    ]);
   }
 
   return [

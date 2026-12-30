@@ -4148,6 +4148,33 @@ async function awsPipelines(browser) {
     if (at.endsWith(pipeline)) await shot("pipeline-phone");
   }
   for (const [at, what] of [["#/aws/pipelines/nothing", "No pipeline at this address"], ["#/aws/repositories/nothing", "No repository at this address"]]) { await go(s, at); await shows(what, `${what} is said`); }
+  // The gallery's pipeline, out and in again.
+  await s.page.setViewportSize({ width: 1280, height: 800 });
+  await go(s, "#/aws");
+  await main.getByRole("listitem").filter({ hasText: "A pipeline that deploys the network" }).getByRole("button", { name: "Start from this" }).click();
+  await go(s, "#/aws/export");
+  await shows("AWS::CodePipeline::Pipeline", "the export has the pipeline");
+  await shows("BucketName: codepipeline-eu-west-2-", "and a bucket for its artifacts");
+  await shows("so the export adds what's missing", "and says that it added that");
+  await shot("pipeline-export");
+  await button("Terraform").click();
+  await shows('resource "aws_codepipeline" "shop_network"', "Terraform too");
+  for (const [format, copy, build] of [["CloudFormation", "Copy current sandbox as a template", "Build sandbox from template"], ["Terraform", "Copy current sandbox as Terraform", "Build sandbox from configuration"]]) {
+    await go(s, "#/aws");
+    await main.locator("section.quick-build").getByRole("button", { name: format, exact: true }).click();
+    await button(copy).click();
+    await button(build).click();
+    await shows(`Started from your ${format}`, `it comes back from ${format}`);
+    await go(s, "#/aws/pipelines");
+    await shows("Failed", `${format}: it ran, without files in the repository`);
+    await main.getByRole("link", { name: "shop-network", exact: true }).first().click();
+    await shows("is empty, so it has no branch main yet", `${format}: and says why it failed`);
+    await main.getByRole("button", { name: "Edit", exact: true }).click();
+    check(await until(async () => (await field("Stack name").inputValue().catch(() => "")) === "shop"), label(`${format}: the form can edit it`));
+    await go(s, `${(await here()).replace(/\/$/, "")}/settings`);
+    await shows("codepipeline-eu-west-2-", `${format}: the settings name the artifact bucket`);
+    await shot(`pipeline-imported-${format}`);
+  }
   noErrors(s, "aws pipelines");
   await s.ctx.close();
 }

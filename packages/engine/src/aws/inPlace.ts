@@ -6,6 +6,8 @@ import { nodeSource, Properties, toJson } from "./properties";
 import { Refused, Stack, type Json, type Made } from "./deployment";
 import type { Handler } from "./cloudformationImport";
 import type { TemplateResource } from "./cfnTemplate";
+import { updateRepository } from "./codeCommit";
+import { updatePipeline } from "./codePipeline";
 import { setEndpointSubnets } from "./interfaceEndpoints";
 import { setLoadBalancerSubnets } from "./loadBalancers";
 import { associateFirewallPolicy, setFirewallSubnets } from "./networkFirewall";
@@ -135,7 +137,7 @@ export function updateInPlace(s: Stack, r: StackResource, item: TemplateResource
   const base = without(s.t, r), asked = JSON.stringify([r.properties, toJson(properties)]), given = (id: string) => asked.includes(JSON.stringify(id));
   if (r.id && !isThere(s.t, r.id)) throw new Refused(`NotFound: ${r.physicalId} isn't there any more. It was deleted outside the stack.`);
   const make = (node: YamlNode, notes: Set<string>) => {
-    const own = Object.assign(new Stack(s.where, s.named), { t: base, notes, account: s.account, live: true, byArn: new Map(s.byArn), controls: new Set(s.controls) }), p = new Properties(nodeSource(node, (n) => n), item.line);
+    const own = Object.assign(new Stack(s.where, s.named), { t: base, notes, account: s.account, live: true, aside: true, byArn: new Map(s.byArn), controls: new Set(s.controls) }), p = new Properties(nodeSource(node, (n) => n), item.line);
     const done = handler(own, p, item), from = done.id ?? done.ref, to = r.id ?? r.physicalId;
     const name = <T>(x: T): T => (from && from !== to ? (renamed(x, from, to) as T) : x);
     return { t: name({ ...own.t, whole: undefined }), attributes: name(attributesNow(done)), unread: p.unread() };
@@ -146,8 +148,13 @@ export function updateInPlace(s: Stack, r: StackResource, item: TemplateResource
   if (byAction) changeSubnets(s, r, new Properties(nodeSource(properties, (n) => n), item.line));
   // Its change protection counts, which a new firewall doesn't have yet.
   if (r.type === "AWS::NetworkFirewall::Firewall" && changed.includes("FirewallPolicyArn")) s.act((t) => associateFirewallPolicy(t, r.id!, s.id(new Properties(nodeSource(properties, (n) => n), item.line).need("FirewallPolicyArn"))));
+  // These have actions of their own, with their own permissions, and editing a pipeline is more than changing what it says: see `updatePipeline`.
+  const repository = r.type === "AWS::CodeCommit::Repository" && now.t.repositories.find((x) => x.id === r.id), pipeline = r.type === "AWS::CodePipeline::Pipeline" && now.t.pipelines.find((x) => x.id === r.id);
+  if (repository && changed.some((k) => k !== "Tags")) s.act((t) => updateRepository(t, r.id!, repository));
+  if (pipeline && changed.some((k) => k !== "Tags")) s.act((t) => updatePipeline(t, r.id!, pipeline));
+  const old = (repository || pipeline) && { ...was.t, repositories: was.t.repositories.map((x) => (repository && x.id === r.id ? { ...repository, tags: x.tags } : x)), pipelines: was.t.pipelines.map((x) => (pipeline && x.id === r.id ? { ...pipeline, tags: x.tags } : x)) };
   const { whole, ...mine } = s.t, there = subnets ? (s.t[subnets.list] as { id: string; interfaces?: unknown }[]).find((x) => x.id === r.id)?.interfaces : undefined;
-  let t = merge(mine, was.t, now.t, given) as AwsTopology;
+  let t = merge(mine, old || was.t, now.t, given) as AwsTopology;
   if (there) t = { ...t, [subnets.list]: (t[subnets.list] as { id: string }[]).map((x) => (x.id === r.id ? { ...x, interfaces: there } : x)) };
   s.t = { ...t, ...(whole ? { whole } : {}) };
   return { unread: now.unread, attributes: merge(r.attributes ?? {}, was.attributes, now.attributes, given) as Attributes };

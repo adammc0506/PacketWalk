@@ -4,6 +4,7 @@
 import { accountView, currentAccountId, mergeAccount } from "./accounts";
 import { isListType, readTemplate, type Template, type TemplateParameter } from "./cfnTemplate";
 import { deploy, generated, type StackSettings } from "./cloudformationImport";
+import { startNew } from "./codePipeline";
 import { newUuid } from "./common";
 import { Refused, Stack, Waiting, type ImportIssue, type Made } from "./deployment";
 import { refuse, type AwsError, type Result } from "./errors";
@@ -343,7 +344,7 @@ export function make(before: AwsTopology, input: CreateStackInput, review?: CfnS
     id, tags: [], name, ...(template.description ? { description: template.description } : {}), template: input.template, parameters: [...template.parameters.keys()].map((key) => ({ key, value: values[key], ...(secret.has(key) ? { noEcho: true as const } : {}) })),
     outputs: written, status, ...(reason ? { reason } : {}), resources, events, ...(input.terminationProtection || review?.terminationProtection ? { terminationProtection: true as const } : {}), ...(input.roleArn ? { roleArn: input.roleArn } : {}), notes: [...s.notes],
   };
-  return { topology: asBefore({ ...topology, stacks: review ? topology.stacks.map((x) => (x.id === id ? stack : x)) : [...topology.stacks, stack] }, before), id, authorized: true };
+  return { topology: asBefore(startNew({ ...topology, stacks: review ? topology.stacks.map((x) => (x.id === id ? stack : x)) : [...topology.stacks, stack] }), before), id, authorized: true };
 }
 
 // ---- Deleting

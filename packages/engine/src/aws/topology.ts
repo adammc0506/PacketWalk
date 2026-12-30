@@ -835,6 +835,8 @@ export interface Pipeline extends Resource {
   roleArn: string;
   /** One more after each edit. */
   version: number;
+  /** The name of the bucket for its artifacts, when a template gave one. The export picks one for a pipeline without it. Nothing is stored in it here. */
+  artifactBucket?: string;
   stages: PipelineStage[];
   /** Newest first. */
   executions: PipelineExecution[];

@@ -1,14 +1,15 @@
 // AWS CodePipeline: pipelines that take a CloudFormation template from a CodeCommit repository, create a change set, wait for an approval and execute it, each with the permissions of the pipeline's service role.
 // Pages named below without an address are in https://docs.aws.amazon.com/codepipeline/latest/userguide/, and API_ ones in https://docs.aws.amazon.com/codepipeline/latest/APIReference/
-// Not simulated: the artifact bucket and the role's permissions for it, other providers and action modes, the execution modes QUEUED and PARALLEL, disabled transitions, conditions, automatic retries, rollbacks of a stage, variables, triggers with filters, notifications, and the 7 days after which an approval fails.
+// Not simulated: what's in the artifact bucket and the role's permissions for it (the export has both), other providers and action modes, the execution modes QUEUED and PARALLEL, disabled transitions, conditions, automatic retries, rollbacks of a stage, variables, triggers with filters, notifications, and the 7 days after which an approval fails.
 import { accountView, currentAccountId, mergeAccount } from "./accounts";
 import { createChangeSet, createNewStackChangeSet, deleteChangeSet, executeChangeSet } from "./changeSets";
 import { BRANCH, commit, mayUse, repositoryByName, type FileInput } from "./codeCommit";
 import { newUuid, tagProblem } from "./common";
 import { refuse, type AwsError, type Result } from "./errors";
-import { actorOf, authorize, createPolicy, policyArn, ROOT_ARN, roleArn } from "./iam";
+import { actorOf, authorize, createPolicy, judge, policyArn, ROOT_ARN, roleArn } from "./iam";
 import { pipelineArn, repositoryArn } from "./iamActions";
 import { createRole } from "./iamRoles";
+import { canonical } from "./inPlace";
 import { actingAs, asBefore, CODEPIPELINE, mayDo, mayPass, roleByArn, trustsService } from "./serviceRoles";
 import { isDeleted } from "./stacks";
 import { REGION, type ActionRun, type AwsTopology, type CfnStack, type Pipeline, type PipelineAction, type PipelineExecution, type PipelineStage, type StageRun } from "./topology";
@@ -84,7 +85,7 @@ export function standardStages({ approval, separate, ...x }: StandardPipeline): 
   return separate ? [source, ...steps.map(({ stage, action }) => ({ name: stage, actions: [{ ...action, runOrder: 1 }] }))] : [source, { name: "Deploy", actions: steps.map((s) => s.action) }];
 }
 
-/** What the pages of the actions give the service role: action-reference-CodeCommit.html and action-reference-CloudFormation.html. Those of the artifact bucket (how-to-custom-role.html) are left out, because there is none here. */
+/** What the pages of the actions give the service role: action-reference-CodeCommit.html and action-reference-CloudFormation.html. Those of the artifact bucket are in `artifactPolicy`, for the export. */
 const SOURCE_ACTIONS = ["CancelUploadArchive", "GetBranch", "GetCommit", "GetRepository", "GetUploadArchiveStatus", "UploadArchive"];
 export function pipelineRolePolicy(account: string, stages: PipelineStage[]): string {
   const actions = stages.flatMap((s) => s.actions), unique = (x: string[]) => [...new Set(x)];
@@ -100,13 +101,13 @@ export function pipelineRolePolicy(account: string, stages: PipelineStage[]): st
 // ---- Creating, editing, deleting
 
 /** `roleArn` undefined: "New service role", which the console creates with its policy (pipelines-create.html). */
-export interface PipelineInput { roleArn?: string; stages: PipelineStage[] }
+export interface PipelineInput { roleArn?: string; stages: PipelineStage[]; /** See `Pipeline`. An edit without one keeps the one it has. */ artifactBucket?: string }
 
 /** CreatePipeline: API_CreatePipeline.html. "The pipeline starts to run after you create it" (pipelines-create.html). */
-export function createPipeline(t: AwsTopology, input: PipelineInput & { name: string }): Result {
+export function createPipeline(t: AwsTopology, input: PipelineInput & { name: string; /** For a template: `startNew` starts it, once everything else is there. */ later?: boolean; /** See `Stack.aside`. */ aside?: boolean }): Result {
   const name = input.name.trim();
   if (!isName(name)) return { error: badName("a pipeline", name) };
-  const no = may(t, "CreatePipeline", { name, tags: [] }) ?? (t.pipelines.some((p) => p.name === name) ? refuse("PipelineNameInUseException", `The specified pipeline name is already in use: ${name}.`).error : null) ?? structureProblem(t, input.stages);
+  const no = (input.aside ? null : may(t, "CreatePipeline", { name, tags: [] })) ?? (t.pipelines.some((p) => p.name === name) ? refuse("PipelineNameInUseException", `The specified pipeline name is already in use: ${name}.`).error : null) ?? structureProblem(t, input.stages);
   if (no) return { error: no };
   let next = t, arn = input.roleArn;
   if (!arn) {
@@ -122,10 +123,35 @@ export function createPipeline(t: AwsTopology, input: PipelineInput & { name: st
     if (denied) return { error: denied };
     next = owned(role.topology); arn = roleArn(called, account);
   }
-  const problem = serviceRoleProblem(next, arn) ?? mayPass(next, arn, CODEPIPELINE);
+  const problem = serviceRoleProblem(next, arn) ?? (input.aside ? null : mayPass(next, arn, CODEPIPELINE));
   if (problem) return { error: problem };
-  const p: Pipeline = { id: newUuid(), tags: [], name, roleArn: arn, version: 1, stages: input.stages, executions: [] };
-  return { topology: start({ ...next, pipelines: [...next.pipelines, p] }, p.id, { type: "CreatePipeline", detail: whoIs(t) }), id: p.id, authorized: true };
+  const p: Pipeline = { id: newUuid(), tags: [], name, roleArn: arn, version: 1, ...(input.artifactBucket ? { artifactBucket: input.artifactBucket } : {}), stages: input.stages, executions: [] }, added = { ...next, pipelines: [...next.pipelines, p] };
+  return { topology: input.later ? added : start(added, p.id, { type: "CreatePipeline", detail: whoIs(t) }), id: p.id, authorized: true };
+}
+/** Starts the pipelines that a template made. On AWS each starts when it's made, while the rest of the template is still being worked on. */
+export const startNew = (t: AwsTopology): AwsTopology => t.pipelines.filter((p) => !p.executions.length).reduce((n, p) => (n.pipelines.some((x) => x.id === p.id && !x.executions.length) ? start(n, p.id, { type: "CreatePipeline", detail: whoIs(n) }) : n), t);
+
+/**
+ * Whether a role may put artifacts in a bucket and take them out. Simulated pipelines have no artifacts, so this is only for the export and for a note: on AWS "the action RoleArn does need permission to access the artifact bucket" (action-reference-CloudFormation.html),
+ * and the default policy of a service role has these actions among others (how-to-custom-role.html).
+ */
+export function mayUseArtifacts(t: AwsTopology, arn: string, bucket: string): boolean {
+  const role = roleByArn(t, arn);
+  return !!role && ["s3:PutObject", "s3:GetObject"].every((action) => judge(t, role, { action, region: REGION.code }, { arn: `arn:aws:s3:::${bucket}/*` }).decision === "allow");
+}
+/** The statements for the artifact bucket in the default policy: how-to-custom-role.html. Its condition on aws:ResourceAccount is left out, because PacketWalk doesn't simulate that key. */
+export const artifactPolicy = (bucket: string): string => JSON.stringify({ Version: "2012-10-17", Statement: [
+  { Sid: "AllowS3BucketAccess", Effect: "Allow", Action: ["GetBucketVersioning", "GetBucketAcl", "GetBucketLocation"].map((x) => `s3:${x}`), Resource: [`arn:aws:s3:::${bucket}`] },
+  { Sid: "AllowS3ObjectAccess", Effect: "Allow", Action: ["PutObject", "PutObjectAcl", "GetObject", "GetObjectVersion", "PutObjectTagging", "GetObjectTagging", "GetObjectVersionTagging"].map((x) => `s3:${x}`), Resource: [`arn:aws:s3:::${bucket}/*`] },
+] }, null, 2);
+
+/** The settings that `standardStages` makes exactly these stages from, or nothing when a template has them another way. For the form. */
+export function standardSettings(stages: PipelineStage[]): StandardPipeline | undefined {
+  const all = stages.flatMap((s) => s.actions), pick = <K extends PipelineAction["kind"]>(kind: K) => all.find((a): a is Extract<PipelineAction, { kind: K }> => a.kind === kind);
+  const source = pick("source"), set = pick("change-set"), approval = pick("approval");
+  if (!source || !set) return undefined;
+  const settings: StandardPipeline = { repositoryName: source.repositoryName, stackName: set.stackName, templatePath: set.templatePath, configurationPath: set.configurationPath, roleArn: set.roleArn, acknowledgeIam: set.acknowledgeIam, approval: approval && { comments: approval.comments }, separate: stages.length > 2 };
+  return canonical(standardStages(settings), () => true) === canonical(stages, () => true) ? settings : undefined;
 }
 
 /**
@@ -139,7 +165,7 @@ export function updatePipeline(t: AwsTopology, id: string, input: PipelineInput 
   const no = may(t, "UpdatePipeline", p) ?? structureProblem(t, input.stages) ?? serviceRoleProblem(t, input.roleArn) ?? mayPass(t, input.roleArn, CODEPIPELINE);
   if (no) return { error: no };
   const executions = p.executions.map((e) => (e.status === "InProgress" ? halted(e, "The pipeline was edited while this ran.", "Failed") : e));
-  return { topology: withPipeline(t, id, (x) => ({ ...x, roleArn: input.roleArn, stages: input.stages, version: x.version + 1, executions })), id, authorized: true };
+  return { topology: withPipeline(t, id, (x) => ({ ...x, roleArn: input.roleArn, ...(input.artifactBucket ? { artifactBucket: input.artifactBucket } : {}), stages: input.stages, version: x.version + 1, executions })), id, authorized: true };
 }
 
 /** DeletePipeline. The stack, the repository and the roles stay. */
@@ -185,7 +211,9 @@ function advance(start: AwsTopology, id: string): AwsTopology {
   let t = start;
   for (let again = true; again;) {
     again = false;
-    const p = t.pipelines.find((x) => x.id === id)!;
+    const p = t.pipelines.find((x) => x.id === id);
+    // It deployed a stack that it's in itself, and that took it away.
+    if (!p) return t;
     // The oldest first: it's in front.
     for (const e of [...p.executions].reverse().filter((x) => x.status === "InProgress")) {
       const at = working(e);
@@ -218,7 +246,10 @@ function work(t: AwsTopology, p: Pipeline, e: PipelineExecution, at: StageRun): 
   const order = Math.min(...left.map((a) => a.runOrder));
   let next = t;
   for (const a of left.filter((x) => x.runOrder === order)) {
-    const was = next.pipelines.find((x) => x.id === p.id)!.executions.find((x) => x.id === e.id)!, { topology, execution, ...run } = act(next, p, was, a);
+    const was = next.pipelines.find((x) => x.id === p.id)?.executions.find((x) => x.id === e.id);
+    // The action before it deleted or edited the pipeline.
+    if (was?.status !== "InProgress") break;
+    const { topology, execution, ...run } = act(next, p, was, a);
     next = withExecution(topology, p.id, e.id, (x) => ({ ...x, ...execution, stages: x.stages.map((s) => (s.name === at.name ? { ...s, actions: [...s.actions.filter((y) => y.name !== a.name), { name: a.name, ...run }] } : s)) }));
   }
   return next;

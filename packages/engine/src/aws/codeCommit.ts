@@ -30,15 +30,28 @@ export function pathProblem(path: string): AwsError | null {
   return bad ? refuse("InvalidPathException", "The specified path is not valid. Give a path such as template.yaml or network/template.yaml: without empty parts, . or .., and at most 20 directories deep.").error : null;
 }
 
+const descriptionProblem = (x = ""): AwsError | null => (x.length > REPOSITORY_LIMITS.descriptionLength ? refuse("InvalidRepositoryDescriptionException", "A description is 1,000 characters long at most.").error : null);
+
 /** CreateRepository: API_CreateRepository.html. A new one is empty. */
-export function createRepository(t: AwsTopology, input: { name: string; description?: string }): Result {
+export function createRepository(t: AwsTopology, input: { name: string; description?: string; /** See `Stack.aside`. */ aside?: boolean }): Result {
   const name = input.name.trim(), description = input.description?.trim(), wrong = nameProblem(name)
-    ?? ((description?.length ?? 0) > REPOSITORY_LIMITS.descriptionLength ? refuse("InvalidRepositoryDescriptionException", "A description is 1,000 characters long at most.").error : null)
-    ?? mayUse(t, "CreateRepository", { name, tags: [] })
+    ?? descriptionProblem(description)
+    ?? (input.aside ? null : mayUse(t, "CreateRepository", { name, tags: [] }))
     ?? (repositoryByName(t, name) ? refuse("RepositoryNameExistsException", `The specified repository name already exists: ${name}.`).error : null);
   if (wrong) return { error: wrong };
   const r: Repository = { id: newUuid(), tags: [], name, ...(description ? { description } : {}), files: [], commits: [] };
   return { topology: { ...t, repositories: [...t.repositories, r] }, id: r.id, authorized: true };
+}
+
+/** UpdateRepositoryName and UpdateRepositoryDescription: API_UpdateRepositoryName.html, "Renames a repository. The repository name must be unique across the calling AWS account". A pipeline names its repository, so it doesn't find a renamed one. */
+export function updateRepository(t: AwsTopology, id: string, input: { name: string; description?: string }): Result {
+  const r = t.repositories.find((x) => x.id === id), name = input.name.trim(), description = input.description?.trim() || undefined;
+  if (!r) return noRepository(id);
+  const renamed = name !== r.name, wrong = (renamed ? nameProblem(name) ?? mayUse(t, "UpdateRepositoryName", r) ?? (repositoryByName(t, name) ? refuse("RepositoryNameExistsException", `The specified repository name already exists: ${name}.`).error : null) : null)
+    ?? (description !== r.description ? descriptionProblem(description) ?? mayUse(t, "UpdateRepositoryDescription", r) : null);
+  if (wrong) return { error: wrong };
+  const { description: _was, ...rest } = r;
+  return { topology: { ...t, repositories: t.repositories.map((x) => (x.id === id ? { ...rest, name, ...(description ? { description } : {}) } : x)) }, id, authorized: true };
 }
 
 /** DeleteRepository: API_DeleteRepository.html. A pipeline that uses it stays, and fails the next time it runs. */

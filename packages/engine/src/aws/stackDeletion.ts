@@ -2,6 +2,8 @@
 // Which calls a type makes is AWS's business, and its pages don't say. Where the console does more than the API's own delete call, as for a VPC, it's the API's rule that counts here.
 import { setBucketReader, deleteBucket } from "./buckets";
 import { canonicalCidr } from "./cidr";
+import { deleteRepository } from "./codeCommit";
+import { deletePipeline } from "./codePipeline";
 import { deleteDistribution, setDistributionEnabled } from "./cloudfront";
 import { deleteDxConnection, deleteDxGateway, deleteVif, disassociateDxGateway } from "./directConnect";
 import { associateDhcpOptions, deleteDhcpOptions, NO_DHCP_OPTIONS } from "./dns";
@@ -165,6 +167,8 @@ const DELETES: Record<string, Record<string, Delete>> = {
     Policy: (t, r) => (t.organization?.policies.some((p) => p.id === r.id) ? both(texts(r, "TargetIds").reduce<Result>((so, target) => both(so, (n) => (n.organization!.attachments.some((a) => a.policyId === r.id && a.targetId === target) ? detachScp(n, r.id!, target) : gone(n))), gone(t)), (n) => deleteScp(n, r.id!)) : gone(t)),
   },
   RAM: { ResourceShare: one("resourceShares", deleteResourceShare) },
+  CodeCommit: { Repository: one("repositories", deleteRepository) },
+  CodePipeline: { Pipeline: one("pipelines", deletePipeline) },
 };
 
 export const canDelete = (type: string): boolean => { const [, service, name] = type.split("::"); return !!DELETES[service]?.[name]; };
