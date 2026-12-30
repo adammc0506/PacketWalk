@@ -641,11 +641,16 @@ const route53: Record<string, Handler> = {
     return made(id, { Id: () => id });
   },
   RecordSet(s, p) {
-    const type = p.choice("Type", ["A", "CNAME"]), name = p.need("Name"), byName = p.text("HostedZoneName")?.replace(/\.$/, "").toLowerCase();
+    const type = p.choice("Type", ["A", "CNAME"]), name = p.need("Name"), zoneName = p.text("HostedZoneName"), zoneId = p.text("HostedZoneId");
     if (!type) throw p.missing("Type");
     const odd = ["AliasTarget", "SetIdentifier", "Weight", "Failover", "GeoLocation", "MultiValueAnswer"].find((k) => p.has(k));
     if (odd) throw notSimulated(`${odd}. PacketWalk has ${DNS}`, p.lineOf(odd));
-    const zone = p.text("HostedZoneId") ?? s.t.hostedZones.find((z) => z.name === byName)?.id;
+    // -recordset.html: "Specify either HostedZoneName or HostedZoneId, but not both", "You must include a trailing dot", and a name that no zone has, or more than one, doesn't work.
+    if (zoneId && zoneName) throw new TemplateError("A record has either a HostedZoneId or a HostedZoneName, not both.", p.lineOf("HostedZoneName"));
+    if (zoneName && !zoneName.endsWith(".")) throw new TemplateError(`HostedZoneName needs a dot at its end: ${zoneName}.`, p.lineOf("HostedZoneName"));
+    const named = zoneName ? s.t.hostedZones.filter((z) => `${z.name}.` === zoneName.toLowerCase()) : [];
+    if (zoneName && named.length !== 1) throw new TemplateError(`${named.length ? "More than one" : "No"} hosted zone is called ${zoneName} ${named.length ? "Give the record a HostedZoneId." : "A zone of the same template needs its HostedZoneId here, or DependsOn."}`, p.lineOf("HostedZoneName"));
+    const zone = zoneId ?? named[0]?.id;
     if (!zone) throw new TemplateError(`Give the record a ${p.called("HostedZoneId")}.`, p.line);
     s.act((t) => saveRecord(t, zone, { name, type, ttl: p.needNumber("TTL"), values: p.texts("ResourceRecords") }));
     return { ref: name };

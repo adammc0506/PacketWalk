@@ -388,3 +388,26 @@ describe("the samples", () => {
     expect(ok(aws.deleteStack(made, last(made).id)).t.buckets).toHaveLength(1);
   });
 });
+
+describe("sizes in a template (cloudformation-limits.html, outputs-section-structure.html)", () => {
+  it("descriptions of 1,024 bytes and names of 255 characters", () => {
+    expect(why(create(`Description: ${"x".repeat(1024)}\n${VPC}`))).toBe("allowed");
+    expect(why(create(`Description: ${"x".repeat(1025)}\n${VPC}`))).toMatch(/^ValidationError: The Description of the template is 1025 bytes/);
+    expect(why(create(`${VPC}Outputs:\n  ${"a".repeat(255)}: { Value: x }\n`))).toBe("allowed");
+    expect(why(create(`${VPC}Outputs:\n  ${"a".repeat(256)}: { Value: x }\n`))).toMatch(/has 256 characters/);
+  });
+  it("at most 200 mappings", () => {
+    const maps = (n: number) => `Mappings:\n${Array.from({ length: n }, (_, i) => `  M${i}: { a: { b: c } }\n`).join("")}${VPC}`;
+    expect(why(create(maps(200)))).toBe("allowed");
+    expect(why(create(maps(201)))).toMatch(/at most 200 mappings/);
+  });
+  it("an output's description is plain text", () => {
+    expect(why(create(`${VPC}Outputs:\n  Id: { Value: !Ref Vpc, Description: !Ref AWS::Region }\n`))).toMatch(/has to be plain text/);
+    // AWS's own samples have an output with the name of its resource.
+    expect(why(create(`${VPC}Outputs:\n  Vpc: { Value: !Ref Vpc, Description: The network }\n`))).toBe("allowed");
+  });
+  it("a stack whose template is older than a check can still be updated", () => {
+    const { t } = ok(create(`Parameters:\n  Office: { Type: String, Default: a }\n${VPC}`)), old = { ...t, stacks: t.stacks.map((s) => ({ ...s, template: s.template!.replace("Type: String, ", "") })) };
+    expect(why(aws.updateStack(old, last(old).id, { template: `Parameters:\n  Office: { Type: String, Default: a }\n${VPC}${SUBNET}` }))).toBe("allowed");
+  });
+});

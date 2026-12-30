@@ -290,3 +290,53 @@ it("knows every type the export can write", () => {
   expect(aws.IMPORTED_TYPES).toContain("AWS::EC2::VPC");
   expect(aws.IMPORTED_TYPES.length).toBeGreaterThan(65);
 });
+
+// Step 8.3f. The quoted rules and their pages are in cfnTemplate.ts and cloudformationImport.ts.
+describe("what AWS's pages rule out in a template", () => {
+  const sg = (description: string) => `${VPC}  Group:\n    Type: AWS::EC2::SecurityGroup\n    Properties:\n      VpcId: !Ref Vpc\n      GroupDescription: ${description}\n`;
+  const about = (body: string) => good(body).topology.securityGroups.find((g) => g.name !== "default")!.description;
+
+  it("no functions for the delimiter of Join and Split", () => {
+    expect(about(sg('!Join [ ":", [ a, b, c ] ]'))).toBe("a:b:c");
+    expect(firstError(sg('!Join [ !Ref AWS::Region, [ a, b ] ]')).message).toMatch(/delimiter of Fn::Join can't come from Ref/);
+    // "a||c|" gives ["a", "", "c", ""]: the page's example.
+    expect(about(sg('!Join [ "-", !Split [ "|", "a||c|" ] ]'))).toBe("a--c-");
+    expect(firstError(sg('!Select [ 0, !Split [ !Ref AWS::Region, "a" ] ]')).message).toMatch(/delimiter of Fn::Split can't come from Ref/);
+  });
+
+  it("only Ref for an attribute's name, and nothing for the resource of GetAtt, without the language extensions", () => {
+    const named = `Parameters:\n  What: { Type: String, Default: CidrBlock }\n`;
+    expect(about(named + sg("{ 'Fn::GetAtt': [ Vpc, !Ref What ] }"))).toBe("10.0.0.0/16");
+    expect(firstError(sg("{ 'Fn::GetAtt': [ Vpc, !Sub CidrBlock ] }")).message).toMatch(/attribute in Fn::GetAtt can't come from Fn::Sub/);
+    expect(firstError(sg("{ 'Fn::GetAtt': [ !Sub Vpc, CidrBlock ] }")).message).toMatch(/resource in Fn::GetAtt can't come from Fn::Sub/);
+    expect(about("Transform: AWS::LanguageExtensions\n" + sg("{ 'Fn::GetAtt': [ !Sub Vpc, CidrBlock ] }"))).toBe("10.0.0.0/16");
+  });
+
+  it("only Ref and FindInMap for the keys of FindInMap, and no functions in Mappings", () => {
+    const map = "Mappings:\n  Sizes:\n    eu-west-2: { Name: london }\n";
+    expect(about(map + sg("!FindInMap [ Sizes, !Ref AWS::Region, Name ]"))).toBe("london");
+    expect(firstError(map + sg("!FindInMap [ Sizes, !Sub '${AWS::Region}', Name ]")).message).toMatch(/key of Fn::FindInMap can't come from Fn::Sub/);
+    expect(firstError(`Mappings:\n  Sizes:\n    eu-west-2: { Name: !Ref AWS::Region }\n${VPC}`).message).toMatch(/^Ref can't be used here/);
+  });
+
+  it("no resources in a condition", () => {
+    expect(firstError(`Conditions:\n  Big: !Equals [ !GetAtt Vpc.CidrBlock, 10.0.0.0/16 ]\n${VPC}`)).toMatchObject({ message: expect.stringMatching(/^The condition Big refers to the resource Vpc/) as string });
+    good(`Conditions:\n  Here: !Equals [ !Ref AWS::Region, eu-west-2 ]\n${VPC}`);
+  });
+
+  it("parameters with a type and a name of their own", () => {
+    expect(firstError(`Parameters:\n  Office: { Default: a }\n${VPC}`).message).toMatch(/has no Type/);
+    expect(firstError(`Parameters:\n  my-office: { Type: String, Default: a }\n${VPC}`).message).toMatch(/only have letters and digits/);
+    expect(firstError(`Parameters:\n  Vpc: { Type: String, Default: a }\n${VPC}`).message).toMatch(/a parameter and of a resource/);
+    expect(firstError(`Parameters:\n  Office: { Type: String, Default: a, Description: ${"x".repeat(4001)} }\n${VPC}`).message).toMatch(/4000 at most/);
+  });
+
+  it("a record names its zone once, and by name with a dot at the end", () => {
+    const record = (zone: string) => `${VPC}  Zone:\n    Type: AWS::Route53::HostedZone\n    Properties:\n      Name: corp.example\n      VPCs: [ { VPCId: !Ref Vpc, VPCRegion: eu-west-2 } ]\n  Www:\n    Type: AWS::Route53::RecordSet\n    DependsOn: Zone\n    Properties: { Name: www.corp.example, Type: A, TTL: "60", ResourceRecords: [ 10.0.0.5 ], ${zone} }\n`;
+    expect(good(record("HostedZoneName: corp.example.")).topology.hostedZones[0].records).toHaveLength(1);
+    expect(good(record("HostedZoneId: !Ref Zone")).topology.hostedZones[0].records).toHaveLength(1);
+    expect(firstError(record("HostedZoneName: corp.example")).message).toMatch(/needs a dot at its end/);
+    expect(firstError(record("HostedZoneName: other.example.")).message).toMatch(/No hosted zone is called other\.example\. /);
+    expect(firstError(record("HostedZoneName: corp.example., HostedZoneId: !Ref Zone")).message).toMatch(/not both/);
+  });
+});

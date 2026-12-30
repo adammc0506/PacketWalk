@@ -19,7 +19,7 @@ import { validate } from "./vpc";
 import type { YamlNode } from "../shared/yaml";
 
 /** cloudformation-limits.html. The template's size is for one that's passed in the request, as here: a bigger one has to come from a bucket. Its quota of 300,000 stacks is out of reach. */
-export const STACK_LIMITS = { templateBytes: 51_200, bucketTemplateBytes: 1_048_576, resources: 500, parameters: 200, outputs: 200, parameterBytes: 4096, nameLength: 128 } as const;
+export const STACK_LIMITS = { templateBytes: 51_200, bucketTemplateBytes: 1_048_576, resources: 500, parameters: 200, outputs: 200, mappings: 200, descriptionBytes: 1024, logicalName: 255, parameterBytes: 4096, nameLength: 128 } as const;
 /** "Deleted stacks are retained and viewable for 90 days" (view-stack-events.html). PacketWalk has no days, and keeps the last ones. */
 const DELETED_KEPT = 10;
 
@@ -161,8 +161,11 @@ export function readInput(t: AwsTopology, input: TemplateInput, previous: Record
     template = { ...template, ours: false, resources: template.resources.map((r) => ({ ...r, comment: "" })) };
     for (const r of template.resources) { policies.set(r.id, policyOf(r.type, r.node)); replacePolicies.set(r.id, replacePolicyOf(r.node)); }
   } catch (e) { if (e instanceof TemplateError) return at(e); throw e; }
-  const outputs = template.outputs?.kind === "map" ? template.outputs.entries : [];
-  for (const [what, n, most] of [["resources", template.resources.length, STACK_LIMITS.resources], ["parameters", template.parameters.size, STACK_LIMITS.parameters], ["outputs", outputs.length, STACK_LIMITS.outputs]] as const) if (n > most) return invalid(`A template can have at most ${most} ${what}. This one has ${n}.`);
+  const outputs = template.outputs?.kind === "map" ? template.outputs.entries : [], mappings = template.mappings?.kind === "map" ? template.mappings.entries : [];
+  if (bytes(template.description ?? "") > STACK_LIMITS.descriptionBytes) return invalid(`The Description of the template is ${bytes(template.description!)} bytes. It can be ${STACK_LIMITS.descriptionBytes} at most.`);
+  const long = [...template.resources.map((r) => r.id), ...template.parameters.keys(), ...outputs.map((o) => o.key), ...mappings.map((m) => m.key)].find((x) => x.length > STACK_LIMITS.logicalName);
+  if (long) return invalid(`The name ${long.slice(0, 40)}... has ${long.length} characters. A name in a template can have ${STACK_LIMITS.logicalName} at most.`);
+  for (const [what, n, most] of [["resources", template.resources.length, STACK_LIMITS.resources], ["parameters", template.parameters.size, STACK_LIMITS.parameters], ["outputs", outputs.length, STACK_LIMITS.outputs], ["mappings", mappings.length, STACK_LIMITS.mappings]] as const) if (n > most) return invalid(`A template can have at most ${most} ${what}. This one has ${n}.`);
   if (!template.resources.length) return invalid("The template has no resources. At least one has to be declared.");
 
   const given = input.parameters ?? {}, strange = Object.keys(given).filter((k) => !template.parameters.has(k));
@@ -264,7 +267,10 @@ export function outputsOf(s: Stack, template: Template, { evaluate, condition }:
       if (!/^[A-Za-z0-9]+$/.test(o.key)) throw new TemplateError(`The name of the output ${o.key} can only have letters and digits.`, o.line);
       const when = plain(entry(o.value, "Condition"));
       if (when !== undefined && !condition(when, o.line)) continue;
-      const value = entry(o.value, "Value"), v = value && evaluate(value), name = entry(entry(o.value, "Export"), "Name"), exported = name && evaluate(name), description = plain(entry(o.value, "Description"));
+      const value = entry(o.value, "Value"), v = value && evaluate(value), name = entry(entry(o.value, "Export"), "Name"), exported = name && evaluate(name), about = entry(o.value, "Description"), description = plain(about);
+      // "a literal string that's between 0 and 1024 bytes in length. You can't use a parameter or function to specify the description" (same page).
+      if (about && description === undefined) throw new TemplateError(`The Description of the output ${o.key} has to be plain text, without functions.`, about.line);
+      if (description && bytes(description) > STACK_LIMITS.descriptionBytes) throw new TemplateError(`The Description of the output ${o.key} is ${bytes(description)} bytes. It can be ${STACK_LIMITS.descriptionBytes} at most.`, about!.line);
       if (!value || (v && isEmpty(v))) throw new TemplateError(`The output ${o.key} has no Value.`, o.line);
       if (v?.kind !== "scalar") throw new TemplateError(`The Value of the output ${o.key} has to be a single value.`, o.line);
       if (exported?.kind === "scalar") s.notes.add(`The output ${o.key} is exported as ${exported.value}. Importing it in another stack (Fn::ImportValue) isn't simulated.`);

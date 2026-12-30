@@ -352,6 +352,7 @@ export function answerApproval(t: AwsTopology, id: string, { executionId, stage,
   if (!p) return noPipeline(id);
   const no = may(t, "PutApprovalResult", p, stage, action);
   if (no) return { error: no };
+  if (!p.stages.some((s) => s.name === stage)) return refuse("StageNotFoundException", `The stage was specified in an invalid format or cannot be found: ${stage}.`);
   const run = p.executions.find((e) => e.id === executionId)?.stages.find((s) => s.name === stage)?.actions.find((a) => a.name === action);
   if (!run) return refuse("ActionNotFoundException", "The specified action cannot be found.");
   if (run.status !== "InProgress" || run.token !== token) return refuse("InvalidApprovalTokenException", "The approval request already received a response or has expired.");

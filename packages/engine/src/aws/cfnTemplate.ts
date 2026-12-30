@@ -11,15 +11,15 @@ const list = (values: string[], line: number): YamlNode => ({ kind: "seq", line,
 
 export interface TemplateResource { id: string; type: string; line: number; node: MapNode; properties?: YamlNode; dependsOn: string[]; condition?: string; /** The comments right above it. */ comment: string }
 export interface TemplateParameter { id: string; type: string; line: number; default?: YamlNode; description: string; node: YamlNode }
-export interface Template { resources: TemplateResource[]; parameters: Map<string, TemplateParameter>; conditions: Map<string, YamlNode>; mappings?: YamlNode; outputs?: YamlNode; description?: string; /** PacketWalk wrote it. */ ours: boolean; notes: string[] }
+export interface Template { resources: TemplateResource[]; parameters: Map<string, TemplateParameter>; conditions: Map<string, YamlNode>; mappings?: YamlNode; outputs?: YamlNode; description?: string; /** PacketWalk wrote it. */ ours: boolean; /** It has the transform AWS::LanguageExtensions, with which more functions can go into each other. */ extended: boolean; notes: string[] }
 
 /** `!Ref x` is `Ref: x`, `!Condition x` is `Condition: x`, and `!Sub x` is `Fn::Sub: x`, and so on: "YAML syntax for the short form" on each function's page (intrinsic-function-reference-sub.html, -conditions.html). */
 const tag = (name: string, value: YamlNode, line: number, col: number): YamlNode => ({ kind: "map", line, col, entries: [{ key: name === "Ref" || name === "Condition" ? name : `Fn::${name}`, line, col, value }] });
 
 const SECTIONS = ["AWSTemplateFormatVersion", "Description", "Metadata", "Parameters", "Mappings", "Conditions", "Rules", "Transform", "Resources", "Outputs", "Hooks"];
 
-/** The sections: https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-anatomy.html, on which only Resources is "required". */
-export function readTemplate(source: string): Template {
+/** The sections: https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-anatomy.html, on which only Resources is "required". `stored`: the template of a stack that's there already, which may be older than some of the checks. */
+export function readTemplate(source: string, stored = false): Template {
   let root: YamlNode | null;
   if (/^\s*\{/.test(source)) throw new TemplateError("This looks like JSON. PacketWalk reads templates in YAML.", 1);
   try { root = parseYaml(source, { tag }); } catch (e) {
@@ -48,14 +48,40 @@ export function readTemplate(source: string): Template {
     if (properties && !isEmpty(properties) && properties.kind !== "map") throw new TemplateError(`The Properties of ${e.key} have names with a value each.`, properties.line);
     return { id: e.key, type, line: e.line, node: e.value, properties: properties && !isEmpty(properties) ? properties : undefined, dependsOn: (waits?.kind === "seq" ? waits.items : waits ? [waits] : []).map((x) => plain(x, "DependsOn")!), condition: plain(entry(e.value, "Condition"), "Condition"), comment: above(e.line) };
   });
-  const parameters = new Map((section("Parameters")?.entries ?? []).map((e) => [e.key, { id: e.key, line: e.line, type: plain(entry(e.value, "Type"), "Type") ?? "String", default: entry(e.value, "Default"), description: plain(entry(e.value, "Description"), "Description") ?? "", node: e.value }]));
+  const parameters = new Map((section("Parameters")?.entries ?? []).map((e) => {
+    // "Each parameter must be given a logical name [...] that must be alphanumeric and unique among all logical names within the template", and "must be assigned a parameter type": https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/parameters-section-structure.html
+    if (!stored && !/^[A-Za-z0-9]+$/.test(e.key)) throw new TemplateError(`The name of the parameter ${e.key} can only have letters and digits.`, e.line);
+    if (!stored && resources.some((r) => r.id === e.key)) throw new TemplateError(`${e.key} is the name of a parameter and of a resource. Each needs its own.`, e.line);
+    const type = plain(entry(e.value, "Type"), "Type") ?? (stored ? "String" : undefined), description = plain(entry(e.value, "Description"), "Description") ?? "";
+    if (!type) throw new TemplateError(`The parameter ${e.key} has no Type, such as String.`, e.line);
+    // "A string of up to 4000 characters" (same page).
+    if (!stored && description.length > 4000) throw new TemplateError(`The Description of the parameter ${e.key} has ${description.length} characters. It can have 4000 at most.`, e.line);
+    return [e.key, { id: e.key, line: e.line, type, default: entry(e.value, "Default"), description, node: e.value }] as const;
+  }));
   const known = new Set(resources.map((r) => r.id)), conditions = new Map((section("Conditions")?.entries ?? []).map((e) => [e.key, e.value]));
   for (const r of resources) {
     const gone = r.dependsOn.find((x) => !known.has(x));
     if (gone !== undefined) throw new TemplateError(`${r.id} depends on ${gone}, which isn't in the template.`, r.line);
     if (r.condition !== undefined && !conditions.has(r.condition)) throw new TemplateError(`${r.id} has the condition ${r.condition}, which isn't in the section Conditions.`, r.line);
   }
-  return { resources, parameters, conditions, mappings: section("Mappings"), outputs: section("Outputs"), description: plain(entry(root, "Description"), "Description"), ours: /^# Generated by PacketWalk/m.test(source), notes };
+  // "You can't reference resource logical IDs or their attributes in conditions" (intrinsic-function-reference-condition.html).
+  if (!stored) for (const [name, n] of conditions) {
+    const made = referencesIn(n).find((x) => known.has(x));
+    if (made !== undefined) throw new TemplateError(`The condition ${name} refers to the resource ${made}. Conditions are settled before anything is made, so they can only use parameters, mappings and other conditions.`, n.line);
+  }
+  const mappings = section("Mappings"), called = functionIn(mappings);
+  // https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/mappings-section-structure.html
+  if (called && !stored) throw new TemplateError(`${called.key} can't be used here: the section Mappings can't have parameters, pseudo parameters or functions in it.`, called.line);
+  const transform = entry(root, "Transform"), extended = (transform?.kind === "seq" ? transform.items : [transform]).some((x) => x?.kind === "scalar" && x.value === "AWS::LanguageExtensions");
+  return { extended, resources, parameters, conditions, mappings, outputs: section("Outputs"), description: plain(entry(root, "Description"), "Description"), ours: /^# Generated by PacketWalk/m.test(source), notes };
+}
+
+/** The first function in a value. */
+function functionIn(n: YamlNode | undefined): { key: string; line: number } | undefined {
+  if (!n || n.kind === "scalar") return undefined;
+  if (n.kind === "map") { const e = n.entries.find((x) => x.key === "Ref" || x.key.startsWith("Fn::")); if (e) return e; }
+  for (const x of n.kind === "seq" ? n.items : n.entries.map((e) => e.value)) { const found = functionIn(x); if (found) return found; }
+  return undefined;
 }
 
 /** The logical IDs that a value refers to: "Dependent stacks also have implicit dependencies in the form of target properties !Ref, !GetAtt, and !Sub" (aws-attribute-dependson.html). */
@@ -130,9 +156,17 @@ export function evaluator(template: Template, around: Surroundings) {
     // "each member string is space trimmed", and List<Number> gives "a list of strings" too (same page).
     return isListType(p.type) ? list(p.default.value.split(",").map((x) => x.trim()), line) : text(p.default.value, line);
   };
-  /** intrinsic-function-reference-getatt.html. Without the language extensions the attribute's name can only have `Ref` in it. */
+  /**
+   * Which functions can stand in a place where only some can, or none. Only where a page says so outright: its lists of "supported functions" leave out some that AWS's own examples use, such as Fn::Cidr in Fn::Select.
+   * With the transform AWS::LanguageExtensions more is allowed, so `Fn::GetAtt` and `Fn::FindInMap` aren't checked then.
+   */
+  const only = (n: YamlNode | undefined, allowed: string[], what: string): void => {
+    const e = n?.kind === "map" && n.entries.length === 1 ? n.entries[0] : undefined;
+    if (e && FUNCTIONS.includes(e.key) && !allowed.includes(e.key)) throw new TemplateError(`${what} can't come from ${e.key}. ${allowed.length ? `Only ${allowed.join(" and ")} can be used there` : "Write it out"}.`, e.line);
+  };
+  /** intrinsic-function-reference-getatt.html: "The Fn::GetAtt attribute name can only use the Ref function", and the logical name "can't use functions". */
   const attribute = (n: YamlNode): YamlNode => {
-    const [id, name] = n.kind === "scalar" ? [n.value.split(".")[0], n.value.split(".").slice(1).join(".")] : (([a, b]) => [scalar(a, "A logical ID", n.line), scalar(b, "An attribute", n.line)])(items(n, "Fn::GetAtt", 2, 2));
+    const [id, name] = n.kind === "scalar" ? [n.value.split(".")[0], n.value.split(".").slice(1).join(".")] : (([a, b]) => { if (!template.extended) { only(a, [], "The resource in Fn::GetAtt"); only(b, ["Ref"], "The attribute in Fn::GetAtt"); } return [scalar(a, "A logical ID", n.line), scalar(b, "An attribute", n.line)]; })(items(n, "Fn::GetAtt", 2, 2));
     if (!name) throw new TemplateError("Fn::GetAtt needs a resource and an attribute, such as Vpc.CidrBlock.", n.line);
     if (!around.isResource(id)) throw new TemplateError(`${id} isn't a resource of this template.`, n.line);
     return node(around.resource(id, name, n.line), n.line);
@@ -175,9 +209,9 @@ export function evaluator(template: Template, around: Surroundings) {
     if (key === "Fn::GetAtt") return attribute(n);
     if (key === "Fn::Sub") return substitute(n);
     if (key === "Fn::Base64") return text(btoa(unescape(encodeURIComponent(scalar(n, key, line)))), line);
-    // "The delimiter will occur between fragments only" (intrinsic-function-reference-join.html).
-    if (key === "Fn::Join") { const [by, all] = items(n, key, 2, 2); return text(values(all, key).map((x) => scalar(x, "What Fn::Join joins", line)).join(scalar(by, "The delimiter", line)), line); }
-    if (key === "Fn::Split") { const [by, whole] = items(n, key, 2, 2); return list(scalar(whole, "What Fn::Split splits", line).split(scalar(by, "The delimiter", line)), line); }
+    // "The delimiter will occur between fragments only", and "you can't use any functions" for it (intrinsic-function-reference-join.html, and -split.html about its own).
+    if (key === "Fn::Join") { const [by, all] = items(n, key, 2, 2); only(by, [], "The delimiter of Fn::Join"); return text(values(all, key).map((x) => scalar(x, "What Fn::Join joins", line)).join(scalar(by, "The delimiter", line)), line); }
+    if (key === "Fn::Split") { const [by, whole] = items(n, key, 2, 2); only(by, [], "The delimiter of Fn::Split"); return list(scalar(whole, "What Fn::Split splits", line).split(scalar(by, "The delimiter", line)), line); }
     if (key === "Fn::Select") {
       // "a value from zero to N-1". An index out of bounds is a stack error (intrinsic-function-reference-select.html).
       const [index, all] = items(n, key, 2, 2), at = scalar(index, "The index of Fn::Select", line), from = values(all, key), picked = /^\d+$/.test(at) ? from[Number(at)] : undefined;
@@ -202,7 +236,10 @@ export function evaluator(template: Template, around: Surroundings) {
     }
     if (key === "Fn::FindInMap") {
       // "raises an error when a key is not found", unless there's a DefaultValue (intrinsic-function-reference-findinmap.html).
-      const [map, top, second, more] = items(n, key, 3, 4), names = [map, top, second].map((x) => scalar(x, "A key of Fn::FindInMap", line));
+      // "To use intrinsic functions beyond Fn::FindInMap and Ref in the parameters [...], you must declare the AWS::LanguageExtensions transform" (same page).
+      const [map, top, second, more] = items(n, key, 3, 4);
+      if (!template.extended) for (const x of [map, top, second]) only(x, ["Ref", "Fn::FindInMap"], "A key of Fn::FindInMap");
+      const names = [map, top, second].map((x) => scalar(x, "A key of Fn::FindInMap", line));
       const found = names.reduce<YamlNode | undefined>((at, name) => entry(at, name), template.mappings), other = entry(more, "DefaultValue");
       if (!found && !other) throw new TemplateError(`The section Mappings has nothing at ${names.join(", ")}.`, line);
       return evaluate(found ?? other!);

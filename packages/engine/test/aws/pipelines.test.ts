@@ -179,6 +179,7 @@ describe("a pipeline", () => {
     expect(why(aws.answerApproval(ok(answer(t)).t, p(t).id, input))).toMatch(/^InvalidApprovalTokenException/);
     expect(why(aws.answerApproval(t, p(t).id, { ...input, token: "no" }))).toMatch(/^InvalidApprovalTokenException/);
     expect(why(aws.answerApproval(t, p(t).id, { ...input, action: "no" }))).toMatch(/^ActionNotFoundException/);
+    expect(why(aws.answerApproval(t, p(t).id, { ...input, stage: "no" }))).toMatch(/^StageNotFoundException/);
     expect(why(aws.answerApproval(t, p(t).id, { ...input, summary: "x".repeat(513) }))).toMatch(/^ValidationException/);
     expect(why(aws.answerApproval(t, p(t).id, { ...input, summary: "x".repeat(512) }))).toBe("allowed");
   });

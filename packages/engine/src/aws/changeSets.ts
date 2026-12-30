@@ -41,7 +41,7 @@ export function replacementOf(details: ChangeDetail[]): NonNullable<ResourceChan
  * "CloudFormation won't recognize some template changes as an update, such as changes to a deletion policy, update policy, condition declaration, or output declaration" (troubleshooting.html): those alone change nothing, and a resource's metadata does.
  */
 function changesOf(t: AwsTopology, s: CfnStack, { template, values, replacePolicies }: ReadInput): ResourceChange[] | { error: AwsError } {
-  const before = new Map((s.template ? readTemplate(s.template).resources : []).map((r) => [r.id, r])), had = new Map(s.resources.map((r) => [r.logicalId, r])), was = oldValues(s), items = new Map(template.resources.map((r) => [r.id, r]));
+  const before = new Map((s.template ? readTemplate(s.template, true).resources : []).map((r) => [r.id, r])), had = new Map(s.resources.map((r) => [r.logicalId, r])), was = oldValues(s), items = new Map(template.resources.map((r) => [r.id, r]));
   const settled = new Map<string, ResourceChange | undefined>(), busy = new Set<string>();
   /** What the value that's being worked out can't be known without. */
   let causes = new Map<string, Pick<ChangeDetail, "changeSource" | "causingEntity">>();
@@ -146,7 +146,7 @@ function update(before: AwsTopology, stack: CfnStack, read: ReadInput, source: s
 }
 const asCaller = (r: Result, before: AwsTopology): Result => (r.error ? r : { ...r, topology: asBefore(r.topology, before) });
 function applyUpdate(t: AwsTopology, stack: CfnStack, read: ReadInput, source: string): Result {
-  const { template, policies, replacePolicies, values, secret } = read, errors: ImportIssue[] = [], before = new Map(readTemplate(stack.template).resources.map((r) => [r.id, r]));
+  const { template, policies, replacePolicies, values, secret } = read, errors: ImportIssue[] = [], before = new Map(readTemplate(stack.template, true).resources.map((r) => [r.id, r]));
   const { s, settings } = workOn(t, stack.name, stack.id, values), had = new Map(stack.resources.map((r) => [r.logicalId, r])), acts = new Map<string, "update" | "replace">(), attributes = new Map<string, StackResource["attributes"]>(), refs = new Map<string, string>();
   for (const r of stack.resources) if (r.type === "AWS::CloudFront::OriginAccessControl") s.controls.add(r.physicalId);
   settings.existing = (r, handler, evaluate) => {
