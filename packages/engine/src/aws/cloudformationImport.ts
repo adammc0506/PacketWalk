@@ -41,7 +41,7 @@ import { associateTgwRouteTable, createTgwRoute, createTgwRouteTable, createTran
 import { associateRouteTable, associateVpcCidr, createRouteTable, createSubnet, createVpc, setAutoAssignPublicIp, setTags, validate } from "./vpc";
 import { createVpcEndpoint, policyDocument } from "./vpcEndpoints";
 import { attachVpnGateway, createCustomerGateway, createVpnConnection, createVpnGateway, setVgwRoutePropagation, setVpnStaticRoutes } from "./vpn";
-import { associateWebAcl, createIpSet, createWebAcl, managedRuleName, saveWebAclRule, WAF_STRING_MATCHES, WAF_TRANSFORMATIONS } from "./waf";
+import { associateWebAcl, createIpSet, createWebAcl, managedRuleName, saveWebAclRule, webAclWcus, WAF_STRING_MATCHES, WAF_TRANSFORMATIONS } from "./waf";
 
 /** "By default, CloudFormation generates a unique physical ID to name a resource. For example, [...] MyStack-MyBucket-abcdefghijk1": aws-properties-name.html. `most`: how long a name may be. */
 export const generated = (r: Named, most = 60, stack = "packetwalk"): string => `${stack}-${r.id}`.slice(0, most - 13) + `-${randomPart()}`;
@@ -178,7 +178,7 @@ const ec2: Record<string, Handler> = {
     const ports = p.inside("PortRange"), icmp = p.inside("Icmp"), action = p.choice("RuleAction", ["allow", "deny"]);
     if (!action) throw p.missing("RuleAction");
     s.act((t) => addNetworkAclEntry(t, acl, egress ? "outbound" : "inbound", { number, protocol: p.need("Protocol"), from: icmp ? icmp.number("Type") : ports?.number("From"), to: icmp ? icmp.number("Code") : ports?.number("To"), cidr: p.need("CidrBlock"), action }));
-    return { ref: `${acl}|${number}|${egress}` };
+    return associated(`${acl}|${number}|${egress}`, "Id");
   },
   SubnetNetworkAclAssociation(s, p) {
     const subnet = p.need("SubnetId");
@@ -189,7 +189,7 @@ const ec2: Record<string, Handler> = {
     p.choice("AddressFamily", ["IPv4"]);
     const id = s.act((t) => createPrefixList(t, { name: p.need("PrefixListName"), maxEntries: p.needNumber("MaxEntries"), entries: p.each("Entries").map((e) => ({ cidr: e.need("Cidr"), description: e.text("Description") })) }));
     s.tag(id, p);
-    return made(id, { PrefixListId: () => id, OwnerId: () => ACCOUNT_ID });
+    return made(id, { PrefixListId: () => id, OwnerId: () => ACCOUNT_ID, Arn: () => `arn:aws:ec2:${REGION.code}:${ACCOUNT_ID}:prefix-list/${id}` });
   },
   DHCPOptions(s, p) {
     const id = s.act((t) => createDhcpOptions(t, { domainName: p.text("DomainName"), domainNameServers: p.texts("DomainNameServers"), ntpServers: p.texts("NtpServers"), netbiosNameServers: p.texts("NetbiosNameServers"), netbiosNodeType: p.number("NetbiosNodeType") }));
@@ -365,6 +365,9 @@ function endpointPolicy(json: string, line: number): EndpointPolicy | undefined 
   return policy;
 }
 
+/** "Route 53 Hosted Zone ID" of the load balancers in Europe (London), which is what an alias record names: https://docs.aws.amazon.com/general/latest/gr/elb.html */
+export const LOAD_BALANCER_ZONES = { application: "ZHURV8PSTC4K8", network: "ZD4D7Y8KGAS4G" };
+
 const ELB_ACTIONS = "actions that forward to one target group or give a fixed response";
 export function listenerAction(s: Stack, all: Properties[], line: number): ListenerAction {
   const [a, ...more] = all;
@@ -424,7 +427,7 @@ const elb: Record<string, Handler> = {
     s.tag(id, p);
     const l = () => s.t.loadBalancers.find((x) => x.id === id)!, arn = loadBalancerArn(l());
     s.byArn.set(arn, id);
-    return made(id, { LoadBalancerArn: () => arn, DNSName: () => loadBalancerDnsName(l()), LoadBalancerName: () => l().name, LoadBalancerFullName: () => arn.split(":loadbalancer/")[1], SecurityGroups: () => l().securityGroupIds }, arn);
+    return made(id, { LoadBalancerArn: () => arn, CanonicalHostedZoneID: () => LOAD_BALANCER_ZONES[type], DNSName: () => loadBalancerDnsName(l()), LoadBalancerName: () => l().name, LoadBalancerFullName: () => arn.split(":loadbalancer/")[1], SecurityGroups: () => l().securityGroupIds }, arn);
   },
   Listener(s, p) {
     const balancer = s.id(p.need("LoadBalancerArn")), protocol = p.choice("Protocol", ["HTTP", "TCP", "UDP", "TCP_UDP"]), port = p.needNumber("Port");
@@ -529,7 +532,8 @@ export const waf = (edge: boolean): Record<string, Handler> => ({
       s.act((t) => saveWebAclRule(t, id, rule));
     }
     s.tag(id, p); s.byArn.set(arn, id);
-    return made(id, { Arn: () => arn, Id: () => id }, `${name}|${id}|${edge ? "CLOUDFRONT" : "REGIONAL"}`);
+    // "awswaf:<account ID>:webacl:<web ACL name>:" (aws-resource-wafv2-webacl.html).
+    return made(id, { Arn: () => arn, Id: () => id, Capacity: () => String(webAclWcus(s.t.webAcls.find((x) => x.id === id)!)), LabelNamespace: () => `awswaf:${ACCOUNT_ID}:webacl:${name}:` }, `${name}|${id}|${edge ? "CLOUDFRONT" : "REGIONAL"}`);
   },
   WebACLAssociation(s, p) {
     const target = p.need("ResourceArn"), acl = p.need("WebACLArn"), balancer = s.id(target);
@@ -608,7 +612,7 @@ const s3: Record<string, Handler> = {
     s.act((t) => createBucket(t, { name }));
     s.tag(name, p);
     s.notes.add(`Buckets come without objects: those aren't in ${s.where}. Add them on each bucket's page.`);
-    return made(name, { Arn: () => `arn:aws:s3:::${name}`, DomainName: () => `${name}.s3.amazonaws.com`, RegionalDomainName: () => bucketDomain(name) });
+    return made(name, { Arn: () => `arn:aws:s3:::${name}`, DomainName: () => `${name}.s3.amazonaws.com`, DualStackDomainName: () => `${name}.s3.dualstack.${REGION.code}.amazonaws.com`, RegionalDomainName: () => bucketDomain(name) });
   },
   BucketPolicy(s, p) {
     const bucket = p.need("Bucket"), line = p.lineOf("PolicyDocument");
@@ -647,20 +651,22 @@ const route53: Record<string, Handler> = {
     return { ref: name };
   },
 };
+/** "arn:aws:route53resolver:us-east-1:123456789012:resolver-endpoint/..." (-resolverendpoint.html), and resolver-rule for a rule. */
+const resolverArn = (kind: "endpoint" | "rule", id: string) => `arn:aws:route53resolver:${REGION.code}:${ACCOUNT_ID}:resolver-${kind}/${id}`;
 const resolver: Record<string, Handler> = {
   ResolverEndpoint(s, p) {
     const direction = p.choice("Direction", ["INBOUND", "OUTBOUND"]), addresses = p.each("IpAddresses").map((x) => ({ subnetId: x.need("SubnetId"), ip: x.text("Ip") }));
     if (!direction) throw p.missing("Direction");
     const id = s.act((t) => createResolverEndpoint(t, { direction, name: p.text("Name"), vpcId: t.subnets.find((x) => x.id === addresses[0]?.subnetId)?.vpcId ?? "", securityGroupIds: p.texts("SecurityGroupIds"), addresses }));
     s.tag(id, p);
-    return made(id, { ResolverEndpointId: () => id, Direction: () => direction, IpAddressCount: () => String(addresses.length), Name: () => p.text("Name") });
+    return made(id, { ResolverEndpointId: () => id, Arn: () => resolverArn("endpoint", id), HostVPCId: () => s.t.resolverEndpoints.find((x) => x.id === id)!.vpcId, Direction: () => direction, IpAddressCount: () => String(addresses.length), Name: () => p.text("Name") });
   },
   ResolverRule(s, p) {
     const type = p.choice("RuleType", ["FORWARD", "SYSTEM"]);
     if (!type) throw p.missing("RuleType");
     const id = s.act((t) => createResolverRule(t, { type, domain: p.need("DomainName"), name: p.text("Name"), resolverEndpointId: p.text("ResolverEndpointId"), targets: p.each("TargetIps").map((x) => ({ ip: x.need("Ip"), port: x.number("Port") })) }));
     s.tag(id, p);
-    return made(id, { ResolverRuleId: () => id, DomainName: () => p.text("DomainName") });
+    return made(id, { ResolverRuleId: () => id, Arn: () => resolverArn("rule", id), Name: () => p.text("Name"), ResolverEndpointId: () => p.text("ResolverEndpointId"), DomainName: () => p.text("DomainName") });
   },
   ResolverRuleAssociation(s, p) {
     const rule = p.need("ResolverRuleId"), vpc = p.need("VPCId"), id = `rslvr-rrassoc|${rule}|${vpc}`;
@@ -786,7 +792,7 @@ const iam: Record<string, Handler> = {
   ManagedPolicy(s, p, r) {
     p.choice("Path", ["/"]);
     const id = s.act((t) => createPolicy(t, { name: s.named(p, "ManagedPolicyName", r), description: p.text("Description"), document: p.json("PolicyDocument") })), arn = arnOfPolicy(s.t.iamPolicies.find((x) => x.id === id)!);
-    return made(id, { PolicyArn: () => arn }, arn);
+    return made(id, { PolicyArn: () => arn, PolicyId: () => id }, arn);
   },
   User(s, p, r) {
     p.choice("Path", ["/"]);
@@ -807,7 +813,8 @@ const organizations: Record<string, Handler> = {
     p.choice("FeatureSet", ["ALL"]);
     const id = s.act((t) => createOrganization(t)), o = s.t.organization!;
     s.byArn.set(organizationArn(o, o.id), o.id);
-    return made(id, { Id: () => id, RootId: () => o.rootId, Arn: () => organizationArn(o, o.id), ManagementAccountId: () => ACCOUNT_ID, ManagementAccountArn: () => organizationArn(o, ACCOUNT_ID) });
+    // The page says that Ref "returns the AccountId. For example: 123456789012", which is what AWS::Organizations::Account has. We read that as a slip, and give the organization's ID.
+    return made(id, { Id: () => id, RootId: () => o.rootId, ManagementAccountEmail: () => s.t.organization!.accounts.find((a) => a.id === ACCOUNT_ID)!.email, Arn: () => organizationArn(o, o.id), ManagementAccountId: () => ACCOUNT_ID, ManagementAccountArn: () => organizationArn(o, ACCOUNT_ID) });
   },
   OrganizationalUnit(s, p) {
     const id = s.act((t) => createOrganizationalUnit(t, { name: p.need("Name"), parentId: p.need("ParentId") })), arn = organizationArn(s.t.organization!, id);
@@ -818,13 +825,13 @@ const organizations: Record<string, Handler> = {
     const id = s.act((t) => createAccount(t, { name: p.need("AccountName"), email: p.need("Email"), roleName: p.text("RoleName") })), [parent, ...more] = p.texts("ParentIds");
     if (more.length) throw new TemplateError("An account has one parent.", p.lineOf("ParentIds"));
     if (parent && parent !== s.t.organization!.rootId) s.act((t) => moveAccount(t, id, parent));
-    return made(id, { AccountId: () => id, AccountName: () => p.text("AccountName"), Arn: () => organizationArn(s.t.organization!, id) });
+    return made(id, { AccountId: () => id, Arn: () => organizationArn(s.t.organization!, id), JoinedMethod: () => "CREATED" });
   },
   Policy(s, p) {
     if (p.need("Type") !== "SERVICE_CONTROL_POLICY") throw notSimulated(`a policy of the type ${p.text("Type")}. PacketWalk has service control policies`, p.lineOf("Type"));
     const id = s.act((t) => createScp(t, { name: p.need("Name"), description: p.text("Description"), document: p.json("Content") }));
     for (const target of p.texts("TargetIds")) s.act((t) => attachScp(t, id, target));
-    return made(id, { Id: () => id });
+    return made(id, { Id: () => id, Arn: () => organizationArn(s.t.organization!, id), AwsManaged: () => "false" });
   },
 };
 const ram: Record<string, Handler> = {
@@ -835,7 +842,7 @@ const ram: Record<string, Handler> = {
     if (gateways.some((g) => !g)) throw notSimulated("sharing something else than a transit gateway", p.lineOf("ResourceArns"));
     const id = s.act((t) => createResourceShare(t, { name: p.need("Name"), transitGatewayIds: gateways as string[], principals: p.texts("Principals").map(s.id) }));
     s.tag(id, p);
-    return made(id, { Arn: () => `arn:aws:ram:${REGION.code}:${ACCOUNT_ID}:resource-share/${id}` });
+    return made(id, { Arn: () => `arn:aws:ram:${REGION.code}:${ACCOUNT_ID}:resource-share/${id}`, OwningAccountId: () => ACCOUNT_ID, FeatureSet: () => "STANDARD" });
   },
 };
 

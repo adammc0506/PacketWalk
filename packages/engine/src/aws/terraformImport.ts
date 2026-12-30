@@ -2,15 +2,15 @@
 // Argument names, defaults and attributes come from each resource's page under https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/ (the ones named at the top of terraform.ts), and "page" below is that page.
 // Where a resource is the same thing as a CloudFormation type, it goes through that type's handler, with `Arguments` turning the names around. Reading the language is in terraformConfig.ts.
 import { ACCOUNT_ID } from "./accounts";
-import { addRoute, distribution, handlersFor, listenerAction, made, notListening, notSimulated, originAccessControl, systemOf, virtualInterface, vpcEndpoint, waf } from "./cloudformationImport";
+import { addRoute, distribution, handlersFor, listenerAction, LOAD_BALANCER_ZONES, made, notListening, notSimulated, originAccessControl, systemOf, virtualInterface, vpcEndpoint, waf } from "./cloudformationImport";
 import { distributionArn } from "./cloudfront";
 import { deployer, finished, randomPart, Refused, Stack, Waiting, type Deployment, type DeployItem, type ImportIssue, type ImportResult, type Json, type Made } from "./deployment";
 import { associateDxGateway } from "./directConnect";
-import { privateDnsName, publicDnsName } from "./dns";
+import { NO_DHCP_OPTIONS, privateDnsName, publicDnsName } from "./dns";
 import { associateAddress } from "./elasticIps";
 import { associateVpcWithZone, createHostedZone, saveRecord } from "./hostedZones";
 import { attachUserPolicy } from "./iam";
-import { organizationArn } from "./iamActions";
+import { organizationArn, ruleArn } from "./iamActions";
 import { attachRolePolicy } from "./iamRoles";
 import { publicIpOf, runInstance, stopInstance } from "./instances";
 import { associateGatewayRouteTable, attachInternetGateway, createInternetGateway } from "./internetGateways";
@@ -77,8 +77,10 @@ const as = (service: string, type: string, spelling: Record<string, string> = {}
 const own = (make: Handler, spelling: Record<string, string> = {}): Kind => ({ make, spelling });
 /** Its ARN is its id too. */
 const arnIsId = (_: Stack, m: Made) => ({ id: () => m.ref, arn: () => m.ref });
-const refIsId = (_: Stack, m: Made) => ({ id: () => m.ref });
 const ec2Arn = (kind: string) => (_: Stack, m: Made) => ({ arn: () => `arn:aws:ec2:${REGION.code}:${ACCOUNT_ID}:${kind}/${m.id}` });
+const OWNED = { owner_id: () => ACCOUNT_ID };
+/** The two that nearly every EC2 resource has. */
+const arnAndOwner = (kind: string) => (s: Stack, m: Made) => ({ ...ec2Arn(kind)(s, m), ...OWNED });
 const PEER = "one of cidr_blocks, prefix_list_ids, security_groups and self";
 
 /** "-1" and "all" are every protocol, and then "from_port and to_port" don't count (security_group and vpc_security_group_ingress_rule pages). AWS has ports for TCP and UDP, and types for ICMP; for other protocols it ignores them. */
@@ -106,7 +108,7 @@ const securityGroupRule = (direction: Direction): Kind => own((s, p) => {
   if (all && (p.has("FromPort") || p.has("ToPort"))) s.notes.add("A rule with ip_protocol \"-1\" is for all ports. The provider's documentation says to leave from_port and to_port out then.");
   if (!all && (!p.has("FromPort") || !p.has("ToPort"))) throw p.missing(p.has("FromPort") ? "ToPort" : "FromPort");
   const id = s.act((t) => addSecurityGroupRule(t, p.need("SecurityGroupId"), direction, { ...traffic, description: p.text("Description"), peer: { [keys[given[0]]]: p.need(given[0]) } as unknown as SecurityGroupRuleInput["peer"] }));
-  return { ref: id, attributes: { security_group_rule_id: () => id } };
+  return made(id, { ...ec2Arn("security-group-rule")(s, made(id)), security_group_rule_id: () => id });
 });
 
 /** A rule in a network ACL, in a block or on its own: the two spell it differently, and only in a block icmp_type and icmp_code have a default, 0. "If using the -1 'all' protocol, you must specify a from and to port of 0." */
@@ -141,27 +143,27 @@ const elbSpelling = { ...forElb, "DefaultActions.ForwardConfig.TargetGroups.Targ
 
 /** By the last part of a type's name. */
 const KINDS: Record<string, Kind> = {
-  vpc: as("EC2", "VPC", {}, (s, m) => { const main = vpcOf(s, m.id!).mainRouteTableId; return { ...ec2Arn("vpc")(s, m), owner_id: () => ACCOUNT_ID, default_route_table_id: () => main, main_route_table_id: () => vpcOf(s, m.id!).mainRouteTableId, default_network_acl_id: () => vpcOf(s, m.id!).defaultNetworkAclId, default_security_group_id: m.attributes!.DefaultSecurityGroup }; }),
+  vpc: as("EC2", "VPC", {}, (s, m) => { const main = vpcOf(s, m.id!).mainRouteTableId; return { ...ec2Arn("vpc")(s, m), ...OWNED, dhcp_options_id: () => { const d = vpcOf(s, m.id!).dhcpOptionsId; return d === NO_DHCP_OPTIONS ? "default" : d; }, default_route_table_id: () => main, main_route_table_id: () => vpcOf(s, m.id!).mainRouteTableId, default_network_acl_id: () => vpcOf(s, m.id!).defaultNetworkAclId, default_security_group_id: m.attributes!.DefaultSecurityGroup }; }),
   vpc_ipv4_cidr_block_association: as("EC2", "VPCCidrBlock"),
-  subnet: as("EC2", "Subnet", {}, ec2Arn("subnet")),
+  subnet: as("EC2", "Subnet", {}, arnAndOwner("subnet")),
   internet_gateway: own((s, p) => {
     const id = s.act((t) => createInternetGateway(t)), vpc = p.text("VpcId");
     if (vpc) s.act((t) => attachInternetGateway(t, id, vpc));
     s.tag(id, p);
-    return made(id, { owner_id: () => ACCOUNT_ID });
+    return made(id, arnAndOwner("internet-gateway")(s, made(id)));
   }),
   internet_gateway_attachment: as("EC2", "VPCGatewayAttachment"),
   route_table: own((s, p) => {
     const vpc = p.need("VpcId"), id = s.act((t) => createRouteTable(t, { vpcId: vpc }));
     routesIn(s, p, id); s.tag(id, p);
-    return made(id, { owner_id: () => ACCOUNT_ID });
+    return made(id, arnAndOwner("route-table")(s, made(id)));
   }, ROUTE_SPELLING),
   // "When the provider first adopts a default route table, it immediately removes all defined routes. It then proceeds to create any routes specified in the configuration."
   default_route_table: own((s, p) => {
     const id = p.need("DefaultRouteTableId");
     s.change("routeTables", id, (r) => ({ ...r, routes: [] }));
     routesIn(s, p, id); s.tag(id, p);
-    return made(id, { vpc_id: () => s.t.routeTables.find((r) => r.id === id)?.vpcId });
+    return made(id, { ...arnAndOwner("route-table")(s, made(id)), vpc_id: () => s.t.routeTables.find((r) => r.id === id)?.vpcId });
   }, ROUTE_SPELLING),
   route: as("EC2", "Route"),
   // "Please note that one of either subnet_id or gateway_id is required."
@@ -193,7 +195,7 @@ const KINDS: Record<string, Kind> = {
     if (!id) throw new Refused(`InvalidVpcID.NotFound: The vpc ID '${vpc}' does not exist`);
     s.change("securityGroups", id, (g) => ({ ...g, inbound: [], outbound: [] }));
     addRules(s, p, id); s.tag(id, p);
-    return made(id, { name: () => "default" });
+    return made(id, { ...arnAndOwner("security-group")(s, made(id)), name: () => "default", description: () => s.t.securityGroups.find((g) => g.id === id)?.description });
   }),
   vpc_security_group_ingress_rule: securityGroupRule("inbound"),
   vpc_security_group_egress_rule: securityGroupRule("outbound"),
@@ -202,21 +204,23 @@ const KINDS: Record<string, Kind> = {
     if (type !== "ingress" && type !== "egress") throw new TemplateError(`type has to be ingress or egress, not '${type}'.`, p.lineOf("Type"));
     p.needNumber("FromPort"); p.needNumber("ToPort");
     let id = "";
-    for (const rule of rulesOf(s, p, group, true)) id = s.act((t) => addSecurityGroupRule(t, group, type === "ingress" ? "inbound" : "outbound", rule));
-    return { ref: id };
+    const rules = rulesOf(s, p, group, true);
+    for (const rule of rules) id = s.act((t) => addSecurityGroupRule(t, group, type === "ingress" ? "inbound" : "outbound", rule));
+    // "If the aws_security_group_rule resource has a single source or destination then this is the AWS Security Group Rule resource ID. Otherwise it is empty."
+    return { ref: id, attributes: { security_group_rule_id: () => (rules.length === 1 ? id : "") } };
   }),
-  network_acl: own((s, p) => { const vpc = p.need("VpcId"), id = s.act((t) => createNetworkAcl(t, { vpcId: vpc })); aclParts(s, p, id); s.tag(id, p); return made(id); }, ACL_SPELLING),
+  network_acl: own((s, p) => { const vpc = p.need("VpcId"), id = s.act((t) => createNetworkAcl(t, { vpcId: vpc })); aclParts(s, p, id); s.tag(id, p); return made(id, arnAndOwner("network-acl")(s, made(id))); }, ACL_SPELLING),
   // "it immediately removes all rules in the ACL. It then proceeds to create any rules specified in the configuration."
   default_network_acl: own((s, p) => {
     const id = p.need("DefaultNetworkAclId");
     s.change("networkAcls", id, (a) => ({ ...a, inbound: [], outbound: [] }));
     aclParts(s, p, id); s.tag(id, p);
-    return made(id, { vpc_id: () => s.t.networkAcls.find((a) => a.id === id)?.vpcId });
+    return made(id, { ...arnAndOwner("network-acl")(s, made(id)), vpc_id: () => s.t.networkAcls.find((a) => a.id === id)?.vpcId });
   }, ACL_SPELLING),
   network_acl_rule: own((s, p) => { const acl = p.need("NetworkAclId"), egress = p.flag("Egress") ?? false; return { ref: `${acl}|${entryIn(s, p, acl, egress ? "outbound" : "inbound")}|${egress}` }; }),
   network_acl_association: as("EC2", "SubnetNetworkAclAssociation"),
-  ec2_managed_prefix_list: as("EC2", "PrefixList", { PrefixListName: "name", Entries: "entry" }, ec2Arn("prefix-list")),
-  vpc_dhcp_options: as("EC2", "DHCPOptions"),
+  ec2_managed_prefix_list: as("EC2", "PrefixList", { PrefixListName: "name", Entries: "entry" }, (s, m) => ({ version: () => String(s.t.prefixLists.find((x) => x.id === m.id)!.version) })),
+  vpc_dhcp_options: as("EC2", "DHCPOptions", {}, arnAndOwner("dhcp-options")),
   vpc_dhcp_options_association: as("EC2", "VPCDHCPOptionsAssociation"),
   vpc_peering_connection: own((s, p) => {
     const owner = p.text("PeerOwnerId"), region = p.text("PeerRegion"), accept = p.flag("AutoAccept") ?? false;
@@ -236,13 +240,14 @@ const KINDS: Record<string, Kind> = {
     if (p.flag("AutoAccept") && now.status !== "active") s.act((t) => acceptPeeringConnection(t, id));
     peeringOptions(s, p, id);
     if (p.has("Tags")) s.tag(id, p);
-    return { ref: id };
+    // Seen from the accepter: its own VPC is `vpc_id`, and the peer is the requester.
+    return { ref: id, attributes: { accept_status: () => s.t.peeringConnections.find((x) => x.id === id)?.status, vpc_id: () => now.accepterVpcId, peer_vpc_id: () => now.requesterVpcId, peer_owner_id: () => ACCOUNT_ID } };
   }),
   vpc_peering_connection_options: own((s, p) => { const id = p.need("VpcPeeringConnectionId"); peeringOptions(s, p, id); return { ref: id }; }),
   customer_gateway: as("EC2", "CustomerGateway", {}, ec2Arn("customer-gateway")),
   vpn_gateway: own((s, p, r) => { const m = KINDS_BASE.vpn_gateway.make(s, p, r), vpc = p.text("VpcId"); if (vpc) s.act((t) => attachVpnGateway(t, m.id!, vpc)); return m; }),
   vpn_gateway_attachment: as("EC2", "VPCGatewayAttachment"),
-  vpn_connection: as("EC2", "VPNConnection", {}, (s, m) => ({ ...ec2Arn("vpn-connection")(s, m), transit_gateway_attachment_id: () => s.t.transitGatewayVpnAttachments.find((a) => a.vpnConnectionId === m.id)?.id })),
+  vpn_connection: as("EC2", "VPNConnection", {}, (s, m) => ({ ...ec2Arn("vpn-connection")(s, m), ...Object.fromEntries([0, 1].map((n) => [`tunnel${n + 1}_address`, () => s.t.vpnConnections.find((c) => c.id === m.id)?.tunnels[n].outsideIp])), transit_gateway_attachment_id: () => s.t.transitGatewayVpnAttachments.find((a) => a.vpnConnectionId === m.id)?.id })),
   vpn_connection_route: as("EC2", "VPNConnectionRoute"),
   vpn_gateway_route_propagation: as("EC2", "VPNGatewayRoutePropagation", { RouteTableIds: "route_table_id" }),
   ec2_tag: own((s, p) => {
@@ -260,9 +265,9 @@ const KINDS: Record<string, Kind> = {
     if (p.flag("TransitGatewayDefaultRouteTableAssociation") === false && table) s.act((t) => disassociateTgwRouteTable(t, table, id));
     if (p.flag("TransitGatewayDefaultRouteTablePropagation") === false) for (const r of s.t.transitGatewayRouteTables.filter((x) => x.propagatingIds.includes(id))) s.act((t) => setTgwPropagation(t, r.id, id, false));
     s.tag(id, p);
-    return made(id, ec2Arn("transit-gateway-attachment")(s, made(id)));
+    return made(id, { ...ec2Arn("transit-gateway-attachment")(s, made(id)), vpc_owner_id: () => ACCOUNT_ID });
   }),
-  ec2_transit_gateway_route_table: as("EC2", "TransitGatewayRouteTable"),
+  ec2_transit_gateway_route_table: as("EC2", "TransitGatewayRouteTable", {}, ec2Arn("transit-gateway-route-table")),
   ec2_transit_gateway_route_table_association: as("EC2", "TransitGatewayRouteTableAssociation"),
   ec2_transit_gateway_route_table_propagation: as("EC2", "TransitGatewayRouteTablePropagation", {}, (_, m, p) => { const id = `${m.ref}_${p.need("TransitGatewayAttachmentId")}`; return { id: () => id }; }),
   ec2_transit_gateway_route: as("EC2", "TransitGatewayRoute"),
@@ -288,7 +293,9 @@ const KINDS: Record<string, Kind> = {
     // "Defaults to false. This argument can be specified only if private_dns_enabled is true."
     const inbound = p.inside("DnsOptions")?.flag("PrivateDnsOnlyForInboundResolverEndpoint") ?? false;
     const m = vpcEndpoint(s, p, inbound ? "OnlyInboundResolver" : "AllResolvers");
-    return { ...m, attributes: { ...m.attributes, ...ec2Arn("vpc-endpoint")(s, m) } };
+    // "Prefix list ID of the exposed AWS service. Applicable for endpoints of type Gateway."
+    const e = s.t.vpcEndpoints.find((x) => x.id === m.id)!, service = p.need("ServiceName");
+    return { ...m, attributes: { ...m.attributes, ...arnAndOwner("vpc-endpoint")(s, m), prefix_list_id: () => (e.type === "gateway" ? AWS_PREFIX_LISTS.find((x) => x.name === service)?.id : undefined) } };
   }, { PolicyDocument: "policy" }),
   vpc_endpoint_route_table_association: own((s, p) => {
     const id = p.need("VpcEndpointId"), table = p.need("RouteTableId"), e = s.t.vpcEndpoints.find((x) => x.id === id);
@@ -302,7 +309,7 @@ const KINDS: Record<string, Kind> = {
     const id = s.act((t) => createHostedZone(t, { name: p.need("Name"), vpcId: first, comment: p.text("Comment") ?? "Managed by Terraform" }));
     for (const vpc of more) s.act((t) => associateVpcWithZone(t, id, vpc));
     s.tag(id, p);
-    return made(id, { zone_id: () => id, name: () => s.t.hostedZones.find((z) => z.id === id)?.name });
+    return made(id, { arn: () => `arn:aws:route53:::hostedzone/${id}`, zone_id: () => id, name: () => s.t.hostedZones.find((z) => z.id === id)?.name });
   }),
   route53_zone_association: own((s, p) => { const [zone, vpc] = [p.need("ZoneId"), p.need("VpcId")]; p.choice("VpcRegion", [REGION.code]); s.act((t) => associateVpcWithZone(t, zone, vpc)); return { ref: `${zone}:${vpc}` }; }),
   route53_record: own((s, p) => {
@@ -356,7 +363,7 @@ const KINDS: Record<string, Kind> = {
     s.tag(id, p);
     const l = () => s.t.loadBalancers.find((x) => x.id === id)!, arn = loadBalancerArn(l());
     s.byArn.set(arn, id);
-    return { ref: arn, id, attributes: { ...arnIsId(s, { ref: arn }), dns_name: () => loadBalancerDnsName(l()), name: () => l().name, arn_suffix: () => arn.split(":loadbalancer/")[1], vpc_id: () => vpcId, security_groups: () => l().securityGroupIds } };
+    return { ref: arn, id, attributes: { ...arnIsId(s, { ref: arn }), dns_name: () => loadBalancerDnsName(l()), zone_id: () => LOAD_BALANCER_ZONES[type], name: () => l().name, arn_suffix: () => arn.split(":loadbalancer/")[1], vpc_id: () => vpcId, security_groups: () => l().securityGroupIds } };
   }),
   lb_listener: as("ElasticLoadBalancingV2", "Listener", elbSpelling, arnIsId),
   lb_listener_rule: own((s, p) => {
@@ -372,18 +379,22 @@ const KINDS: Record<string, Kind> = {
     }
     // "Leaving it unset will automatically set the rule with next available priority after currently existing highest rule."
     const priority = p.number("Priority") ?? Math.max(0, ...(balancer?.listeners.find((x) => x.id === listener)?.rules.map((x) => x.priority) ?? [])) + 1;
-    return made(s.act((t) => saveListenerRule(t, balancer?.id ?? "", listener, { priority, hosts, paths, headers, action: listenerAction(s, p.each("Actions"), p.lineOf("Actions")) })));
+    const id = s.act((t) => saveListenerRule(t, balancer?.id ?? "", listener, { priority, hosts, paths, headers, action: listenerAction(s, p.each("Actions"), p.lineOf("Actions")) }));
+    // "id - The ARN of the rule (matches arn)".
+    const l = s.t.loadBalancers.find((x) => x.id === balancer!.id)!, arn = ruleArn(l, l.listeners.find((x) => x.id === listener)!, id);
+    s.byArn.set(arn, id);
+    return { ref: arn, id, attributes: arnIsId(s, { ref: arn }) };
   }, elbSpelling),
 
   wafv2_ip_set: inWaf("IPSet", {}),
   wafv2_web_acl: inWaf("WebACL", { IPSetReferenceStatement: "ip_set_reference_statement", Rules: "rule", Statements: "statement", TextTransformations: "text_transformation", RuleActionOverrides: "rule_action_override" }),
   wafv2_web_acl_association: as("WAFv2", "WebACLAssociation"),
 
-  // The resource's id is what `terraform import` takes: the repository's name (codecommit_repository page). What a pipeline's id is, the pages read don't say: here it's PacketWalk's own.
+  // The resource's id is what `terraform import` takes: the repository's name (codecommit_repository page). A pipeline is imported by its name too (codepipeline page).
   codecommit_repository: own((s, p) => { const m = repositoryFrom(s, p, "Description"); return { ...m, attributes: { ...m.attributes, id: m.attributes!.Name, repository_name: m.attributes!.Name } }; }),
-  codepipeline: own((s, p, r) => { const m = pipelineFrom(s, p, r, true); return { ...m, attributes: { ...m.attributes, name: () => m.ref } }; }, { Stages: "stage", Actions: "action", Triggers: "trigger" }),
+  codepipeline: own((s, p, r) => { const m = pipelineFrom(s, p, r, true); return { ...m, attributes: { ...m.attributes, id: () => m.ref, name: () => m.ref } }; }, { Stages: "stage", Actions: "action", Triggers: "trigger" }),
 
-  s3_bucket: as("S3", "Bucket", { BucketName: "bucket" }, (s, m) => ({ bucket: () => m.id, bucket_domain_name: m.attributes!.DomainName, bucket_regional_domain_name: m.attributes!.RegionalDomainName })),
+  s3_bucket: as("S3", "Bucket", { BucketName: "bucket" }, (s, m) => ({ bucket: () => m.id, bucket_region: () => REGION.code, bucket_domain_name: m.attributes!.DomainName, bucket_regional_domain_name: m.attributes!.RegionalDomainName })),
   s3_bucket_policy: as("S3", "BucketPolicy", { PolicyDocument: "policy" }),
   cloudfront_origin_access_control: own((s, p) => originAccessControl(s, p)),
   cloudfront_distribution: own((s, p, r) => {
@@ -398,8 +409,8 @@ const KINDS: Record<string, Kind> = {
   // `firewall_status` has `sync_states`, with an `availability_zone` and an `attachment` with the `endpoint_id` in it.
   networkfirewall_firewall: as("NetworkFirewall", "Firewall", { FirewallName: "name", SubnetMappings: "subnet_mapping" }, (s, m) => ({ ...arnIsId(s, m), firewall_status: () => [{ sync_states: s.t.networkFirewalls.find((f) => f.id === m.id)!.interfaces.map((n) => ({ availability_zone: s.t.subnets.find((x) => x.id === n.subnetId)!.az, attachment: [{ endpoint_id: n.endpointId, subnet_id: n.subnetId }] })) }] })),
 
-  dx_connection: as("DirectConnect", "Connection", { ConnectionName: "name" }, (_, m) => ({ arn: () => m.ref })),
-  dx_gateway: as("DirectConnect", "DirectConnectGateway", { DirectConnectGatewayName: "name" }, (_, m) => ({ arn: () => m.ref })),
+  dx_connection: as("DirectConnect", "Connection", { ConnectionName: "name" }, (_, m) => ({ arn: () => m.ref, owner_account_id: () => ACCOUNT_ID })),
+  dx_gateway: as("DirectConnect", "DirectConnectGateway", { DirectConnectGatewayName: "name" }, (_, m) => ({ arn: () => m.ref, owner_account_id: () => ACCOUNT_ID })),
   dx_gateway_association: own((s, p) => {
     if (p.has("ProposalId")) throw notSimulated("an association with another account", p.lineOf("ProposalId"));
     const gateway = s.id(p.need("DxGatewayId")), other = p.need("AssociatedGatewayId"), vpc = s.t.vpnGateways.find((g) => g.id === other)?.vpcId;
@@ -411,7 +422,7 @@ const KINDS: Record<string, Kind> = {
   dx_transit_virtual_interface: interfaceOf(true),
 
   iam_policy: own((s, p, r) => { const m = KINDS_BASE.iam_policy.make(s, p, r); s.tag(m.id!, p); return m; }, { ManagedPolicyName: "name", PolicyDocument: "policy" }),
-  iam_user: as("IAM", "User", { UserName: "name" }, refIsId),
+  iam_user: as("IAM", "User", { UserName: "name" }, (_, m) => ({ id: () => m.ref, unique_id: () => m.id })),
   iam_role: as("IAM", "Role", { RoleName: "name", AssumeRolePolicyDocument: "assume_role_policy" }, (_, m) => ({ id: () => m.ref, name: () => m.ref, unique_id: () => m.id })),
   iam_user_policy_attachment: own((s, p) => { const name = p.need("User"), arn = p.need("PolicyArn"); s.act((t) => attachUserPolicy(t, t.iamUsers.find((u) => u.name === name)?.id ?? name, arn)); return { ref: `${name}/${arn}` }; }),
   iam_role_policy_attachment: own((s, p) => { const name = p.need("Role"), arn = p.need("PolicyArn"); s.act((t) => attachRolePolicy(t, t.iamRoles.find((u) => u.name === name)?.id ?? name, arn)); return { ref: `${name}/${arn}` }; }),
@@ -423,13 +434,14 @@ const KINDS: Record<string, Kind> = {
     // See `createOrganization`: they're "automatically enabled in the root".
     if (!types.includes("SERVICE_CONTROL_POLICY")) s.notes.add("Service control policies are on, although enabled_policy_types doesn't have them: a new organization starts that way.");
     s.byArn.set(organizationArn(o, o.id), o.id);
-    return made(id, { arn: () => organizationArn(o, o.id), master_account_id: () => ACCOUNT_ID, master_account_arn: () => organizationArn(o, ACCOUNT_ID), roots: () => [{ id: o.rootId, name: "Root" }] });
+    return made(id, { arn: () => organizationArn(o, o.id), master_account_id: () => ACCOUNT_ID, master_account_arn: () => organizationArn(o, ACCOUNT_ID), master_account_email: () => o.accounts.find((a) => a.id === ACCOUNT_ID)!.email, master_account_name: () => o.accounts.find((a) => a.id === ACCOUNT_ID)!.name, roots: () => [{ id: o.rootId, name: "Root" }] });
   }),
   organizations_organizational_unit: as("Organizations", "OrganizationalUnit"),
   organizations_account: as("Organizations", "Account", { AccountName: "name", ParentIds: "parent_id" }),
   organizations_policy: own((s, p) => {
     if ((p.text("Type") ?? "SERVICE_CONTROL_POLICY") !== "SERVICE_CONTROL_POLICY") throw notSimulated(`a policy of the type ${p.text("Type")}. PacketWalk has service control policies`, p.lineOf("Type"));
-    return made(s.act((t) => createScp(t, { name: p.need("Name"), description: p.text("Description"), document: p.json("Content") })));
+    const id = s.act((t) => createScp(t, { name: p.need("Name"), description: p.text("Description"), document: p.json("Content") }));
+    return made(id, { arn: () => organizationArn(s.t.organization!, id) });
   }),
   organizations_policy_attachment: own((s, p) => { const [policy, target] = [p.need("PolicyId"), p.need("TargetId")]; s.act((t) => attachScp(t, policy, target)); return { ref: `${target}:${policy}` }; }),
 
@@ -474,9 +486,21 @@ function interfaceOf(transit: boolean): Kind {
     p.choice("AddressFamily", ["ipv4"]);
     const bgpAsn = p.number("BgpAsn") ?? p.number("BgpAsnLong");
     if (bgpAsn === undefined) throw p.missing("BgpAsn");
-    return virtualInterface(s, p, transit, { bgpAsn, amazonAddress: p.text("AmazonAddress"), customerAddress: p.text("CustomerAddress") });
+    const m = virtualInterface(s, p, transit, { bgpAsn, amazonAddress: p.text("AmazonAddress"), customerAddress: p.text("CustomerAddress") });
+    // "id - The ID of the virtual interface", and "arn - The ARN of the virtual interface".
+    return { ...m, attributes: { ...m.attributes, id: () => m.id, arn: () => m.ref } };
   }, { VirtualInterfaceName: "name", DirectConnectGatewayId: "dx_gateway_id", VirtualGatewayId: "vpn_gateway_id" });
 }
+
+/** What a CloudFormation type has under a name that the provider doesn't: "This object has no argument, nested block, or exported attribute" by that name. Compared with the provider's schema (6.25.0). */
+const NOT_EXPORTED: Record<string, string[]> = {
+  aws_vpc: ["vpc_id", "default_network_acl", "default_security_group"], aws_subnet: ["subnet_id"], aws_route: ["cidr_block"], aws_nat_gateway: ["nat_gateway_id", "eni_id"], aws_ec2_managed_prefix_list: ["prefix_list_id"], aws_vpc_dhcp_options: ["dhcp_options_id"],
+  aws_customer_gateway: ["customer_gateway_id"], aws_vpn_gateway: ["vpn_gateway_id"], aws_vpn_connection: ["vpn_connection_id"], aws_ec2_transit_gateway_route_table: ["transit_gateway_route_table_id"], aws_lb_listener: ["listener_arn"], aws_alb_listener: ["listener_arn"],
+  aws_wafv2_web_acl: ["label_namespace"], aws_s3_bucket: ["domain_name", "regional_domain_name", "dual_stack_domain_name"], aws_route53_resolver_endpoint: ["resolver_endpoint_id", "ip_address_count"], aws_route53_resolver_rule: ["resolver_rule_id"], aws_route53_resolver_rule_association: ["resolver_rule_association_id"],
+  aws_dx_connection: ["connection_id", "connection_arn"], aws_dx_gateway: ["direct_connect_gateway_id", "direct_connect_gateway_arn"], aws_dx_private_virtual_interface: ["virtual_interface_id", "virtual_interface_arn"], aws_dx_transit_virtual_interface: ["virtual_interface_id", "virtual_interface_arn"],
+  aws_networkfirewall_rule_group: ["rule_group_arn", "rule_group_id"], aws_networkfirewall_firewall_policy: ["firewall_policy_arn", "firewall_policy_id"], aws_networkfirewall_firewall: ["firewall_arn", "firewall_id", "endpoint_ids"],
+  aws_iam_policy: ["policy_arn"], aws_iam_role: ["role_id"], aws_organizations_account: ["account_id"], aws_codecommit_repository: ["name"],
+};
 
 const PROVIDER = "aws_";
 const kindOf = (type: string): Kind | undefined => (type.startsWith(PROVIDER) ? KINDS[type.slice(PROVIDER.length)] : undefined);
@@ -518,7 +542,7 @@ function deploy(s: Stack, source: string, issue: (line: number, message: string)
   const c = readConfiguration(source), items = new Map<string, Item>();
   const world = evaluator(c, {
     attribute(id, name) {
-      const m = settle(id), found = m.attributes && Object.entries(m.attributes).find(([k]) => k === name || snake(k) === name)?.[1](), v = found ?? (name === "id" ? m.id ?? m.ref : undefined);
+      const m = settle(id), found = NOT_EXPORTED[items.get(id)!.type]?.includes(name) ? undefined : m.attributes && Object.entries(m.attributes).find(([k]) => k === name || snake(k) === name)?.[1](), v = found ?? (name === "id" ? m.id ?? m.ref : undefined);
       return v === undefined ? undefined : toValue(v);
     },
     data(d, read) {

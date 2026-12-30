@@ -104,3 +104,146 @@ resource "aws_security_group" "x" {
     expect(t.securityGroups.find((g) => g.name !== "default")!.description).toBe(`${table.id}_${t.transitGatewayAttachments[0].id}`);
   });
 });
+
+describe("Fn::GetAtt for the types with an ID of their own", () => {
+  const MORE = `
+Resources:
+  Vpc: { Type: AWS::EC2::VPC, Properties: { CidrBlock: 10.0.0.0/16 } }
+  A: { Type: AWS::EC2::Subnet, Properties: { VpcId: !Ref Vpc, CidrBlock: 10.0.1.0/24, AvailabilityZone: eu-west-2a } }
+  B: { Type: AWS::EC2::Subnet, Properties: { VpcId: !Ref Vpc, CidrBlock: 10.0.2.0/24, AvailabilityZone: eu-west-2b } }
+  Sg: { Type: AWS::EC2::SecurityGroup, Properties: { VpcId: !Ref Vpc, GroupName: dns, GroupDescription: dns } }
+  Acl: { Type: AWS::EC2::NetworkAcl, Properties: { VpcId: !Ref Vpc } }
+  Entry: { Type: AWS::EC2::NetworkAclEntry, Properties: { NetworkAclId: !Ref Acl, RuleNumber: 100, Protocol: -1, RuleAction: allow, CidrBlock: 10.0.0.0/8 } }
+  List: { Type: AWS::EC2::PrefixList, Properties: { PrefixListName: offices, AddressFamily: IPv4, MaxEntries: 2, Entries: [{ Cidr: 192.0.2.0/24 }] } }
+  Alb: { Type: AWS::ElasticLoadBalancingV2::LoadBalancer, Properties: { Name: web, Scheme: internal, Subnets: [!Ref A, !Ref B] } }
+  Nlb: { Type: AWS::ElasticLoadBalancingV2::LoadBalancer, Properties: { Name: fast, Type: network, Scheme: internal, Subnets: [!Ref A] } }
+  Ips: { Type: AWS::WAFv2::IPSet, Properties: { Name: ips, Scope: REGIONAL, IPAddressVersion: IPV4, Addresses: [192.0.2.0/24] } }
+  Guard: { Type: AWS::WAFv2::WebACL, Properties: { Name: guard, Scope: REGIONAL, DefaultAction: { Allow: {} }, VisibilityConfig: {}, Rules: [{ Name: ips, Priority: 0, Action: { Block: {} }, VisibilityConfig: {}, Statement: { IPSetReferenceStatement: { Arn: !GetAtt Ips.Arn } } }] } }
+  Files: { Type: AWS::S3::Bucket, Properties: { BucketName: shop-files } }
+  Out: { Type: AWS::Route53Resolver::ResolverEndpoint, Properties: { Direction: OUTBOUND, Name: out, SecurityGroupIds: [!Ref Sg], IpAddresses: [{ SubnetId: !Ref A }, { SubnetId: !Ref B }] } }
+  Corp: { Type: AWS::Route53Resolver::ResolverRule, Properties: { RuleType: FORWARD, Name: corp, DomainName: corp.example, ResolverEndpointId: !Ref Out, TargetIps: [{ Ip: 192.168.0.10 }] } }
+  Reader: { Type: AWS::IAM::ManagedPolicy, Properties: { ManagedPolicyName: reader, PolicyDocument: { Version: "2012-10-17", Statement: [{ Effect: Allow, Action: "ec2:Describe*", Resource: "*" }] } } }
+Outputs:
+${["Entry.Id", "List.Arn", "Alb.CanonicalHostedZoneID", "Nlb.CanonicalHostedZoneID", "Guard.Capacity", "Guard.LabelNamespace", "Files.DualStackDomainName", "Out.Arn", "Out.HostVPCId", "Corp.Arn", "Corp.Name", "Corp.ResolverEndpointId", "Reader.PolicyId"].map((x) => `  ${x.replace(".", "")}: { Value: !GetAtt ${x} }`).join("\n")}
+  RefEntry: { Value: !Ref Entry }
+`;
+  it("has what each page lists and PacketWalk knows", () => {
+    const t = done(aws.createStack(aws.emptyTopology(), { name: "more", template: MORE, acknowledgeIam: true })), out = outputs(t);
+    expect([t.stacks[0].status, t.stacks[0].reason]).toEqual(["CREATE_COMPLETE", undefined]);
+    expect(out).toEqual({
+      EntryId: out.RefEntry, RefEntry: `${t.networkAcls[t.networkAcls.length - 1].id}|100|false`, ListArn: `arn:aws:ec2:eu-west-2:123456789012:prefix-list/${t.prefixLists[0].id}`,
+      // Europe (London) in the table of https://docs.aws.amazon.com/general/latest/gr/elb.html
+      AlbCanonicalHostedZoneID: "ZHURV8PSTC4K8", NlbCanonicalHostedZoneID: "ZD4D7Y8KGAS4G",
+      GuardCapacity: "1", GuardLabelNamespace: "awswaf:123456789012:webacl:guard:", FilesDualStackDomainName: "shop-files.s3.dualstack.eu-west-2.amazonaws.com",
+      OutArn: `arn:aws:route53resolver:eu-west-2:123456789012:resolver-endpoint/${t.resolverEndpoints[0].id}`, OutHostVPCId: t.vpcs[0].id,
+      CorpArn: `arn:aws:route53resolver:eu-west-2:123456789012:resolver-rule/${t.resolverRules[0].id}`, CorpName: "corp", CorpResolverEndpointId: t.resolverEndpoints[0].id, ReaderPolicyId: t.iamPolicies[0].id,
+    });
+    // One more rule, in place: the capacity follows.
+    const next = done(aws.updateStack(t, t.stacks[0].id, { acknowledgeIam: true, template: MORE.replace("Rules: [", "Rules: [{ Name: sql, Priority: 1, Action: { Block: {} }, VisibilityConfig: {}, Statement: { SqliMatchStatement: { FieldToMatch: { QueryString: {} }, TextTransformations: [{ Priority: 0, Type: NONE }] } } }, ") }));
+    expect([next.stacks[0].status, outputs(next).GuardCapacity]).toEqual(["UPDATE_COMPLETE", "21"]);
+  });
+  it("has the accounts, units and policies of an organization, and no AccountName", () => {
+    const org = `
+Resources:
+  Org: { Type: AWS::Organizations::Organization, Properties: { FeatureSet: ALL } }
+  Shop: { Type: AWS::Organizations::Account, DependsOn: Org, Properties: { AccountName: shop, Email: shop@example.com } }
+  Guard: { Type: AWS::Organizations::Policy, DependsOn: Org, Properties: { Name: guard, Type: SERVICE_CONTROL_POLICY, Content: { Version: "2012-10-17", Statement: [{ Effect: Deny, Action: "ec2:DeleteVpc", Resource: "*" }] } } }
+Outputs:
+  Mail: { Value: !GetAtt Org.ManagementAccountEmail }
+  How: { Value: !GetAtt Shop.JoinedMethod }
+  Arn: { Value: !GetAtt Guard.Arn }
+  Ours: { Value: !GetAtt Guard.AwsManaged }
+`, t = done(aws.createStack(aws.emptyTopology(), { name: "org", template: org })), o = t.organization!;
+    expect(outputs(t)).toEqual({ Mail: "management@example.com", How: "CREATED", Arn: `arn:aws:organizations::123456789012:policy/${o.id}/service_control_policy/${o.policies.find((p) => p.name === "guard")!.id}`, Ours: "false" });
+    // Its page has no such attribute.
+    expect(Object.keys(outputs(done(aws.createStack(aws.emptyTopology(), { name: "org", template: org.replace("Shop.JoinedMethod", "Shop.AccountName") }))))).toEqual(["Mail", "Arn", "Ours"]);
+  });
+});
+
+describe("attributes in Terraform", () => {
+  const BASE = `
+resource "aws_vpc" "v" { cidr_block = "10.0.0.0/16" }
+resource "aws_subnet" "a" {
+  vpc_id            = aws_vpc.v.id
+  cidr_block        = "10.0.1.0/24"
+  availability_zone = "eu-west-2a"
+}
+resource "aws_subnet" "b" {
+  vpc_id            = aws_vpc.v.id
+  cidr_block        = "10.0.2.0/24"
+  availability_zone = "eu-west-2b"
+}
+resource "aws_lb" "l" {
+  name     = "web"
+  internal = true
+  subnets  = [aws_subnet.a.id, aws_subnet.b.id]
+}
+resource "aws_lb_listener" "l" {
+  load_balancer_arn = aws_lb.l.arn
+  port              = 80
+  protocol          = "HTTP"
+  default_action {
+    type = "fixed-response"
+    fixed_response {
+      content_type = "text/plain"
+      status_code  = "404"
+    }
+  }
+}
+resource "aws_lb_listener_rule" "r" {
+  listener_arn = aws_lb_listener.l.arn
+  priority     = 1
+  action {
+    type = "fixed-response"
+    fixed_response {
+      content_type = "text/plain"
+      status_code  = "410"
+    }
+  }
+  condition {
+    path_pattern { values = ["/old"] }
+  }
+}
+resource "aws_vpc_endpoint" "s3" {
+  vpc_id       = aws_vpc.v.id
+  service_name = "com.amazonaws.eu-west-2.s3"
+}
+resource "aws_dx_connection" "c" {
+  name      = "line"
+  location  = "EqLD5"
+  bandwidth = "1Gbps"
+}
+resource "aws_dx_gateway" "g" {
+  name            = "dx"
+  amazon_side_asn = 64512
+}
+resource "aws_dx_private_virtual_interface" "i" {
+  connection_id  = aws_dx_connection.c.id
+  dx_gateway_id  = aws_dx_gateway.g.id
+  name           = "vif"
+  vlan           = 101
+  address_family = "ipv4"
+  bgp_asn        = 65010
+}
+`;
+  /** What an expression gives, read back from a tag. */
+  const values = (expressions: string[]) => {
+    const { topology: t, errors, notes } = aws.parseTerraform(`${BASE}\nresource "aws_internet_gateway" "probe" {\n  tags = {\n${expressions.map((x, i) => `    v${i} = ${x}`).join("\n")}\n  }\n}\n`);
+    return { t, errors, notes, all: expressions.map((_, i) => t.internetGateways[0]?.tags.find((g) => g.key === `v${i}`)?.value) };
+  };
+  it("are the ones on each resource's page", () => {
+    const { t, errors, all } = values(["aws_lb_listener_rule.r.id", "aws_lb_listener_rule.r.arn", "aws_dx_private_virtual_interface.i.id", "aws_dx_private_virtual_interface.i.arn", "aws_lb.l.zone_id", "aws_vpc_endpoint.s3.prefix_list_id", "aws_subnet.a.owner_id"]);
+    expect(errors).toEqual([]);
+    const l = t.loadBalancers[0], rule = `arn:aws:elasticloadbalancing:eu-west-2:123456789012:listener-rule/app/web/${l.id}/${l.listeners[0].id}/${l.listeners[0].rules[0].id}`, vif = t.virtualInterfaces[0].id;
+    expect(all).toEqual([rule, rule, vif, `arn:aws:directconnect:eu-west-2:123456789012:dxvif/${vif}`, "ZHURV8PSTC4K8", aws.AWS_PREFIX_LISTS.find((x) => x.name === "com.amazonaws.eu-west-2.s3")!.id, "123456789012"]);
+  });
+  it("don't include CloudFormation's names for them", () => {
+    for (const x of ["aws_vpc.v.vpc_id", "aws_lb_listener.l.listener_arn", "aws_dx_connection.c.connection_arn"]) {
+      const { t, notes } = values([x]);
+      expect(t.internetGateways, x).toEqual([]);
+      expect(notes.join("\n")).toContain(`the attribute ${x.split(".")[2]} of ${x.split(".").slice(0, 2).join(".")}`);
+    }
+    // An argument with such a name can still be read back.
+    expect(values(["aws_subnet.a.vpc_id == aws_vpc.v.id ? \"same\" : \"other\""]).all).toEqual(["same"]);
+  });
+});
