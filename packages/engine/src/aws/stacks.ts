@@ -1,23 +1,24 @@
 // CloudFormation stacks: create one from a template, with a rollback when something fails, and delete it. What the resources become is in cloudformationImport.ts, how they're deleted in stackDeletion.ts.
 // Pages named below without an address are in https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/
-// Updates and change sets are in changeSets.ts, and drift in drift.ts. Not simulated: stack-level tags, service roles, stack policies, rollback alarms, nested stacks, values from other stacks.
+// Updates and change sets are in changeSets.ts, and drift in drift.ts. Service roles: serviceRoles.ts. Not simulated: stack-level tags, stack policies, rollback alarms, nested stacks, values from other stacks.
 import { accountView, currentAccountId, mergeAccount } from "./accounts";
 import { isListType, readTemplate, type Template, type TemplateParameter } from "./cfnTemplate";
 import { deploy, generated, type StackSettings } from "./cloudformationImport";
 import { newUuid } from "./common";
 import { Refused, Stack, Waiting, type ImportIssue, type Made } from "./deployment";
 import { refuse, type AwsError, type Result } from "./errors";
-import { actorOf, authorize, denied, judge } from "./iam";
+import { authorize } from "./iam";
 import { idsByArn } from "./iamActions";
 import { attributesNow } from "./inPlace";
 import { entry, isEmpty, LeftOut, TemplateError, toJson } from "./properties";
+import { actingAs, asBefore, CLOUDFORMATION, mayDo, mayPass, roleByArn, trustsService } from "./serviceRoles";
 import { canDelete, deleteResource } from "./stackDeletion";
 import { AVAILABILITY_ZONES, REGION, type AwsTopology, type CfnStack, type StackEvent, type StackResource } from "./topology";
 import { validate } from "./vpc";
 import type { YamlNode } from "../shared/yaml";
 
 /** cloudformation-limits.html. The template's size is for one that's passed in the request, as here: a bigger one has to come from a bucket. Its quota of 300,000 stacks is out of reach. */
-export const STACK_LIMITS = { templateBytes: 51_200, resources: 500, parameters: 200, outputs: 200, parameterBytes: 4096, nameLength: 128 } as const;
+export const STACK_LIMITS = { templateBytes: 51_200, bucketTemplateBytes: 1_048_576, resources: 500, parameters: 200, outputs: 200, parameterBytes: 4096, nameLength: 128 } as const;
 /** "Deleted stacks are retained and viewable for 90 days" (view-stack-events.html). PacketWalk has no days, and keeps the last ones. */
 const DELETED_KEPT = 10;
 
@@ -32,10 +33,26 @@ export const stackId = (s: CfnStack, account: string): string => `arn:aws:cloudf
 
 /** Whether whoever is signed in may do this to a stack. CloudFormation's own calls are checked apart: "you not only need permissions to use CloudFormation, you must also have permission to use the underlying services" (troubleshooting.html). */
 export function mayI(t: AwsTopology, action: string, name: string, id: string): AwsError | null {
-  const actor = actorOf(t);
-  if (!actor) return null;
-  const arn = `arn:aws:cloudformation:${REGION.code}:${currentAccountId(t)}:stack/${name}/${id}`, d = judge(t, actor.identity, { action, region: REGION.code }, { arn });
-  return d.decision === "allow" ? null : denied(actor, action, arn, d);
+  return mayDo(t, action, `arn:aws:cloudformation:${REGION.code}:${currentAccountId(t)}:stack/${name}/${id}`);
+}
+
+/**
+ * The network with a stack's service role as the one who acts: "If you specify a service role, CloudFormation uses that role's credentials", and "CloudFormation always uses that role for all operations that are performed on that stack":
+ * https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-iam-servicerole.html. Without one it's whoever makes the change: "a temporary session that it generates from your user credentials".
+ * PacketWalk: the pages don't say what the session is called, or how AWS words a role that it can't assume.
+ */
+export function withStackRole(t: AwsTopology, roleArn: string | undefined): AwsTopology | { error: AwsError } {
+  if (!roleArn) return t;
+  const role = roleByArn(t, roleArn);
+  if (!role) return invalid(`CloudFormation can't assume the role ${roleArn}: there's no such role.`);
+  if (!trustsService(role, CLOUDFORMATION)) return invalid(`CloudFormation can't assume the role ${roleArn}: its trust policy doesn't let ${CLOUDFORMATION} do that.`);
+  return actingAs(t, role, "AWSCloudFormation");
+}
+/** For a role that's named in a request: "ensure that you have permission to pass it" (same page). One that the stack has already needs no permission. */
+export function roleProblem(t: AwsTopology, roleArn: string | undefined): AwsError | null {
+  if (!roleArn) return null;
+  const as = withStackRole(t, roleArn);
+  return "error" in as ? as.error : mayPass(t, roleArn, CLOUDFORMATION);
 }
 
 // ---- Parameters
@@ -124,12 +141,17 @@ export interface TemplateInput {
   parameters?: Record<string, string>;
   /** "I acknowledge that this template may create IAM resources". */
   acknowledgeIam?: boolean;
+  /** The ARN of a service role. It stays with the stack: "It is not possible to remove a service role attached to a stack after the stack is created" (using-iam-servicerole.html). */
+  roleArn?: string;
+  /** It comes from a bucket, as a pipeline's does, and not in the request: then it can be bigger. */
+  fromBucket?: boolean;
 }
 export interface ReadInput { template: Template; policies: Map<string, Policy>; /** UpdateReplacePolicy. */ replacePolicies: Map<string, "Delete" | "Retain">; values: Record<string, string>; secret: Set<string> }
 
 /** The template and its parameters, or what's wrong with them. `previous`: the values that a stack has, for the parameters that aren't given. */
 export function readInput(t: AwsTopology, input: TemplateInput, previous: Record<string, string> = {}): ReadInput | { error: AwsError } {
-  if (bytes(input.template) > STACK_LIMITS.templateBytes) return invalid(`The template is ${bytes(input.template)} bytes. One that's passed in the request can be ${STACK_LIMITS.templateBytes} at most: on AWS a bigger one goes into an S3 bucket first.`);
+  if (input.fromBucket && bytes(input.template) > STACK_LIMITS.bucketTemplateBytes) return invalid(`The template is ${bytes(input.template)} bytes. It can be 1 MB at most.`);
+  if (!input.fromBucket && bytes(input.template) > STACK_LIMITS.templateBytes) return invalid(`The template is ${bytes(input.template)} bytes. One that's passed in the request can be ${STACK_LIMITS.templateBytes} at most: on AWS a bigger one goes into an S3 bucket first.`);
     let template: Template;
   const policies = new Map<string, Policy>(), replacePolicies: ReadInput["replacePolicies"] = new Map(), values: Record<string, string> = {}, secret = new Set<string>();
   try {
@@ -256,7 +278,7 @@ export function outputsOf(s: Stack, template: Template, { evaluate, condition }:
 }
 
 /** "A stack name can contain only alphanumeric characters (case sensitive) and hyphens. It must start with an alphabetical character and can't be longer than 128 characters" (API_CreateStack.html). */
-const nameProblem = (name: string): string | null => (/^[A-Za-z][A-Za-z0-9-]{0,127}$/.test(name) ? null : `'${name.slice(0, 40)}' can't be the name of a stack. It has only letters, digits and hyphens, starts with a letter, and is at most ${STACK_LIMITS.nameLength} characters long.`);
+export const nameProblem = (name: string): string | null => (/^[A-Za-z][A-Za-z0-9-]{0,127}$/.test(name) ? null : `'${name.slice(0, 40)}' can't be the name of a stack. It has only letters, digits and hyphens, starts with a letter, and is at most ${STACK_LIMITS.nameLength} characters long.`);
 
 /**
  * CreateStack: https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_CreateStack.html. The outcome can be a stack that failed: that's no refusal. By default everything it made is deleted again then: OnFailure is "Default: ROLLBACK".
@@ -265,12 +287,18 @@ const nameProblem = (name: string): string | null => (/^[A-Za-z][A-Za-z0-9-]{0,1
  * "CloudFormation stops at the first failure in each independent provisioning path" (stack-failure-options.html): what doesn't depend on what failed is made all the same.
  */
 export function createStack(t: AwsTopology, input: CreateStackInput): Result {
-  const name = input.name.trim(), id = newUuid(), account = currentAccountId(t);
-  const wrongName = nameProblem(name);
+  const name = input.name.trim(), wrongName = nameProblem(name);
   if (wrongName) return invalid(wrongName);
   const no = mayI(t, "cloudformation:CreateStack", name, "*");
   if (no) return { error: no };
   if (t.stacks.some((s) => s.name === name && !isDeleted(s))) return refuse("AlreadyExists", `The resource with the name requested already exists: there's a stack called ${name}. A stack whose creation was rolled back has to be deleted before its name can be used again.`);
+  const role = roleProblem(t, input.roleArn);
+  return role ? { error: role } : make(t, { ...input, name });
+}
+/** What CreateStack does once it's allowed, and executing a change set for a new stack (`review`: that stack, in REVIEW_IN_PROGRESS). */
+export function make(before: AwsTopology, input: CreateStackInput, review?: CfnStack): Result {
+  const { name } = input, id = review?.id ?? newUuid(), account = currentAccountId(before), t = withStackRole(before, input.roleArn);
+  if ("error" in t) return t;
   const read = readInput(t, input);
   if ("error" in read) return read;
   const { template, policies, values, secret } = read, errors: ImportIssue[] = [];
@@ -295,7 +323,7 @@ export function createStack(t: AwsTopology, input: CreateStackInput): Result {
     ...template.resources.filter((r) => refused.has(r.id)).map((r): StackResource => ({ ...base({ ...r, needs: [], waits: [] }), physicalId: "", status: "CREATE_FAILED", reason: refused.get(r.id)! })),
   ];
   const own = (status: string, reason?: string): StackEvent => ({ logicalId: name, type: "AWS::CloudFormation::Stack", physicalId: `arn:aws:cloudformation:${REGION.code}:${account}:stack/${name}/${id}`, status, ...(reason ? { reason } : {}) });
-  const events: StackEvent[] = [own("CREATE_IN_PROGRESS"), ...resources.flatMap((r): StackEvent[] => [
+  const events: StackEvent[] = [...(review?.events ?? []), own("CREATE_IN_PROGRESS"), ...resources.flatMap((r): StackEvent[] => [
     { logicalId: r.logicalId, type: r.type, status: "CREATE_IN_PROGRESS" }, { logicalId: r.logicalId, type: r.type, ...(r.physicalId ? { physicalId: r.physicalId } : {}), status: r.status, ...(r.reason ? { reason: r.reason } : {}) },
   ])];
   let topology = s.t, status: CfnStack["status"] = "CREATE_COMPLETE", reason: string | undefined;
@@ -313,9 +341,9 @@ export function createStack(t: AwsTopology, input: CreateStackInput): Result {
   } else events.push(own("CREATE_COMPLETE"));
   const stack: CfnStack = {
     id, tags: [], name, ...(template.description ? { description: template.description } : {}), template: input.template, parameters: [...template.parameters.keys()].map((key) => ({ key, value: values[key], ...(secret.has(key) ? { noEcho: true as const } : {}) })),
-    outputs: written, status, ...(reason ? { reason } : {}), resources, events, ...(input.terminationProtection ? { terminationProtection: true as const } : {}), notes: [...s.notes],
+    outputs: written, status, ...(reason ? { reason } : {}), resources, events, ...(input.terminationProtection || review?.terminationProtection ? { terminationProtection: true as const } : {}), ...(input.roleArn ? { roleArn: input.roleArn } : {}), notes: [...s.notes],
   };
-  return { topology: { ...topology, stacks: [...topology.stacks, stack] }, id, authorized: true };
+  return { topology: asBefore({ ...topology, stacks: review ? topology.stacks.map((x) => (x.id === id ? stack : x)) : [...topology.stacks, stack] }, before), id, authorized: true };
 }
 
 // ---- Deleting
@@ -335,14 +363,16 @@ export function deleteStack(t: AwsTopology, id: string, { retain = [], force = f
   const strange = retain.filter((x) => !s.resources.some((r) => r.logicalId === x && r.status === "DELETE_FAILED"));
   if (strange.length) return invalid(`${strange.join(", ")}: only resources that failed to delete can be kept.`);
   const own = (status: string, reason?: string): StackEvent => ({ logicalId: s.name, type: "AWS::CloudFormation::Stack", physicalId: stackId(s, currentAccountId(t)), status, ...(reason ? { reason } : {}) });
-  const done = remove(t, s.resources, (r) => !!r.deletionPolicy || retain.includes(r.logicalId), force);
+  const as = withStackRole(t, s.roleArn);
+  if ("error" in as) return as;
+  const done = remove(as, s.resources, (r) => !!r.deletionPolicy || retain.includes(r.logicalId), force);
   const reason = done.problem, status = reason ? "DELETE_FAILED" as const : "DELETE_COMPLETE" as const;
   // Its change sets are for a stack that's there.
   const { reason: _was, changeSets: _gone, drift: _old, ...rest } = s;
   const stacks = done.topology.stacks.map((x) => (x.id === id ? { ...rest, status, ...(reason ? { reason } : {}), resources: done.resources, events: [...s.events, own("DELETE_IN_PROGRESS"), ...done.events, own(status, reason)] } : x));
   // The one that was deleted last is kept longest.
   const deleted = [...stacks.filter((x) => isDeleted(x) && x.id !== id), ...stacks.filter((x) => isDeleted(x) && x.id === id)].map((x) => x.id), drop = new Set(deleted.slice(0, Math.max(0, deleted.length - DELETED_KEPT)));
-  return { topology: { ...done.topology, stacks: stacks.filter((x) => !drop.has(x.id)) }, id, authorized: true };
+  return { topology: asBefore({ ...done.topology, stacks: stacks.filter((x) => !drop.has(x.id)) }, t), id, authorized: true };
 }
 
 /** UpdateTerminationProtection: https://docs.aws.amazon.com/cli/latest/reference/cloudformation/update-termination-protection.html */

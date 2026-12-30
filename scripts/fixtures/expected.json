@@ -304,6 +304,7 @@
     "Direct Connect to many VPCs",
     "Landing zone with seven accounts",
     "A network made by a CloudFormation stack",
+    "A pipeline that deploys the network",
     "Private subnet behind a network ACL"
   ],
   "awsMenu": [

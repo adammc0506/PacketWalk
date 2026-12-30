@@ -27,8 +27,8 @@ export const listOf = <T>(x: T | T[] | undefined): T[] => (x === undefined ? [] 
  * https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_condition_operators.html
  */
 export const CONDITION_OPERATORS = ["StringEquals", "StringNotEquals", "StringEqualsIgnoreCase", "StringNotEqualsIgnoreCase", "StringLike", "StringNotLike", "ArnEquals", "ArnNotEquals", "ArnLike", "ArnNotLike"] as const;
-/** The condition keys that are simulated. A tag's key comes after the slash: https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html, and for ec2: ones the EC2 page of the Service Authorization Reference. */
-export const CONDITION_KEYS = ["aws:RequestedRegion", "aws:ResourceTag/", "aws:RequestTag/", "aws:username", "aws:PrincipalArn", "ec2:Region", "ec2:ResourceTag/", "ec2:CreateAction"] as const;
+/** The condition keys that are simulated. A tag's key comes after the slash: https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html, and for ec2: ones the EC2 page of the Service Authorization Reference. iam:PassedToService "applies to only the PassRole action": https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html */
+export const CONDITION_KEYS = ["aws:RequestedRegion", "aws:ResourceTag/", "aws:RequestTag/", "aws:username", "aws:PrincipalArn", "ec2:Region", "ec2:ResourceTag/", "ec2:CreateAction", "iam:PassedToService"] as const;
 
 const malformed = (message: string): AwsError => ({ code: "MalformedPolicyDocument", message });
 
@@ -213,6 +213,8 @@ export interface IamRequest {
   requestTags?: Tag[];
   /** For ec2:CreateTags while something is created: the action that creates it. */
   createAction?: string;
+  /** For iam:PassRole: the service principal of the service that gets the role. */
+  passedToService?: string;
 }
 
 /** The request context, by key in lower case. "Tag keys are not case-sensitive" (reference_policies_condition-keys.html), and tag values are. */
@@ -223,6 +225,7 @@ function contextOf(r: IamRequest): Map<string, string> {
   const ec2 = r.action.startsWith("ec2:");
   if (ec2) context.set("ec2:region", r.region);
   if (r.createAction) context.set("ec2:createaction", r.createAction);
+  if (r.passedToService) context.set("iam:passedtoservice", r.passedToService);
   for (const g of r.resourceTags ?? []) for (const k of ec2 ? ["aws", "ec2"] : ["aws"]) context.set(`${k}:resourcetag/${g.key.toLowerCase()}`, g.value);
   for (const g of r.requestTags ?? []) context.set(`aws:requesttag/${g.key.toLowerCase()}`, g.value);
   return context;

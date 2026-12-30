@@ -746,6 +746,8 @@ export interface ChangeSet {
   executionStatus: "AVAILABLE" | "UNAVAILABLE";
   template: string;
   parameters: Record<string, string>;
+  /** The service role for when it's executed, and for the stack from then on. */
+  roleArn?: string;
   changes: ResourceChange[];
 }
 /** API_PropertyDifference.html, same reference. The values are JSON. Absent: there's none, or PacketWalk can't write it as a property (then the resource's page has it). */
@@ -766,18 +768,76 @@ export interface CfnStack extends Resource {
   /** `noEcho`: not to be shown. */
   parameters: { key: string; value: string; noEcho?: true }[];
   outputs: { key: string; value: string; description?: string; exportName?: string }[];
-  status: "CREATE_COMPLETE" | "CREATE_FAILED" | "ROLLBACK_COMPLETE" | "ROLLBACK_FAILED" | "UPDATE_COMPLETE" | "UPDATE_ROLLBACK_COMPLETE" | "DELETE_FAILED" | "DELETE_COMPLETE";
+  /** REVIEW_IN_PROGRESS: it only has a change set, and no template or resources until that's executed. */
+  status: "REVIEW_IN_PROGRESS" | "CREATE_COMPLETE" | "CREATE_FAILED" | "ROLLBACK_COMPLETE" | "ROLLBACK_FAILED" | "UPDATE_COMPLETE" | "UPDATE_ROLLBACK_COMPLETE" | "DELETE_FAILED" | "DELETE_COMPLETE";
   reason?: string;
   /** In the order they were made. */
   resources: StackResource[];
   events: StackEvent[];
   terminationProtection?: true;
+  /** The ARN of its service role. Absent: whoever makes a change needs the permissions. */
+  roleArn?: string;
   /** Absent: none. */
   changeSets?: ChangeSet[];
   /** Absent: nobody has looked since it was made or updated. */
   drift?: StackDrift;
   /** What PacketWalk left out, or what may go differently on AWS. */
   notes: string[];
+}
+
+/** A file of a repository, or of what a pipeline took from it. */
+export interface RepositoryFile { path: string; content: string }
+/** The id is 40 hexadecimal digits. */
+export interface RepositoryCommit { id: string; message: string; author: string; /** What it added, changed or deleted. */ path: string }
+/** An AWS CodeCommit repository with one branch, `main`. Rules: codeCommit.ts. */
+export interface Repository extends Resource {
+  name: string;
+  description?: string;
+  /** As they are after the newest commit. */
+  files: RepositoryFile[];
+  /** Newest first. */
+  commits: RepositoryCommit[];
+}
+
+/** What an action of a pipeline does. Actions with the same `runOrder` run side by side. */
+export type PipelineAction = { name: string; runOrder: number } & (
+  | { kind: "source"; repositoryName: string }
+  /** CHANGE_SET_REPLACE. */
+  | { kind: "change-set"; stackName: string; changeSetName: string; /** The template's path in the repository. */ templatePath: string; /** A template configuration file. */ configurationPath?: string; roleArn: string; /** CAPABILITY_NAMED_IAM. */ acknowledgeIam?: true }
+  /** `comments`: for the reviewer. */
+  | { kind: "approval"; comments?: string }
+  /** CHANGE_SET_EXECUTE. */
+  | { kind: "execute"; stackName: string; changeSetName: string }
+);
+export interface PipelineStage { name: string; actions: PipelineAction[] }
+/** `by`: who answered an approval. An approval that waits has a token. */
+export interface ActionRun { name: string; status: "InProgress" | "Succeeded" | "Failed" | "Abandoned"; summary?: string; by?: string; token?: string }
+export interface StageRun { name: string; status: "InProgress" | "Succeeded" | "Failed" | "Stopped"; actions: ActionRun[] }
+export interface PipelineExecution {
+  id: string;
+  status: "InProgress" | "Stopped" | "Succeeded" | "Superseded" | "Failed";
+  trigger: { type: "CreatePipeline" | "StartPipelineExecution" | "CloudWatchEvent"; detail: string };
+  /** The version of the pipeline it runs. */
+  version: number;
+  /** What the source action took, once it did. */
+  commit?: RepositoryCommit;
+  files?: RepositoryFile[];
+  /** The stages it has entered. */
+  stages: StageRun[];
+  /** Why it was stopped, or failed outside an action. */
+  reason?: string;
+}
+/** An AWS CodePipeline pipeline in the mode SUPERSEDED. Rules: codePipeline.ts. */
+export interface Pipeline extends Resource {
+  /** Can't be changed. */
+  name: string;
+  /** Its service role. */
+  roleArn: string;
+  /** One more after each edit. */
+  version: number;
+  stages: PipelineStage[];
+  /** Newest first. */
+  executions: PipelineExecution[];
 }
 
 /** Everything in the simulated AWS account, or in all accounts of its organization. */
@@ -824,16 +884,20 @@ export interface AwsTopology {
   iamPolicies: IamPolicy[];
   iamRoles: IamRole[];
   stacks: CfnStack[];
+  repositories: Repository[];
+  pipelines: Pipeline[];
   /** The IAM user who makes the changes, by id. Absent: the account's root user. */
   signedInAs?: string;
   /** The role that user has switched to, by id. Its permissions count instead of the user's. */
   assumedRole?: string;
   organization?: Organization;
+  /** Only while a service works with a role, never saved: see serviceRoles.ts. */
+  acting?: { roleId: string; session: string };
   /** Only in what `accountView` makes, never saved: the network it's a part of. */
   whole?: AwsTopology;
 }
 
-export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayVpnAttachments: [], transitGatewayDxAttachments: [], transitGatewayRouteTables: [], resourceShares: [], customerGateways: [], vpnGateways: [], vpnConnections: [], dxConnections: [], virtualInterfaces: [], dxGateways: [], instances: [], elasticIps: [], vpcEndpoints: [], buckets: [], resolverEndpoints: [], resolverRules: [], loadBalancers: [], targetGroups: [], webAcls: [], ipSets: [], distributions: [], networkFirewalls: [], firewallPolicies: [], firewallRuleGroups: [], iamUsers: [], iamPolicies: [], iamRoles: [], stacks: [] });
+export const emptyTopology = (): AwsTopology => ({ region: REGION.code, vpcs: [], subnets: [], routeTables: [], securityGroups: [], networkAcls: [], prefixLists: [], dhcpOptions: [], hostedZones: [], internetGateways: [], natGateways: [], peeringConnections: [], transitGateways: [], transitGatewayAttachments: [], transitGatewayVpnAttachments: [], transitGatewayDxAttachments: [], transitGatewayRouteTables: [], resourceShares: [], customerGateways: [], vpnGateways: [], vpnConnections: [], dxConnections: [], virtualInterfaces: [], dxGateways: [], instances: [], elasticIps: [], vpcEndpoints: [], buckets: [], resolverEndpoints: [], resolverRules: [], loadBalancers: [], targetGroups: [], webAcls: [], ipSets: [], distributions: [], networkFirewalls: [], firewallPolicies: [], firewallRuleGroups: [], iamUsers: [], iamPolicies: [], iamRoles: [], stacks: [], repositories: [], pipelines: [] });
 
 /**
  * Fill in what a save from an older version lacks. Everything already in it is kept.

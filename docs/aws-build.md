@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 8.3 by d7bfa6 at 2026-12-30T19:42:49Z
+Claim: none
 
 ## Claiming a step
 
@@ -240,7 +240,10 @@ Vendor docs, for every step:
 - [x] **8.2b Updates and change sets.** Update a stack directly and through a change set, with Add, Modify and Remove, replacement (True, False, Conditional) by each property's "Update requires", cleanup of what was replaced, and rollback of an update.
   Done when: tests cover a tag that changes in place, a VPC whose CidrBlock replaces it and what refers to it, a removed resource with and without DeletionPolicy, and an update that fails and is rolled back. Then update the hint on the Stacks page ("Updates, change sets and drift aren't simulated yet") and in `stacks.ts`.
 - [x] **8.2c Drift and lab.** Drift detection for a stack and its resources (IN_SYNC, MODIFIED, DELETED, NOT_CHECKED), and the lab "The change set wants to replace the VPC" (pairs with "What-if wants to delete your peering"), with a gallery network.
-- [ ] **8.3 Pipeline.** Simulated repository and pipeline with source, change set, manual approval and deploy stages, running under an IAM role.
+- [x] **8.3a Pipeline.** (8.3 was split.) A CodeCommit repository and a CodePipeline pipeline with source, change set, manual approval and deploy stages, running under a service role and passing CloudFormation another one, with a gallery network.
+- [ ] **8.3b Repositories and pipelines in the exports.** `AWS::CodeCommit::Repository` and `AWS::CodePipeline::Pipeline` (with the artifact bucket and the permissions for it that a real one needs) in CloudFormation, the same in Terraform, and both imports. A stack type needs its lines in `stackDeletion.ts`, `updateBehaviors.ts` and `drift.ts`.
+  Done when: the gallery's pipeline survives export and import in both formats. Then take away the hint on the export page ("aren't in the export yet").
+- [ ] **8.3c Correctness review.** The review that ends milestone 8 (see "Vendor docs", point 5): IAM, Organizations, RAM, imports, stacks, change sets, drift and pipelines. 8.2b's notes say which property tables weren't compared page by page.
 
 ### Finish
 
@@ -953,3 +956,14 @@ In `walk.ts`: `overLink`, `overVif`, `vifDown`, `knownBy`, `oneSite`, and `devic
 - NetworkAclEntry, VPNGatewayRoutePropagation and RecordSet aren't on AWS's list of types, so they count as unsupported.
 - Not settled by the docs, so our choice: an update forgets the last result; a stack is NOT_CHECKED while only some of its resources were checked and none had drifted; a route to another kind of target shows the old target as removed; lists are compared without their order; a changed rule shows as one removed and one added; equal values in another notation (6 and tcp) aren't drift, while AWS warns that they can be. Of the read permissions only ec2:DescribeInstances, the page's example, is checked.
 - Not simulated: stack-level tags, drift-aware change sets (said on screen), resolving drift with an import.
+
+**8.3a Pipeline (2026-12-30).** Engine: `codeCommit.ts` (repositories, commits), `codePipeline.ts` (structure, `advance`, approvals, retries, `putFile`, which starts pipelines), `serviceRoles.ts` (`actingAs`, `asBefore`, `mayPass`, `trustsService`). Stacks got a service role (`roleArn`), and change sets for new stacks (`createNewStackChangeSet`, REVIEW_IN_PROGRESS). State: `repositories` and `pipelines`, empty in older saves. Web: `pages/repositories.tsx`, `pages/pipelines.tsx`, a role and "Create change set" on the Create stack form, `pipelineTemplate` in the gallery. Tests: `pipelines.test.ts`; "aws pipelines" in `regression.cjs`.
+- **`acting` on the network is a service's session of a role**, and `actorOf` gives that one first. It's never saved: whoever sets it with `actingAs` takes it off again with `asBefore`, and the tests look for it in every result. The pipeline acts with its own role, and CloudFormation, inside that, with the stack's.
+- A pipeline takes no time, so only an approval makes an execution wait. With a stage for each step, a newer commit replaces the change set while an older execution waits for its approval, so approving that one deploys the newer change. It follows from the rules for SUPERSEDED and CHANGE_SET_REPLACE; no page says it. The walkthrough has all three actions in one stage, and so has the form by default.
+- A pipeline sends only the parameters of its configuration file. The others get the template's defaults (API_Parameter.html), not the values that the stack has: `defaults` in `UpdateStackInput`.
+- `structureProblem` and the runner take any stages. The form makes only those of `standardStages`, and `settingsOf` in `pages/pipelines.tsx` reads them back, so 8.3b's import has to give stages in that form, or the page needs more.
+- Pages used (docs.aws.amazon.com), CodePipeline userguide: concepts, concepts-how-it-works, pipeline-requirements, action-requirements, action-reference-CloudFormation, action-reference-CodeCommit, pipelines-create, pipelines-edit, pipelines-stop, stage-retry, execution-modes, limits, approvals-action-add, approvals-approve-or-reject, approvals-iam-permissions, how-to-custom-role, pipelines-create-service-role-cli, security_iam_troubleshoot, troubleshooting. Its APIReference: API_CreatePipeline, API_UpdatePipeline, API_PutApprovalResult, API_ApprovalResult, API_RetryStageExecution, API_StopPipelineExecution, API_ExecutionTrigger, API_PipelineExecutionSummary, CommonErrors. CodeCommit: limits, how-to-create-file, API_CreateRepository, API_PutFile, API_DeleteFile, CommonErrors. CloudFormation: using-iam-servicerole, continuous-delivery-codepipeline-basic-walkthrough, -action-reference and -cfn-artifacts, cfn-console-create-stack, view-stack-events, API_CreateChangeSet, API_ExecuteChangeSet, API_Parameter. Also service-authorization list_codepipeline and list_codecommit, and IAM's reference_policies_iam-condition-keys.
+- Not settled by the docs, so our choice: an empty change set lets the pipeline go on and changes nothing (said on screen); editing a pipeline abandons an approval that waits, and fails the executions that wait for a stage; the names of the services' sessions; the wording for a role that can't be assumed. CreatePipeline checks iam:PassRole for the service role only: list_codepipeline.html also names CloudFormation as a service that a role is passed to, without saying when.
+- Of the CloudFormation permissions that the service role needs, the reads (Describe*, GetTemplate, ValidateTemplate) aren't checked.
+- Not simulated: the artifact bucket, other sources and action modes, QUEUED and PARALLEL, transitions, stage rollback, stop and wait, the seven days of an approval, tags and a stack policy in a configuration file (refused with the reason).
+- `regression.cjs`, "shared pages": it assumed that the last link on the Compare page is an Azure one. It opens an Azure page first now; its checks are the same.

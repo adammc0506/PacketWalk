@@ -37,6 +37,9 @@ export const trustExamples = (accountId: string, user?: string): { id: string; l
   ...(user ? [{ id: "user", label: "One user, who needs nothing else", document: trust({ AWS: user }) }] : []),
   // "Service": ["ec2.amazonaws.com"] is an example on https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_update-role-trust-policy.html
   { id: "service", label: "AWS service: EC2", document: trust({ Service: "ec2.amazonaws.com" }) },
+  // https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-iam-servicerole.html and https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-create-service-role-cli.html
+  { id: "cloudformation", label: "AWS service: CloudFormation", document: trust({ Service: "cloudformation.amazonaws.com" }) },
+  { id: "codepipeline", label: "AWS service: CodePipeline", document: trust({ Service: "codepipeline.amazonaws.com" }) },
 ];
 
 /** The role that CENTRAL_NETWORK makes an exception for. */

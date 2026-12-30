@@ -2,6 +2,8 @@
 import { iamProblems } from "./iam";
 import { accountView } from "./accounts";
 import { roleProblems } from "./iamRoles";
+import { repositoryProblems } from "./codeCommit";
+import { pipelineProblems } from "./codePipeline";
 import { organizationProblems } from "./organizations";
 import type { Cidr } from "../shared/ip";
 import { canonicalCidr, cidrCovers, subnetCidrProblem, vpcCidrProblem } from "./cidr";
@@ -208,6 +210,7 @@ export function setTags(t: AwsTopology, id: string, tags: Tag[]): Result {
     ...t, vpcs: set(t.vpcs), subnets: set(t.subnets), routeTables: set(t.routeTables),
     securityGroups: set(t.securityGroups), networkAcls: set(t.networkAcls), prefixLists: set(t.prefixLists), dhcpOptions: set(t.dhcpOptions), hostedZones: set(t.hostedZones),
     internetGateways: set(t.internetGateways), natGateways: set(t.natGateways), peeringConnections: set(t.peeringConnections), transitGateways: set(t.transitGateways), transitGatewayAttachments: set(t.transitGatewayAttachments), transitGatewayVpnAttachments: set(t.transitGatewayVpnAttachments), transitGatewayDxAttachments: set(t.transitGatewayDxAttachments), transitGatewayRouteTables: set(t.transitGatewayRouteTables), resourceShares: set(t.resourceShares), customerGateways: set(t.customerGateways), vpnGateways: set(t.vpnGateways), vpnConnections: set(t.vpnConnections), dxConnections: set(t.dxConnections), virtualInterfaces: set(t.virtualInterfaces), dxGateways: set(t.dxGateways), instances: set(t.instances), elasticIps: set(t.elasticIps), vpcEndpoints: set(t.vpcEndpoints), buckets: set(t.buckets), resolverEndpoints: set(t.resolverEndpoints), resolverRules: set(t.resolverRules), loadBalancers: set(t.loadBalancers), targetGroups: set(t.targetGroups), webAcls: set(t.webAcls), ipSets: set(t.ipSets), distributions: set(t.distributions), networkFirewalls: set(t.networkFirewalls), firewallPolicies: set(t.firewallPolicies), firewallRuleGroups: set(t.firewallRuleGroups), iamUsers: set(t.iamUsers), iamPolicies: set(t.iamPolicies), iamRoles: set(t.iamRoles),
+    repositories: set(t.repositories), pipelines: set(t.pipelines),
   } };
 }
 
@@ -230,7 +233,7 @@ export function validate(all: AwsTopology): AwsError[] {
     problems.push(subnetCidrProblem(s.cidr, vpc, t.subnets.slice(0, i).filter((x) => x.vpcId === vpc.id)));
     if (s.routeTableId) { const r = associateRouteTable(t, s.id, s.routeTableId); if (r.error) add(r); }
   });
-  problems.push(...iamProblems(t), ...roleProblems(t), ...securityGroupProblems(t), ...networkAclProblems(t), ...prefixListProblems(t), ...dnsProblems(t), ...hostedZoneProblems(t), ...internetGatewayProblems(t), ...routeProblems(t), ...instanceProblems(t), ...natGatewayProblems(t), ...elasticIpProblems(t), ...peeringProblems(t), ...transitGatewayProblems(t), ...resourceShareProblems(t), ...vpnProblems(t), ...directConnectProblems(t), ...vpcEndpointProblems(t), ...interfaceEndpointProblems(t), ...bucketProblems(t), ...resolverProblems(t), ...loadBalancerProblems(t), ...wafProblems(t), ...distributionProblems(t), ...networkFirewallProblems(t));
-  for (const r of [...t.vpcs, ...t.subnets, ...t.routeTables, ...t.securityGroups, ...t.networkAcls, ...t.prefixLists, ...t.dhcpOptions, ...t.internetGateways, ...t.natGateways, ...t.peeringConnections, ...t.transitGateways, ...t.transitGatewayAttachments, ...t.transitGatewayVpnAttachments, ...t.transitGatewayDxAttachments, ...t.transitGatewayRouteTables, ...t.resourceShares, ...t.customerGateways, ...t.vpnGateways, ...t.vpnConnections, ...t.dxConnections, ...t.virtualInterfaces, ...t.dxGateways, ...t.instances, ...t.elasticIps, ...t.loadBalancers, ...t.targetGroups, ...t.webAcls, ...t.ipSets, ...t.distributions, ...t.networkFirewalls, ...t.firewallPolicies, ...t.firewallRuleGroups]) problems.push(tagProblem(r.tags));
+  problems.push(...iamProblems(t), ...roleProblems(t), ...securityGroupProblems(t), ...networkAclProblems(t), ...prefixListProblems(t), ...dnsProblems(t), ...hostedZoneProblems(t), ...internetGatewayProblems(t), ...routeProblems(t), ...instanceProblems(t), ...natGatewayProblems(t), ...elasticIpProblems(t), ...peeringProblems(t), ...transitGatewayProblems(t), ...resourceShareProblems(t), ...vpnProblems(t), ...directConnectProblems(t), ...vpcEndpointProblems(t), ...interfaceEndpointProblems(t), ...bucketProblems(t), ...resolverProblems(t), ...loadBalancerProblems(t), ...wafProblems(t), ...distributionProblems(t), ...networkFirewallProblems(t), ...repositoryProblems(t), ...pipelineProblems(t));
+  for (const r of [...t.vpcs, ...t.subnets, ...t.routeTables, ...t.securityGroups, ...t.networkAcls, ...t.prefixLists, ...t.dhcpOptions, ...t.internetGateways, ...t.natGateways, ...t.peeringConnections, ...t.transitGateways, ...t.transitGatewayAttachments, ...t.transitGatewayVpnAttachments, ...t.transitGatewayDxAttachments, ...t.transitGatewayRouteTables, ...t.resourceShares, ...t.customerGateways, ...t.vpnGateways, ...t.vpnConnections, ...t.dxConnections, ...t.virtualInterfaces, ...t.dxGateways, ...t.instances, ...t.elasticIps, ...t.loadBalancers, ...t.targetGroups, ...t.webAcls, ...t.ipSets, ...t.distributions, ...t.networkFirewalls, ...t.firewallPolicies, ...t.firewallRuleGroups, ...t.repositories]) problems.push(tagProblem(r.tags));
   return problems.filter((p): p is AwsError => !!p);
 }

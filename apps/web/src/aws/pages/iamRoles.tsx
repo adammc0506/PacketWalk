@@ -28,7 +28,7 @@ export function IamRolesPage() {
         </div>
       )}
       {t.iamRoles.length > 0 && t.iamUsers.length === 0 && <p className="hint">The root user can't switch roles. <a href={awsHref("iamusers")}>Create a user</a> to try one.</p>}
-      <p className="hint">On AWS a session with a role ends after an hour unless you change that. Here it lasts until you switch back. External IDs, multi-factor authentication, session policies and sign-in from other identity providers aren't simulated, and neither are services that use a role.</p>
+      <p className="hint">On AWS a session with a role ends after an hour unless you change that. Here it lasts until you switch back. External IDs, multi-factor authentication, session policies and sign-in from other identity providers aren't simulated, and of the services that use a role, only CloudFormation and CodePipeline are.</p>
     </BladeLayout>
   );
 }

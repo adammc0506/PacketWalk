@@ -546,6 +546,8 @@ async function sharedPages(browser) {
   const links = await main.locator(".cross-side a").evaluateAll((as) => [...new Set(as.map((a) => a.getAttribute("href")))]);
   check(links.length >= 25, `compare: links to ${links.length} pages`);
   for (const l of links) { await go(s, l); await headingIs(s, `compare: ${l}`, realPage); }
+  // The checks below are about someone who used Azure last, whichever cloud the last link was in.
+  await go(s, "#/azure");
   await go(s, "#/compare");
   await main.getByRole("searchbox", { name: "Search the comparison" }).fill("nat gateways");
   check(await until(async () => { const n = await main.locator(".cross-row").count(); return n > 0 && n < 5; }), "compare: search narrows the list");
@@ -1428,7 +1430,7 @@ async function awsLabs(browser) {
     ],
   };
   /** Subnets in each lab's network and each gallery template: two, unless it's listed here. */
-  const SUBNETS = { "The change set wants to replace the VPC": 3, "A network made by a CloudFormation stack": 3, "An SCP blocks the new VPC": 1, "Landing zone with seven accounts": 0, "Every target is unhealthy behind the ALB": 4, "Web servers behind an Application Load Balancer": 4, "Peer two VPCs": 3, "The VPC can't resolve on-premises names": 3, "Names from another network's DNS server": 3, "Three VPCs, two peering connections": 3, "Keep dev apart from prod": 3, "Dev and prod apart, with shared services": 3, "Inspect traffic between VPCs": 6, "Traffic between VPCs through a firewall": 6, "The branch can't reach the VPC": 1, "A branch over a Site-to-Site VPN": 1, "Direct Connect with a VPN as backup": 1, "Direct Connect to many VPCs": 2 };
+  const SUBNETS = { "A pipeline that deploys the network": 1, "The change set wants to replace the VPC": 3, "A network made by a CloudFormation stack": 3, "An SCP blocks the new VPC": 1, "Landing zone with seven accounts": 0, "Every target is unhealthy behind the ALB": 4, "Web servers behind an Application Load Balancer": 4, "Peer two VPCs": 3, "The VPC can't resolve on-premises names": 3, "Names from another network's DNS server": 3, "Three VPCs, two peering connections": 3, "Keep dev apart from prod": 3, "Dev and prod apart, with shared services": 3, "Inspect traffic between VPCs": 6, "Traffic between VPCs through a firewall": 6, "The branch can't reach the VPC": 1, "A branch over a Site-to-Site VPN": 1, "Direct Connect with a VPN as backup": 1, "Direct Connect to many VPCs": 2 };
   check(JSON.stringify(Object.keys(PLAY)) === JSON.stringify(expected.awsLabs), label("every lab is played"));
   await go(s, "#/aws");
   for (const [n, title] of expected.awsLabs.entries()) {
@@ -4064,11 +4066,97 @@ async function awsStacks(browser) {
   await s.ctx.close();
 }
 
+/** Step 8.3a: a repository, a pipeline made on the page, its approval, a commit that starts it again, and who may do what. */
+async function awsPipelines(browser) {
+  const s = await open(browser, "#/aws"), main = s.page.locator("main");
+  const label = (t) => `aws pipelines: ${t}`;
+  const button = (name) => main.getByRole("button", { name, exact: true });
+  const field = (name) => main.getByLabel(name, { exact: true });
+  const shows = async (text, what) => check(await until(async () => (await main.innerText()).includes(text)), label(what));
+  const shot = async (name) => { if (process.env.SHOTS) await s.page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true }); };
+  const here = () => s.page.evaluate(() => window.location.hash);
+  const made = async (page) => { await until(async () => new RegExp(`${page}/[0-9a-zA-Z-]{12,}`).test(await here())); return (await here()).split("/")[3]; };
+
+  await go(s, "#/aws/pipelines");
+  await shows("No pipelines yet", "there are none at first");
+  await button("Create pipeline").click();
+  await shows("You need this first", "the form says what's missing");
+  await go(s, "#/aws/iamroles");
+  await button("Create role").first().click();
+  await field("Role name").fill("deploy");
+  await main.locator("label", { hasText: "Who's trusted" }).locator("select").selectOption({ label: "AWS service: CloudFormation" });
+  await main.locator("label", { hasText: "AmazonEC2FullAccess" }).first().locator("input").check();
+  await main.locator("form").getByRole("button", { name: "Create role", exact: true }).click();
+  await made("iamroles");
+  await go(s, "#/aws/repositories");
+  await button("Create repository").click();
+  await button("Create").click();
+  const repository = await made("repositories");
+  await button("Commit changes").click();
+  await shows("Committed to main: Added template.yaml", "a file is committed");
+  await go(s, "#/aws/pipelines");
+  await button("Create pipeline").click();
+  await shot("pipeline-create");
+  await main.locator("form").getByRole("button", { name: "Create pipeline", exact: true }).click();
+  const pipeline = await made("pipelines");
+  await shows("Waiting for a review", "it runs at once, and waits for the approval");
+  await shows("Add WebServer", "the review shows what the change set would do");
+  await shot("pipeline-review");
+  await field("Comments (optional)").fill("Looks right");
+  await button("Approve").click();
+  await shows("The stack network is in CREATE_COMPLETE", "approving it creates the stack");
+  await shows("Approved: Looks right", "with the comment");
+  await go(s, "#/aws/vpcs");
+  await shows("10.20.0.0/16", "and the VPC is there");
+  await go(s, `#/aws/repositories/${repository}`);
+  await field("Contents").fill((await field("Contents").inputValue()).replace("MapPublicIpOnLaunch: true", "MapPublicIpOnLaunch: false"));
+  await button("Commit changes").click();
+  await shows("It started network", "a commit starts it again");
+  await go(s, `#/aws/pipelines/${pipeline}`);
+  await shows("Modify PublicSubnet", "with the new change");
+  await button("Release change").click();
+  await shows("Waiting to enter Deploy", "another execution waits for the stage");
+  await button("Reject").click();
+  await shows("Modify PublicSubnet", "and goes on after a rejection");
+  await button("Reject").click();
+  await button("Retry failed actions").click();
+  await shows("Waiting for a review", "a failed stage can be tried again");
+  await button("Edit").click();
+  await main.locator("label.toggle", { hasText: "Manual approval" }).click();
+  await button("Save").click();
+  await go(s, `#/aws/pipelines/${pipeline}/history`);
+  await shows("The pipeline was edited while this ran.", "editing it ends what ran");
+  await button("Release change").click();
+  await shows("Succeeded", "without an approval it goes through");
+  await everyTab(s, "aws pipeline", false);
+  await go(s, `#/aws/repositories/${repository}`);
+  await everyTab(s, "aws repository", false);
+
+  await go(s, "#/aws/stacks");
+  await button("Create stack").click();
+  await field("Stack name").fill("later");
+  await button("Create change set").click();
+  await shows("resources change", "a change set for a new stack");
+  await go(s, `#/aws/stacks/${await made("stacks")}/info`);
+  await shows("REVIEW_IN_PROGRESS", "whose stack is in review");
+
+  await s.page.setViewportSize({ width: 375, height: 667 });
+  for (const at of ["#/aws/pipelines", `#/aws/pipelines/${pipeline}`, `#/aws/pipelines/${pipeline}/history`, `#/aws/pipelines/${pipeline}/settings`, "#/aws/repositories", `#/aws/repositories/${repository}`, `#/aws/repositories/${repository}/commits`]) {
+    await go(s, at);
+    if (at === "#/aws/pipelines") await button("Create pipeline").click();
+    check(await s.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), label(`${at.split("/").filter((x) => x !== pipeline && x !== repository).slice(2).join(" ")} fits a phone`));
+    if (at.endsWith(pipeline)) await shot("pipeline-phone");
+  }
+  for (const [at, what] of [["#/aws/pipelines/nothing", "No pipeline at this address"], ["#/aws/repositories/nothing", "No repository at this address"]]) { await go(s, at); await shows(what, `${what} is said`); }
+  noErrors(s, "aws pipelines");
+  await s.ctx.close();
+}
+
 (async () => {
   const started = Date.now();
   const browser = await chromium.launch();
   // ONLY="aws vpn" runs one part, while working on it. Each part has its own browser profile, so they can run side by side; one that throws is a failure, not a crash.
-  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws import": awsImport, "aws import terraform": awsImportTerraform, "aws stacks": awsStacks, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "aws gateway route table": awsGatewayRouteTable, "aws domain lists": awsDomainLists, "aws central inspection": awsInspection, "aws vpn": awsVpn, "aws direct connect": awsDirectConnect, "aws transit direct connect": awsTransitDirectConnect, "aws transit vpn": awsTransitVpn, "aws iam": awsIam, "aws organization": awsOrganization, "aws landing zone": awsLandingZone, "aws account peering": awsAccountPeering, "aws shared transit gateway": awsSharedTransit, "shared pages": sharedPages };
+  const parts = { "side menu": sideMenu, gallery, labs, "lab from the start": peeringLab, "saved lab": savedLab, "saved sandbox": savedSandbox, aws: awsSide, "aws network": awsNetwork, "aws security": awsSecurity, "aws internet": awsInternet, "aws nat": awsNat, "aws export": awsExport, "aws import": awsImport, "aws import terraform": awsImportTerraform, "aws stacks": awsStacks, "aws pipelines": awsPipelines, "aws terminal": awsTerminal, "aws reachability": awsReachability, "aws labs": awsLabs, "aws peering": awsPeering, "aws transit gateway": awsTransit, "aws dns": awsDns, "aws hosted zones": awsZones, "aws endpoints": awsEndpoints, "aws interface endpoints": awsInterfaceEndpoints, "aws resolver": awsResolver, "aws load balancer": awsLoadBalancers, "aws network load balancer": awsNetworkLoadBalancers, "aws waf": awsWaf, "aws cloudfront": awsCloudFront, "aws edge protection": awsEdgeProtection, "aws network firewall": awsFirewall, "aws gateway route table": awsGatewayRouteTable, "aws domain lists": awsDomainLists, "aws central inspection": awsInspection, "aws vpn": awsVpn, "aws direct connect": awsDirectConnect, "aws transit direct connect": awsTransitDirectConnect, "aws transit vpn": awsTransitVpn, "aws iam": awsIam, "aws organization": awsOrganization, "aws landing zone": awsLandingZone, "aws account peering": awsAccountPeering, "aws shared transit gateway": awsSharedTransit, "shared pages": sharedPages };
   await Promise.all(Object.entries(parts).filter(([name]) => !process.env.ONLY || process.env.ONLY === name).map(([name, run]) => run(browser).catch((e) => check(false, `${name}: stopped: ${e.message.split("\n")[0]}`))));
   await browser.close();
   for (const k of known) console.log(`known issue, not checked: ${k}`);

@@ -1,6 +1,6 @@
 // Updating a CloudFormation stack, directly or through a change set. What a changed property needs is in updateBehaviors.ts, how a resource is changed in place in inPlace.ts.
 // Pages named below without an address are in https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/, and API_ ones in https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/
-// Not simulated: updates of a stack in CREATE_FAILED and "Preserve successfully provisioned resources" for an update (stack-failure-options.html), change sets for new stacks, stack policies, nested stacks.
+// Not simulated: updates of a stack in CREATE_FAILED and "Preserve successfully provisioned resources" for an update (stack-failure-options.html), stack policies, nested stacks.
 import { currentAccountId } from "./accounts";
 import { evaluator, readTemplate, referencesIn, type TemplateResource } from "./cfnTemplate";
 import { deploy, IMPORTED_TYPES } from "./cloudformationImport";
@@ -11,7 +11,8 @@ import { fromJson, updateInPlace } from "./inPlace";
 import { publicDnsName } from "./dns";
 import { publicIpOf } from "./instances";
 import { entry, LeftOut, TemplateError, toJson } from "./properties";
-import { cannotMake, describer, invalid, isDeleted, madeAs, mayI, noStack, outputsOf, pseudoOf, readInput, remove, stackId, workOn, type ReadInput, type TemplateInput } from "./stacks";
+import { asBefore } from "./serviceRoles";
+import { cannotMake, describer, invalid, isDeleted, madeAs, make, mayI, nameProblem, noStack, outputsOf, pseudoOf, readInput, remove, roleProblem, stackId, withStackRole, workOn, type ReadInput, type TemplateInput } from "./stacks";
 import type { AwsTopology, CfnStack, ChangeDetail, ChangeSet, ResourceChange, StackEvent, StackResource } from "./topology";
 import { recreation, refusedChange } from "./updateBehaviors";
 import { validate } from "./vpc";
@@ -37,7 +38,7 @@ export function replacementOf(details: ChangeDetail[]): NonNullable<ResourceChan
  * "CloudFormation won't recognize some template changes as an update, such as changes to a deletion policy, update policy, condition declaration, or output declaration" (troubleshooting.html): those alone change nothing, and a resource's metadata does.
  */
 function changesOf(t: AwsTopology, s: CfnStack, { template, values, replacePolicies }: ReadInput): ResourceChange[] | { error: AwsError } {
-  const before = new Map(readTemplate(s.template).resources.map((r) => [r.id, r])), had = new Map(s.resources.map((r) => [r.logicalId, r])), was = oldValues(s), items = new Map(template.resources.map((r) => [r.id, r]));
+  const before = new Map((s.template ? readTemplate(s.template).resources : []).map((r) => [r.id, r])), had = new Map(s.resources.map((r) => [r.logicalId, r])), was = oldValues(s), items = new Map(template.resources.map((r) => [r.id, r]));
   const settled = new Map<string, ResourceChange | undefined>(), busy = new Set<string>();
   /** What the value that's being worked out can't be known without. */
   let causes = new Map<string, Pick<ChangeDetail, "changeSource" | "causingEntity">>();
@@ -119,7 +120,9 @@ function readyStack(t: AwsTopology, id: string, action: string): { s: CfnStack }
   if (!s || isDeleted(s)) return noStack(id);
   const no = mayI(t, `cloudformation:${action}`, s.name, s.id);
   if (no) return { error: no };
-  if (!canUpdate(s)) return invalid(`The stack ${s.name} is in ${s.status}, and can't be updated. ${s.status === "CREATE_FAILED" ? "Retrying what failed isn't simulated: delete" : "Delete"} the stack, and create it again.`);
+  // One that's new can have more change sets, and any of them can be executed.
+  if (s.status === "REVIEW_IN_PROGRESS" && action !== "UpdateStack") return { s };
+  if (!canUpdate(s)) return invalid(s.status === "REVIEW_IN_PROGRESS" ? `The stack ${s.name} has no resources yet. Execute one of its change sets first.` : `The stack ${s.name} is in ${s.status}, and can't be updated. ${s.status === "CREATE_FAILED" ? "Retrying what failed isn't simulated: delete" : "Delete"} the stack, and create it again.`);
   if (s.resources.some((r) => !r.attributes)) return invalid(`The stack ${s.name} was created before PacketWalk could update stacks, and lacks what that needs. Delete it, and create it again.`);
   return { s };
 }
@@ -134,7 +137,12 @@ function known(t: AwsTopology, r: StackResource): Made {
  * "CloudFormation creates the replacement resource first, and then changes references from other dependent resources to point to the replacement resource. By default, CloudFormation then deletes the old resource" (aws-attribute-updatereplacepolicy.html). The same goes for what left the template.
  * "If a resource update fails, CloudFormation rolls back any resources that it has updated during the upgrade to their configurations before the update": using-cfn-updating-stacks-monitor-stack.html, which has the events too.
  */
-function update(t: AwsTopology, stack: CfnStack, read: ReadInput, source: string): Result {
+function update(before: AwsTopology, stack: CfnStack, read: ReadInput, source: string, roleArn = stack.roleArn): Result {
+  const as = withStackRole(before, roleArn);
+  return "error" in as ? as : asCaller(applyUpdate(as, roleArn ? { ...stack, roleArn } : stack, read, source), before);
+}
+const asCaller = (r: Result, before: AwsTopology): Result => (r.error ? r : { ...r, topology: asBefore(r.topology, before) });
+function applyUpdate(t: AwsTopology, stack: CfnStack, read: ReadInput, source: string): Result {
   const { template, policies, replacePolicies, values, secret } = read, errors: ImportIssue[] = [], before = new Map(readTemplate(stack.template).resources.map((r) => [r.id, r]));
   const { s, settings } = workOn(t, stack.name, stack.id, values), had = new Map(stack.resources.map((r) => [r.logicalId, r])), acts = new Map<string, "update" | "replace">(), attributes = new Map<string, StackResource["attributes"]>();
   for (const r of stack.resources) if (r.type === "AWS::CloudFront::OriginAccessControl") s.controls.add(r.physicalId);
@@ -220,12 +228,12 @@ function update(t: AwsTopology, stack: CfnStack, read: ReadInput, source: string
   });
 }
 
-/** Without a template, the stack's own is used again (UsePreviousTemplate). A parameter that isn't given keeps the value it has (UsePreviousValue). */
-export type UpdateStackInput = Omit<TemplateInput, "template"> & { template?: string };
+/** Without a template, the stack's own is used again (UsePreviousTemplate). A parameter that isn't given keeps the value it has (UsePreviousValue), or with `defaults` gets its default from the template, as in a request that says nothing about it: https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_Parameter.html */
+export type UpdateStackInput = Omit<TemplateInput, "template"> & { template?: string; defaults?: boolean };
 
 /** The template, the parameters and what changes, for an update and a change set alike. */
 function compared(t: AwsTopology, s: CfnStack, input: UpdateStackInput): { source: string; read: ReadInput; changes: ResourceChange[] } | { error: AwsError } {
-  const source = input.template ?? s.template, read = readInput(t, { ...input, template: source }, oldValues(s));
+  const source = input.template ?? s.template, read = readInput(t, { ...input, template: source }, input.defaults ? {} : oldValues(s));
   if ("error" in read) return read;
   const changes = changesOf(t, s, read);
   return "error" in changes ? changes : { source, read, changes };
@@ -235,9 +243,11 @@ function compared(t: AwsTopology, s: CfnStack, input: UpdateStackInput): { sourc
 export function updateStack(t: AwsTopology, id: string, input: UpdateStackInput): Result {
   const ready = readyStack(t, id, "UpdateStack");
   if ("error" in ready) return ready;
+  const role = roleProblem(t, input.roleArn);
+  if (role) return { error: role };
   const c = compared(t, ready.s, input);
   if ("error" in c) return c;
-  return c.changes.length ? update(t, ready.s, c.read, c.source) : invalid("No updates are to be performed. Change something about a resource or a parameter: a deletion policy, a condition or an output alone doesn't count.");
+  return c.changes.length ? update(t, ready.s, c.read, c.source, input.roleArn) : invalid("No updates are to be performed. Change something about a resource or a parameter: a deletion policy, a condition or an output alone doesn't count.");
 }
 
 // ---- Change sets
@@ -258,14 +268,33 @@ export function createChangeSet(t: AwsTopology, id: string, input: CreateChangeS
   if (!/^[A-Za-z][A-Za-z0-9-]{0,127}$/.test(name)) return invalid(`'${name.slice(0, 40)}' can't be the name of a change set. It has only letters, digits and hyphens, starts with a letter, and is at most 128 characters long.`);
   if ((description?.length ?? 0) > 1024) return invalid("The description of a change set is at most 1024 characters long.");
   if (sets.some((x) => x.name === name)) return refuse("AlreadyExists", `The resource with the name requested already exists: ${s.name} has a change set called ${name}.`);
+  const role = roleProblem(t, input.roleArn);
+  if (role) return { error: role };
   const c = compared(t, s, input);
   if ("error" in c) return c;
   const none = !c.changes.length;
   const set: ChangeSet = {
     id: newUuid(), name, ...(description ? { description } : {}), status: none ? "FAILED" : "CREATE_COMPLETE", executionStatus: none ? "UNAVAILABLE" : "AVAILABLE",
-    ...(none ? { reason: "What was submitted doesn't change anything. Change something about a resource or a parameter: a deletion policy, a condition or an output alone doesn't count." } : {}), template: c.source, parameters: c.read.values, changes: c.changes,
+    ...(none ? { reason: "What was submitted doesn't change anything. Change something about a resource or a parameter: a deletion policy, a condition or an output alone doesn't count." } : {}), template: c.source, parameters: c.read.values, ...(input.roleArn ? { roleArn: input.roleArn } : {}), changes: c.changes,
   };
   return { topology: withStack(t, id, (x) => withSets(x, [...sets, set])), id: set.id, authorized: true };
+}
+
+/**
+ * CreateChangeSet with the type CREATE: "CloudFormation creates a stack with a unique stack ID, but no template or resources. The stack will be in the REVIEW_IN_PROGRESS state until you execute the change set" (API_CreateChangeSet.html).
+ * The id it gives is the stack's.
+ */
+export function createNewStackChangeSet(t: AwsTopology, input: CreateChangeSetInput & { stackName: string; template: string }): Result {
+  const name = input.stackName.trim(), wrong = nameProblem(name);
+  if (wrong) return invalid(wrong);
+  if (t.stacks.some((s) => s.name === name && !isDeleted(s))) return refuse("AlreadyExists", `The resource with the name requested already exists: there's a stack called ${name}.`);
+  // Its ARN has no ID yet.
+  const no = mayI(t, "cloudformation:CreateChangeSet", name, "*");
+  if (no) return { error: no };
+  const s: CfnStack = { id: newUuid(), tags: [], name, template: "", parameters: [], outputs: [], status: "REVIEW_IN_PROGRESS", resources: [], events: [], notes: [] };
+  s.events.push({ logicalId: name, type: "AWS::CloudFormation::Stack", physicalId: stackId(s, currentAccountId(t)), status: "REVIEW_IN_PROGRESS" });
+  const made = createChangeSet({ ...t, stacks: [...t.stacks, s] }, s.id, input);
+  return made.error ? made : { ...made, id: s.id };
 }
 
 /** ExecuteChangeSet: API_ExecuteChangeSet.html. "When you execute a change set, CloudFormation deletes all other change sets associated with the stack because they aren't valid for the updated stack." This one goes as well: using-cfn-updating-stacks-changesets.html. */
@@ -275,9 +304,12 @@ export function executeChangeSet(t: AwsTopology, id: string, changeSetId: string
   const set = ready.s.changeSets?.find((x) => x.id === changeSetId);
   if (!set) return noChangeSet(changeSetId);
   if (set.executionStatus !== "AVAILABLE") return refuse("InvalidChangeSetStatus", `The change set ${set.name} can't be used to update the stack: it's ${set.status}.`);
-  // The IAM resources were acknowledged when it was created.
-  const c = compared(t, ready.s, { template: set.template, parameters: set.parameters, acknowledgeIam: true });
-  return "error" in c ? c : update(t, ready.s, c.read, c.source);
+  // The size was checked, and the IAM resources were acknowledged, when it was created.
+  const c = compared(t, ready.s, { template: set.template, parameters: set.parameters, acknowledgeIam: true, fromBucket: true });
+  if ("error" in c) return c;
+  // RoleARN is the role "that CloudFormation assumes when executing the change set", and "uses this role for all future operations on the stack": API_CreateChangeSet.html
+  if (ready.s.status !== "REVIEW_IN_PROGRESS") return update(t, ready.s, c.read, c.source, set.roleArn);
+  return make(t, { name: ready.s.name, template: set.template, parameters: set.parameters, acknowledgeIam: true, fromBucket: true, ...(set.roleArn ? { roleArn: set.roleArn } : {}) }, ready.s);
 }
 
 /** DeleteChangeSet: using-cfn-updating-stacks-changesets-delete.html */

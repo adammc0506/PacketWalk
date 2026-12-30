@@ -111,6 +111,9 @@ export const AWS_MENU: MenuGroup[] = [
   { id: "code", label: "Code", links: [
     // "On the Stacks page, choose Create stack": https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-console-create-stack.html
     link("stacks", "Stacks", "i-code"),
+    // CodeCommit's and CodePipeline's own words: https://docs.aws.amazon.com/codecommit/latest/userguide/how-to-create-file.html and https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-create.html
+    link("repositories", "Repositories", "i-code"),
+    link("pipelines", "Pipelines", "i-devops"),
     link("export", "Export template", "i-code"),
   ] },
 ];

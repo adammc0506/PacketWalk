@@ -35,6 +35,8 @@ import { ResolverEndpointPage, ResolverEndpointsPage, ResolverRulePage, Resolver
 import { RouteTablePage, RouteTablesPage } from "./pages/routeTables";
 import { SecurityGroupPage, SecurityGroupsPage } from "./pages/securityGroups";
 import { StackPage, StacksPage } from "./pages/stacks";
+import { PipelinePage, PipelinesPage } from "./pages/pipelines";
+import { RepositoriesPage, RepositoryPage } from "./pages/repositories";
 import { SubnetPage, SubnetsPage } from "./pages/subnets";
 import { AttachmentPage, AttachmentsPage, TgwRouteTablePage, TgwRouteTablesPage, TransitGatewayPage, TransitGatewaysPage } from "./pages/transitGateways";
 import { IpSetPage, IpSetsPage, WebAclPage, WebAclsPage } from "./pages/webAcls";
@@ -103,6 +105,8 @@ function AwsPage({ route: [kind, id, tab] }: { route: string[] }) {
   if (kind === "landingzones") return <AwsLandingZonesPage />;
   if (kind === "reachability") return <ReachabilityPage />;
   if (kind === "stacks") return id ? <StackPage key={id} id={id} tab={tab} /> : <StacksPage />;
+  if (kind === "repositories") return id ? <RepositoryPage key={id} id={id} tab={tab} /> : <RepositoriesPage />;
+  if (kind === "pipelines") return id ? <PipelinePage key={id} id={id} tab={tab} /> : <PipelinesPage />;
   if (kind === "export") return <AwsExportPage />;
   return <AwsNotFoundPage />;
 }

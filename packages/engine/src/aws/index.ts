@@ -55,7 +55,13 @@ export {
   createStack, deleteStack, isDeleted, previewTemplate, setTerminationProtection, stackId, STACK_LIMITS,
   type CreateStackInput, type DeleteStackInput, type ParameterInfo, type TemplateInput, type TemplatePreview,
 } from "./stacks";
-export { canUpdate, createChangeSet, deleteChangeSet, executeChangeSet, replacementOf, updateStack, type CreateChangeSetInput, type UpdateStackInput } from "./changeSets";
+export { canUpdate, createChangeSet, createNewStackChangeSet, deleteChangeSet, executeChangeSet, replacementOf, updateStack, type CreateChangeSetInput, type UpdateStackInput } from "./changeSets";
 export * from "./drift";
+export { BRANCH, createRepository, deleteRepository, repositoryByName, REPOSITORY_LIMITS, type FileInput } from "./codeCommit";
+export {
+  answerApproval, createPipeline, deletePipeline, latestIn, pipelineRolePolicy, PIPELINE_LIMITS, putFile, retryProblem, retryStage, standardStages, startPipeline, stopExecution, structureProblem, updatePipeline, waitsFor,
+  type ApprovalInput, type PipelineInput, type StandardPipeline,
+} from "./codePipeline";
+export { CLOUDFORMATION, CODEPIPELINE, roleByArn, trustsService } from "./serviceRoles";
 export { IMPORTED_RESOURCES, parseTerraform } from "./terraformImport";
 export { TERRAFORM_FUNCTIONS } from "./terraformConfig";

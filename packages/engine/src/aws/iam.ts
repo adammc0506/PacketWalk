@@ -143,8 +143,10 @@ export const sessionArn = (role: IamRole, user: IamUser): string => `arn:aws:sts
 
 /** Whose permissions count: a user, or a role with the ARN of the session. */
 export interface Actor { identity: IamUser | IamRole; arn: string }
-/** Undefined for the root user. "The permissions of your user and any roles that you switch to aren't cumulative": https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_switch-role-console.html */
+/** Undefined for the root user. A service that acts with a role comes first, whoever is signed in (serviceRoles.ts). "The permissions of your user and any roles that you switch to aren't cumulative": https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_switch-role-console.html */
 export function actorOf(t: AwsTopology): Actor | undefined {
+  const service = t.acting && wholeOf(t).iamRoles.find((r) => r.id === t.acting!.roleId);
+  if (service) return { identity: service, arn: `arn:aws:sts::${ownerOf(service)}:assumed-role/${service.name}/${t.acting!.session}` };
   const user = signedInUser(t), role = assumedRole(t);
   return !user ? undefined : role ? { identity: role, arn: sessionArn(role, user) } : { identity: user, arn: arnOfIdentity(user) };
 }
@@ -158,8 +160,8 @@ export type { ActionTarget, RequiredAction };
 export function decide(t: AwsTopology, who: IamUser | IamRole, a: Asked, target?: ActionTarget): IamDecision {
   return evaluatePolicies(policiesOf(t, who), requestOf(who, a, target));
 }
-type Asked = Pick<RequiredAction, "action" | "region" | "createAction">;
-const requestOf = (who: IamUser | IamRole, a: Asked, target?: ActionTarget): IamRequest => ({ action: a.action, region: a.region, resource: target?.arn ?? "*", userName: isRole(who) ? undefined : who.name, principalArn: arnOfIdentity(who), resourceTags: target?.tags, requestTags: target?.requestTags, createAction: a.createAction });
+type Asked = Pick<RequiredAction, "action" | "region" | "createAction" | "passedToService">;
+const requestOf = (who: IamUser | IamRole, a: Asked, target?: ActionTarget): IamRequest => ({ action: a.action, region: a.region, resource: target?.arn ?? "*", userName: isRole(who) ? undefined : who.name, principalArn: arnOfIdentity(who), resourceTags: target?.tags, requestTags: target?.requestTags, createAction: a.createAction, passedToService: a.passedToService });
 
 /** A decision, and `scp` when it's the organization that denies it. */
 export interface Judgement extends IamDecision { scp?: true }
@@ -178,13 +180,14 @@ export function judge(t: AwsTopology, who: IamUser | IamRole, a: Asked, target?:
  * EC2 has a code of its own, UnauthorizedOperation, and its sentence in front (https://docs.aws.amazon.com/AWSEC2/latest/APIReference/errors-overview.html). AWS may add an encoded message with the details there.
  * The services with a JSON API say AccessDeniedException (Direct Connect's is on https://docs.aws.amazon.com/directconnect/latest/APIReference/CommonErrors.html), the others AccessDenied.
  * CloudFormation's is on https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/CommonErrors.html
+ * CodePipeline's and CodeCommit's are on https://docs.aws.amazon.com/codepipeline/latest/APIReference/CommonErrors.html and https://docs.aws.amazon.com/codecommit/latest/APIReference/CommonErrors.html
  * AWS RAM's is on https://docs.aws.amazon.com/ram/latest/userguide/tshoot-access-denied.html
  * An SCP that denies is "a service control policy" there, with its ARN: the same page. Organizations has AccessDeniedException: https://docs.aws.amazon.com/organizations/latest/APIReference/API_AttachPolicy.html
  * For a role it starts "User: arn:aws:sts::111122223333:assumed-role/Testrole/Diego": https://docs.aws.amazon.com/IAM/latest/UserGuide/troubleshoot_roles.html
  */
 export function denied(actor: Actor, action: string, resource: string | undefined, d: Judgement): AwsError {
   const service = action.split(":")[0];
-  const code = service === "ec2" ? "UnauthorizedOperation" : ["wafv2", "network-firewall", "route53resolver", "directconnect", "organizations", "ram", "cloudformation"].includes(service) ? "AccessDeniedException" : "AccessDenied";
+  const code = service === "ec2" ? "UnauthorizedOperation" : ["wafv2", "network-firewall", "route53resolver", "directconnect", "organizations", "ram", "cloudformation", "codecommit", "codepipeline"].includes(service) ? "AccessDeniedException" : "AccessDenied";
   const why = d.decision === "explicit-deny" ? `with an explicit deny in ${d.scp ? "a service control" : "an identity-based"} policy: ${d.policy!.arn}` : `because no ${d.scp ? "service control" : "identity-based"} policy allows the ${action} action`;
   return { code, message: `${service === "ec2" ? "You are not authorized to perform this operation. " : ""}User: ${actor.arn} is not authorized to perform: ${action}${resource ? ` on resource: ${resource}` : ""} ${why}` };
 }

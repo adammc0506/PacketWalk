@@ -649,3 +649,65 @@ export const CHANGE_SET_LAB_IDS = (() => {
   const t = changeSetLab(), of = (name: string) => t.stacks[0].resources.find((r) => r.logicalId === name)!.id!;
   return { stack: t.stacks[0].id, vpc: of("Vpc"), app: of("AppSubnet"), group: of("AppGroup"), server: of("AppServer"), dbIp: "10.50.0.140" };
 })();
+
+const SHOP_TEMPLATE = `AWSTemplateFormatVersion: "2010-09-09"
+Description: The shop's network
+Parameters:
+  VpcCidr: { Type: String, Default: 10.60.0.0/16 }
+  AppCidr: { Type: String, Default: 10.60.1.0/24 }
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      Tags:
+        - { Key: Name, Value: shop }
+  AppSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Ref AppCidr
+      AvailabilityZone: eu-west-2a
+      Tags:
+        - { Key: Name, Value: shop-app }
+  AppGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: HTTPS from inside the VPC
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: !Ref VpcCidr }
+`;
+const DATA_SUBNET = `  DataSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.60.2.0/24
+      AvailabilityZone: eu-west-2b
+      Tags:
+        - { Key: Name, Value: shop-data }
+`;
+/**
+ * A pipeline that deployed the shop's network once, and has a second commit waiting for its approval. dana may only change the repository, and omar only answer the approval:
+ * the resource of codepipeline:PutApprovalResult is one action, as on https://docs.aws.amazon.com/codepipeline/latest/userguide/approvals-iam-permissions.html
+ */
+export const pipelineTemplate = (): aws.AwsTopology => sameIds(() => {
+  const policy = (Action: string, Resource: string) => JSON.stringify({ Version: "2012-10-17", Statement: [{ Effect: "Allow", Action, Resource }] }, null, 2), account = `eu-west-2:${aws.ACCOUNT_ID}`;
+  let t = done(aws.createRole(aws.emptyTopology(), {
+    name: "shop-cloudformation", description: "What CloudFormation may do for the pipeline", policyArns: ["arn:aws:iam::aws:policy/AmazonVPCFullAccess"],
+    trustPolicy: JSON.stringify({ Version: "2012-10-17", Statement: [{ Effect: "Allow", Principal: { Service: aws.CLOUDFORMATION }, Action: "sts:AssumeRole" }] }, null, 2),
+  }));
+  t = done(aws.createPolicy(t, { name: "shop-developer", document: policy("codecommit:*", `arn:aws:codecommit:${account}:shop-network`) }));
+  t = done(aws.createPolicy(t, { name: "shop-approver", document: policy("codepipeline:PutApprovalResult", `arn:aws:codepipeline:${account}:shop-network/Deploy/ApproveChangeSet`) }));
+  t = done(aws.createUser(t, { name: "dana", policyArns: [aws.policyArn("shop-developer")] }));
+  t = done(aws.createUser(t, { name: "omar", policyArns: [aws.policyArn("shop-approver")] }));
+  t = done(aws.createRepository(t, { name: "shop-network", description: "The shop's network, as a CloudFormation template" }));
+  const repository = t.repositories[0].id, commit = (path: string, content: string, message: string) => { t = done(aws.putFile(t, repository, { path, content, message, author: "dana" })); };
+  commit("prod.json", `${JSON.stringify({ Parameters: { VpcCidr: "10.60.0.0/16", AppCidr: "10.60.1.0/24" } }, null, 2)}\n`, "Parameters for production");
+  commit("template.yaml", SHOP_TEMPLATE, "The shop's network");
+  t = done(aws.createPipeline(t, { name: "shop-network", stages: aws.standardStages({ repositoryName: "shop-network", stackName: "shop", templatePath: "template.yaml", configurationPath: "prod.json", roleArn: aws.roleArn("shop-cloudformation"), approval: { comments: "Look for replacements in the change set." } }) }));
+  const [p] = t.pipelines, [e] = p.executions;
+  t = done(aws.answerApproval(t, p.id, { executionId: e.id, stage: "Deploy", action: "ApproveChangeSet", token: e.stages[1].actions[1].token!, result: "Approved", summary: "First deployment" }));
+  commit("template.yaml", SHOP_TEMPLATE + DATA_SUBNET, "A subnet for the database");
+  return t;
+});

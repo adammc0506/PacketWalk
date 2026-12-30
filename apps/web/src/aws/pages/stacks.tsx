@@ -20,6 +20,7 @@ function Drift({ of }: { of: aws.ResourceDrift["status"] | aws.StackDrift["statu
 }
 /** view-stack-events.html, in short. */
 const MEANING: Record<aws.CfnStack["status"], string> = {
+  REVIEW_IN_PROGRESS: "The stack has a change set, and no template or resources yet. Execute the change set to create it.",
   CREATE_COMPLETE: "Everything in the template was created.",
   CREATE_FAILED: "Something failed, and what had been created was kept, as you asked. Look at the reasons, then delete the stack.",
   ROLLBACK_COMPLETE: "Something failed, so everything that had been created was deleted again. All you can do with this stack now is delete it: then its name is free, and you can try again.",
@@ -76,6 +77,10 @@ function CreateStack({ onClose }: { onClose: () => void }) {
     const id = run((d) => aws.createStack(d, { name, ...f.input(), preserve, terminationProtection: protect }));
     if (id) window.location.hash = awsHref("stacks", String(id));
   };
+  const review = () => {
+    const id = run((d) => aws.createNewStackChangeSet(d, { stackName: name, name: "create", ...f.input() }));
+    if (id) window.location.hash = awsHref("stacks", String(id), "changesets");
+  };
   return (
     <form className="panel" onSubmit={(e) => { e.preventDefault(); send(); }}>
       <h2>Create stack</h2>
@@ -91,6 +96,7 @@ function CreateStack({ onClose }: { onClose: () => void }) {
         <ParameterFields form={f} />
       </div>
       <h3>Configure stack options</h3>
+      <RoleField form={f} />
       <fieldset className="aws-groups"><legend>Behavior on provisioning failure</legend>
         <label><input type="radio" className="aws-check" name="on-failure" checked={!preserve} onChange={() => setPreserve(false)} /> <span>Roll back all stack resources</span></label>
         <label><input type="radio" className="aws-check" name="on-failure" checked={preserve} onChange={() => setPreserve(true)} /> <span>Preserve successfully provisioned resources</span></label>
@@ -98,7 +104,7 @@ function CreateStack({ onClose }: { onClose: () => void }) {
       <Toggle label="Termination protection" checked={protect} onChange={setProtect} />
       <AcknowledgeIam form={f} />
       <Refusal error={error} onDismiss={clear} />
-      <div className="actions"><button className="cmd primary" type="submit" disabled={!!f.read.error}>Submit</button><button className="cmd" type="button" onClick={onClose}>Cancel</button></div>
+      <div className="actions"><button className="cmd primary" type="submit" disabled={!!f.read.error}>Submit</button><button className="cmd" type="button" disabled={!!f.read.error} onClick={review}>Create change set</button><button className="cmd" type="button" onClick={onClose}>Cancel</button></div>
     </form>
   );
 }
@@ -117,6 +123,7 @@ function UpdateStack({ stack: s, onClose }: { stack: aws.CfnStack; onClose: () =
         <ParameterFields form={f} />
         <label>Change set name<input value={name} onChange={(e) => setName(e.target.value)} maxLength={128} /></label>
       </div>
+      <RoleField form={f} stack={s} />
       <AcknowledgeIam form={f} />
       <Refusal error={error} onDismiss={clear} />
       <div className="actions">
@@ -132,20 +139,20 @@ function UpdateStack({ stack: s, onClose }: { stack: aws.CfnStack; onClose: () =
 /** A template and its parameters while they're being typed. `stack`: the one that has values already. */
 function useTemplate(first: string, stack?: aws.CfnStack) {
   const { topology: t } = useAwsStore();
-  const [template, setTemplate] = useState(first), [values, setValues] = useState<Record<string, string>>({}), [iam, setIam] = useState(false);
+  const [template, setTemplate] = useState(first), [values, setValues] = useState<Record<string, string>>({}), [iam, setIam] = useState(false), [role, setRole] = useState("");
   const read = aws.previewTemplate(t, template);
   const now = (p: aws.ParameterInfo) => stack?.parameters.find((x) => x.key === p.key);
   /** What the parameter has now: what was typed, what the stack has, or its default. For a choice, what the list shows. */
   const valueOf = (p: aws.ParameterInfo): string | undefined => values[p.key] ?? now(p)?.value ?? p.default ?? (p.isList ? undefined : p.allowed[0] ?? p.existing?.[0]?.id);
   return {
-    template, read, iam, setIam, valueOf,
+    template, read, iam, setIam, role, setRole, valueOf,
     /** "CloudFormation populates each parameter with the current value in the stack, with the exception of parameters declared with the NoEcho attribute" (using-cfn-updating-stacks-changesets-create.html). */
     hidden: (p: aws.ParameterInfo) => !!now(p) && p.noEcho && values[p.key] === undefined,
     setValue: (key: string, x: string) => setValues((all) => ({ ...all, [key]: x })),
     pick: (text: string) => { setTemplate(text); setValues({}); setIam(false); },
     /** Typing in the template keeps what was filled in, for a stack that's there. */
     type: (text: string) => { setTemplate(text); if (!stack) setValues({}); setIam(false); },
-    input: () => ({ template, parameters: Object.fromEntries(read.parameters.flatMap((p) => { const v = valueOf(p); return v === undefined ? [] : [[p.key, v]]; })), acknowledgeIam: iam }),
+    input: () => ({ template, parameters: Object.fromEntries(read.parameters.flatMap((p) => { const v = valueOf(p); return v === undefined ? [] : [[p.key, v]]; })), acknowledgeIam: iam, ...(role ? { roleArn: role } : {}) }),
   };
 }
 type TemplateForm = ReturnType<typeof useTemplate>;
@@ -157,6 +164,19 @@ const TemplateText = ({ form: f, onChange }: { form: TemplateForm; onChange: () 
   </>
 );
 const AcknowledgeIam = ({ form: f }: { form: TemplateForm }) => (f.read.iam ? <label className="aws-tick"><input type="checkbox" className="aws-check" checked={f.iam} onChange={(e) => f.setIam(e.target.checked)} /> <span>I acknowledge that this template may create IAM resources</span></label> : null);
+/** "IAM role - optional" among the stack options, once there's a role that CloudFormation may assume: using-iam-servicerole.html */
+function RoleField({ form: f, stack: s }: { form: TemplateForm; stack?: aws.CfnStack }) {
+  const { topology: t } = useAwsStore(), roles = t.iamRoles.filter((r) => aws.trustsService(r, aws.CLOUDFORMATION));
+  if (!roles.length) return null;
+  return (
+    <div className="form-grid">
+      <label>IAM role (optional)
+        <select value={f.role} onChange={(e) => f.setRole(e.target.value)}><option value="">{s?.roleArn ? "The one it has" : "None: use your own permissions"}</option>{roles.map((r) => <option key={r.id} value={aws.arnOfIdentity(r)}>{r.name}</option>)}</select>
+        <small className="hint">CloudFormation uses this role's permissions for everything it does to the stack, from now on. It can't be taken away again.</small>
+      </label>
+    </div>
+  );
+}
 function ParameterFields({ form: f }: { form: TemplateForm }) {
   const { topology: t } = useAwsStore();
   return (
@@ -206,7 +226,7 @@ export function StackPage({ id, tab = "info" }: { id: string; tab?: string }) {
         <>
           <Essentials rows={[
             ["Stack ID", <span className="mono">{aws.stackId(s, aws.currentAccountId(t))}</span>], ["Status", <State of={s.status} />], ...(s.reason ? [["Status reason", s.reason] as [string, ReactNode]] : []),
-            ["Drift status", <Drift of={s.drift?.status ?? "NOT_CHECKED"} />], ["Description", s.description || "–"], ["Termination protection", s.terminationProtection ? "Activated" : "Deactivated"], ["Resources", s.resources.length],
+            ["Drift status", <Drift of={s.drift?.status ?? "NOT_CHECKED"} />], ["Description", s.description || "–"], ["IAM role", <StackRole arn={s.roleArn} />], ["Termination protection", s.terminationProtection ? "Activated" : "Deactivated"], ["Resources", s.resources.length],
           ]} />
           <p className="aws-after">{MEANING[s.status]}</p>
           {failed && <KeepForm key={s.events.length} stack={s} run={run} />}
@@ -222,11 +242,17 @@ export function StackPage({ id, tab = "info" }: { id: string; tab?: string }) {
       {tab === "resources" && table(["Logical ID", "Physical ID", "Type", "Status", "Status reason"], s.resources.map((r) => <tr key={r.logicalId}><td>{r.logicalId}</td><td>{link(r)}</td><td className="mono">{r.type}</td><td><State of={r.status} /></td><td className="aws-long">{r.reason ?? "–"}</td></tr>))}
       {tab === "outputs" && (s.outputs.length ? table(["Key", "Value", "Description", "Export name"], s.outputs.map((o) => <tr key={o.key}><td>{o.key}</td><td className="mono">{o.value}</td><td>{o.description ?? "–"}</td><td>{o.exportName ?? "–"}</td></tr>)) : <Empty>No outputs. {/^(CREATE|UPDATE)_COMPLETE$/.test(s.status) ? "The template has no Outputs section." : "A stack has them once it has been created."}</Empty>)}
       {tab === "parameters" && (s.parameters.length ? table(["Key", "Value"], s.parameters.map((p) => <tr key={p.key}><td>{p.key}</td><td className="mono">{p.noEcho ? "****" : p.value}</td></tr>)) : <Empty>The template has no parameters.</Empty>)}
-      {tab === "template" && <pre className="code" tabIndex={0} aria-label={`Template of ${s.name}`}><code>{s.template}</code></pre>}
+      {tab === "template" && !s.template && <Empty>No template yet: the stack only has a change set.</Empty>}
+      {tab === "template" && s.template && <pre className="code" tabIndex={0} aria-label={`Template of ${s.name}`}><code>{s.template}</code></pre>}
       {tab === "changesets" && <ChangeSets stack={s} run={run} link={(r) => { const to = pageOf(t, s.resources.find((x) => x.logicalId === r.logicalId)?.id); return to ? <a className="mono" href={to}>{r.physicalId}</a> : <span className="mono">{r.physicalId ?? "–"}</span>; }} />}
       {tab === "drifts" && <Drifts stack={s} run={run} link={link} />}
     </BladeLayout>
   );
+}
+
+function StackRole({ arn }: { arn?: string }) {
+  const { topology: t } = useAwsStore(), role = arn && aws.roleByArn(t, arn);
+  return role ? <a href={awsHref("iamroles", role.id)}>{role.name}</a> : <>{arn ?? "None"}</>;
 }
 
 const DIFFERENCE = { ADD: "Added", REMOVE: "Removed", NOT_EQUAL: "Not equal" } as const;
@@ -269,6 +295,7 @@ function ChangeSets({ stack: s, run, link }: { stack: aws.CfnStack; run: ReturnT
       {s.changeSets.map((c) => (
         <section key={c.id} className="panel" aria-label={`Change set ${c.name}`}>
           <h2>{c.name}</h2>
+          {c.description && <p>{c.description}</p>}
           <p><State of={c.status} /> {c.reason ?? `${c.changes.length} ${c.changes.length === 1 ? "resource changes" : "resources change"}.`}</p>
           {c.changes.length > 0 && table(["Action", "Logical ID", "Replacement", "What happens", "Physical ID", "Resource type"], c.changes.map((r) => (
             <tr key={r.logicalId}><td>{r.action}</td><td>{r.logicalId}</td><td>{r.replacement ? <span className={`status ${REPLACEMENT[r.replacement]}`}>{r.replacement}</span> : "–"}</td>
@@ -282,7 +309,7 @@ function ChangeSets({ stack: s, run, link }: { stack: aws.CfnStack; run: ReturnT
             </details>
           )}
           <div className="actions aws-after">
-            {c.executionStatus === "AVAILABLE" && aws.canUpdate(s) && <button className="cmd primary" type="button" onClick={() => { if (run((d) => aws.executeChangeSet(d, s.id, c.id))) window.location.hash = awsHref("stacks", s.id, "events"); }}>Execute change set</button>}
+            {c.executionStatus === "AVAILABLE" && (aws.canUpdate(s) || s.status === "REVIEW_IN_PROGRESS") && <button className="cmd primary" type="button" onClick={() => { if (run((d) => aws.executeChangeSet(d, s.id, c.id))) window.location.hash = awsHref("stacks", s.id, "events"); }}>Execute change set</button>}
             <button className="cmd" type="button" onClick={() => run((d) => aws.deleteChangeSet(d, s.id, c.id))}>Delete change set</button>
           </div>
         </section>

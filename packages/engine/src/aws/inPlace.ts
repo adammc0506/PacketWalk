@@ -74,8 +74,8 @@ function renamed(x: Value, from: string, to: string): Value {
 
 /** The network without a resource. When AWS wouldn't delete it, because something needs it, or keeps it for a while, as an account that's closed, it's only taken out of the lists. */
 export function without(t: AwsTopology, r: StackResource): AwsTopology {
-  const { signedInAs, assumedRole } = t, done = deleteResource({ ...t, signedInAs: undefined, assumedRole: undefined }, r);
-  if (!done.error && !(r.id && isThere(done.topology, r.id))) return { ...done.topology, signedInAs, assumedRole };
+  const { signedInAs, assumedRole, acting } = t, done = deleteResource({ ...t, signedInAs: undefined, assumedRole: undefined, acting: undefined }, r);
+  if (!done.error && !(r.id && isThere(done.topology, r.id))) return { ...done.topology, signedInAs, assumedRole, ...(acting ? { acting } : {}) };
   const not = <T extends { id: string }>(list: T[]) => list.filter((x) => x.id !== r.id), o = t.organization;
   return {
     ...(Object.fromEntries(Object.entries(t).map(([k, v]) => [k, Array.isArray(v) ? not(v as { id: string }[]) : (v as unknown)])) as unknown as AwsTopology),

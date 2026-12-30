@@ -11,7 +11,7 @@ const US_EAST_1 = "us-east-1";
 
 export interface ActionTarget { /** It's another account's, so its number is right already. */ abroad?: true; arn: string; tags?: Tag[]; requestTags?: Tag[] }
 /** `resources` is empty for an action that isn't about one resource. */
-export interface RequiredAction { action: string; resources: ActionTarget[]; region: string; createAction?: string }
+export interface RequiredAction { action: string; resources: ActionTarget[]; region: string; createAction?: string; /** For iam:PassRole. */ passedToService?: string }
 
 const arn = (service: string, rest: string, region: string = REGION.code) => `arn:aws:${service}:${region}:${ACCOUNT_ID}:${rest}`;
 const ec2Arn = (type: string, id: string) => arn("ec2", `${type}/${id}`);
@@ -25,6 +25,9 @@ const listenerArn = (l: LoadBalancer, x: Listener) => arn("elasticloadbalancing"
 const ruleArn = (l: LoadBalancer, x: Listener, rule: string) => arn("elasticloadbalancing", `listener-rule/${balancerPart(l)}/${x.id}/${rule}`);
 /** arn:${Partition}:cloudformation:${Region}:${Account}:stack/${StackName}/${Id}: https://docs.aws.amazon.com/service-authorization/latest/reference/list_cloudformation.html */
 const stackArn = (name: string, id: string) => arn("cloudformation", `stack/${name}/${id}`);
+/** arn:${Partition}:codecommit:${Region}:${Account}:${RepositoryName}, and the same for a pipeline, with /${StageName} and /${ActionName} behind it: list_codecommit.html and list_codepipeline.html, same reference. Their edits are checked in codeCommit.ts and codePipeline.ts. */
+export const repositoryArn = (name: string, account = ACCOUNT_ID) => inAccount(arn("codecommit", name), account);
+export const pipelineArn = (path: string, account = ACCOUNT_ID) => inAccount(arn("codepipeline", path), account);
 const groupArn = (g: FirewallRuleGroup) => arn("network-firewall", `${g.type === "STATELESS" ? "stateless" : "stateful"}-rulegroup/${g.name}`);
 
 type Lists = { [K in keyof AwsTopology as AwsTopology[K] extends Resource[] ? K : never]: AwsTopology[K] };
@@ -50,6 +53,7 @@ const KINDS: Record<keyof Lists, Kind> = {
   iamUsers: other("iam", (r: AwsTopology["iamUsers"][number]) => userArn(r.name), "TagUser", "UntagUser"), iamPolicies: other("iam", (r: AwsTopology["iamPolicies"][number]) => policyArn(r.name), "TagPolicy", "UntagPolicy"),
   iamRoles: other("iam", (r: AwsTopology["iamRoles"][number]) => roleArn(r.name), "TagRole", "UntagRole"),
   stacks: other("cloudformation", (r: AwsTopology["stacks"][number]) => stackArn(r.name, r.id)),
+  repositories: other("codecommit", (r: AwsTopology["repositories"][number]) => repositoryArn(r.name)), pipelines: other("codepipeline", (r: AwsTopology["pipelines"][number]) => pipelineArn(r.name)),
 };
 
 /**

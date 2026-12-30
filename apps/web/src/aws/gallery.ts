@@ -1,6 +1,6 @@
 // Starting points for the AWS sandbox. "Reset sandbox" goes back to the one it started from.
 import { aws } from "@packetwalk/engine";
-import { aclTemplate, albTemplate, changeSetTemplate, dxTemplate, dxTransitTemplate, inspectTemplate, landingZoneTemplate, peeringTemplate, publicPrivateTemplate, resolverTemplate, s3Template, tgwTemplate, vpnTemplate } from "./templates";
+import { aclTemplate, albTemplate, changeSetTemplate, dxTemplate, dxTransitTemplate, inspectTemplate, landingZoneTemplate, peeringTemplate, pipelineTemplate, publicPrivateTemplate, resolverTemplate, s3Template, tgwTemplate, vpnTemplate } from "./templates";
 
 export interface AwsGalleryTemplate { id: string; title: string; description: string; build: () => aws.AwsTopology }
 
@@ -53,6 +53,10 @@ export const AWS_GALLERY: AwsGalleryTemplate[] = [
   {
     id: "cloudformation-stack", title: "A network made by a CloudFormation stack", build: changeSetTemplate,
     description: "The stack orders made this VPC, and later gave it a second block with a subnet in it. Change something by hand, such as a rule of orders-app, and choose Detect drift on the stack's page. Or choose Update, change VpcCidr, and see what the change set would replace.",
+  },
+  {
+    id: "pipeline", title: "A pipeline that deploys the network", build: pipelineTemplate,
+    description: "The pipeline shop-network deploys a CloudFormation template from a repository. A second commit waits for an approval: open the pipeline, read what the change set would do, and approve or reject it. Then sign in as dana, who may only change the repository, and commit something.",
   },
   {
     id: "network-acl", title: "Private subnet behind a network ACL", build: aclTemplate,

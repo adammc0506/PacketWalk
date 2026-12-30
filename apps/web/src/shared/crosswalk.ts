@@ -247,9 +247,9 @@ export const CROSSWALK: CrossTopic[] = [
       sources: [`${LEARN}azure-resource-manager/bicep/deployment-stacks`, `${AWS}AWSCloudFormation/latest/UserGuide/cfn-console-delete-stack.html`, `${AWS}AWSCloudFormation/latest/TemplateReference/aws-attribute-deletionpolicy.html`, `${AWS}AWSCloudFormation/latest/UserGuide/using-cfn-stack-drift.html`],
     },
     {
-      id: "pipelines", azure: { name: "DevOps (repo, pipelines)", page: "devops" }, aws: { name: "Pipelines and change sets", page: "pipelines" },
-      difference: "Azure's what-if and a CloudFormation change set answer the same question before you deploy: what will this change?",
-      sources: [`${LEARN}azure-resource-manager/bicep/deploy-what-if`, `${AWS}AWSCloudFormation/latest/UserGuide/stacks.html`],
+      id: "pipelines", azure: { name: "DevOps (repo, pipelines)", page: "devops" }, aws: { name: "Pipelines and repositories", page: "pipelines", built: true },
+      difference: "Azure's what-if and a CloudFormation change set answer the same question before you deploy: what will this change? What-if is a separate preview, and a change set is then executed as it is. An Azure pipeline signs in with a service connection's identity. An AWS pipeline has a service role for its own steps, and usually passes CloudFormation another one that makes the resources.",
+      sources: [`${LEARN}azure-resource-manager/bicep/deploy-what-if`, `${LEARN}devops/pipelines/library/connect-to-azure`, `${AWS}AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html`, `${AWS}codepipeline/latest/userguide/action-reference-CloudFormation.html`],
     },
   ] },
 ];
