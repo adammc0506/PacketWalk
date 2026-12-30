@@ -1,7 +1,7 @@
 // What changing a property does to a resource of a stack: "Update requires" on each type's page, such as https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-vpc.html
 // The table comes from AWS's CloudFormation resource specification (https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-resource-specification-format.html, UpdateType) and its newer resource schemas (createOnlyProperties: https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-schema.html), read on 2026-12-30, which agree on it.
-// Compared with their pages: all types but InternetGateway, NetworkAcl, VPCDHCPOptionsAssociation, TransitGatewayRouteTablePropagation, S3's Bucket, both of CloudFront, and DirectConnect's Connection and DirectConnectGateway.
-// Where they differ the page counts. "No interruption" there: Tags of a TransitGatewayRouteTable, Domain of an EIP, the two gateways, the customer gateway and the tunnel options of a VPNConnection, PeerRoleArn of a VPCPeeringConnection, and Name of a RecordSet.
+// Compared with their pages: all types.
+// Where they differ the page counts. "No interruption" there: Tags of a TransitGatewayRouteTable, Domain of an EIP, the two gateways, the customer gateway and the tunnel options of a VPNConnection, PeerRoleArn of a VPCPeeringConnection, Name of a RecordSet, and ObjectLockEnabled of a Bucket.
 // "Some interruptions" is `conditionally` here. That's what InstanceType has on its page, and its change is RequiresRecreation "Conditionally" in AWS's example: https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-samples.html
 
 /** RequiresRecreation: https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_ResourceTargetDefinition.html */
@@ -53,7 +53,7 @@ const BEHAVIORS: Record<string, { always: string; conditionally?: string }> = {
   "AWS::CloudFront::OriginAccessControl": { always: "" },
   "AWS::CloudFront::Distribution": { always: "" },
   // ---- S3
-  "AWS::S3::Bucket": { always: "BucketName BucketNamePrefix BucketNamespace ObjectLockEnabled" },
+  "AWS::S3::Bucket": { always: "BucketName BucketNamePrefix BucketNamespace", conditionally: "VersioningConfiguration" },
   "AWS::S3::BucketPolicy": { always: "Bucket" },
   // ---- Route53
   "AWS::Route53::HostedZone": { always: "DelegationSetId Name" },
@@ -63,7 +63,7 @@ const BEHAVIORS: Record<string, { always: string; conditionally?: string }> = {
   "AWS::Route53Resolver::ResolverRule": { always: "RuleType", conditionally: "DomainName" },
   "AWS::Route53Resolver::ResolverRuleAssociation": { always: "Name ResolverRuleId VPCId" },
   // ---- DirectConnect
-  "AWS::DirectConnect::Connection": { always: "Bandwidth Location ProviderName RequestMACSec" },
+  "AWS::DirectConnect::Connection": { always: "Bandwidth Location ProviderName RequestMACSec", conditionally: "LagId" },
   "AWS::DirectConnect::DirectConnectGateway": { always: "AmazonSideAsn" },
   "AWS::DirectConnect::DirectConnectGatewayAssociation": { always: "AcceptDirectConnectGatewayAssociationProposalRoleArn AssociatedGatewayId DirectConnectGatewayId" },
   "AWS::DirectConnect::PrivateVirtualInterface": { always: "AllocatePrivateVirtualInterfaceRoleArn DirectConnectGatewayId VirtualGatewayId Vlan", conditionally: "BgpPeers ConnectionId EnableSiteLink Mtu" },

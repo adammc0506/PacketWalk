@@ -389,6 +389,9 @@ describe("service control policies: rules of their own", () => {
     expect(n.no((t) => aws.detachScp(t, last, dev))).toMatch(/^PolicyNotAttachedException/);
     expect(n.no((t) => aws.deleteScp(t, n.o.policies[0].id))).toMatch(/^PolicyInUseException/);
     expect(n.no((t) => aws.attachScp(t, last, "ou-none"))).toMatch(/^TargetNotFoundException/);
+    // API_DetachPolicy.html has these two apart from PolicyNotAttachedException.
+    expect(n.no((t) => aws.detachScp(t, last, "ou-none"))).toMatch(/^TargetNotFoundException: We can't find a root, OU, account, or policy/);
+    expect(n.no((t) => aws.detachScp(t, "p-none", dev))).toMatch(/^PolicyNotFoundException/);
     n.go((t) => aws.deleteScp(t, last));
     expect(n.no((t) => aws.updateScp(t, aws.FULL_AWS_ACCESS.id, deny("s3:*")))).toMatch(/IMMUTABLE_POLICY/);
   });

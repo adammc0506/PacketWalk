@@ -111,7 +111,7 @@ const EC2: Record<string, Delete> = {
   TransitGatewayVpcAttachment: one("transitGatewayAttachments", deleteVpcAttachment),
   TransitGatewayRouteTable: one("transitGatewayRouteTables", deleteTgwRouteTable),
   TransitGatewayRouteTableAssociation(t, r) { const [table, attachment] = parts(r, "_"); return [...t.transitGatewayAttachments, ...t.transitGatewayVpnAttachments, ...t.transitGatewayDxAttachments].some((a) => a.id === attachment && a.routeTableId === table) ? disassociateTgwRouteTable(t, table, attachment) : gone(t); },
-  TransitGatewayRouteTablePropagation(t, r) { const [table, attachment] = parts(r, "_"); return t.transitGatewayRouteTables.find((x) => x.id === table)?.propagatingIds.includes(attachment) ? setTgwPropagation(t, table, attachment, false) : gone(t); },
+  TransitGatewayRouteTablePropagation(t, r) { const table = text(r, "TransitGatewayRouteTableId"), attachment = text(r, "TransitGatewayAttachmentId"); return t.transitGatewayRouteTables.find((x) => x.id === table)?.propagatingIds.includes(attachment) ? setTgwPropagation(t, table, attachment, false) : gone(t); },
   TransitGatewayRoute(t, r) { const [table, given] = parts(r, "_"), destination = block(given); return t.transitGatewayRouteTables.find((x) => x.id === table)?.routes.some((x) => x.destination === destination) ? deleteTgwRoute(t, table, destination) : gone(t); },
   Instance: one("instances", terminateInstance),
   VPCEndpoint: one("vpcEndpoints", deleteVpcEndpoint),

@@ -8,7 +8,7 @@ import { startNew } from "./codePipeline";
 import { newUuid } from "./common";
 import type { ImportIssue, Made } from "./deployment";
 import { refuse, type AwsError, type Result } from "./errors";
-import { fromJson, updateInPlace } from "./inPlace";
+import { fromJson, refFollows, updateInPlace } from "./inPlace";
 import { publicDnsName } from "./dns";
 import { publicIpOf } from "./instances";
 import { entry, LeftOut, TemplateError, toJson } from "./properties";
@@ -29,7 +29,7 @@ const oldValues = (s: CfnStack): Record<string, string> => Object.fromEntries(s.
 
 const impact = { False: 0, Conditional: 1, True: 2 } as const;
 /** A record's Ref is its name, which can change without a replacement: see `updateInPlace`. */
-const renames = (r: StackResource, c: ResourceChange): boolean => r.type === "AWS::Route53::RecordSet" && c.details.some((d) => d.target.name === "Name");
+const renames = (r: StackResource, c: ResourceChange): boolean => refFollows(r.type) && c.details.some((d) => d.target.name === (r.type === "AWS::Route53::RecordSet" ? "Name" : "VpnGatewayId"));
 /** API_ResourceChange.html, Replacement: Always and Static is True, Always and Dynamic is Conditional, and "the Replacement value depends on the change with the most impact". */
 export function replacementOf(details: ChangeDetail[]): NonNullable<ResourceChange["replacement"]> {
   const each = details.map(({ target, evaluation }) => (target.requiresRecreation === "Never" ? "False" : target.requiresRecreation === "Always" && evaluation === "Static" ? "True" : "Conditional") as keyof typeof impact);

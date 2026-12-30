@@ -95,7 +95,8 @@ describe("a resource share", () => {
     expect(n.no(make({ principals: ["arn:aws:iam::123456789012:user/bob"] }))).toMatch(/^InvalidParameterException.*IAM users/);
     expect(n.no(make({ principals: ["999999999999"] }))).toMatch(/^UnknownResourceException/);
     expect(n.no(make({ principals: ["o-abcdefghij"] }))).toMatch(/^UnknownResourceException/);
-    expect(n.no(make({ principals: [HOME] }))).toMatch(/^InvalidParameterException/);
+    // "This AWS account (resource owner) – All roles and users in the resource owning account automatically receive the access": https://docs.aws.amazon.com/ram/latest/userguide/working-with-sharing-update.html
+    expect(n.no(make({ principals: [HOME] }))).toBe("allowed");
     // "You can't share a resource that's shared with you."
     expect(n.as(dev).no(make({}))).toMatch(/^OperationNotPermittedException.*only share what you own/);
   });

@@ -16,7 +16,7 @@ import { CLOUDFRONT_POLICIES, EDGE_FILE, IMAGE_PARAMETERS, PROTOCOL_NUMBERS, STA
 import { associateVpcWithZone, createHostedZone, saveRecord } from "./hostedZones";
 import { arnOfIdentity, arnOfPolicy, createPolicy, createUser } from "./iam";
 import { listOf, type IamDocument } from "./iamPolicies";
-import { organizationArn } from "./iamActions";
+import { organizationArn, ruleArn } from "./iamActions";
 import { createRole } from "./iamRoles";
 import { pipelineFrom, repositoryFrom } from "./pipelineTemplates";
 import { publicIpOf, runInstance, stopInstance } from "./instances";
@@ -49,6 +49,8 @@ export const generated = (r: Named, most = 60, stack = "packetwalk"): string => 
 /** `r` has the comments above a resource, which only matter for a few types. */
 export type Handler = (s: Stack, p: Properties, r: TemplateResource) => Made;
 export const made = (id: string, attributes: Made["attributes"] = {}, ref = id): Made => ({ ref, id, attributes });
+/** An association: what `Ref` gives is also its one attribute. */
+const associated = (ref: string, attribute: string): Made => ({ ref, attributes: { [attribute]: () => ref } });
 export const notSimulated = (what: string, line: number) => new LeftOut(what, line);
 
 /** A route in a table, and where it goes to. */
@@ -117,13 +119,13 @@ const ec2: Record<string, Handler> = {
     const subnet = p.need("SubnetId"), table = p.need("RouteTableId");
     // A subnet follows the main table by itself.
     if (!s.t.vpcs.some((v) => v.mainRouteTableId === table)) s.act((t) => associateRouteTable(t, subnet, table));
-    return { ref: `rtbassoc|${subnet}` };
+    return associated(`rtbassoc|${subnet}`, "Id");
   },
   GatewayRouteTableAssociation(s, p) {
     const gateway = p.need("GatewayId");
     if (!gateway.startsWith("igw-")) throw notSimulated("a gateway route table for a virtual private gateway", p.lineOf("GatewayId"));
     s.act((t) => associateGatewayRouteTable(t, gateway, p.need("RouteTableId")));
-    return { ref: `rtbassoc|${gateway}` };
+    return associated(`rtbassoc|${gateway}`, "AssociationId");
   },
   EIP(s, p) {
     p.choice("Domain", ["vpc"]);
@@ -181,7 +183,7 @@ const ec2: Record<string, Handler> = {
   SubnetNetworkAclAssociation(s, p) {
     const subnet = p.need("SubnetId");
     s.act((t) => associateNetworkAcl(t, subnet, p.need("NetworkAclId")));
-    return { ref: `aclassoc|${subnet}` };
+    return associated(`aclassoc|${subnet}`, "AssociationId");
   },
   PrefixList(s, p) {
     p.choice("AddressFamily", ["IPv4"]);
@@ -241,7 +243,8 @@ const ec2: Record<string, Handler> = {
   VPNGatewayRoutePropagation(s, p) {
     const gateway = p.need("VpnGatewayId");
     for (const table of p.texts("RouteTableIds")) s.act((t) => setVgwRoutePropagation(t, table, gateway, true));
-    return { ref: `propagation|${gateway}` };
+    // "Ref returns the ID of the VPN gateway" (-vpngatewayroutepropagation.html).
+    return associated(gateway, "Id");
   },
   TransitGateway(s, p) {
     const on = (key: string) => { const v = p.choice(key, ["enable", "disable"]); return v && v === "enable"; };
@@ -270,7 +273,8 @@ const ec2: Record<string, Handler> = {
   TransitGatewayRouteTablePropagation(s, p) {
     const [table, attachment] = [p.need("TransitGatewayRouteTableId"), p.need("TransitGatewayAttachmentId")];
     s.act((t) => setTgwPropagation(t, table, attachment, true));
-    return { ref: `${table}_${attachment}` };
+    // "the ID of the transit gateway route table that is propagated" (-transitgatewayroutetablepropagation.html).
+    return { ref: table };
   },
   TransitGatewayRoute(s, p) {
     const table = p.need("TransitGatewayRouteTableId"), destination = p.need("DestinationCidrBlock"), blackhole = p.flag("Blackhole"), attachmentId = p.text("TransitGatewayAttachmentId");
@@ -439,7 +443,10 @@ const elb: Record<string, Handler> = {
       else (field === "host-header" ? hosts : paths).push(...(c.inside(field === "host-header" ? "HostHeaderConfig" : "PathPatternConfig")?.texts("Values") ?? c.texts("Values")));
     }
     const id = s.act((t) => saveListenerRule(t, balancer, listener, { priority: p.needNumber("Priority"), hosts, paths, headers, action: listenerAction(s, p.each("Actions"), p.lineOf("Actions")) }));
-    return made(id);
+    // "Ref returns the Amazon Resource Name (ARN) of the listener rule", with IsDefault and RuleArn (-listenerrule.html). A template can't make the default rule.
+    const l = s.t.loadBalancers.find((x) => x.id === balancer)!, arn = ruleArn(l, l.listeners.find((x) => x.id === listener)!, id);
+    s.byArn.set(arn, id);
+    return made(id, { RuleArn: () => arn, IsDefault: () => "false" }, arn);
   },
 };
 /** Attributes by key. The ones that aren't simulated are noted. */
@@ -528,7 +535,9 @@ export const waf = (edge: boolean): Record<string, Handler> => ({
     const target = p.need("ResourceArn"), acl = p.need("WebACLArn"), balancer = s.id(target);
     if (!s.t.loadBalancers.some((l) => l.id === balancer)) throw notSimulated("a web ACL on something else than a load balancer", p.lineOf("ResourceArn"));
     s.act((t) => associateWebAcl(t, s.id(acl), balancer));
-    return { ref: `${acl}|${target}` };
+    // "containing the resource name, physical ID, and scope, formatted as follows: name|id|scope" (-webaclassociation.html), such as my-webacl-name|...|REGIONAL.
+    const w = s.t.webAcls.find((x) => x.id === s.id(acl))!;
+    return { ref: `${w.name}|${w.id}|REGIONAL` };
   },
 });
 
@@ -653,7 +662,12 @@ const resolver: Record<string, Handler> = {
     s.tag(id, p);
     return made(id, { ResolverRuleId: () => id, DomainName: () => p.text("DomainName") });
   },
-  ResolverRuleAssociation: (s, p) => ({ ref: s.act((t) => associateResolverRule(t, p.need("ResolverRuleId"), p.need("VPCId"))) }),
+  ResolverRuleAssociation(s, p) {
+    const rule = p.need("ResolverRuleId"), vpc = p.need("VPCId"), id = `rslvr-rrassoc|${rule}|${vpc}`;
+    s.act((t) => associateResolverRule(t, rule, vpc));
+    // "Ref returns the ResolverRuleAssociationId" (-resolverruleassociation.html). Its Name isn't simulated.
+    return { ref: id, attributes: { ResolverRuleAssociationId: () => id, ResolverRuleId: () => rule, VPCId: () => vpc } };
+  },
 };
 
 const directConnect: Record<string, Handler> = {
@@ -698,7 +712,10 @@ export function virtualInterface(s: Stack, p: Properties, transit: boolean, { bg
   const id = s.act((t) => (transit ? createTransitVif(t, { ...input, dxGatewayId: s.id(gateway ?? "") }) : createPrivateVif(t, { ...input, ...(gateway ? { dxGatewayId: s.id(gateway) } : {}), ...(vgw ? { vpnGatewayId: vgw } : {}) })));
   if (amazonAddress && customerAddress) s.change("virtualInterfaces", id, (v) => ({ ...v, amazonAddress, customerAddress }));
   s.tag(id, p);
-  return made(id, { VirtualInterfaceId: () => id });
+  // "Ref returns the Amazon Resource Name (ARN) of the private virtual interface" (-privatevirtualinterface.html), and the same for a transit one.
+  const arn = `arn:aws:directconnect:${REGION.code}:${ACCOUNT_ID}:dxvif/${id}`;
+  s.byArn.set(arn, id);
+  return made(id, { VirtualInterfaceId: () => id, VirtualInterfaceArn: () => arn }, arn);
 }
 
 const firewall: Record<string, Handler> = {

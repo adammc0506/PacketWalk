@@ -73,6 +73,8 @@ export function commit(t: AwsTopology, id: string, input: FileInput & { content?
   const was = r.files.find((f) => f.path === path), problem = mayUse(t, content === undefined ? "DeleteFile" : "PutFile", r) ?? pathProblem(path);
   if (problem) return { error: problem };
   if (content === undefined && !was) return refuse("FileDoesNotExistException", `The specified file does not exist: ${path}.`);
+  // API_PutFile.html: "Empty files cannot be added to the repository with this API."
+  if (content === "") return refuse("FileContentRequiredException", "The file cannot be added because it is empty. Empty files cannot be added to the repository with this API.");
   if (content !== undefined && new TextEncoder().encode(content).length > REPOSITORY_LIMITS.fileBytes) return refuse("FileContentSizeLimitExceededException", "A file can be 6 MB at most.");
   if (was && was.content === content) return refuse("SameFileContentException", "The file was not added or updated because the content of the file is exactly the same as the content of that file in the repository and branch that you specified.");
   if (content !== undefined && r.files.some((f) => f.path.startsWith(`${path}/`))) return refuse("FileNameConflictsWithDirectoryNameException", `The file can't be called ${path}, because the repository has a directory with that name.`);

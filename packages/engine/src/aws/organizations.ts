@@ -245,13 +245,16 @@ export function deleteScp(t: AwsTopology, id: string): Result {
   return change(t, { policies: o.policies.filter((p) => p.id !== id) });
 }
 
+const isTarget = (o: Organization, id: string) => isParent(o, id) || o.accounts.some((a) => a.id === id);
+const noTarget = () => refuse("TargetNotFoundException", "We can't find a root, OU, account, or policy with the TargetId that you specified.");
+
 export function attachScp(t: AwsTopology, policyId: string, targetId: string): Result {
   const m = managed(t);
   if (m.error) return m;
   const { o } = m;
   if (!o.scpsEnabled) return notEnabled();
   if (!scpsOf(o).some((p) => p.id === policyId)) return noScp();
-  if (!isParent(o, targetId) && !o.accounts.some((a) => a.id === targetId)) return refuse("TargetNotFoundException", "No root, OU, account, or policy was found with the TargetId specified.");
+  if (!isTarget(o, targetId)) return noTarget();
   const there = o.attachments.filter((a) => a.targetId === targetId);
   if (there.some((a) => a.policyId === policyId)) return refuse("DuplicatePolicyAttachmentException", "The selected policy is already attached to the specified target.");
   if (there.length >= QUOTAS.scpsPerTarget) return constraint("MAX_POLICY_TYPE_ATTACHMENT_LIMIT_EXCEEDED", `You attempted to exceed the number of policies of a certain type that can be attached to an entity at one time, which is ${QUOTAS.scpsPerTarget}.`);
@@ -263,6 +266,8 @@ export function detachScp(t: AwsTopology, policyId: string, targetId: string): R
   const m = managed(t);
   if (m.error) return m;
   const { o } = m, there = o.attachments.filter((a) => a.targetId === targetId);
+  if (!scpsOf(o).some((p) => p.id === policyId)) return noScp();
+  if (!isTarget(o, targetId)) return noTarget();
   if (!there.some((a) => a.policyId === policyId)) return refuse("PolicyNotAttachedException", "The policy isn't attached to the specified target in the specified root.");
   if (there.length === 1) return constraint("MIN_POLICY_TYPE_ATTACHMENT_LIMIT_EXCEEDED", "You attempted to detach a policy from an entity that would cause the entity to have fewer than the minimum number of policies of a certain type required. Attach another service control policy first.");
   return change(t, { attachments: o.attachments.filter((a) => a.targetId !== targetId || a.policyId !== policyId) });

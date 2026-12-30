@@ -14,8 +14,8 @@ import { actingAs, asBefore, CODEPIPELINE, mayDo, mayPass, roleByArn, trustsServ
 import { isDeleted } from "./stacks";
 import { REGION, type ActionRun, type AwsTopology, type CfnStack, type Pipeline, type PipelineAction, type PipelineExecution, type PipelineStage, type StageRun } from "./topology";
 
-/** limits.html. Its 1,000 pipelines and 1,000 actions are out of reach. The number of characters in an approval's comments has no figure there. */
-export const PIPELINE_LIMITS = { nameLength: 100, stages: 50, actionsPerStage: 50 } as const;
+/** limits.html. Its 1,000 pipelines and 1,000 actions are out of reach. `value`: "Maximum length of the action configuration value", such as an approval's comments, a path or a role's ARN. `runOrder`: "Maximum value of 999" (API_ActionDeclaration.html). */
+export const PIPELINE_LIMITS = { nameLength: 100, stages: 50, actionsPerStage: 50, value: 1000, runOrder: 999 } as const;
 /** "Number of months that pipeline execution history information is retained: 12" (limits.html). PacketWalk has no months, and keeps the last ones. */
 const KEPT = 10;
 
@@ -43,7 +43,9 @@ export function structureProblem(t: AwsTopology, stages: PipelineStage[]): AwsEr
     for (const [k, a] of s.actions.entries()) {
       if (!isName(a.name)) return badName("an action", a.name);
       if (s.actions.slice(0, k).some((x) => x.name === a.name)) return bad(`Two actions of the stage ${s.name} are called ${a.name}. All action names within a stage must be unique.`);
-      if (!Number.isInteger(a.runOrder) || a.runOrder < 1) return bad(`The run order of ${a.name} has to be a whole number of at least 1.`);
+      if (!Number.isInteger(a.runOrder) || a.runOrder < 1 || a.runOrder > PIPELINE_LIMITS.runOrder) return bad(`The run order of ${a.name} has to be a whole number from 1 to ${PIPELINE_LIMITS.runOrder}.`);
+      const { name: _name, kind: _kind, runOrder: _order, ...configuration } = a, long = Object.values(configuration).find((v) => typeof v === "string" && v.length > PIPELINE_LIMITS.value);
+      if (long !== undefined) return bad(`Each value in the configuration of an action has ${PIPELINE_LIMITS.value} characters at most, and ${a.name} has a longer one.`);
       if ((a.kind === "source") !== (i === 0)) return bad(i ? `${a.name} is a source action, and only the first stage can have those.` : `${a.name} isn't a source action. The first stage can contain source actions only.`);
       // What's required: action-reference-CloudFormation.html. The stack's name and the change set's are checked when they're used.
       const empty = a.kind === "source" ? !a.repositoryName && "a repository" : a.kind === "approval" ? false : (!a.stackName && "a stack name") || (!a.changeSetName && "a change set name") || (a.kind === "change-set" && ((!a.templatePath && "a template") || (!a.roleArn && "a role for CloudFormation")));

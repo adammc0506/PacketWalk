@@ -84,7 +84,7 @@ function PipelineForm({ pipeline: p, onClose }: { pipeline?: aws.Pipeline; onClo
       </div>
       <label className="aws-tick"><input type="checkbox" className="aws-check" checked={iam} onChange={(e) => setIam(e.target.checked)} /> <span>The template may create IAM resources (CAPABILITY_NAMED_IAM)</span></label>
       <Toggle label="Manual approval before the change set is executed" checked={approve} onChange={setApprove} />
-      {approve && <div className="form-grid"><label>Comments for the reviewer (optional)<input value={comments} onChange={(e) => setComments(e.target.value)} placeholder="Look for replacements in the change set" /></label></div>}
+      {approve && <div className="form-grid"><label>Comments for the reviewer (optional)<input value={comments} onChange={(e) => setComments(e.target.value)} maxLength={aws.PIPELINE_LIMITS.value} placeholder="Look for replacements in the change set" /></label></div>}
       <fieldset className="aws-groups"><legend>Stages after the source</legend>
         <label><input type="radio" className="aws-check" name="stages" checked={!separate} onChange={() => setSeparate(false)} /> <span>One stage with all of it. A newer commit waits until this one is approved or rejected.</span></label>
         <label><input type="radio" className="aws-check" name="stages" checked={separate} onChange={() => setSeparate(true)} /> <span>A stage for each step. A newer commit replaces the change set while the older one waits for its approval, so what's approved may not be what was reviewed.</span></label>

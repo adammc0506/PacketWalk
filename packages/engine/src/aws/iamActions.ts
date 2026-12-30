@@ -22,7 +22,7 @@ const wafArn = (kind: "webacl" | "ipset", r: { id: string; name: string; scope?:
 const balancerPart = (l: LoadBalancer, id = l.id) => `${l.type === "network" ? "net" : "app"}/${l.name}/${id}`;
 const balancerArn = (l: LoadBalancer, id = l.id) => arn("elasticloadbalancing", `loadbalancer/${balancerPart(l, id)}`);
 const listenerArn = (l: LoadBalancer, x: Listener) => arn("elasticloadbalancing", `listener/${balancerPart(l)}/${x.id}`);
-const ruleArn = (l: LoadBalancer, x: Listener, rule: string) => arn("elasticloadbalancing", `listener-rule/${balancerPart(l)}/${x.id}/${rule}`);
+export const ruleArn = (l: LoadBalancer, x: Listener, rule: string) => arn("elasticloadbalancing", `listener-rule/${balancerPart(l)}/${x.id}/${rule}`);
 /** arn:${Partition}:cloudformation:${Region}:${Account}:stack/${StackName}/${Id}: https://docs.aws.amazon.com/service-authorization/latest/reference/list_cloudformation.html */
 const stackArn = (name: string, id: string) => arn("cloudformation", `stack/${name}/${id}`);
 /** arn:${Partition}:codecommit:${Region}:${Account}:${RepositoryName}, and the same for a pipeline, with /${StageName} and /${ActionName} behind it: list_codecommit.html and list_codepipeline.html, same reference. Their edits are checked in codeCommit.ts and codePipeline.ts. */

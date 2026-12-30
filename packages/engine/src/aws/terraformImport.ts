@@ -73,7 +73,7 @@ interface Item extends DeployItem { instance: ResourceInstance; type: string; na
 type Handler = (s: Stack, p: Arguments, r: Item) => Made;
 interface Kind { make: Handler; spelling?: Record<string, string> }
 
-const as = (service: string, type: string, spelling: Record<string, string> = {}, more: (s: Stack, m: Made) => Made["attributes"] = () => ({})): Kind => ({ spelling, make: (s, p, r) => { const m = handlersFor(service)![type](s, p, { id: r.id, type: r.type, line: r.line, dependsOn: [], node: { kind: "map", line: r.line, col: 1, entries: [] }, comment: "" }); return { ...m, attributes: { ...m.attributes, ...more(s, m) } }; } });
+const as = (service: string, type: string, spelling: Record<string, string> = {}, more: (s: Stack, m: Made, p: Arguments) => Made["attributes"] = () => ({})): Kind => ({ spelling, make: (s, p, r) => { const m = handlersFor(service)![type](s, p, { id: r.id, type: r.type, line: r.line, dependsOn: [], node: { kind: "map", line: r.line, col: 1, entries: [] }, comment: "" }); return { ...m, attributes: { ...m.attributes, ...more(s, m, p) } }; } });
 const own = (make: Handler, spelling: Record<string, string> = {}): Kind => ({ make, spelling });
 /** Its ARN is its id too. */
 const arnIsId = (_: Stack, m: Made) => ({ id: () => m.ref, arn: () => m.ref });
@@ -264,7 +264,7 @@ const KINDS: Record<string, Kind> = {
   }),
   ec2_transit_gateway_route_table: as("EC2", "TransitGatewayRouteTable"),
   ec2_transit_gateway_route_table_association: as("EC2", "TransitGatewayRouteTableAssociation"),
-  ec2_transit_gateway_route_table_propagation: as("EC2", "TransitGatewayRouteTablePropagation"),
+  ec2_transit_gateway_route_table_propagation: as("EC2", "TransitGatewayRouteTablePropagation", {}, (_, m, p) => { const id = `${m.ref}_${p.need("TransitGatewayAttachmentId")}`; return { id: () => id }; }),
   ec2_transit_gateway_route: as("EC2", "TransitGatewayRoute"),
   instance: own((s, p, r) => {
     for (const key of ["NetworkInterface", "PrimaryNetworkInterface", "SecondaryNetworkInterface"]) if (p.has(key)) throw notSimulated("a network interface made apart", p.lineOf(key));

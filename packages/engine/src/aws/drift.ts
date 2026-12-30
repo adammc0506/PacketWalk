@@ -100,7 +100,7 @@ const READERS: Record<string, Reader> = {
   "AWS::EC2::TransitGatewayVpcAttachment": own("transitGatewayAttachments", (x) => ({ TransitGatewayId: x.transitGatewayId, VpcId: x.vpcId, SubnetIds: x.interfaces.map((n) => n.subnetId), Options: { ApplianceModeSupport: enabled(x.applianceMode) } })),
   "AWS::EC2::TransitGatewayRouteTable": own("transitGatewayRouteTables", (x) => ({ TransitGatewayId: x.transitGatewayId })),
   "AWS::EC2::TransitGatewayRouteTableAssociation": there(({ t, r }) => { const [table, id] = parts(r, "_"); return [...t.transitGatewayAttachments, ...t.transitGatewayVpnAttachments, ...t.transitGatewayDxAttachments].some((a) => a.id === id && a.routeTableId === table); }),
-  "AWS::EC2::TransitGatewayRouteTablePropagation": there(({ t, r }) => { const [table, id] = parts(r, "_"); return !!t.transitGatewayRouteTables.find((x) => x.id === table)?.propagatingIds.includes(id); }),
+  "AWS::EC2::TransitGatewayRouteTablePropagation": there(({ t, r }) => !!t.transitGatewayRouteTables.find((x) => x.id === text(r, "TransitGatewayRouteTableId"))?.propagatingIds.includes(text(r, "TransitGatewayAttachmentId"))),
   "AWS::EC2::TransitGatewayRoute"({ t, r }) { const [table, given] = parts(r, "_"), x = t.transitGatewayRouteTables.find((y) => y.id === table)?.routes.find((y) => y.destination === block(given)); return x && { TransitGatewayAttachmentId: x.attachmentId, Blackhole: !x.attachmentId }; },
   "AWS::EC2::Instance": own("instances", (i) => {
     const n = i.networkInterface, address = { SubnetId: i.subnetId, PrivateIpAddress: n.privateIp };

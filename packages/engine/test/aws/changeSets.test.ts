@@ -545,6 +545,12 @@ describe("the table of what a change needs", () => {
       ["Route53::RecordSet", "Name Type TTL", "Never"], ["Route53::RecordSet", "HostedZoneId HostedZoneName", "Always"], ["ElasticLoadBalancingV2::Listener", "SslPolicy", "Conditionally"], ["DirectConnect::PrivateVirtualInterface", "BgpPeers ConnectionId Mtu", "Conditionally"], ["DirectConnect::TransitVirtualInterface", "BgpPeers ConnectionId Mtu", "Conditionally"],
       ["DirectConnect::PrivateVirtualInterface", "Vlan VirtualGatewayId", "Always"], ["NetworkFirewall::Firewall", "FirewallName VpcId VpcEndpoint", "Always"], ["NetworkFirewall::Firewall", "SubnetMappings FirewallPolicyArn", "Never"], ["IAM::User", "Path", "Never"], ["IAM::Role", "Path RoleName", "Always"],
     ]) for (const p of property.split(" ")) expect([type, p, recreation(`AWS::${type}`, p)]).toEqual([type, p, to]);
+    // Step 8.3d: the last types that weren't compared with their pages.
+    for (const [type, property, to] of [
+      ["S3::Bucket", "BucketName BucketNamePrefix BucketNamespace", "Always"], ["S3::Bucket", "ObjectLockEnabled Tags", "Never"], ["S3::Bucket", "VersioningConfiguration", "Conditionally"], ["DirectConnect::Connection", "Bandwidth Location ProviderName RequestMACSec", "Always"], ["DirectConnect::Connection", "LagId", "Conditionally"],
+      ["DirectConnect::Connection", "ConnectionName Tags", "Never"], ["DirectConnect::DirectConnectGateway", "AmazonSideAsn", "Always"], ["DirectConnect::DirectConnectGateway", "DirectConnectGatewayName Tags", "Never"], ["CloudFront::Distribution", "DistributionConfig Tags", "Never"], ["CloudFront::OriginAccessControl", "OriginAccessControlConfig", "Never"],
+      ["EC2::NetworkAcl", "VpcId", "Always"], ["EC2::NetworkAcl", "Tags", "Never"], ["EC2::InternetGateway", "Tags", "Never"], ["EC2::VPCDHCPOptionsAssociation", "DhcpOptionsId VpcId", "Always"], ["EC2::TransitGatewayRouteTablePropagation", "TransitGatewayAttachmentId TransitGatewayRouteTableId", "Always"],
+    ]) for (const p of property.split(" ")) expect([type, p, recreation(`AWS::${type}`, p)]).toEqual([type, p, to]);
     expect(["Scheme", "Subnets"].map((p) => recreation("AWS::ElasticLoadBalancingV2::LoadBalancer", p))).toEqual(["Always", "Never"]);
   });
 });

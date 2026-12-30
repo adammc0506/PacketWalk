@@ -57,6 +57,8 @@ describe("a repository", () => {
     expect(why(put(`${"d/".repeat(20)}x`, "x"))).toBe("allowed");
     expect(why(put("template.yaml/x", "x"))).toMatch(/^DirectoryNameConflictsWithFileNameException/);
     expect(why(put("net", "x", push(t, "x", "net/a.yaml")))).toMatch(/^FileNameConflictsWithDirectoryNameException/);
+    // "Empty files cannot be added to the repository with this API": API_PutFile.html
+    for (const path of ["template.yaml", "new.yaml"]) expect(why(put(path, ""))).toMatch(/^FileContentRequiredException/);
     expect(why(aws.putFile(t, id, { path: "nothing" }))).toMatch(/^FileDoesNotExistException/);
     const gone = ok(aws.putFile(t, id, { path: "template.yaml" })).t.repositories[0];
     expect([gone.files, gone.commits.length]).toEqual([[], 2]);
@@ -291,7 +293,10 @@ describe("the structure of a pipeline", () => {
     expect(problem(change(1, { name: "a stage" }))).toMatch(/can't be the name of a stage/);
     expect(problem(change(1, { actions: [] }))).toMatch(/at least one action/);
     expect(problem(change(1, { actions: [stages[1].actions[0], stages[1].actions[0]] }))).toMatch(/within a stage must be unique/);
-    for (const runOrder of [0, 1.5, -1]) expect(problem(change(1, { actions: [{ ...stages[1].actions[0], runOrder }] })), String(runOrder)).toMatch(/run order/);
+    for (const runOrder of [0, 1.5, -1, 1000]) expect(problem(change(1, { actions: [{ ...stages[1].actions[0], runOrder }] })), String(runOrder)).toMatch(/run order/);
+    expect(problem(change(1, { actions: [{ ...stages[1].actions[0], runOrder: 999 }] }))).toBe("");
+    // "Maximum length of the action configuration value: 1000 characters": limits.html
+    for (const [length, wrong] of [[1000, ""], [1001, "Each value in the configuration of an action has 1000 characters at most, and ApproveChangeSet has a longer one."]] as const) expect(problem(aws.standardStages({ ...settings, approval: { comments: "x".repeat(length) } }))).toBe(wrong);
     expect(problem(aws.standardStages({ ...settings, roleArn: aws.roleArn("nobody") }))).toMatch(/doesn't exist/);
   });
   it("runs actions with the same run order side by side", () => {

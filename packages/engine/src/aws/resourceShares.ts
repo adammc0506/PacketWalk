@@ -49,9 +49,10 @@ const resourceError = (t: AwsTopology, id: string): AwsError | null => (t.transi
 function principalError(t: AwsTopology, id: string): AwsError | null {
   const o = t.organization;
   if (!/^(\d{12}|o-[a-z0-9]{10,32}|ou-[a-z0-9]{4,32}-[a-z0-9]{8,32})$/.test(id)) return invalid(`'${id}' isn't the number of an account (12 digits), or the ID of an organization (o-...) or organizational unit (ou-...). A transit gateway can't be shared with IAM users and roles.`).error;
+  // "This AWS account (resource owner) – All roles and users in the resource owning account automatically receive the access defined by the managed permissions": https://docs.aws.amazon.com/ram/latest/userguide/working-with-sharing-update.html. It changes nothing here: a transit gateway's owner may do more already.
+  if (id === currentAccountId(t)) return null;
   // https://docs.aws.amazon.com/ram/latest/userguide/shareable.html: a transit gateway can be shared with any account, but one that isn't reached through the organization gets an invitation first.
   if (!o?.ramSharing) return refuse("OperationNotPermittedException", /^\d/.test(id) ? "Not simulated: without sharing with AWS Organizations the other account gets an invitation. Enable it first, in the management account." : "Sharing with AWS Organizations isn't enabled. The management account has to do that first.").error;
-  if (id === currentAccountId(t)) return invalid(`${id} is this account, which owns what it shares.`).error;
   // "You can add only the organization your account is a member of, and OUs from that organization."
   return id === o.id || o.units.some((u) => u.id === id) || isOpen(o, id) ? null : unknown(`${id} isn't in your organization. Sharing with others isn't simulated.`).error;
 }

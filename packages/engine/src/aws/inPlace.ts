@@ -126,6 +126,9 @@ function changeSubnets(s: Stack, r: StackResource, p: Properties): void {
   else s.act((t) => setLoadBalancerSubnets(t, id, subnets, { allocationIds: by("AllocationId"), privateIps: by("PrivateIPv4Address") }));
 }
 
+/** "The name of the record", and "the ID of the VPN gateway": both can change in place, and the Ref with them (aws-resource-route53-recordset.html, aws-resource-ec2-vpngatewayroutepropagation.html). */
+export const refFollows = (type: string): boolean => type === "AWS::Route53::RecordSet" || type === "AWS::EC2::VPNGatewayRoutePropagation";
+
 type Attributes = NonNullable<StackResource["attributes"]>;
 /** Every attribute that has a value now. */
 export function attributesNow(m: Made): Attributes {
@@ -134,12 +137,12 @@ export function attributesNow(m: Made): Attributes {
 
 /**
  * Changes a resource from its old properties to new ones, in `s`. `changed`: which ones differ. Gives the properties that nobody read, and the attributes and the Ref it has afterwards.
- * The Ref stays, except a record's, which is "The name of the record": https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-route53-recordset.html
+ * The Ref stays, except for the types of `refFollows`.
  */
 export function updateInPlace(s: Stack, r: StackResource, item: TemplateResource, handler: Handler, properties: YamlNode, changed: string[]): { unread: string[]; attributes: Attributes; ref: string } {
   const base = without(s.t, r), asked = JSON.stringify([r.properties, toJson(properties)]), given = (id: string) => asked.includes(JSON.stringify(id));
   if (r.id && !isThere(s.t, r.id)) throw new Refused(`NotFound: ${r.physicalId} isn't there any more. It was deleted outside the stack.`);
-  const record = r.type === "AWS::Route53::RecordSet";
+  const record = refFollows(r.type);
   // "You can't modify the entries and the size of a prefix list at the same time": https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-prefixlist.html
   if (r.type === "AWS::EC2::PrefixList" && changed.includes("Entries") && changed.includes("MaxEntries")) throw new Refused("InvalidParameterCombination: You can't change the entries and the size of a prefix list at the same time. Change one of them first, and the other in a second update.");
   const make = (node: YamlNode, notes: Set<string>) => {
