@@ -28,6 +28,8 @@ const oldValues = (s: CfnStack): Record<string, string> => Object.fromEntries(s.
 // ---- What would change
 
 const impact = { False: 0, Conditional: 1, True: 2 } as const;
+/** A record's Ref is its name, which can change without a replacement: see `updateInPlace`. */
+const renames = (r: StackResource, c: ResourceChange): boolean => r.type === "AWS::Route53::RecordSet" && c.details.some((d) => d.target.name === "Name");
 /** API_ResourceChange.html, Replacement: Always and Static is True, Always and Dynamic is Conditional, and "the Replacement value depends on the change with the most impact". */
 export function replacementOf(details: ChangeDetail[]): NonNullable<ResourceChange["replacement"]> {
   const each = details.map(({ target, evaluation }) => (target.requiresRecreation === "Never" ? "False" : target.requiresRecreation === "Always" && evaluation === "Static" ? "True" : "Conditional") as keyof typeof impact);
@@ -48,7 +50,7 @@ function changesOf(t: AwsTopology, s: CfnStack, { template, values, replacePolic
     resource(id, attribute) {
       const own = had.get(id), change = changeOf(id);
       // "If the resource is recreated, it will have a new physical ID, so all references to that resource will also be updated" (API_ResourceChangeDetail.html, Evaluation). An attribute may change with anything about the resource: "it depends on the result of an intrinsic function, such as a Ref or Fn::GetAtt".
-      if (own && own.type === items.get(id)!.type && (!change || (attribute === undefined && change.replacement === "False"))) { const v = attribute === undefined ? own.physicalId : own.attributes?.[attribute]; if (v !== undefined) return v; }
+      if (own && own.type === items.get(id)!.type && (!change || (attribute === undefined && change.replacement === "False" && !renames(own, change)))) { const v = attribute === undefined ? own.physicalId : own.attributes?.[attribute]; if (v !== undefined) return v; }
       causes.set(`${id}.${attribute ?? ""}`, attribute === undefined ? { changeSource: "ResourceReference", causingEntity: id } : { changeSource: "ResourceAttribute", causingEntity: `${id}.${attribute}` });
       return "unknown";
     },
@@ -145,7 +147,7 @@ function update(before: AwsTopology, stack: CfnStack, read: ReadInput, source: s
 const asCaller = (r: Result, before: AwsTopology): Result => (r.error ? r : { ...r, topology: asBefore(r.topology, before) });
 function applyUpdate(t: AwsTopology, stack: CfnStack, read: ReadInput, source: string): Result {
   const { template, policies, replacePolicies, values, secret } = read, errors: ImportIssue[] = [], before = new Map(readTemplate(stack.template).resources.map((r) => [r.id, r]));
-  const { s, settings } = workOn(t, stack.name, stack.id, values), had = new Map(stack.resources.map((r) => [r.logicalId, r])), acts = new Map<string, "update" | "replace">(), attributes = new Map<string, StackResource["attributes"]>();
+  const { s, settings } = workOn(t, stack.name, stack.id, values), had = new Map(stack.resources.map((r) => [r.logicalId, r])), acts = new Map<string, "update" | "replace">(), attributes = new Map<string, StackResource["attributes"]>(), refs = new Map<string, string>();
   for (const r of stack.resources) if (r.type === "AWS::CloudFront::OriginAccessControl") s.controls.add(r.physicalId);
   settings.existing = (r, handler, evaluate) => {
     const own = had.get(r.id);
@@ -160,10 +162,10 @@ function applyUpdate(t: AwsTopology, stack: CfnStack, read: ReadInput, source: s
     if (changed.some((k) => recreation(r.type, k) === "Always")) { acts.set(r.id, "replace"); return undefined; }
     acts.set(r.id, "update");
     const done = updateInPlace(s, own, r, handler, fromJson(properties, r.line), changed);
-    attributes.set(r.id, done.attributes);
+    attributes.set(r.id, done.attributes); refs.set(r.id, done.ref);
     // "If the root volume is an EBS volume and you update user data, CloudFormation restarts the instance", and for the type "instance restart or replacement behavior depends on the instance type compatibility": aws-resource-ec2-instance.html
     if (r.type === "AWS::EC2::Instance" && changed.some((k) => k === "InstanceType" || k === "UserData")) s.notes.add(`${r.id}: AWS restarts the instance for this change${changed.includes("InstanceType") ? ", or replaces it when the new type isn't compatible with the old one" : ""}. PacketWalk changes nothing about it.`);
-    return { made: known(s.t, { ...own, attributes: done.attributes }), unread: done.unread };
+    return { made: known(s.t, { ...own, physicalId: done.ref, attributes: done.attributes }), unread: done.unread };
   };
   let result: ReturnType<typeof deploy>;
   try { result = deploy(s, template, false, (line, message, refused) => { if (!refused) errors.push({ line, message }); }, settings); } catch (e) { if (e instanceof TemplateError) return invalid(`Line ${e.line}: ${e.message}`); throw e; }
@@ -176,7 +178,7 @@ function applyUpdate(t: AwsTopology, stack: CfnStack, read: ReadInput, source: s
   const resources = order.map(({ item, made }): StackResource => {
     const own = had.get(item.id), act = acts.get(item.id);
     if (!own || act === "replace") return { ...describe(item), ...madeAs(s, made), status: own ? "UPDATE_COMPLETE" : "CREATE_COMPLETE" };
-    return { ...describe(item), physicalId: own.physicalId, ...(own.id ? { id: own.id } : {}), attributes: attributes.get(item.id) ?? own.attributes, status: act ? "UPDATE_COMPLETE" : own.status };
+    return { ...describe(item), physicalId: (act && refs.get(item.id)) ?? own.physicalId, ...(own.id ? { id: own.id } : {}), attributes: attributes.get(item.id) ?? own.attributes, status: act ? "UPDATE_COMPLETE" : own.status };
   });
   const own = (status: string, reason?: string): StackEvent => ({ logicalId: stack.name, type: "AWS::CloudFormation::Stack", physicalId: stackId(stack, currentAccountId(t)), status, ...(reason ? { reason } : {}) });
   const event = (r: StackResource, status: string, reason?: string): StackEvent => ({ logicalId: r.logicalId, type: r.type, ...(r.physicalId ? { physicalId: r.physicalId } : {}), status, ...(reason ? { reason } : {}) });

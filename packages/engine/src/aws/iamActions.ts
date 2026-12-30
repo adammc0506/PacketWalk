@@ -234,6 +234,7 @@ export function requiredActions(before: AwsTopology, after: AwsTopology, apiActi
   // The API adds static routes to a connection that exists, one at a time.
   for (const c of vpns.added) for (const _ of c.staticRoutes) need("ec2:CreateVpnConnectionRoute", { arn: ec2Arn("vpn-connection", "*"), tags: c.tags });
   for (const { was, now } of vpns.changed) {
+    if (was.customerGatewayId !== now.customerGatewayId || was.vpnGatewayId !== now.vpnGatewayId || was.transitGatewayId !== now.transitGatewayId) need("ec2:ModifyVpnConnection", it(now.id));
     for (const _ of without(now.staticRoutes, was.staticRoutes)) need("ec2:CreateVpnConnectionRoute", it(now.id));
     for (const _ of without(was.staticRoutes, now.staticRoutes)) need("ec2:DeleteVpnConnectionRoute", it(now.id));
   }

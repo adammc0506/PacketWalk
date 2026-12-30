@@ -206,6 +206,88 @@ describe("an update in place", () => {
     expect(why(update(before, org("ec2:*", "Apps", "!GetAtt Org.RootId").replace("dev@", "dev2@")))).toMatch(/Email of Dev can't be changed here/);
   });
 
+  // https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-vpnconnection.html and https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyVpnConnection.html
+  describe("a VPN connection moves without a replacement", () => {
+    const vpn = (gateways: string, fixed = "", more = "") => `Resources:
+  Home: { Type: AWS::EC2::CustomerGateway, Properties: { Type: ipsec.1, IpAddress: 203.0.113.12, BgpAsn: 65000 } }
+  Office: { Type: AWS::EC2::CustomerGateway, Properties: { Type: ipsec.1, IpAddress: 203.0.113.13, BgpAsn: 65001 } }
+  Old: { Type: AWS::EC2::VPNGateway, Properties: { Type: ipsec.1 } }
+  New: { Type: AWS::EC2::VPNGateway, Properties: { Type: ipsec.1 } }
+  Hub: { Type: AWS::EC2::TransitGateway }
+  Hub2: { Type: AWS::EC2::TransitGateway }
+  Vpn: { Type: AWS::EC2::VPNConnection, Properties: { Type: ipsec.1, ${gateways}${fixed} } }
+${more}`;
+    const HOME = "CustomerGatewayId: !Ref Home", start = `${HOME}, VpnGatewayId: !Ref Old`;
+    const up = (t: T): T => ok(aws.setTunnels(t, t.vpnConnections[0].id, [true, false])).t;
+
+    it("to another virtual private gateway: the tunnels keep their addresses", () => {
+      const before = up(create(vpn(start))), to = vpn(`${HOME}, VpnGatewayId: !Ref New`), t = updated(before, to);
+      expect(brief(compare(before, to))).toEqual(["Vpn Modify False"]);
+      expect(physical(t)).toEqual(physical(before));
+      expect(t.vpnConnections).toEqual([{ ...before.vpnConnections[0], vpnGatewayId: physical(t).New }]);
+      expect(aws.validate(t)).toEqual([]);
+    });
+
+    it("to a transit gateway, to another one, and back", () => {
+      const before = up(create(vpn(start))), hub = updated(before, vpn(`${HOME}, TransitGatewayId: !Ref Hub`)), [one] = hub.transitGatewayVpnAttachments;
+      const { vpnGatewayId: _was, ...kept } = before.vpnConnections[0];
+      expect(hub.vpnConnections).toEqual([{ ...kept, transitGatewayId: physical(hub).Hub }]);
+      expect(hub.transitGatewayVpnAttachments).toEqual([expect.objectContaining({ transitGatewayId: physical(hub).Hub, vpnConnectionId: kept.id })]);
+      const table = (t: T, id: string) => t.transitGatewayRouteTables.find((r) => r.transitGatewayId === physical(t)[id])!;
+      expect([one.routeTableId, table(hub, "Hub").propagatingIds]).toEqual([table(hub, "Hub").id, [one.id]]);
+      const next = updated(hub, vpn(`${HOME}, TransitGatewayId: !Ref Hub2`)), [two] = next.transitGatewayVpnAttachments;
+      expect(next.transitGatewayVpnAttachments).toHaveLength(1);
+      expect([two.transitGatewayId, table(next, "Hub").propagatingIds, table(next, "Hub2").propagatingIds]).toEqual([physical(next).Hub2, [], [two.id]]);
+      const back = updated(next, vpn(start));
+      expect(back.vpnConnections).toEqual(before.vpnConnections);
+      expect([back.transitGatewayVpnAttachments, table(back, "Hub2").propagatingIds]).toEqual([[], []]);
+      for (const t of [hub, next, back]) expect(aws.validate(t)).toEqual([]);
+    });
+
+    it("to a transit gateway only once its static routes are gone", () => {
+      const fixed = ", StaticRoutesOnly: true", route = "  Route: { Type: AWS::EC2::VPNConnectionRoute, Properties: { VpnConnectionId: !Ref Vpn, DestinationCidrBlock: 192.168.0.0/16 } }\n";
+      const before = create(vpn(start, fixed, route)), hub = `${HOME}, TransitGatewayId: !Ref Hub`, n = ok(update(before, vpn(hub, fixed))).t;
+      expect(last(n).status).toBe("UPDATE_ROLLBACK_COMPLETE");
+      expect(last(n).events.find((e) => e.status === "UPDATE_FAILED")).toMatchObject({ logicalId: "Vpn", reason: expect.stringMatching(/has static routes. Delete them before/) });
+      expect(rest(n)).toEqual(rest(before));
+      // To another virtual private gateway they come along.
+      expect(updated(before, vpn(`${HOME}, VpnGatewayId: !Ref New`, fixed, route)).vpnConnections[0].staticRoutes).toEqual(["192.168.0.0/16"]);
+      expect(updated(updated(before, vpn(start, fixed)), vpn(hub, fixed)).vpnConnections[0]).toMatchObject({ transitGatewayId: physical(before).Hub, staticRoutes: [] });
+    });
+
+    it("to another customer gateway, whose device isn't configured yet", () => {
+      const before = up(create(vpn(`${HOME}, TransitGatewayId: !Ref Hub`))), t = updated(before, vpn("CustomerGatewayId: !Ref Office, TransitGatewayId: !Ref Hub, Tags: [{ Key: Name, Value: office }]")), [was, now] = [before, t].map((x) => x.vpnConnections[0]);
+      expect(now).toEqual({ ...was, customerGatewayId: physical(t).Office, tags: [{ key: "Name", value: "office" }], tunnels: was.tunnels.map((x) => ({ ...x, up: false })) });
+      expect(t.transitGatewayVpnAttachments).toEqual(before.transitGatewayVpnAttachments);
+      expect(aws.requiredActions(before, { ...before, vpnConnections: [now] }).map((a) => a.action)).toEqual(["ec2:ModifyVpnConnection", "ec2:CreateTags"]);
+    });
+  });
+
+  it("a record gets another name, and its Ref is \"The name of the record\"", () => {
+    const zone = (name: string) => `Resources:
+  Vpc: { Type: AWS::EC2::VPC, Properties: { CidrBlock: 10.0.0.0/16 } }
+  Zone: { Type: AWS::Route53::HostedZone, Properties: { Name: corp.internal, VPCs: [{ VPCId: !Ref Vpc, VPCRegion: eu-west-2 }] } }
+  Record: { Type: AWS::Route53::RecordSet, Properties: { HostedZoneId: !Ref Zone, Name: ${name}, Type: A, TTL: 60, ResourceRecords: [10.0.0.9] } }
+Outputs:
+  Name: { Value: !Ref Record }
+`;
+    const before = create(zone("web.corp.internal")), t = updated(before, zone("app.corp.internal"));
+    expect(brief(compare(before, zone("app.corp.internal")))).toEqual(["Record Modify False"]);
+    expect(t.hostedZones).toEqual([{ ...before.hostedZones[0], records: [{ ...before.hostedZones[0].records[0], name: "app.corp.internal" }] }]);
+    expect([physical(t).Record, last(t).outputs]).toEqual(["app.corp.internal", [{ key: "Name", value: "app.corp.internal" }]]);
+    expect(news(t).filter((x) => x.includes("DELETE"))).toEqual([]);
+    expect(rest(ok(aws.deleteStack(t, last(t).id)).t)).toEqual(aws.emptyTopology());
+  });
+
+  it("\"You can't modify the entries and the size of a prefix list at the same time\"", () => {
+    const list = (most: number, ...cidrs: string[]) => `Resources:\n  List: { Type: AWS::EC2::PrefixList, Properties: { PrefixListName: offices, AddressFamily: IPv4, MaxEntries: ${most}, Entries: [${cidrs.map((c) => `{ Cidr: ${c} }`).join()}] } }\n`;
+    const before = create(list(1, "192.0.2.0/24")), both = list(2, "192.0.2.0/24", "198.51.100.0/24"), n = ok(update(before, both)).t;
+    expect(last(n).status).toBe("UPDATE_ROLLBACK_COMPLETE");
+    expect(rest(n)).toEqual(rest(before));
+    const bigger = updated(n, list(2, "192.0.2.0/24")), t = updated(bigger, both);
+    expect([before, bigger, t].map((x) => [x.prefixLists[0].maxEntries, x.prefixLists[0].entries.length, x.prefixLists[0].version])).toEqual([[1, 1, 1], [2, 1, 1], [2, 2, 2]]);
+  });
+
   it("InstanceType stays an update in place, with a note", () => {
     const t = updated(create(NET()), NET().replace("ImageId: ami-ubuntu", "InstanceType: m5.large, ImageId: ami-ubuntu"));
     expect(last(t).notes.join()).toMatch(/Server: AWS restarts the instance for this change, or replaces it/);
@@ -457,6 +539,12 @@ describe("the table of what a change needs", () => {
       ["VPCGatewayAttachment", "VpcId", "Always"], ["VPCGatewayAttachment", "InternetGatewayId", "Never"], ["TransitGatewayRouteTable", "Tags", "Never"], ["TransitGatewayVpcAttachment", "SubnetIds", "Always"], ["EIP", "Domain", "Never"], ["NatGateway", "AllocationId", "Always"],
     ]) expect([type, property, recreation(`AWS::EC2::${type}`, property)]).toEqual([type, property, to]);
     expect(["Port", "HealthCheckPath"].map((p) => recreation("AWS::ElasticLoadBalancingV2::TargetGroup", p))).toEqual(["Always", "Never"]);
+    // Read on 2026-12-30 for step 8.3c. "Some interruptions" is Conditionally.
+    for (const [type, property, to] of [
+      ["EC2::VPNConnection", "CustomerGatewayId VpnGatewayId TransitGatewayId VpnTunnelOptionsSpecifications Tags", "Never"], ["EC2::VPNConnection", "StaticRoutesOnly Type LocalIpv4NetworkCidr", "Always"], ["EC2::VPCPeeringConnection", "PeerRoleArn VpcPeeringConnectionOptions", "Never"], ["EC2::VPCPeeringConnection", "VpcId PeerVpcId PeerOwnerId", "Always"],
+      ["Route53::RecordSet", "Name Type TTL", "Never"], ["Route53::RecordSet", "HostedZoneId HostedZoneName", "Always"], ["ElasticLoadBalancingV2::Listener", "SslPolicy", "Conditionally"], ["DirectConnect::PrivateVirtualInterface", "BgpPeers ConnectionId Mtu", "Conditionally"], ["DirectConnect::TransitVirtualInterface", "BgpPeers ConnectionId Mtu", "Conditionally"],
+      ["DirectConnect::PrivateVirtualInterface", "Vlan VirtualGatewayId", "Always"], ["NetworkFirewall::Firewall", "FirewallName VpcId VpcEndpoint", "Always"], ["NetworkFirewall::Firewall", "SubnetMappings FirewallPolicyArn", "Never"], ["IAM::User", "Path", "Never"], ["IAM::Role", "Path RoleName", "Always"],
+    ]) for (const p of property.split(" ")) expect([type, p, recreation(`AWS::${type}`, p)]).toEqual([type, p, to]);
     expect(["Scheme", "Subnets"].map((p) => recreation("AWS::ElasticLoadBalancingV2::LoadBalancer", p))).toEqual(["Always", "Never"]);
   });
 });

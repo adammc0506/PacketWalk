@@ -12,7 +12,9 @@ import { setEndpointSubnets } from "./interfaceEndpoints";
 import { setLoadBalancerSubnets } from "./loadBalancers";
 import { associateFirewallPolicy, setFirewallSubnets } from "./networkFirewall";
 import { deleteResource } from "./stackDeletion";
+import { resizePrefixList } from "./prefixLists";
 import type { AwsTopology, StackResource } from "./topology";
+import { modifyVpnConnection } from "./vpn";
 import type { YamlNode } from "../shared/yaml";
 
 type Value = unknown;
@@ -131,16 +133,20 @@ export function attributesNow(m: Made): Attributes {
 }
 
 /**
- * Changes a resource from its old properties to new ones, in `s`. `changed`: which ones differ. Gives the properties that nobody read, and the attributes it has afterwards.
+ * Changes a resource from its old properties to new ones, in `s`. `changed`: which ones differ. Gives the properties that nobody read, and the attributes and the Ref it has afterwards.
+ * The Ref stays, except a record's, which is "The name of the record": https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-route53-recordset.html
  */
-export function updateInPlace(s: Stack, r: StackResource, item: TemplateResource, handler: Handler, properties: YamlNode, changed: string[]): { unread: string[]; attributes: Attributes } {
+export function updateInPlace(s: Stack, r: StackResource, item: TemplateResource, handler: Handler, properties: YamlNode, changed: string[]): { unread: string[]; attributes: Attributes; ref: string } {
   const base = without(s.t, r), asked = JSON.stringify([r.properties, toJson(properties)]), given = (id: string) => asked.includes(JSON.stringify(id));
   if (r.id && !isThere(s.t, r.id)) throw new Refused(`NotFound: ${r.physicalId} isn't there any more. It was deleted outside the stack.`);
+  const record = r.type === "AWS::Route53::RecordSet";
+  // "You can't modify the entries and the size of a prefix list at the same time": https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-prefixlist.html
+  if (r.type === "AWS::EC2::PrefixList" && changed.includes("Entries") && changed.includes("MaxEntries")) throw new Refused("InvalidParameterCombination: You can't change the entries and the size of a prefix list at the same time. Change one of them first, and the other in a second update.");
   const make = (node: YamlNode, notes: Set<string>) => {
     const own = Object.assign(new Stack(s.where, s.named), { t: base, notes, account: s.account, live: true, aside: true, byArn: new Map(s.byArn), controls: new Set(s.controls) }), p = new Properties(nodeSource(node, (n) => n), item.line);
-    const done = handler(own, p, item), from = done.id ?? done.ref, to = r.id ?? r.physicalId;
+    const done = handler(own, p, item), from = done.id ?? done.ref, to = record ? from : r.id ?? r.physicalId;
     const name = <T>(x: T): T => (from && from !== to ? (renamed(x, from, to) as T) : x);
-    return { t: name({ ...own.t, whole: undefined }), attributes: name(attributesNow(done)), unread: p.unread() };
+    return { t: name({ ...own.t, whole: undefined }), attributes: name(attributesNow(done)), unread: p.unread(), ref: record ? done.ref : r.physicalId };
   };
   const [was, now] = alike(() => make(fromJson(r.properties, item.line), new Set()), () => make(properties, s.notes));
 
@@ -152,10 +158,19 @@ export function updateInPlace(s: Stack, r: StackResource, item: TemplateResource
   const repository = r.type === "AWS::CodeCommit::Repository" && now.t.repositories.find((x) => x.id === r.id), pipeline = r.type === "AWS::CodePipeline::Pipeline" && now.t.pipelines.find((x) => x.id === r.id);
   if (repository && changed.some((k) => k !== "Tags")) s.act((t) => updateRepository(t, r.id!, repository));
   if (pipeline && changed.some((k) => k !== "Tags")) s.act((t) => updatePipeline(t, r.id!, pipeline));
+  if (r.type === "AWS::EC2::PrefixList" && changed.includes("MaxEntries")) s.act((t) => resizePrefixList(t, r.id!, now.t.prefixLists.find((x) => x.id === r.id)!.maxEntries));
+  const moved = r.type === "AWS::EC2::VPNConnection" && changed.some((k) => ["CustomerGatewayId", "VpnGatewayId", "TransitGatewayId"].includes(k)) && now.t.vpnConnections.find((x) => x.id === r.id);
+  if (moved) {
+    s.act((t) => modifyVpnConnection(t, r.id!, moved));
+    // The action did all of it, the attachment to a transit gateway too. Only the tags are left.
+    was.t = { ...now.t, vpnConnections: now.t.vpnConnections.map((x) => (x.id === r.id ? { ...x, tags: was.t.vpnConnections.find((y) => y.id === r.id)!.tags } : x)) };
+  }
   const old = (repository || pipeline) && { ...was.t, repositories: was.t.repositories.map((x) => (repository && x.id === r.id ? { ...repository, tags: x.tags } : x)), pipelines: was.t.pipelines.map((x) => (pipeline && x.id === r.id ? { ...pipeline, tags: x.tags } : x)) };
   const { whole, ...mine } = s.t, there = subnets ? (s.t[subnets.list] as { id: string; interfaces?: unknown }[]).find((x) => x.id === r.id)?.interfaces : undefined;
   let t = merge(mine, old || was.t, now.t, given) as AwsTopology;
   if (there) t = { ...t, [subnets.list]: (t[subnets.list] as { id: string }[]).map((x) => (x.id === r.id ? { ...x, interfaces: there } : x)) };
+  // A change of the entries makes a new version: see `setPrefixListEntries`.
+  if (r.type === "AWS::EC2::PrefixList" && changed.includes("Entries")) t = { ...t, prefixLists: t.prefixLists.map((x) => (x.id === r.id ? { ...x, version: x.version + 1 } : x)) };
   s.t = { ...t, ...(whole ? { whole } : {}) };
-  return { unread: now.unread, attributes: merge(r.attributes ?? {}, was.attributes, now.attributes, given) as Attributes };
+  return { ref: now.ref, unread: now.unread, attributes: merge(r.attributes ?? {}, was.attributes, now.attributes, given) as Attributes };
 }

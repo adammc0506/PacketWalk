@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 8.3c by run-bf3307 at 2026-12-30T20:42:40Z
+Claim: none
 
 ## Claiming a step
 
@@ -243,7 +243,9 @@ Vendor docs, for every step:
 - [x] **8.3a Pipeline.** (8.3 was split.) A CodeCommit repository and a CodePipeline pipeline with source, change set, manual approval and deploy stages, running under a service role and passing CloudFormation another one, with a gallery network.
 - [x] **8.3b Repositories and pipelines in the exports.** `AWS::CodeCommit::Repository` and `AWS::CodePipeline::Pipeline` (with the artifact bucket and the permissions for it that a real one needs) in CloudFormation, the same in Terraform, and both imports. A stack type needs its lines in `stackDeletion.ts`, `updateBehaviors.ts` and `drift.ts`.
   Done when: the gallery's pipeline survives export and import in both formats. Then take away the hint on the export page ("aren't in the export yet").
-- [ ] **8.3c Correctness review.** The review that ends milestone 8 (see "Vendor docs", point 5): IAM, Organizations, RAM, imports, stacks, change sets, drift and pipelines. 8.2b's notes say which property tables weren't compared page by page.
+- [x] **8.3c Correctness review, first part.** (8.3c was split.) What a changed property does to a resource of a stack, compared page by page (`updateBehaviors.ts`), and how policies are evaluated: IAM, SCPs, trust policies and their quotas.
+- [ ] **8.3d Correctness review, the rest.** This ends milestone 8 (see "Vendor docs", point 5): the Organizations, RAM and pipeline actions, stack deletion and drift, both imports, and the types and pages that 8.3c's notes list as not compared.
+  Done when: the notes list the pages compared, and what's still open.
 
 ### Finish
 
@@ -978,3 +980,17 @@ In `walk.ts`: `overLink`, `overVif`, `vifDown`, `knownBy`, `oneSite`, and `devic
 - **Terraform's own pages couldn't be opened** (the registry needs JavaScript, GitHub was rate limited). Argument names come from the provider's schema for 6.25.0, in the npm package @cdktf/provider-aws, and from docs.w3cub.com's copy of the two pages, which is older. 8.3c can compare them with the pages.
 - Not settled by the docs, so our choice: the names of the policy and of the artifact (SourceOutput, as in an example). The condition on aws:ResourceAccount in AWS's default policy is left out, because PacketWalk doesn't simulate that key.
 - Left out of an import, with a note: other providers and action modes, ParameterOverrides, roles and Regions of an action, triggers, disabled transitions, QUEUED and PARALLEL, branches other than main. Not simulated: `Code` of a repository, clone URLs, RestartExecutionOnUpdate, the pipeline's attribute Version. An EventBridge rule isn't exported: the pipelines poll, which is CodePipeline's default.
+
+**8.3c Correctness review, first part (2026-12-30).** Engine: `updateBehaviors.ts`, `inPlace.ts`, `changeSets.ts`, `modifyVpnConnection` in `vpn.ts`, `ec2:ModifyVpnConnection` in `iamActions.ts`. Tests: `changeSets.test.ts`, only additions. No new state, no new pages.
+- Fixed, VPN connections in a stack: another customer gateway, virtual private gateway or transit gateway, or other tunnel options, change the connection in place ("No interruption"). It was replaced, and got new tunnel addresses. By API_ModifyVpnConnection the addresses stay, and moving to a transit gateway fails while there are static routes. Only stacks use the action: the VPN page has no form for it.
+- Fixed, records: a new Name is an update in place, and `Ref` follows it ("The name of the record"). The general page says that an update in place keeps the physical ID; for a record we follow the type's own page.
+- Fixed, peering connections: PeerRoleArn doesn't need a replacement. Fixed, prefix lists: "You can't modify the entries and the size of a prefix list at the same time", so such an update fails and is rolled back; and new entries from a stack make a new version of the list, as on its page in PacketWalk.
+- Fixed, change sets: "Some interruptions" on a page is Conditional, as for InstanceType. That was missing for SslPolicy of a listener, and for BgpPeers, ConnectionId, EnableSiteLink and Mtu of both kinds of virtual interface.
+- Read and right as it is: the order of evaluation and the message for each layer (`judge`, `evaluatePolicies`), both sides of a cross-account request, trust policies, the quotas of IAM and Organizations, SCP syntax.
+- The docs disagree: Access Analyzer's page says an SCP's action can have * only at its end, and the SCP syntax page, which names both * and ?, no longer says so. Both are let through, as before. The syntax page still says that an Allow can only have * as its Resource, while its table lists Resource and NotResource for Allow: as in 7.2a.
+- Pages compared (docs.aws.amazon.com), CloudFormation TemplateReference, aws-resource-: ec2- vpnconnection, transitgateway, gatewayroutetableassociation, dhcpoptions, customergateway, vpcendpoint, transitgatewayroute, vpcpeeringconnection, vpngateway, networkaclentry, subnetnetworkaclassociation, prefixlist, routetable, vpnconnectionroute, vpngatewayroutepropagation, vpccidrblock, transitgatewayroutetableassociation, securitygroupegress;
+  networkfirewall- firewall, rulegroup, firewallpolicy; directconnect- privatevirtualinterface, transitvirtualinterface, directconnectgatewayassociation; route53resolver- resolverendpoint, resolverruleassociation; organizations- organization, organizationalunit, policy; ram-resourceshare; iam- role, user, managedpolicy; wafv2- ipset, webacl, webaclassociation; route53- hostedzone, recordset; elasticloadbalancingv2- listener, listenerrule; s3-bucketpolicy.
+  Also EC2 API_ModifyVpnConnection; IAM reference_policies_evaluation-logic_policy-eval-denyallow, reference_policies_evaluation-logic-cross-account, reference_iam-quotas, access-analyzer-reference-policy-checks (its first 100,000 characters); Organizations orgs_manage_policies_scps_syntax, orgs_reference_limits; Service Authorization Reference list_amazonec2 (that action's row). From copies up to three months old.
+- **For 8.3d, not compared:** the update tables of ec2 vpcdhcpoptionsassociation, networkacl, internetgateway and transitgatewayroutetablepropagation, s3-bucket, both CloudFront types, DirectConnect's Connection and DirectConnectGateway; TransparentFilteringNatScope of a firewall, which AWS's schema has and the page (a copy from October) doesn't;
+  the pages of 7.2a to 7.2c about actions, those of 7.3, 8.1a, 8.1b (the provider's pages), 8.2a, 8.2c, 8.3a and 8.3b, and the list of pages at the end of 6.2c's notes.
+- **WebFetch only opens what a WebSearch in the same run returned.** A URL from this file, or from an answer about a page, asks someone for permission and costs five minutes when nobody is there. A search that names four or five types returns most of their pages.

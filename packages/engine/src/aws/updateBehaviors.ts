@@ -1,7 +1,8 @@
 // What changing a property does to a resource of a stack: "Update requires" on each type's page, such as https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-vpc.html
 // The table comes from AWS's CloudFormation resource specification (https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-resource-specification-format.html, UpdateType) and its newer resource schemas (createOnlyProperties: https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-schema.html), read on 2026-12-30, which agree on it.
-// Compared with their pages: Instance, VPC, Subnet, SecurityGroup, SecurityGroupIngress, Route, SubnetRouteTableAssociation, VPCGatewayAttachment, EIP, NatGateway, TransitGatewayRouteTable, TransitGatewayVpcAttachment, TargetGroup, LoadBalancer, ResolverRule, Account, Repository and Pipeline.
-// Where they differ the page counts: Tags of a TransitGatewayRouteTable and Domain of an EIP need "No interruption" there.
+// Compared with their pages: all types but InternetGateway, NetworkAcl, VPCDHCPOptionsAssociation, TransitGatewayRouteTablePropagation, S3's Bucket, both of CloudFront, and DirectConnect's Connection and DirectConnectGateway.
+// Where they differ the page counts. "No interruption" there: Tags of a TransitGatewayRouteTable, Domain of an EIP, the two gateways, the customer gateway and the tunnel options of a VPNConnection, PeerRoleArn of a VPCPeeringConnection, and Name of a RecordSet.
+// "Some interruptions" is `conditionally` here. That's what InstanceType has on its page, and its change is RequiresRecreation "Conditionally" in AWS's example: https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-samples.html
 
 /** RequiresRecreation: https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_ResourceTargetDefinition.html */
 export type Recreation = "Never" | "Conditionally" | "Always";
@@ -29,10 +30,10 @@ const BEHAVIORS: Record<string, { always: string; conditionally?: string }> = {
   "AWS::EC2::PrefixList": { always: "" },
   "AWS::EC2::DHCPOptions": { always: "DomainName DomainNameServers Ipv6AddressPreferredLeaseTime NetbiosNameServers NetbiosNodeType NtpServers" },
   "AWS::EC2::VPCDHCPOptionsAssociation": { always: "DhcpOptionsId VpcId" },
-  "AWS::EC2::VPCPeeringConnection": { always: "PeerOwnerId PeerRegion PeerRoleArn PeerVpcId VpcId" },
+  "AWS::EC2::VPCPeeringConnection": { always: "PeerOwnerId PeerRegion PeerVpcId VpcId" },
   "AWS::EC2::CustomerGateway": { always: "BgpAsn BgpAsnExtended CertificateArn DeviceName IpAddress Type" },
   "AWS::EC2::VPNGateway": { always: "AmazonSideAsn Type" },
-  "AWS::EC2::VPNConnection": { always: "CustomerGatewayId EnableAcceleration LocalIpv4NetworkCidr LocalIpv6NetworkCidr OutsideIpAddressType PreSharedKeyStorage RemoteIpv4NetworkCidr RemoteIpv6NetworkCidr StaticRoutesOnly TransitGatewayId TransportTransitGatewayAttachmentId TunnelInsideIpVersion Type VpnConcentratorId VpnGatewayId VpnTunnelOptionsSpecifications" },
+  "AWS::EC2::VPNConnection": { always: "EnableAcceleration LocalIpv4NetworkCidr LocalIpv6NetworkCidr OutsideIpAddressType PreSharedKeyStorage RemoteIpv4NetworkCidr RemoteIpv6NetworkCidr StaticRoutesOnly TransportTransitGatewayAttachmentId TunnelInsideIpVersion Type VpnConcentratorId" },
   "AWS::EC2::VPNConnectionRoute": { always: "DestinationCidrBlock VpnConnectionId" },
   "AWS::EC2::VPNGatewayRoutePropagation": { always: "" },
   "AWS::EC2::TransitGateway": { always: "AmazonSideAsn MulticastSupport" },
@@ -46,7 +47,7 @@ const BEHAVIORS: Record<string, { always: string; conditionally?: string }> = {
   // ---- ElasticLoadBalancingV2
   "AWS::ElasticLoadBalancingV2::TargetGroup": { always: "IpAddressType Name Port Protocol ProtocolVersion QuicCidEncryptionEnabled TargetType VpcId" },
   "AWS::ElasticLoadBalancingV2::LoadBalancer": { always: "Name Scheme Type" },
-  "AWS::ElasticLoadBalancingV2::Listener": { always: "LoadBalancerArn" },
+  "AWS::ElasticLoadBalancingV2::Listener": { always: "LoadBalancerArn", conditionally: "SslPolicy" },
   "AWS::ElasticLoadBalancingV2::ListenerRule": { always: "ListenerArn" },
   // ---- CloudFront
   "AWS::CloudFront::OriginAccessControl": { always: "" },
@@ -56,7 +57,7 @@ const BEHAVIORS: Record<string, { always: string; conditionally?: string }> = {
   "AWS::S3::BucketPolicy": { always: "Bucket" },
   // ---- Route53
   "AWS::Route53::HostedZone": { always: "DelegationSetId Name" },
-  "AWS::Route53::RecordSet": { always: "HostedZoneId HostedZoneName Name" },
+  "AWS::Route53::RecordSet": { always: "HostedZoneId HostedZoneName" },
   // ---- Route53Resolver
   "AWS::Route53Resolver::ResolverEndpoint": { always: "Direction OutpostArn PreferredInstanceType SecurityGroupIds" },
   "AWS::Route53Resolver::ResolverRule": { always: "RuleType", conditionally: "DomainName" },
@@ -65,12 +66,12 @@ const BEHAVIORS: Record<string, { always: string; conditionally?: string }> = {
   "AWS::DirectConnect::Connection": { always: "Bandwidth Location ProviderName RequestMACSec" },
   "AWS::DirectConnect::DirectConnectGateway": { always: "AmazonSideAsn" },
   "AWS::DirectConnect::DirectConnectGatewayAssociation": { always: "AcceptDirectConnectGatewayAssociationProposalRoleArn AssociatedGatewayId DirectConnectGatewayId" },
-  "AWS::DirectConnect::PrivateVirtualInterface": { always: "AllocatePrivateVirtualInterfaceRoleArn DirectConnectGatewayId VirtualGatewayId Vlan" },
-  "AWS::DirectConnect::TransitVirtualInterface": { always: "AllocateTransitVirtualInterfaceRoleArn DirectConnectGatewayId Vlan" },
+  "AWS::DirectConnect::PrivateVirtualInterface": { always: "AllocatePrivateVirtualInterfaceRoleArn DirectConnectGatewayId VirtualGatewayId Vlan", conditionally: "BgpPeers ConnectionId EnableSiteLink Mtu" },
+  "AWS::DirectConnect::TransitVirtualInterface": { always: "AllocateTransitVirtualInterfaceRoleArn DirectConnectGatewayId Vlan", conditionally: "BgpPeers ConnectionId EnableSiteLink Mtu" },
   // ---- NetworkFirewall
   "AWS::NetworkFirewall::RuleGroup": { always: "Capacity RuleGroupName Type" },
   "AWS::NetworkFirewall::FirewallPolicy": { always: "FirewallPolicyName" },
-  "AWS::NetworkFirewall::Firewall": { always: "FirewallName NoSourcePreservation TransparentFilteringNatScope VpcId" },
+  "AWS::NetworkFirewall::Firewall": { always: "FirewallName NatGatewayMappings NoSourcePreservation TransparentFilteringNatScope VpcEndpoint VpcId" },
   // ---- IAM
   "AWS::IAM::ManagedPolicy": { always: "Description ManagedPolicyName Path" },
   "AWS::IAM::User": { always: "UserName" },

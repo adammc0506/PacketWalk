@@ -263,6 +263,30 @@ export function deleteVpnConnection(t: AwsTopology, id: string): Result {
   return { topology: { ...withoutVpnAttachment(t, id), vpnConnections: t.vpnConnections.filter((c) => c.id !== id) } };
 }
 
+/**
+ * ModifyVpnConnection: another customer gateway, virtual private gateway or transit gateway, https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyVpnConnection.html
+ * - All four ways between the two kinds of gateway are there. From a virtual private gateway with static routes to a transit gateway, "You must delete the static routes before you migrate to the new gateway".
+ * - "the VPN endpoint's IP addresses on the AWS side and the tunnel options remain intact". It's unavailable "for a brief period", which takes no time here.
+ * - The new gateway takes it by the same rules as a new connection. PacketWalk: with another customer gateway the tunnels are down, because that's another device, which has to be configured first.
+ */
+export function modifyVpnConnection(t: AwsTopology, id: string, input: Pick<VpnConnectionInput, "customerGatewayId" | "vpnGatewayId" | "transitGatewayId">): Result {
+  const c = t.vpnConnections.find((x) => x.id === id);
+  if (!c) return noVpnConnection(id);
+  if (input.transitGatewayId && c.vpnGatewayId && c.staticRoutes.length) return refuse("IncorrectState", `${id} has static routes. Delete them before you move it to a transit gateway, and add them to the transit gateway's route table afterwards.`);
+  const base = deleteVpnConnection(t, id);
+  if (base.error) return base;
+  const made = createVpnConnection(base.topology, { ...input, staticRoutesOnly: c.staticRoutesOnly, staticRoutes: c.staticRoutes });
+  if (made.error) return made;
+  const { customerGatewayId, vpnGatewayId, transitGatewayId, deviceRoutes } = made.topology.vpnConnections.find((x) => x.id === made.id)!, sameDevice = customerGatewayId === c.customerGatewayId;
+  const { vpnGatewayId: _vgw, transitGatewayId: _tgw, ...rest } = c;
+  const next: VpnConnection = { ...rest, customerGatewayId, ...(transitGatewayId ? { transitGatewayId } : { vpnGatewayId }), ...(sameDevice ? {} : { deviceRoutes, tunnels: c.tunnels.map((n) => ({ ...n, up: false })) as VpnConnection["tunnels"] }) };
+  const vpnConnections = t.vpnConnections.map((x) => (x.id === id ? next : x)), tgw = t.transitGateways.find((g) => g.id === transitGatewayId);
+  // On the same transit gateway, its attachment stays what it is.
+  if (transitGatewayId === c.transitGatewayId) return { topology: { ...t, vpnConnections }, id };
+  const moved = { ...withoutVpnAttachment(t, id), vpnConnections };
+  return { topology: tgw ? withVpnAttachment(moved, tgw, id) : moved, id };
+}
+
 /** "Static IP prefixes". InvalidVpnConnection.InvalidType: "The specified VPN connection does not support static routes" (errors-overview.html, EC2 API reference). */
 export function setVpnStaticRoutes(t: AwsTopology, id: string, cidrs: string[]): Result {
   const c = t.vpnConnections.find((x) => x.id === id);
