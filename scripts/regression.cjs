@@ -1392,6 +1392,26 @@ async function awsLabs(browser) {
       async () => { await actAs("shop-prod"); await newVpc("10.30.0.0/16"); },
       async () => { await type("curl https://checkip.amazonaws.com"); check(await until(async () => (await main.locator('.term [role="log"]').innerText()).includes("203.0.113.20")), label("shop-1 leaves from the network account's NAT gateway")); },
     ],
+    "The change set wants to replace the VPC": [
+      async () => { check((await main.innerText()).includes("Replaced, and the old one is deleted"), label("the change set says that the VPC is replaced")); },
+      () => button("Delete change set").click(),
+      async () => {
+        await button("Update").click();
+        const box = main.locator("#stack-template");
+        await box.fill(`${await box.inputValue()}  MoreRoom: { Type: AWS::EC2::VPCCidrBlock, Properties: { VpcId: !Ref Vpc, CidrBlock: 10.50.1.0/24 } }\n  BatchSubnet: { Type: AWS::EC2::Subnet, DependsOn: MoreRoom, Properties: { VpcId: !Ref Vpc, AvailabilityZone: eu-west-2a, CidrBlock: 10.50.1.0/25 } }\n`);
+        await button("Create change set").click();
+      },
+      () => button("Execute change set").click(),
+      () => type("nc -zv 10.50.0.140 5432"),
+      async () => { await button("Detect drift").click(); check(await until(async () => (await main.innerText()).includes("AppGroup: drift details")), label("drift detection finds the rule that was added by hand")); },
+      async () => {
+        await button("Delete rule 2").click();
+        await go(s, "#/aws/stacks");
+        await main.locator("tbody a", { hasText: "orders" }).click();
+        await button("Detect drift").click();
+        check(await until(async () => (await main.innerText()).includes("Stack drift status: IN_SYNC")), label("and nothing any more once it's gone"));
+      },
+    ],
     "The branch can't reach the VPC": [
       () => submit("Test connection"),
       () => {},
@@ -1408,7 +1428,7 @@ async function awsLabs(browser) {
     ],
   };
   /** Subnets in each lab's network and each gallery template: two, unless it's listed here. */
-  const SUBNETS = { "An SCP blocks the new VPC": 1, "Landing zone with seven accounts": 0, "Every target is unhealthy behind the ALB": 4, "Web servers behind an Application Load Balancer": 4, "Peer two VPCs": 3, "The VPC can't resolve on-premises names": 3, "Names from another network's DNS server": 3, "Three VPCs, two peering connections": 3, "Keep dev apart from prod": 3, "Dev and prod apart, with shared services": 3, "Inspect traffic between VPCs": 6, "Traffic between VPCs through a firewall": 6, "The branch can't reach the VPC": 1, "A branch over a Site-to-Site VPN": 1, "Direct Connect with a VPN as backup": 1, "Direct Connect to many VPCs": 2 };
+  const SUBNETS = { "The change set wants to replace the VPC": 3, "A network made by a CloudFormation stack": 3, "An SCP blocks the new VPC": 1, "Landing zone with seven accounts": 0, "Every target is unhealthy behind the ALB": 4, "Web servers behind an Application Load Balancer": 4, "Peer two VPCs": 3, "The VPC can't resolve on-premises names": 3, "Names from another network's DNS server": 3, "Three VPCs, two peering connections": 3, "Keep dev apart from prod": 3, "Dev and prod apart, with shared services": 3, "Inspect traffic between VPCs": 6, "Traffic between VPCs through a firewall": 6, "The branch can't reach the VPC": 1, "A branch over a Site-to-Site VPN": 1, "Direct Connect with a VPN as backup": 1, "Direct Connect to many VPCs": 2 };
   check(JSON.stringify(Object.keys(PLAY)) === JSON.stringify(expected.awsLabs), label("every lab is played"));
   await go(s, "#/aws");
   for (const [n, title] of expected.awsLabs.entries()) {
@@ -3968,6 +3988,26 @@ async function awsStacks(browser) {
   await tab(web, "info");
   await shows("UPDATE_COMPLETE", "a direct update works");
 
+  // Drift: nothing at first, then a tag changed by hand and an instance that's gone.
+  await tab(web, "drifts");
+  await shows("Choose Detect drift to look", "nobody has looked for drift yet");
+  await button("Detect drift").click();
+  await shows("Stack drift status: IN_SYNC", "nothing has drifted");
+  check((await main.locator("tbody tr", { hasText: "AWS::EC2::VPCGatewayAttachment" }).innerText()).includes("NOT_CHECKED"), label("a type without drift detection isn't checked"));
+  await main.locator("tbody tr", { hasText: "PublicSubnet" }).locator("a").click();
+  await main.getByRole("link", { name: "Tags", exact: true }).click();
+  await main.locator("form input").nth(1).fill("by-hand");
+  await main.locator('form button[type="submit"]').first().click();
+  await tab(web, "drifts");
+  await shows("Stack drift status: IN_SYNC", "the result stays until it's asked for again");
+  await button("Detect drift for PublicSubnet").click();
+  await shows("Stack drift status: DRIFTED", "one resource that has drifted is enough");
+  await shows("/Tags/0/Value", "with the property");
+  await shows("by-hand", "and what it is now");
+  await shot("stack-drift");
+  await go(s, "#/aws/stacks");
+  await shows("DRIFTED", "the list says so too");
+
   await tab(web, "info");
   await button("Activate termination protection").click();
   await shows("Activated", "termination protection goes on");
@@ -4011,8 +4051,10 @@ async function awsStacks(browser) {
   await cidr.fill("10.23.0.0/16");
   await button("Create change set").click();
   await shows("Replaced", "a change set to look at on a phone");
+  await button("Detect drift").click();
+  await shows("Stack drift status: IN_SYNC", "and drifts");
   await s.page.setViewportSize({ width: 375, height: 667 });
-  for (const at of ["#/aws/stacks", `#/aws/stacks/${broken}/events`, `#/aws/stacks/${broken}/resources`, `#/aws/stacks/${broken}/template`, `#/aws/stacks/${kept}/changesets`]) {
+  for (const at of ["#/aws/stacks", `#/aws/stacks/${broken}/events`, `#/aws/stacks/${broken}/resources`, `#/aws/stacks/${broken}/template`, `#/aws/stacks/${kept}/changesets`, `#/aws/stacks/${kept}/drifts`]) {
     await go(s, at);
     if (at === "#/aws/stacks") await button("Create stack").click();
     check(await s.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), label(`${at.split("/")[4] ?? "the form"} fits a phone`));

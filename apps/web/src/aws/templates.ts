@@ -542,3 +542,110 @@ function landingZone(centralAt: string): aws.AwsTopology {
 /** The policy is attached to the root, so it also stops the account whose job it is to build networks. */
 export const scpLab = () => landingZone(LANDING_ZONE_IDS.root);
 export const landingZoneTemplate = () => landingZone(LANDING_ZONE_IDS.workloads);
+
+// ---- A stack that needs more room
+
+/** Two subnets fill the whole VPC. The parameter is how someone thinks the VPC can grow. */
+const ORDERS_STACK = `AWSTemplateFormatVersion: "2010-09-09"
+Description: The network of the orders service
+Parameters:
+  VpcCidr:
+    Type: String
+    Default: 10.50.0.0/24
+    Description: The addresses of the VPC
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      Tags:
+        - { Key: Name, Value: orders }
+  AppSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: eu-west-2a
+      CidrBlock: 10.50.0.0/25
+      Tags:
+        - { Key: Name, Value: orders-app }
+  DataSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: eu-west-2b
+      CidrBlock: 10.50.0.128/25
+      Tags:
+        - { Key: Name, Value: orders-data }
+  AppGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: orders-app
+      GroupDescription: HTTPS from our own networks
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 10.0.0.0/8 }
+  AppServer:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: "{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}"
+      InstanceType: t3.micro
+      SubnetId: !Ref AppSubnet
+      SecurityGroupIds: [!Ref AppGroup]
+      Tags:
+        - { Key: Name, Value: orders-1 }
+  DataGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: orders-data
+      GroupDescription: PostgreSQL from orders-app
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 5432, ToPort: 5432, SourceSecurityGroupId: !Ref AppGroup }
+  DataServer:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: "{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}"
+      InstanceType: t3.micro
+      SubnetId: !Ref DataSubnet
+      PrivateIpAddress: 10.50.0.140
+      SecurityGroupIds: [!Ref DataGroup]
+      Tags:
+        - { Key: Name, Value: orders-db-1 }
+`;
+/** What the lab asks for: a second block, and a subnet in it. */
+export const MORE_ROOM = [
+  "MoreRoom: { Type: AWS::EC2::VPCCidrBlock, Properties: { VpcId: !Ref Vpc, CidrBlock: 10.50.1.0/24 } }",
+  "BatchSubnet: { Type: AWS::EC2::Subnet, DependsOn: MoreRoom, Properties: { VpcId: !Ref Vpc, AvailabilityZone: eu-west-2a, CidrBlock: 10.50.1.0/25 } }",
+] as const;
+export const ORDERS_WITH_ROOM = `${ORDERS_STACK}${MORE_ROOM.map((x) => `  ${x}\n`).join("")}`;
+
+/** A stack makes up the ids of its resources. With the same luck each time they're the same ones, so links and saves keep working. */
+function sameIds<T>(make: () => T): T {
+  const real = Math.random;
+  let seed = 20261230;
+  // The generator called mulberry32.
+  Math.random = () => { seed = (seed + 0x6d2b79f5) | 0; let x = Math.imul(seed ^ (seed >>> 15), 1 | seed); x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x; return ((x ^ (x >>> 14)) >>> 0) / 4294967296; };
+  try { return make(); } finally { Math.random = real; }
+}
+const done = (r: aws.Result): aws.AwsTopology => { if (r.error) throw new Error(`${r.error.code}: ${r.error.message}`); return r.topology; };
+
+/** The stack `orders`, a rule that somebody added by hand, and a change set that makes room by replacing the VPC. */
+export const changeSetLab = (): aws.AwsTopology => sameIds(() => {
+  let t = done(aws.createStack(aws.emptyTopology(), { name: "orders", template: ORDERS_STACK }));
+  t = { ...t, instances: t.instances.map((i) => ({ ...i, listening: [{ protocol: "tcp" as const, port: aws.nameOf(i) === "orders-1" ? 443 : 5432 }] })) };
+  const stack = t.stacks[0].id, group = t.securityGroups.find((g) => g.name === "orders-app")!.id;
+  t = done(aws.addSecurityGroupRule(t, group, "inbound", { protocol: "tcp", from: 22, to: 22, peer: { cidr: "0.0.0.0/0" }, description: "temporary" }));
+  return done(aws.createChangeSet(t, stack, { name: "make-room", description: "A bigger VPC, for the batch jobs", template: `${ORDERS_STACK}  ${MORE_ROOM[1].replace("DependsOn: MoreRoom, ", "")}\n`, parameters: { VpcCidr: "10.50.0.0/16" } }));
+});
+/** The same stack with a second block, and without the rule. */
+export const changeSetTemplate = (): aws.AwsTopology => sameIds(() => {
+  let t = changeSetLab();
+  const stack = t.stacks[0].id, group = t.securityGroups.find((g) => g.name === "orders-app")!;
+  t = done(aws.updateStack(t, stack, { template: ORDERS_WITH_ROOM }));
+  t = done(aws.deleteSecurityGroupRule(t, group.id, "inbound", group.inbound.find((r) => r.from === 22)!.id));
+  return done(aws.detectDrift(t, stack));
+});
+export const CHANGE_SET_LAB_IDS = (() => {
+  const t = changeSetLab(), of = (name: string) => t.stacks[0].resources.find((r) => r.logicalId === name)!.id!;
+  return { stack: t.stacks[0].id, vpc: of("Vpc"), app: of("AppSubnet"), group: of("AppGroup"), server: of("AppServer"), dbIp: "10.50.0.140" };
+})();

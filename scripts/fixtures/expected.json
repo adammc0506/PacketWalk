@@ -283,6 +283,7 @@
     "Keep dev apart from prod",
     "Inspect traffic between VPCs",
     "An SCP blocks the new VPC",
+    "The change set wants to replace the VPC",
     "The branch can't reach the VPC"
   ],
   "awsLabsWithoutPair": [
@@ -302,6 +303,7 @@
     "Direct Connect with a VPN as backup",
     "Direct Connect to many VPCs",
     "Landing zone with seven accounts",
+    "A network made by a CloudFormation stack",
     "Private subnet behind a network ACL"
   ],
   "awsMenu": [

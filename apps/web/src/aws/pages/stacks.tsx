@@ -1,5 +1,5 @@
 // CloudFormation stacks. Names and steps follow the console: https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-console-create-stack.html,
-// cfn-console-view-stack-data-resources.html (the tabs), cfn-console-delete-stack.html, using-cfn-updating-stacks-changesets-create.html and -view.html, same guide.
+// cfn-console-view-stack-data-resources.html (the tabs), cfn-console-delete-stack.html, using-cfn-updating-stacks-changesets-create.html and -view.html, detect-drift-stack.html and detect-drift-resource.html, same guide.
 import { useState, type ReactNode } from "react";
 import { aws } from "@packetwalk/engine";
 import { Equivalent } from "../../shared/equivalent";
@@ -13,6 +13,10 @@ import { AwsNotFound, Refusal, useAction } from "../ui";
 function State({ of }: { of: string }) {
   const kind = /FAILED|ROLLBACK/.test(of) ? "bad" : /^(CREATE|UPDATE)_COMPLETE$/.test(of) ? "good" : "neutral";
   return <span className={`status ${kind}`}>{of}</span>;
+}
+/** using-cfn-stack-drift.html, "Drift detection status codes". */
+function Drift({ of }: { of: aws.ResourceDrift["status"] | aws.StackDrift["status"] }) {
+  return <span className={`status ${of === "IN_SYNC" ? "good" : of === "NOT_CHECKED" || of === "UNKNOWN" ? "neutral" : "bad"}`}>{of}</span>;
 }
 /** view-stack-events.html, in short. */
 const MEANING: Record<aws.CfnStack["status"], string> = {
@@ -54,12 +58,12 @@ export function StacksPage() {
       {shown.length === 0 ? <Empty>{deleted ? "No deleted stacks." : <>No stacks{others ? " that aren't deleted" : " yet"}. Create one from a template: everything in it is made at once, in the right order, and deleted together.</>}</Empty> : (
         <div className="grid-wrap">
           <table className="grid">
-            <thead><tr><th>Stack name</th><th>Status</th><th>Resources</th><th>Description</th></tr></thead>
-            <tbody>{shown.map((s) => <tr key={s.id}><td><a href={awsHref("stacks", s.id)}>{s.name}</a></td><td><State of={s.status} /></td><td>{s.resources.length}</td><td>{s.description || "–"}</td></tr>)}</tbody>
+            <thead><tr><th>Stack name</th><th>Status</th><th>Drift status</th><th>Resources</th><th>Description</th></tr></thead>
+            <tbody>{shown.map((s) => <tr key={s.id}><td><a href={awsHref("stacks", s.id)}>{s.name}</a></td><td><State of={s.status} /></td><td><Drift of={s.drift?.status ?? "NOT_CHECKED"} /></td><td>{s.resources.length}</td><td>{s.description || "–"}</td></tr>)}</tbody>
           </table>
         </div>
       )}
-      <p className="hint">A stack works on this network, next to what's there. To start a new sandbox from a template instead, use <a href={awsHref()}>Console Home</a>. {deleted && "AWS shows deleted stacks for 90 days, and PacketWalk the last ten. "}Drift isn't simulated yet.</p>
+      <p className="hint">A stack works on this network, next to what's there. To start a new sandbox from a template instead, use <a href={awsHref()}>Console Home</a>. {deleted && "AWS shows deleted stacks for 90 days, and PacketWalk the last ten. "}Detect drift on a stack's page to see what was changed by hand.</p>
     </BladeLayout>
   );
 }
@@ -177,7 +181,7 @@ function labelOfChoice(t: aws.AwsTopology, x: NonNullable<aws.ParameterInfo["exi
   return r ? aws.labelOf(r) : x.id;
 }
 
-const TABS = [{ key: "info", label: "Stack info" }, { key: "events", label: "Events" }, { key: "resources", label: "Resources" }, { key: "outputs", label: "Outputs" }, { key: "parameters", label: "Parameters" }, { key: "template", label: "Template" }, { key: "changesets", label: "Change sets" }];
+const TABS = [{ key: "info", label: "Stack info" }, { key: "events", label: "Events" }, { key: "resources", label: "Resources" }, { key: "outputs", label: "Outputs" }, { key: "parameters", label: "Parameters" }, { key: "template", label: "Template" }, { key: "changesets", label: "Change sets" }, { key: "drifts", label: "Drifts" }];
 const table = (heads: string[], rows: ReactNode[]) => <div className="grid-wrap"><table className="grid"><thead><tr>{heads.map((h) => <th key={h}>{h}</th>)}</tr></thead><tbody>{rows}</tbody></table></div>;
 
 export function StackPage({ id, tab = "info" }: { id: string; tab?: string }) {
@@ -194,7 +198,7 @@ export function StackPage({ id, tab = "info" }: { id: string; tab?: string }) {
   const link = (r: aws.StackResource) => { const to = pageOf(t, r.id); return to ? <a className="mono" href={to}>{r.physicalId}</a> : <span className="mono">{r.physicalId || "–"}</span>; };
   return (
     <BladeLayout home={awsHref()} crumbs={[{ label: "Stacks", to: awsHref("stacks") }, { label: s.name }]} title={s.name} type={`Stack ${s.id}`} icon="i-code" menu={TABS} active={tab} tabHref={(x) => awsHref("stacks", id, x)}
-      commands={deleted ? undefined : <>{aws.canUpdate(s) && <Cmd onClick={() => setUpdating(true)}>Update</Cmd>}<Cmd onClick={remove}>{failed ? "Retry delete" : "Delete"}</Cmd><Cmd onClick={() => run((d) => aws.setTerminationProtection(d, id, !s.terminationProtection))}>{s.terminationProtection ? "Deactivate" : "Activate"} termination protection</Cmd></>}>
+      commands={deleted ? undefined : <>{aws.canUpdate(s) && <Cmd onClick={() => setUpdating(true)}>Update</Cmd>}{aws.canCheckDrift(s) && <Cmd onClick={() => { if (run((d) => aws.detectDrift(d, id))) window.location.hash = awsHref("stacks", id, "drifts"); }}>Detect drift</Cmd>}<Cmd onClick={remove}>{failed ? "Retry delete" : "Delete"}</Cmd><Cmd onClick={() => run((d) => aws.setTerminationProtection(d, id, !s.terminationProtection))}>{s.terminationProtection ? "Deactivate" : "Activate"} termination protection</Cmd></>}>
       <Refusal error={error} onDismiss={clear} />
       {updating && aws.canUpdate(s) && <UpdateStack key={s.events.length} stack={s} onClose={() => setUpdating(false)} />}
       {!TABS.some((x) => x.key === tab) && <Empty>There's no tab at this address.</Empty>}
@@ -202,7 +206,7 @@ export function StackPage({ id, tab = "info" }: { id: string; tab?: string }) {
         <>
           <Essentials rows={[
             ["Stack ID", <span className="mono">{aws.stackId(s, aws.currentAccountId(t))}</span>], ["Status", <State of={s.status} />], ...(s.reason ? [["Status reason", s.reason] as [string, ReactNode]] : []),
-            ["Description", s.description || "–"], ["Termination protection", s.terminationProtection ? "Activated" : "Deactivated"], ["Resources", s.resources.length],
+            ["Drift status", <Drift of={s.drift?.status ?? "NOT_CHECKED"} />], ["Description", s.description || "–"], ["Termination protection", s.terminationProtection ? "Activated" : "Deactivated"], ["Resources", s.resources.length],
           ]} />
           <p className="aws-after">{MEANING[s.status]}</p>
           {failed && <KeepForm key={s.events.length} stack={s} run={run} />}
@@ -220,7 +224,35 @@ export function StackPage({ id, tab = "info" }: { id: string; tab?: string }) {
       {tab === "parameters" && (s.parameters.length ? table(["Key", "Value"], s.parameters.map((p) => <tr key={p.key}><td>{p.key}</td><td className="mono">{p.noEcho ? "****" : p.value}</td></tr>)) : <Empty>The template has no parameters.</Empty>)}
       {tab === "template" && <pre className="code" tabIndex={0} aria-label={`Template of ${s.name}`}><code>{s.template}</code></pre>}
       {tab === "changesets" && <ChangeSets stack={s} run={run} link={(r) => { const to = pageOf(t, s.resources.find((x) => x.logicalId === r.logicalId)?.id); return to ? <a className="mono" href={to}>{r.physicalId}</a> : <span className="mono">{r.physicalId ?? "–"}</span>; }} />}
+      {tab === "drifts" && <Drifts stack={s} run={run} link={link} />}
     </BladeLayout>
+  );
+}
+
+const DIFFERENCE = { ADD: "Added", REMOVE: "Removed", NOT_EQUAL: "Not equal" } as const;
+/** "The Drifts page shows": detect-drift-stack.html. */
+function Drifts({ stack: s, run, link }: { stack: aws.CfnStack; run: ReturnType<typeof useAction>["run"]; link: (r: aws.StackResource) => ReactNode }) {
+  if (!aws.canCheckDrift(s)) return <Empty>Drift detection is for stacks that were created or updated. This one is in {s.status}.</Empty>;
+  const of = (r: aws.StackResource): aws.ResourceDrift => s.drift?.resources[r.logicalId] ?? { status: "NOT_CHECKED", differences: [] }, modified = s.resources.filter((r) => of(r).status === "MODIFIED");
+  return (
+    <>
+      <p><strong>Stack drift status:</strong> <Drift of={s.drift?.status ?? "NOT_CHECKED"} /></p>
+      <p className="hint">Drift is what somebody changed outside the stack. It compares every property that the template sets with what the resource has now, so a property that isn't in the template is never drift, not even when someone changed it. {s.drift ? "This is how it was when you last chose Detect drift." : "Choose Detect drift to look."}</p>
+      <h2>Resource drift status</h2>
+      {table(["Logical ID", "Drift status", "Physical ID", "Type", "Actions"], s.resources.map((r) => (
+        <tr key={r.logicalId}><td>{r.logicalId}</td><td><Drift of={of(r).status} />{of(r).reason && <div className="hint">{of(r).reason}</div>}</td><td>{link(r)}</td><td className="mono">{r.type}</td>
+          <td>{aws.supportsDrift(r.type) ? <button type="button" className="cmd" aria-label={`Detect drift for ${r.logicalId}`} onClick={() => run((d) => aws.detectDrift(d, s.id, r.logicalId))}>Detect drift for resource</button> : "Not supported"}</td></tr>
+      )))}
+      {modified.map((r) => (
+        <section key={r.logicalId} className="panel aws-after" aria-label={`Drift details of ${r.logicalId}`}>
+          <h2>{r.logicalId}: drift details</h2>
+          {table(["Property", "Change", "Expected value", "Current value"], of(r).differences.map((d) => (
+            <tr key={`${d.path} ${d.type}`}><td className="mono">{d.path}</td><td>{DIFFERENCE[d.type]}</td><td className="mono aws-long">{d.expected ?? "–"}</td><td className="mono aws-long">{d.actual ?? (d.type === "NOT_EQUAL" ? "Different: see the resource's page" : "–")}</td></tr>
+          )))}
+        </section>
+      ))}
+      <p className="hint">To resolve drift, change the resource back by hand, or put the change in the template and update the stack. An ordinary change set doesn't show drift: it compares the new template with the previous one. AWS also has drift-aware change sets, which compare with the resources as well. PacketWalk doesn't have those.</p>
+    </>
   );
 }
 

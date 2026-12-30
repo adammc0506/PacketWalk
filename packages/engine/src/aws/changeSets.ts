@@ -18,7 +18,7 @@ import { validate } from "./vpc";
 import type { YamlNode } from "../shared/yaml";
 
 /** The same value, also when it's written another way: 80 and "80", or keys in another order. */
-const written = (x: unknown): string => (Array.isArray(x) ? `[${x.map(written).join()}]` : x && typeof x === "object" ? `{${Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => `${JSON.stringify(k)}:${written(v)}`).join()}}` : JSON.stringify(String(x)));
+export const written = (x: unknown): string => (Array.isArray(x) ? `[${x.map(written).join()}]` : x && typeof x === "object" ? `{${Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => `${JSON.stringify(k)}:${written(v)}`).join()}}` : JSON.stringify(String(x)));
 const raw = (n: YamlNode | undefined): string => (n ? written(toJson(n)) : "");
 const metadata = (r: TemplateResource | undefined): YamlNode | undefined => entry(r?.node, "Metadata");
 const oldValues = (s: CfnStack): Record<string, string> => Object.fromEntries(s.parameters.map((p) => [p.key, p.value]));
@@ -178,7 +178,8 @@ function update(t: AwsTopology, stack: CfnStack, read: ReadInput, source: string
     events.push(event(act ? had.get(r.logicalId)! : { ...r, physicalId: "" }, `${kind}_IN_PROGRESS`, act === "replace" ? "This change needs a new resource, which is made first." : undefined), event(r, `${kind}_COMPLETE`));
   }
   // "Unless you delete them, CloudFormation retains all change sets until you update the stack" (using-cfn-updating-stacks-changesets-delete.html).
-  const { reason: _was, changeSets: _gone, ...rest } = stack;
+  // What drift detection found was about the stack before. PacketWalk: no page says what AWS shows until it's run again.
+  const { reason: _was, changeSets: _gone, drift: _old, ...rest } = stack;
   const finish = (topology: AwsTopology, to: Partial<CfnStack>): Result => ({ topology: { ...topology, stacks: topology.stacks.map((x) => (x.id === stack.id ? { ...rest, ...to, events: [...stack.events, ...events] } : x)) }, id: stack.id, authorized: true });
 
   if (refused.size) {

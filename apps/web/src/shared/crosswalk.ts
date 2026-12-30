@@ -243,8 +243,8 @@ export const CROSSWALK: CrossTopic[] = [
     },
     {
       id: "stacks", azure: { name: "Deployment stacks" }, aws: { name: "CloudFormation stacks", page: "stacks", built: true },
-      difference: "Both keep what a template made together. An Azure deployment stack is optional, and by default it lets go of resources that leave the template, without deleting them. In AWS every template is deployed as a stack, and deletes what it made along with it, unless a resource has a deletion policy that keeps it.",
-      sources: [`${LEARN}azure-resource-manager/bicep/deployment-stacks`, `${AWS}AWSCloudFormation/latest/UserGuide/cfn-console-delete-stack.html`, `${AWS}AWSCloudFormation/latest/TemplateReference/aws-attribute-deletionpolicy.html`],
+      difference: "Both keep what a template made together. An Azure deployment stack is optional, and by default it lets go of resources that leave the template, without deleting them. In AWS every template is deployed as a stack, and deletes what it made along with it, unless a resource has a deletion policy that keeps it. CloudFormation can also detect drift: what somebody changed outside the stack.",
+      sources: [`${LEARN}azure-resource-manager/bicep/deployment-stacks`, `${AWS}AWSCloudFormation/latest/UserGuide/cfn-console-delete-stack.html`, `${AWS}AWSCloudFormation/latest/TemplateReference/aws-attribute-deletionpolicy.html`, `${AWS}AWSCloudFormation/latest/UserGuide/using-cfn-stack-drift.html`],
     },
     {
       id: "pipelines", azure: { name: "DevOps (repo, pipelines)", page: "devops" }, aws: { name: "Pipelines and change sets", page: "pipelines" },

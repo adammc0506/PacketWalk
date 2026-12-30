@@ -1,6 +1,6 @@
 // Starting points for the AWS sandbox. "Reset sandbox" goes back to the one it started from.
 import { aws } from "@packetwalk/engine";
-import { aclTemplate, albTemplate, dxTemplate, dxTransitTemplate, inspectTemplate, landingZoneTemplate, peeringTemplate, publicPrivateTemplate, resolverTemplate, s3Template, tgwTemplate, vpnTemplate } from "./templates";
+import { aclTemplate, albTemplate, changeSetTemplate, dxTemplate, dxTransitTemplate, inspectTemplate, landingZoneTemplate, peeringTemplate, publicPrivateTemplate, resolverTemplate, s3Template, tgwTemplate, vpnTemplate } from "./templates";
 
 export interface AwsGalleryTemplate { id: string; title: string; description: string; build: () => aws.AwsTopology }
 
@@ -49,6 +49,10 @@ export const AWS_GALLERY: AwsGalleryTemplate[] = [
   {
     id: "landing-zone", title: "Landing zone with seven accounts", build: landingZoneTemplate,
     description: "An organization with accounts for security, the network and two workloads. shop-prod and shop-test share the network account's way out to the internet, and can't reach each other. You're sam, in the management account: switch to a role in another account at the top of the page.",
+  },
+  {
+    id: "cloudformation-stack", title: "A network made by a CloudFormation stack", build: changeSetTemplate,
+    description: "The stack orders made this VPC, and later gave it a second block with a subnet in it. Change something by hand, such as a rule of orders-app, and choose Detect drift on the stack's page. Or choose Update, change VpcCidr, and see what the change set would replace.",
   },
   {
     id: "network-acl", title: "Private subnet behind a network ACL", build: aclTemplate,

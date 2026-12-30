@@ -18,7 +18,7 @@ type Obj = Record<string, Value>;
 const isObj = (x: Value): x is Obj => !!x && typeof x === "object" && !Array.isArray(x);
 
 /** The same whatever the order of the keys. `given`: ids that someone chose, such as an origin's. The others are made up, and say nothing about the content. */
-function canonical(x: Value, given: (id: string) => boolean): string {
+export function canonical(x: Value, given: (id: string) => boolean): string {
   if (Array.isArray(x)) return `[${x.map((y) => canonical(y, given)).join()}]`;
   if (isObj(x)) return `{${Object.keys(x).filter((k) => x[k] !== undefined && !(madeUp(k) && !given(String(x[k])))).sort().map((k) => `${k}:${canonical(x[k], given)}`).join()}}`;
   return JSON.stringify(x) ?? "";
@@ -73,7 +73,7 @@ function renamed(x: Value, from: string, to: string): Value {
 }
 
 /** The network without a resource. When AWS wouldn't delete it, because something needs it, or keeps it for a while, as an account that's closed, it's only taken out of the lists. */
-function without(t: AwsTopology, r: StackResource): AwsTopology {
+export function without(t: AwsTopology, r: StackResource): AwsTopology {
   const { signedInAs, assumedRole } = t, done = deleteResource({ ...t, signedInAs: undefined, assumedRole: undefined }, r);
   if (!done.error && !(r.id && isThere(done.topology, r.id))) return { ...done.topology, signedInAs, assumedRole };
   const not = <T extends { id: string }>(list: T[]) => list.filter((x) => x.id !== r.id), o = t.organization;

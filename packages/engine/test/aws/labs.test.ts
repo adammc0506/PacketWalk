@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { aws } from "../../src";
 import { AWS_GALLERY } from "../../../../apps/web/src/aws/gallery";
-import { ACL_LAB, ALB_LAB, AWS_LABS, INSPECT_LAB, NAT_LAB, PEERING_LAB, RESOLVER_LAB, S3_LAB, SCP_LAB, TGW_LAB, VPN_LAB, type AwsLab } from "../../../../apps/web/src/aws/labs";
+import { ACL_LAB, ALB_LAB, AWS_LABS, CHANGE_SET_LAB, INSPECT_LAB, NAT_LAB, PEERING_LAB, RESOLVER_LAB, S3_LAB, SCP_LAB, TGW_LAB, VPN_LAB, type AwsLab } from "../../../../apps/web/src/aws/labs";
 import { httpMark, lookupMark, refusalMarks, testMarks } from "../../../../apps/web/src/aws/lastTest";
 import { newSandbox, parseSandbox, parseTopology } from "../../../../apps/web/src/aws/saves";
-import { ACL_LAB_IDS as ACL, aclLab, aclTemplate, DX_IDS as DX, DX_TGW_IDS as DXT, dxTemplate, dxTransitTemplate, ALB_LAB_IDS as ALB, albLab, albTemplate, INSPECT_LAB_IDS as FW, inspectLab, inspectTemplate, LANDING_ZONE_IDS as LZ, landingZoneTemplate, scpLab, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, peeringTemplate, publicPrivateTemplate, RESOLVER_LAB_IDS as RES, resolverLab, resolverTemplate, S3_LAB_IDS as S3, s3Lab, s3Template, TGW_LAB_IDS as TGW, tgwLab, tgwTemplate, VPN_LAB_IDS as VPN, vpnLab, vpnTemplate } from "../../../../apps/web/src/aws/templates";
+import { ACL_LAB_IDS as ACL, aclLab, aclTemplate, DX_IDS as DX, DX_TGW_IDS as DXT, dxTemplate, dxTransitTemplate, ALB_LAB_IDS as ALB, albLab, albTemplate, CHANGE_SET_LAB_IDS as CS, changeSetLab, changeSetTemplate, ORDERS_WITH_ROOM, INSPECT_LAB_IDS as FW, inspectLab, inspectTemplate, LANDING_ZONE_IDS as LZ, landingZoneTemplate, scpLab, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, peeringTemplate, publicPrivateTemplate, RESOLVER_LAB_IDS as RES, resolverLab, resolverTemplate, S3_LAB_IDS as S3, s3Lab, s3Template, TGW_LAB_IDS as TGW, tgwLab, tgwTemplate, VPN_LAB_IDS as VPN, vpnLab, vpnTemplate } from "../../../../apps/web/src/aws/templates";
 import { LZ as LZM, LZ_JOURNEYS } from "../../../../apps/web/src/aws/landingZoneMap";
 import { AWS_LAB_ORDER } from "../../../../apps/web/src/shared/labCatalogue";
 import { progress } from "../../../../apps/web/src/shared/labSteps";
@@ -836,5 +836,52 @@ describe("gallery: Direct Connect with a VPN as backup", () => {
     const r = aws.setDxLink(t, DX.line, false);
     expect(r.error).toBeUndefined();
     for (const tr of both((r as { topology: aws.AwsTopology }).topology)) { expect(tr.ok).toBe(true); expect(over(tr)).toEqual(["vpn-connection"]); }
+  });
+});
+
+describe("AWS lab: the change set wants to replace the VPC", () => {
+  const stackOf = (t: aws.AwsTopology) => t.stacks[0];
+  it("starts with a full VPC, a change set that replaces it, and a rule from outside", () => {
+    const t = changeSetLab(), [set] = stackOf(t).changeSets!;
+    expect(changeSetLab()).toEqual(t);
+    expect(set.changes.map((c) => [c.logicalId, c.action, c.replacement].filter(Boolean).join(" "))).toEqual(["Vpc Modify True", "AppSubnet Modify Conditional", "DataSubnet Modify Conditional", "AppGroup Modify Conditional", "AppServer Modify Conditional", "DataGroup Modify Conditional", "DataServer Modify Conditional", "BatchSubnet Add"]);
+    // "You cannot increase or decrease the size of an existing CIDR block", and there's no room for another subnet.
+    expect(aws.createSubnet(t, { vpcId: CS.vpc, cidr: "10.50.1.0/25" }).error?.code).toBe("InvalidSubnet.Range");
+  });
+  it("executing it replaces everything, as its page says, and the lab can't be finished then", () => {
+    const p = new Player(CHANGE_SET_LAB);
+    p.act(aws.executeChangeSet(p.t, CS.stack, stackOf(p.t).changeSets![0].id));
+    expect(stackOf(p.t).status).toBe("UPDATE_COMPLETE");
+    expect([p.t.vpcs.map((v) => v.id === CS.vpc), p.t.instances.some((i) => i.id === CS.server)]).toEqual([[false], false]);
+    expect(p.ticked).toEqual([]);
+  });
+  it("plays through", () => {
+    const p = new Player(CHANGE_SET_LAB);
+    p.open(`stacks/${CS.stack}/changesets`);
+    expect(p.ticked).toEqual(["read-change-set"]);
+    p.act(aws.deleteChangeSet(p.t, CS.stack, stackOf(p.t).changeSets![0].id));
+    expect(p.ticked).toEqual(["read-change-set", "delete-change-set"]);
+    const set = p.act(aws.createChangeSet(p.t, CS.stack, { name: "second-block", template: ORDERS_WITH_ROOM }));
+    expect(stackOf(p.t).changeSets![0].changes.map((c) => `${c.action} ${c.logicalId}`)).toEqual(["Add MoreRoom", "Add BatchSubnet"]);
+    expect(p.ticked).toHaveLength(3);
+    p.act(aws.executeChangeSet(p.t, CS.stack, set));
+    expect(p.t.vpcs.map((v) => [v.id, v.cidrs])).toEqual([[CS.vpc, ["10.50.0.0/24", "10.50.1.0/24"]]]);
+    expect(p.ticked).toHaveLength(4);
+    p.run(CS.server, `nc -zv ${CS.dbIp} 5432`);
+    expect(p.ticked).toHaveLength(5);
+    p.act(aws.detectDrift(p.t, CS.stack));
+    expect(stackOf(p.t).drift!.status).toBe("DRIFTED");
+    expect(Object.entries(stackOf(p.t).drift!.resources).filter(([, r]) => r.status === "MODIFIED").map(([id, r]) => [id, r.differences.map((d) => d.type)])).toEqual([["AppGroup", ["ADD"]]]);
+    expect(p.ticked).toHaveLength(6);
+    const group = p.t.securityGroups.find((g) => g.id === CS.group)!;
+    p.act(aws.deleteSecurityGroupRule(p.t, CS.group, "inbound", group.inbound.find((r) => r.from === 22)!.id));
+    expect(p.ticked).toHaveLength(6);
+    p.act(aws.detectDrift(p.t, CS.stack));
+    expect(p.ticked).toHaveLength(CHANGE_SET_LAB.steps.length);
+  });
+  it("the gallery has it finished, and in sync", () => {
+    const t = changeSetTemplate();
+    expect([stackOf(t).status, stackOf(t).drift!.status, stackOf(t).changeSets, t.vpcs[0].id]).toEqual(["UPDATE_COMPLETE", "IN_SYNC", undefined, CS.vpc]);
+    expect(aws.walk(t, { source: CS.server, destinationIp: CS.dbIp, protocol: "tcp", port: 5432 }).ok).toBe(true);
   });
 });

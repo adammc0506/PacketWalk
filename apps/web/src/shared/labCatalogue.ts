@@ -148,6 +148,13 @@ export const AWS_LAB_GROUPS: LabGroup[] = [
       { id: "aws-scp-blocks-vpc", level: "Intermediate", skill: "Service control policies, where they're attached, and working across accounts", pair: "landing-zone-corp" },
     ],
   },
+  {
+    id: "aws-code", title: "Infrastructure as code", icon: "i-code",
+    blurb: "Networks from templates: see what a change will do before you make it, and what was changed by hand.",
+    labs: [
+      { id: "aws-change-set-replaces-vpc", level: "Intermediate", skill: "CloudFormation change sets, replacement and drift", pair: "devops-complete-mode" },
+    ],
+  },
 ];
 
 /** The lab in the other cloud that teaches the same idea, whichever side is asked. */

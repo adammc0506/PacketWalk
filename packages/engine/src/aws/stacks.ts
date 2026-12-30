@@ -1,6 +1,6 @@
 // CloudFormation stacks: create one from a template, with a rollback when something fails, and delete it. What the resources become is in cloudformationImport.ts, how they're deleted in stackDeletion.ts.
 // Pages named below without an address are in https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/
-// Updates and change sets are in changeSets.ts. Not here yet: drift. Not simulated: stack-level tags, service roles, stack policies, rollback alarms, nested stacks, values from other stacks.
+// Updates and change sets are in changeSets.ts, and drift in drift.ts. Not simulated: stack-level tags, service roles, stack policies, rollback alarms, nested stacks, values from other stacks.
 import { accountView, currentAccountId, mergeAccount } from "./accounts";
 import { isListType, readTemplate, type Template, type TemplateParameter } from "./cfnTemplate";
 import { deploy, generated, type StackSettings } from "./cloudformationImport";
@@ -338,7 +338,7 @@ export function deleteStack(t: AwsTopology, id: string, { retain = [], force = f
   const done = remove(t, s.resources, (r) => !!r.deletionPolicy || retain.includes(r.logicalId), force);
   const reason = done.problem, status = reason ? "DELETE_FAILED" as const : "DELETE_COMPLETE" as const;
   // Its change sets are for a stack that's there.
-  const { reason: _was, changeSets: _gone, ...rest } = s;
+  const { reason: _was, changeSets: _gone, drift: _old, ...rest } = s;
   const stacks = done.topology.stacks.map((x) => (x.id === id ? { ...rest, status, ...(reason ? { reason } : {}), resources: done.resources, events: [...s.events, own("DELETE_IN_PROGRESS"), ...done.events, own(status, reason)] } : x));
   // The one that was deleted last is kept longest.
   const deleted = [...stacks.filter((x) => isDeleted(x) && x.id !== id), ...stacks.filter((x) => isDeleted(x) && x.id === id)].map((x) => x.id), drop = new Set(deleted.slice(0, Math.max(0, deleted.length - DELETED_KEPT)));

@@ -2,7 +2,7 @@
 import { aws, cidrContains } from "@packetwalk/engine";
 import type { LabStepText, LabText } from "../shared/labSteps";
 import { awsHref } from "../shared/nav";
-import { ACL_LAB_IDS as ACL, aclLab, ALB_LAB_IDS as ALB, albLab, INSPECT_LAB_IDS as FW, inspectLab, LANDING_ZONE_IDS as LZ, scpLab, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, RESOLVER_LAB_IDS as RES, resolverLab, S3_LAB_IDS as S3, s3Lab, TGW_LAB_IDS as TGW, tgwLab, VPN_LAB_IDS as VPN, vpnLab } from "./templates";
+import { ACL_LAB_IDS as ACL, aclLab, ALB_LAB_IDS as ALB, albLab, CHANGE_SET_LAB_IDS as CS, changeSetLab, MORE_ROOM, INSPECT_LAB_IDS as FW, inspectLab, LANDING_ZONE_IDS as LZ, scpLab, NAT_LAB_IDS as NAT, natLab, PEERING_LAB_IDS as PCX, peeringLab, RESOLVER_LAB_IDS as RES, resolverLab, S3_LAB_IDS as S3, s3Lab, TGW_LAB_IDS as TGW, tgwLab, VPN_LAB_IDS as VPN, vpnLab } from "./templates";
 
 export interface AwsLabContext {
   t: aws.AwsTopology;
@@ -823,6 +823,83 @@ export const SCP_LAB: AwsLab = {
   ],
 };
 
-export const AWS_LABS: AwsLab[] = [NAT_LAB, PEERING_LAB, ACL_LAB, S3_LAB, RESOLVER_LAB, ALB_LAB, TGW_LAB, INSPECT_LAB, VPN_LAB, SCP_LAB];
+/** Nothing that was there has been replaced. */
+const ordersKept = (t: aws.AwsTopology): boolean => t.vpcs.some((v) => v.id === CS.vpc) && t.subnets.some((s) => s.id === CS.app) && t.instances.some((i) => i.id === CS.server);
+const ordersStack = (t: aws.AwsTopology) => t.stacks.find((s) => s.id === CS.stack);
+/** A second block in the VPC, and a subnet in it, both made by the stack. */
+function roomMade(t: aws.AwsTopology): boolean {
+  const mine = ordersStack(t)?.resources ?? [], blocks = t.vpcs.find((v) => v.id === CS.vpc)?.cidrs.slice(1) ?? [];
+  return ordersKept(t) && mine.some((r) => r.type === "AWS::EC2::VPCCidrBlock") && t.subnets.some((s) => s.vpcId === CS.vpc && blocks.some((b) => cidrContains(b, s.cidr.split("/")[0])) && mine.some((r) => r.id === s.id));
+}
+/** A change set that adds both, and doesn't replace anything. */
+const plansRoom = (t: aws.AwsTopology): boolean => !!ordersStack(t)?.changeSets?.some((c) => c.executionStatus === "AVAILABLE" && ["AWS::EC2::VPCCidrBlock", "AWS::EC2::Subnet"].every((type) => c.changes.some((x) => x.action === "Add" && x.type === type)) && c.changes.every((x) => x.action !== "Remove" && (x.replacement ?? "False") === "False"));
+const sshOpen = (t: aws.AwsTopology): boolean => !!t.securityGroups.find((g) => g.id === CS.group)?.inbound.some((r) => "cidr" in r.peer && r.peer.cidr === "0.0.0.0/0");
+
+/*
+ * What the steps say comes from these pages in https://docs.aws.amazon.com/AWSCloudFormation/latest/: UserGuide/using-cfn-updating-stacks-changesets.html and using-cfn-updating-stacks-update-behaviors.html (what a change set shows, and replacement),
+ * TemplateReference/aws-resource-ec2-vpc.html (CidrBlock: "Update requires: Replacement"), aws-resource-ec2-vpccidrblock.html, UserGuide/using-cfn-stack-drift.html and drift-aware-change-sets.html ("Traditional change sets [...] do not account for stack drift").
+ * And https://docs.aws.amazon.com/vpc/latest/userguide/vpc-cidr-blocks.html: "You cannot increase or decrease the size of an existing CIDR block."
+ */
+export const CHANGE_SET_LAB: AwsLab = {
+  id: "aws-change-set-replaces-vpc",
+  title: "The change set wants to replace the VPC",
+  goal: "The stack orders has a VPC, 10.50.0.0/24, that's full: two subnets use all of it. The batch team needs a subnet too, and a colleague left the change set make-room to give the VPC more addresses. Find out what it would really do, make room without touching what's running, and check whether the stack is still what its template says.",
+  hint: "Look at the Replacement column of the change set. The size of a VPC's block can't be changed, but a VPC can have a second block. If you executed make-room already, reset the lab.",
+  doneText: "The batch subnet is there, and orders-1 never noticed: the same VPC has a second block. You read the change set before you executed it, and drift detection found what no change set showed, a rule somebody had added by hand.",
+  template: changeSetLab,
+  steps: [
+    {
+      id: "read-change-set", title: "Read the change set",
+      todo: "Open the Change sets tab of the stack orders and look at the Replacement column. Then open Property-level changes.",
+      why: "The parameter VpcCidr changes the VPC's CidrBlock, and that property requires replacement: CloudFormation makes a new VPC and deletes the old one. Everything that refers to the VPC may be replaced with it, down to the instances orders-1 and orders-db-1.",
+      link: awsHref("stacks", CS.stack, "changesets"), linkLabel: "Open the change sets of orders",
+      done: (c) => c.visited.includes(`stacks/${CS.stack}/changesets`),
+    },
+    {
+      id: "delete-change-set", title: "Don't execute it",
+      todo: "Choose Delete change set on make-room.",
+      why: "A change set changes nothing until somebody executes it, and this one is a trap for the next person who opens the page. Deleting it only deletes the plan.",
+      link: awsHref("stacks", CS.stack, "changesets"), linkLabel: "Open the change sets of orders",
+      done: ({ t }) => ordersKept(t) && !ordersStack(t)?.changeSets?.some((c) => c.changes.some((x) => x.logicalId === "Vpc" && x.replacement === "True")),
+    },
+    {
+      id: "plan-room", title: "Plan a second block instead",
+      todo: `Choose Update, leave VpcCidr as it is, and add these two lines at the end of the template, each with two spaces in front: ${MORE_ROOM[0]} and ${MORE_ROOM[1]} Then choose Create change set.`,
+      why: "Both resources are new, so the change set has two times Add and no Modify at all. DependsOn is there because the subnet needs the second block, and only refers to the VPC.",
+      link: awsHref("stacks", CS.stack, "template"), linkLabel: "Open orders",
+      done: ({ t }) => plansRoom(t) || roomMade(t),
+    },
+    {
+      id: "execute", title: "Execute it",
+      todo: "Check that nothing is replaced, and choose Execute change set.",
+      why: "The Events tab shows two resources being created and nothing being deleted. The VPC and orders-1 still have the same IDs.",
+      link: awsHref("stacks", CS.stack, "changesets"), linkLabel: "Open the change sets of orders",
+      done: ({ t }) => roomMade(t),
+    },
+    {
+      id: "still-works", title: "See that nothing else changed",
+      todo: `Open orders-1's Terminal and run nc -zv ${CS.dbIp} 5432.`,
+      why: "orders-1 still reaches its database at the same address. With make-room both would have been new instances, without the data that was on the old ones.",
+      link: awsHref("instances", CS.server, "terminal"), linkLabel: "Open orders-1's terminal",
+      done: ({ t, visited }) => roomMade(t) && visited.includes(`pass:${CS.server}:${CS.dbIp}:tcp-5432`),
+    },
+    {
+      id: "detect-drift", title: "Look for drift",
+      todo: "Choose Detect drift. The stack is DRIFTED: read the drift details of AppGroup.",
+      why: "Somebody opened TCP 22 to the whole internet by hand. The change set didn't mention it, because it compares the new template with the previous one and not with the real resources.",
+      link: awsHref("stacks", CS.stack, "drifts"), linkLabel: "Open the drifts of orders",
+      done: ({ t }) => roomMade(t) && !!ordersStack(t)?.drift && ordersStack(t)!.drift!.status !== "NOT_CHECKED",
+    },
+    {
+      id: "resolve-drift", title: "Resolve it, and check again",
+      todo: "Delete the inbound rule for TCP 22 from orders-app. Then go back to the stack and choose Detect drift once more.",
+      why: "The template was right and the group was wrong, so the group changes. If the rule were needed, it would belong in the template. The stack is IN_SYNC once every property that the template sets has its value again.",
+      link: awsHref("securitygroups", CS.group, "inbound"), linkLabel: "Open orders-app's inbound rules",
+      done: ({ t }) => roomMade(t) && !sshOpen(t) && ordersStack(t)?.drift?.status === "IN_SYNC",
+    },
+  ],
+};
+
+export const AWS_LABS: AwsLab[] = [NAT_LAB, PEERING_LAB, ACL_LAB, S3_LAB, RESOLVER_LAB, ALB_LAB, TGW_LAB, INSPECT_LAB, VPN_LAB, SCP_LAB, CHANGE_SET_LAB];
 /** The first lab stands in for one that doesn't exist, such as one in a damaged save. */
 export const awsLabById = (id: string | undefined): AwsLab => AWS_LABS.find((l) => l.id === id) ?? AWS_LABS[0];

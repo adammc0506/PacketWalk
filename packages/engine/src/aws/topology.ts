@@ -748,6 +748,12 @@ export interface ChangeSet {
   parameters: Record<string, string>;
   changes: ResourceChange[];
 }
+/** API_PropertyDifference.html, same reference. The values are JSON. Absent: there's none, or PacketWalk can't write it as a property (then the resource's page has it). */
+export interface PropertyDifference { path: string; type: "ADD" | "REMOVE" | "NOT_EQUAL"; expected?: string; actual?: string }
+/** API_StackResourceDrift.html, same reference. NOT_CHECKED: its type doesn't support drift detection, or nobody has checked it yet. */
+export interface ResourceDrift { status: "IN_SYNC" | "MODIFIED" | "DELETED" | "NOT_CHECKED" | "UNKNOWN"; reason?: string; /** Only when it's MODIFIED. */ differences: PropertyDifference[] }
+/** The last result of drift detection, by logical id. Rules: drift.ts. */
+export interface StackDrift { status: "DRIFTED" | "IN_SYNC" | "NOT_CHECKED" | "UNKNOWN"; resources: Record<string, ResourceDrift> }
 /** What happened, oldest first. Without a time: PacketWalk does everything at once. */
 export interface StackEvent { logicalId: string; type: string; physicalId?: string; status: string; reason?: string }
 /** A CloudFormation stack. Its id is the last part of its stack ID, which is an ARN. The states that it only passes through are in its events. Rules: stacks.ts. */
@@ -768,6 +774,8 @@ export interface CfnStack extends Resource {
   terminationProtection?: true;
   /** Absent: none. */
   changeSets?: ChangeSet[];
+  /** Absent: nobody has looked since it was made or updated. */
+  drift?: StackDrift;
   /** What PacketWalk left out, or what may go differently on AWS. */
   notes: string[];
 }

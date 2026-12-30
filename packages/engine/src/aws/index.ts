@@ -55,6 +55,7 @@ export {
   createStack, deleteStack, isDeleted, previewTemplate, setTerminationProtection, stackId, STACK_LIMITS,
   type CreateStackInput, type DeleteStackInput, type ParameterInfo, type TemplateInput, type TemplatePreview,
 } from "./stacks";
-export * from "./changeSets";
+export { canUpdate, createChangeSet, deleteChangeSet, executeChangeSet, replacementOf, updateStack, type CreateChangeSetInput, type UpdateStackInput } from "./changeSets";
+export * from "./drift";
 export { IMPORTED_RESOURCES, parseTerraform } from "./terraformImport";
 export { TERRAFORM_FUNCTIONS } from "./terraformConfig";
