@@ -442,7 +442,7 @@ describe("what isn't simulated is left out, not guessed", () => {
     expect(good('resource "aws_vpc" "b" {\n  cidr_block = "10.0.0.0/16"\n  ipv6_ipam_pool_id = file("x")\n}\n').topology.vpcs).toHaveLength(1);
   });
   it("a web ACL for CloudFront goes to us-east-1, by region or by provider", () => {
-    const acl = (more: string) => `provider "aws" {\n  alias = "edge"\n  region = "us-east-1"\n}\nresource "aws_wafv2_web_acl" "a" {\n  name = "edge"\n  scope = "CLOUDFRONT"\n  default_action {\n    allow {}\n  }\n${more}}\n`;
+    const acl = (more: string) => `provider "aws" {\n  alias = "edge"\n  region = "us-east-1"\n}\nresource "aws_wafv2_web_acl" "a" {\n  name = "edge"\n  scope = "CLOUDFRONT"\n  default_action {\n    allow {}\n  }\n  visibility_config {\n    cloudwatch_metrics_enabled = true\n    metric_name = "edge"\n    sampled_requests_enabled = true\n  }\n${more}}\n`;
     for (const more of ['  region = "us-east-1"\n', "  provider = aws.edge\n"]) expect(good(acl(more)).topology.webAcls).toMatchObject([{ name: "edge", scope: "cloudfront" }]);
     expect(firstError(acl("")).message).toContain('Give it region = "us-east-1"');
     expect(notes(`${VPC.replace("}", '  region = "us-east-1"\n}')}`)).toContain("Not here: the Region us-east-1: PacketWalk simulates eu-west-2");
@@ -457,4 +457,15 @@ describe("what isn't simulated is left out, not guessed", () => {
 it("knows every resource the export can write", () => {
   expect(aws.IMPORTED_RESOURCES).toContain("aws_vpc");
   expect(aws.IMPORTED_RESOURCES.length).toBeGreaterThan(75);
+});
+
+// Step 8.3g. The provider's schema requires these too. The rules are in cloudformationImport.ts.
+it("arguments that a resource has to have", () => {
+  expect(firstError('resource "aws_customer_gateway" "a" {\n  ip_address = "203.0.113.5"\n  bgp_asn = 65010\n}\n').message).toMatch(/argument type is missing/);
+  expect(firstError('resource "aws_ec2_managed_prefix_list" "a" {\n  name = "a"\n  max_entries = 2\n}\n').message).toMatch(/argument address_family is missing/);
+  expect(firstError('resource "aws_cloudfront_origin_access_control" "a" {\n  name = "a"\n  origin_access_control_origin_type = "s3"\n  signing_protocol = "sigv4"\n}\n').message).toMatch(/argument signing_behavior is missing/);
+  expect(firstError('resource "aws_wafv2_web_acl" "a" {\n  name = "a"\n  scope = "REGIONAL"\n  default_action {\n    allow {}\n  }\n}\n').message).toMatch(/visibility_config is missing/);
+  // These have no such argument, or can do without it.
+  expect(good('resource "aws_vpn_gateway" "a" {\n}\n').topology.vpnGateways).toHaveLength(1);
+  expect(good('resource "aws_wafv2_ip_set" "a" {\n  name = "a"\n  scope = "REGIONAL"\n  ip_address_version = "IPV4"\n}\n').topology.ipSets).toHaveLength(1);
 });

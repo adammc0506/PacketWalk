@@ -340,3 +340,56 @@ describe("what AWS's pages rule out in a template", () => {
     expect(firstError(record("HostedZoneName: corp.example., HostedZoneId: !Ref Zone")).message).toMatch(/not both/);
   });
 });
+
+// Step 8.3g. The quoted rules and their pages are in cloudformationImport.ts.
+describe("properties that a resource has to have, or can't have together", () => {
+  const one = (type: string, properties: string) => `${VPC}  Subnet:\n    Type: AWS::EC2::Subnet\n    Properties: { VpcId: !Ref Vpc, CidrBlock: 10.0.0.0/24 }\n  Thing:\n    Type: AWS::${type}\n    Properties: { ${properties} }\n`;
+  const refused = (type: string, properties: string) => firstError(one(type, properties)).message;
+  const fine = (type: string, properties: string) => good(one(type, properties)).topology;
+
+  it("required by their pages", () => {
+    expect(refused("EC2::CustomerGateway", "IpAddress: 203.0.113.5")).toMatch(/property Type is missing/);
+    expect(refused("EC2::VPNGateway", "AmazonSideAsn: 64512")).toMatch(/property Type is missing/);
+    expect(refused("EC2::PrefixList", "PrefixListName: a, MaxEntries: 2")).toMatch(/AddressFamily is missing/);
+    expect(refused("WAFv2::IPSet", "Scope: REGIONAL, Addresses: [ 203.0.113.0/24 ]")).toMatch(/IPAddressVersion is missing/);
+    expect(refused("WAFv2::IPSet", "Scope: REGIONAL, IPAddressVersion: IPV4")).toMatch(/Addresses is missing/);
+    expect(fine("WAFv2::IPSet", "Scope: REGIONAL, IPAddressVersion: IPV4, Addresses: []").ipSets).toHaveLength(1);
+    expect(refused("CloudFront::OriginAccessControl", "OriginAccessControlConfig: { Name: a, OriginAccessControlOriginType: s3, SigningBehavior: always }")).toMatch(/SigningProtocol is missing/);
+    expect(refused("CloudFront::OriginAccessControl", `OriginAccessControlConfig: { Name: ${"a".repeat(65)}, OriginAccessControlOriginType: s3, SigningBehavior: always, SigningProtocol: sigv4 }`)).toMatch(/64 characters/);
+  });
+
+  it("the ASN of a customer gateway, in the property for its size", () => {
+    const asn = (p: string) => `Type: ipsec.1, IpAddress: 203.0.113.5${p}`;
+    expect(fine("EC2::CustomerGateway", asn("")).customerGateways[0].bgpAsn).toBe(65000);
+    fine("EC2::CustomerGateway", asn(", BgpAsn: 2147483647"));
+    fine("EC2::CustomerGateway", asn(", BgpAsnExtended: 2147483648"));
+    expect(refused("EC2::CustomerGateway", asn(", BgpAsn: 2147483648"))).toMatch(/goes in BgpAsnExtended/);
+    expect(refused("EC2::CustomerGateway", asn(", BgpAsnExtended: 65010"))).toMatch(/goes in BgpAsn\./);
+    expect(refused("EC2::CustomerGateway", asn(", BgpAsn: 65010, BgpAsnExtended: 2147483648"))).toMatch(/not both/);
+  });
+
+  it("an instance's image, and its subnet in one place", () => {
+    expect(refused("EC2::Instance", "SubnetId: !Ref Subnet")).toMatch(/ImageId is missing/);
+    expect(refused("EC2::Instance", "ImageId: ami-1, SubnetId: !Ref Subnet, NetworkInterfaces: [ { DeviceIndex: '0', SubnetId: !Ref Subnet } ]")).toMatch(/SubnetId goes inside NetworkInterfaces/);
+    expect(refused("EC2::Instance", "ImageId: ami-1, NetworkInterfaces: [ { SubnetId: !Ref Subnet } ]")).toMatch(/DeviceIndex is missing/);
+    expect(fine("EC2::Instance", "ImageId: ami-1, NetworkInterfaces: [ { DeviceIndex: '0', SubnetId: !Ref Subnet } ]").instances).toHaveLength(1);
+  });
+
+  it("no subnets for a gateway endpoint", () => {
+    expect(refused("EC2::VPCEndpoint", "VpcId: !Ref Vpc, ServiceName: com.amazonaws.eu-west-2.s3, SubnetIds: [ !Ref Subnet ]")).toMatch(/gateway endpoint can't have SubnetIds/);
+    expect(fine("EC2::VPCEndpoint", "VpcId: !Ref Vpc, VpcEndpointType: Interface, ServiceName: com.amazonaws.eu-west-2.sqs, SubnetIds: [ !Ref Subnet ]").vpcEndpoints).toHaveLength(1);
+  });
+
+  it("the action of a WAF rule, or the override of a rule group", () => {
+    const seen = "VisibilityConfig: { SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: a }", group = "Statement: { ManagedRuleGroupStatement: { VendorName: AWS, Name: AWSManagedRulesSQLiRuleSet } }";
+    const own = "Statement: { ByteMatchStatement: { FieldToMatch: { UriPath: {} }, PositionalConstraint: STARTS_WITH, SearchString: /admin, TextTransformations: [ { Priority: 0, Type: NONE } ] } }";
+    const acl = (rule: string, visible = seen) => `Scope: REGIONAL, DefaultAction: { Allow: {} }, ${visible ? `${visible}, ` : ""}Rules: [ { Name: r, Priority: 0, ${rule} } ]`;
+    expect(fine("WAFv2::WebACL", acl(`${seen}, ${group}, OverrideAction: { None: {} }`)).webAcls[0].rules).toHaveLength(1);
+    expect(fine("WAFv2::WebACL", acl(`${seen}, ${own}, Action: { Block: {} }`)).webAcls[0].rules).toHaveLength(1);
+    expect(refused("WAFv2::WebACL", acl(`${seen}, ${group}`))).toMatch(/has no OverrideAction/);
+    expect(refused("WAFv2::WebACL", acl(`${seen}, ${group}, OverrideAction: { None: {} }, Action: { Block: {} }`))).toMatch(/can't have Action/);
+    expect(refused("WAFv2::WebACL", acl(`${seen}, ${own}, Action: { Block: {} }, OverrideAction: { None: {} }`))).toMatch(/can't have OverrideAction/);
+    expect(refused("WAFv2::WebACL", acl(`${own}, Action: { Block: {} }`))).toMatch(/VisibilityConfig is missing/);
+    expect(refused("WAFv2::WebACL", acl(`${seen}, ${own}, Action: { Block: {} }`, ""))).toMatch(/VisibilityConfig is missing/);
+  });
+});

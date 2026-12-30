@@ -66,6 +66,14 @@ export function addRoute(s: Stack, table: string, p: Properties): string {
   return destination;
 }
 
+/**
+ * What the type's page has as "Required: Yes". Not asked of something that's only made on the side, to compare it (`Stack.aside`): the stacks of an older save can be without it, and they have to stay usable.
+ * The Terraform provider's schema requires the same arguments, except where a handler says so.
+ */
+const required = (s: Stack, p: Properties, ...keys: string[]): void => { const gone = s.aside ? undefined : keys.find((k) => !p.has(k)); if (gone) throw p.missing(gone); };
+/** For what only CloudFormation asks, in a handler that Terraform's resources go through too. */
+const isCloudFormation = (p: Properties): boolean => p.called("CidrBlock") === "CidrBlock";
+
 const ec2: Record<string, Handler> = {
   VPC(s, p) {
     const id = s.act((t) => createVpc(t, { cidr: p.need("CidrBlock") }));
@@ -186,6 +194,7 @@ const ec2: Record<string, Handler> = {
     return associated(`aclassoc|${subnet}`, "AssociationId");
   },
   PrefixList(s, p) {
+    required(s, p, "AddressFamily");
     p.choice("AddressFamily", ["IPv4"]);
     const id = s.act((t) => createPrefixList(t, { name: p.need("PrefixListName"), maxEntries: p.needNumber("MaxEntries"), entries: p.each("Entries").map((e) => ({ cidr: e.need("Cidr"), description: e.text("Description") })) }));
     s.tag(id, p);
@@ -216,19 +225,31 @@ const ec2: Record<string, Handler> = {
     return made(id, { Id: () => id });
   },
   CustomerGateway(s, p) {
+    required(s, p, "Type");
     p.choice("Type", ["ipsec.1"]);
+    // BgpAsn: "Valid values: 1 to 2,147,483,647", and "You must specify either BgpAsn or BgpAsnExtended [...]. If the ASN is larger than 2,147,483,647, you must use BgpAsnExtended", whose minimum is 2147483648:
+    // https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/aws-resource-ec2-customergateway.html. Without either it's 65000, the default.
+    if (!s.aside && isCloudFormation(p)) {
+      const [asn, extended] = [p.number("BgpAsn"), p.number("BgpAsnExtended")], most = 2_147_483_647;
+      if (asn !== undefined && extended !== undefined) throw new TemplateError("Give BgpAsn or BgpAsnExtended, not both.", p.lineOf("BgpAsnExtended"));
+      if (asn !== undefined && asn > most) throw new TemplateError(`BgpAsn goes to ${most}. A larger number, such as ${asn}, goes in BgpAsnExtended.`, p.lineOf("BgpAsn"));
+      if (extended !== undefined && extended <= most) throw new TemplateError(`BgpAsnExtended starts at ${most + 1}. A smaller number, such as ${extended}, goes in BgpAsn.`, p.lineOf("BgpAsnExtended"));
+    }
     const id = s.act((t) => createCustomerGateway(t, { ipAddress: p.need("IpAddress"), bgpAsn: p.number("BgpAsnExtended") ?? p.number("BgpAsn"), deviceName: p.text("DeviceName") }));
     s.tag(id, p);
     s.notes.add(`The networks behind customer gateways are simulated, so ${s.where} doesn't have them. Add their address blocks and servers on each customer gateway's page.`);
     return made(id, { CustomerGatewayId: () => id });
   },
   VPNGateway(s, p) {
+    // Terraform's aws_vpn_gateway has no such argument.
+    if (isCloudFormation(p)) required(s, p, "Type");
     p.choice("Type", ["ipsec.1"]);
     const id = s.act((t) => createVpnGateway(t, { amazonSideAsn: p.number("AmazonSideAsn") }));
     s.tag(id, p);
     return made(id, { VPNGatewayId: () => id });
   },
   VPNConnection(s, p) {
+    required(s, p, "Type");
     p.choice("Type", ["ipsec.1"]);
     const id = s.act((t) => createVpnConnection(t, { customerGatewayId: p.need("CustomerGatewayId"), vpnGatewayId: p.text("VpnGatewayId"), transitGatewayId: p.text("TransitGatewayId"), staticRoutesOnly: p.flag("StaticRoutesOnly") }));
     s.tag(id, p);
@@ -288,6 +309,12 @@ const ec2: Record<string, Handler> = {
     if (first?.has("NetworkInterfaceId")) throw notSimulated("a network interface made apart (NetworkInterfaceId)", first.line);
     if (!first && p.has("SecurityGroups")) throw notSimulated("SecurityGroups, which is for a default VPC. Use SecurityGroupIds", p.lineOf("SecurityGroups"));
     // "If you specify a network interface, you must specify any subnets as part of the network interface", and the same for the groups and the address (-instance.html).
+    const apart = first && !s.aside ? ["SubnetId", "SecurityGroupIds", "PrivateIpAddress"].find((k) => p.has(k)) : undefined;
+    if (apart) throw new TemplateError(`${apart} goes inside NetworkInterfaces when an instance has that property, not next to it.`, p.lineOf(apart));
+    // "If you create a network interface when launching an instance, you must specify the device index": https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ec2-instance-networkinterface.html
+    if (first) required(s, first, "DeviceIndex");
+    // "An AMI ID is required to launch an instance and must be specified here or in a launch template" (-instance.html).
+    if (!s.aside && !p.keys().some((k) => k === "ImageId" || k === "LaunchTemplate")) throw p.missing("ImageId");
     const at = first ?? p, subnet = at.text("SubnetId");
     if (!subnet) throw new TemplateError("The property SubnetId is missing. Without it AWS takes the default VPC, and PacketWalk has none.", at.line);
     p.text("InstanceType");
@@ -300,7 +327,11 @@ const ec2: Record<string, Handler> = {
     const i = () => s.t.instances.find((x) => x.id === id)!;
     return made(id, { InstanceId: () => id, PrivateIp: () => i().networkInterface.privateIp, PublicIp: () => publicIpOf(s.t, i()), PrivateDnsName: () => privateDnsName(i()), PublicDnsName: () => publicDnsName(s.t, i()), VpcId: () => s.t.subnets.find((x) => x.id === subnet)!.vpcId });
   },
-  VPCEndpoint: (s, p) => vpcEndpoint(s, p, p.inside("DnsOptions")?.choice("PrivateDnsOnlyForInboundResolverEndpoint", ["OnlyInboundResolver", "AllResolvers"])),
+  VPCEndpoint(s, p) {
+    // SubnetIds: "You can't specify this property for a gateway endpoint" (-vpcendpoint.html), which is the default type.
+    if (!s.aside && p.has("SubnetIds") && (p.text("VpcEndpointType") ?? "Gateway") === "Gateway") throw new TemplateError("A gateway endpoint can't have SubnetIds: it goes in route tables. For an interface endpoint, set VpcEndpointType to Interface.", p.lineOf("SubnetIds"));
+    return vpcEndpoint(s, p, p.inside("DnsOptions")?.choice("PrivateDnsOnlyForInboundResolverEndpoint", ["OnlyInboundResolver", "AllResolvers"]));
+  },
 };
 
 export const notListening = (s: Stack) => { s.notes.add(`What listens on an instance isn't in ${s.where}, so nothing does yet. Set the listening ports on each instance's page. A DNS server or web server answers are gone too.`); };
@@ -501,6 +532,8 @@ const wafArn = (kind: string, scope: "regional" | "cloudfront", name: string, id
 export const waf = (edge: boolean): Record<string, Handler> => ({
   IPSet(s, p, r) {
     const scope = wafScope(s, p, edge), name = s.named(p, "Name", r);
+    // https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-wafv2-ipset.html. Addresses can be an empty list. In Terraform they can be left out.
+    required(s, p, "IPAddressVersion", ...(isCloudFormation(p) ? ["Addresses"] : []));
     p.choice("IPAddressVersion", ["IPV4"]);
     const id = s.act((t) => createIpSet(t, { name, addresses: p.texts("Addresses"), scope })), arn = wafArn("ipset", scope, name, id);
     s.tag(id, p); s.byArn.set(arn, id);
@@ -509,14 +542,23 @@ export const waf = (edge: boolean): Record<string, Handler> => ({
   WebACL(s, p, r) {
     const scope = wafScope(s, p, edge), name = s.named(p, "Name", r), standard = p.inside("DefaultAction");
     if (!standard) throw p.missing("DefaultAction");
+    required(s, p, "VisibilityConfig");
     p.raw("VisibilityConfig");
     const defaultAction = only(standard, { Allow: "allow", Block: "block" }) as "allow" | "block";
     const id = s.act((t) => createWebAcl(t, { name, defaultAction, scope })), arn = wafArn("webacl", scope, name, id);
     for (const x of p.each("Rules")) {
       const base = { name: x.need("Name"), priority: x.needNumber("Priority") }, statement = x.inside("Statement");
+      required(s, x, "VisibilityConfig");
       x.raw("VisibilityConfig");
       if (!statement) throw new TemplateError(`The rule ${base.name} has no ${x.called("Statement")}.`, x.line);
       const managed = statement.inside("ManagedRuleGroupStatement");
+      // "If the rule statement references a rule group, you must set this override action setting and you must not set the rule's action setting", and the other way round for other rules:
+      // https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-wafv2-webacl-rule.html
+      if (!s.aside) {
+        const [its, others] = managed ? ["OverrideAction", "Action"] : ["Action", "OverrideAction"];
+        if (x.has(others)) throw new TemplateError(`The rule ${base.name} can't have ${x.called(others)}: ${managed ? "the rules in a rule group have their own actions" : `that's for rule groups. It needs ${x.called(its)}`}.`, x.lineOf(others));
+        if (managed && !x.has(its)) throw new TemplateError(`The rule ${base.name} has no ${x.called(its)}. A rule group needs one: ${x.called("None")} keeps the actions of its rules, ${x.called("Count")} only counts.`, x.line);
+      }
       let rule: WafRule;
       if (managed) {
         managed.choice("VendorName", ["AWS"]);
@@ -558,6 +600,9 @@ const cloudfront: Record<string, Handler> = {
   },
 };
 export function originAccessControl(s: Stack, c: Properties): Made {
+  // https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/aws-properties-cloudfront-originaccesscontrol-originaccesscontrolconfig.html: all required but the description, and for the name "up to 64 characters".
+  required(s, c, "OriginAccessControlOriginType", "SigningBehavior", "SigningProtocol");
+  if (!s.aside && c.need("Name").length > 64) throw new TemplateError("The name of an origin access control can have 64 characters at most.", c.lineOf("Name"));
   c.need("Name"); c.text("Description"); c.choice("OriginAccessControlOriginType", ["s3"]); c.choice("SigningBehavior", ["always"]); c.choice("SigningProtocol", ["sigv4"]);
   const id = `E${newUuid().replace(/-/g, "").slice(0, 13).toUpperCase()}`;
   s.controls.add(id);

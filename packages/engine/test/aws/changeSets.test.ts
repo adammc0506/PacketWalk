@@ -554,3 +554,16 @@ describe("the table of what a change needs", () => {
     expect(["Scheme", "Subnets"].map((p) => recreation("AWS::ElasticLoadBalancingV2::LoadBalancer", p))).toEqual(["Always", "Never"]);
   });
 });
+
+// Step 8.3g: `required` in cloudformationImport.ts. Before it, stacks could be made from templates without some properties that AWS requires.
+it("a stack of an older save, without a property that's asked for now, can still be updated and checked for drift", () => {
+  const seen = "      VisibilityConfig: { SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: a }\n", acl = (more: string, tag: string) => `Resources:\n  Acl:\n    Type: AWS::WAFv2::WebACL\n    Properties:\n      Scope: REGIONAL\n      DefaultAction: { Allow: {} }\n${more}      Tags: [ { Key: team, Value: ${tag} } ]\n`;
+  expect(why(aws.createStack(aws.emptyTopology(), { name: "app", template: acl("", "a") }))).toMatch(/VisibilityConfig is missing/);
+  const made = create(acl(seen, "a"));
+  const old: T = { ...made, stacks: made.stacks.map((s) => ({ ...s, template: acl("", "a"), resources: s.resources.map((r) => { const { VisibilityConfig: _not, ...properties } = r.properties; return { ...r, properties }; }) })) };
+  const next = updated(old, acl("", "b"));
+  expect(next.webAcls[0]).toMatchObject({ id: made.webAcls[0].id, tags: expect.arrayContaining([{ key: "team", value: "b" }]) as unknown });
+  expect(last(ok(aws.detectDrift(next, last(next).id)).t).drift!.status).toBe("IN_SYNC");
+  // Adding it is fine too.
+  updated(old, acl(seen, "b"));
+});

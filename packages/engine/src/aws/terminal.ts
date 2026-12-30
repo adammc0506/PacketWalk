@@ -213,8 +213,9 @@ const endpointOf = (t: AwsTopology, tr: AwsTrace) => t.vpcEndpoints.find((e) => 
 /**
  * What S3 says to a request about a bucket. The endpoint's policy comes on top of every other permission ("An endpoint policy does not override or replace identity-based policies or
  * resource-based policies": https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html), and only counts on the way through that endpoint. AWS doesn't say which of the two errors comes first for a bucket that isn't there; here it's the policy's.
- * Codes and texts: https://docs.aws.amazon.com/AmazonS3/latest/developerguide/ErrorResponses.html. A policy's refusal says no more than "Access Denied":
- * https://docs.aws.amazon.com/AmazonS3/latest/userguide/troubleshoot-403-errors.html
+ * Codes and texts: https://docs.aws.amazon.com/AmazonS3/latest/developerguide/ErrorResponses.html. A policy's refusal says no more than "Access Denied" here:
+ * https://docs.aws.amazon.com/AmazonS3/latest/userguide/troubleshoot-403-errors.html says so for an endpoint policy and an account in an organization, and also shows a longer message for endpoint policies ("because no VPC endpoint
+ * policy allows the s3:GetObject action") without saying when that comes.
  */
 function bucketAnswer(t: AwsTopology, tr: AwsTrace, bucket: string): { code: "AccessDenied" | "NoSuchBucket"; text: string; why: string } | undefined {
   const e = endpointOf(t, tr);
