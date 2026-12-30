@@ -51,6 +51,10 @@ export { EDGE_FILE } from "./exportCommon";
 export * from "./terraform";
 export { type ImportIssue, type ImportResult } from "./deployment";
 export { IMPORTED_TYPES, parseCloudFormation } from "./cloudformationImport";
-export * from "./stacks";
+export {
+  createStack, deleteStack, isDeleted, previewTemplate, setTerminationProtection, stackId, STACK_LIMITS,
+  type CreateStackInput, type DeleteStackInput, type ParameterInfo, type TemplateInput, type TemplatePreview,
+} from "./stacks";
+export * from "./changeSets";
 export { IMPORTED_RESOURCES, parseTerraform } from "./terraformImport";
 export { TERRAFORM_FUNCTIONS } from "./terraformConfig";

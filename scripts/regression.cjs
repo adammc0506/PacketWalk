@@ -3879,7 +3879,7 @@ async function awsImportTerraform(browser) {
   await s.ctx.close();
 }
 
-/** Step 8.2a: CloudFormation stacks: one that works, one that's rolled back, one that can't be deleted at first, one that keeps a bucket. */
+/** Steps 8.2a and 8.2b: CloudFormation stacks: one that works, one that's rolled back, one that's updated, one that can't be deleted at first, one that keeps a bucket. */
 async function awsStacks(browser) {
   const s = await open(browser, "#/aws"), main = s.page.locator("main");
   const label = (t) => `aws stacks: ${t}`;
@@ -3923,6 +3923,51 @@ async function awsStacks(browser) {
   await go(s, "#/aws/vpcs");
   check(!(await main.innerText()).includes("10.30.0.0/16"), label("and nothing of it is left"));
 
+  // Updates: a change set for a tag, one that replaces the VPC and fails because of its internet gateway, and a direct update.
+  const template = main.locator("#stack-template");
+  await tab(web, "changesets");
+  await shows("No change sets", "a stack has no change sets at first");
+  await button("Update").click();
+  check((await cidr.inputValue()) === "10.21.0.0/16", label("a parameter starts with the value the stack has"));
+  await button("Create change set").click();
+  await shows("doesn't change anything", "a change set without changes fails");
+  await button("Delete change set").click();
+  await button("Update").click();
+  await template.fill((await template.inputValue()).replace("-public", "-front"));
+  await button("Create change set").click();
+  await shows("1 resource changes", "a change set shows what a tag does");
+  await shows("Updated in place", "without a new resource");
+  await main.locator("summary", { hasText: "Property-level changes" }).click();
+  await shows("web-front", "with the new value");
+  await shot("stack-change-set");
+  await s.page.reload();
+  await button("Execute change set").click();
+  await shows("UPDATE_COMPLETE", "it's executed");
+  await go(s, "#/aws/subnets");
+  await shows("web-front", "and the subnet has its new name");
+  await tab(web, "changesets");
+  await shows("No change sets", "and the change set is gone");
+  await button("Update").click();
+  await cidr.fill("10.22.0.0/16");
+  await button("Create change set").click();
+  await shows("Replaced, and the old one is deleted", "a new block replaces the VPC");
+  await shows("It may be replaced", "and what refers to it, perhaps");
+  await shot("stack-change-set-replace");
+  await button("Execute change set").click();
+  await shows("Resource.AlreadyAssociated", "its internet gateway is still attached to the old VPC");
+  await tab(web, "info");
+  await shows("UPDATE_ROLLBACK_COMPLETE", "so the update is rolled back");
+  await go(s, "#/aws/vpcs");
+  check((await main.innerText()).includes("10.21.0.0/16") && !(await main.innerText()).includes("10.22.0.0/16"), label("and the VPC is as it was"));
+  await tab(web, "info");
+  await button("Update").click();
+  await template.fill((await template.inputValue()).replace("EnableDnsHostnames: true", "EnableDnsHostnames: false"));
+  await shot("stack-update");
+  await button("Make a direct update").click();
+  await until(async () => (await here()).endsWith("/events"));
+  await tab(web, "info");
+  await shows("UPDATE_COMPLETE", "a direct update works");
+
   await tab(web, "info");
   await button("Activate termination protection").click();
   await shows("Activated", "termination protection goes on");
@@ -3960,8 +4005,14 @@ async function awsStacks(browser) {
   await go(s, "#/aws/stacks/nothing");
   await shows("No stack at this address", "a wrong address says so");
 
+  await start("A VPC with a web server");
+  const kept = await submit();
+  await button("Update").click();
+  await cidr.fill("10.23.0.0/16");
+  await button("Create change set").click();
+  await shows("Replaced", "a change set to look at on a phone");
   await s.page.setViewportSize({ width: 375, height: 667 });
-  for (const at of ["#/aws/stacks", `#/aws/stacks/${broken}/events`, `#/aws/stacks/${broken}/resources`, `#/aws/stacks/${broken}/template`]) {
+  for (const at of ["#/aws/stacks", `#/aws/stacks/${broken}/events`, `#/aws/stacks/${broken}/resources`, `#/aws/stacks/${broken}/template`, `#/aws/stacks/${kept}/changesets`]) {
     await go(s, at);
     if (at === "#/aws/stacks") await button("Create stack").click();
     check(await s.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), label(`${at.split("/")[4] ?? "the form"} fits a phone`));

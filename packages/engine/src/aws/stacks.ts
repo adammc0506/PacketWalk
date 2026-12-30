@@ -1,14 +1,15 @@
 // CloudFormation stacks: create one from a template, with a rollback when something fails, and delete it. What the resources become is in cloudformationImport.ts, how they're deleted in stackDeletion.ts.
 // Pages named below without an address are in https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/
-// Not here yet: updates and change sets, drift. Not simulated: stack-level tags, service roles, stack policies, rollback alarms, nested stacks, values from other stacks.
+// Updates and change sets are in changeSets.ts. Not here yet: drift. Not simulated: stack-level tags, service roles, stack policies, rollback alarms, nested stacks, values from other stacks.
 import { accountView, currentAccountId, mergeAccount } from "./accounts";
 import { isListType, readTemplate, type Template, type TemplateParameter } from "./cfnTemplate";
-import { deploy, generated } from "./cloudformationImport";
+import { deploy, generated, type StackSettings } from "./cloudformationImport";
 import { newUuid } from "./common";
-import { Refused, Stack, Waiting, type ImportIssue } from "./deployment";
+import { Refused, Stack, Waiting, type ImportIssue, type Made } from "./deployment";
 import { refuse, type AwsError, type Result } from "./errors";
 import { actorOf, authorize, denied, judge } from "./iam";
 import { idsByArn } from "./iamActions";
+import { attributesNow } from "./inPlace";
 import { entry, isEmpty, LeftOut, TemplateError, toJson } from "./properties";
 import { canDelete, deleteResource } from "./stackDeletion";
 import { AVAILABILITY_ZONES, REGION, type AwsTopology, type CfnStack, type StackEvent, type StackResource } from "./topology";
@@ -22,15 +23,15 @@ const DELETED_KEPT = 10;
 
 const bytes = (s: string) => new TextEncoder().encode(s).length;
 /** "ValidationError: The input doesn't meet the required format or constraints": https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/CommonErrors.html */
-const invalid = (message: string) => refuse("ValidationError", message);
-const noStack = (id: string) => invalid(`There's no stack with the ID ${id}.`);
+export const invalid = (message: string) => refuse("ValidationError", message);
+export const noStack = (id: string) => invalid(`There's no stack with the ID ${id}.`);
 
 export const isDeleted = (s: CfnStack): boolean => s.status === "DELETE_COMPLETE";
 /** The stack ID, an ARN. */
 export const stackId = (s: CfnStack, account: string): string => `arn:aws:cloudformation:${REGION.code}:${account}:stack/${s.name}/${s.id}`;
 
 /** Whether whoever is signed in may do this to a stack. CloudFormation's own calls are checked apart: "you not only need permissions to use CloudFormation, you must also have permission to use the underlying services" (troubleshooting.html). */
-function mayI(t: AwsTopology, action: string, name: string, id: string): AwsError | null {
+export function mayI(t: AwsTopology, action: string, name: string, id: string): AwsError | null {
   const actor = actorOf(t);
   if (!actor) return null;
   const arn = `arn:aws:cloudformation:${REGION.code}:${currentAccountId(t)}:stack/${name}/${id}`, d = judge(t, actor.identity, { action, region: REGION.code }, { arn });
@@ -48,7 +49,7 @@ const ABSENT: Record<string, string> = { "AWS::EC2::KeyPair::KeyName": "key pair
 const itemType = (type: string): string => /^List<(.*)>$/.exec(type)?.[1] ?? type;
 const existingOf = (t: AwsTopology, type: string): ParameterInfo["existing"] => { const list = EXISTING[itemType(type)]; return list && (list === "zones" ? AVAILABILITY_ZONES : t[list].map((x) => x.id)).map((id) => ({ id, list })); };
 
-const plain = (n: YamlNode | undefined): string | undefined => (n?.kind === "scalar" ? n.value : undefined);
+export const plain = (n: YamlNode | undefined): string | undefined => (n?.kind === "scalar" ? n.value : undefined);
 const constraint = (p: TemplateParameter, key: string): string | undefined => plain(entry(p.node, key));
 const allowedOf = (p: TemplateParameter): string[] => { const n = entry(p.node, "AllowedValues"); return n?.kind === "seq" ? n.items.flatMap((x) => plain(x) ?? []) : []; };
 
@@ -95,7 +96,7 @@ export function previewTemplate(t: AwsTopology, source: string): TemplatePreview
   };
 }
 
-type Policy = "Delete" | "Retain" | "RetainExceptOnCreate";
+export type Policy = "Delete" | "Retain" | "RetainExceptOnCreate";
 /**
  * "If a resource has no DeletionPolicy attribute, CloudFormation deletes the resource by default": https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-deletionpolicy.html.
  * "The default DeletionPolicy for resource AWS::Organizations::Account is Retain": aws-resource-organizations-account.html, same reference. None of the types that support Snapshot is here.
@@ -109,20 +110,65 @@ function policyOf(type: string, node: YamlNode): Policy {
   return v;
 }
 
+/** "By default, if you don't specify an UpdateReplacePolicy, CloudFormation deletes your resources", and Snapshot for a resource without snapshots "reverts to the default option, which is Delete": https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-updatereplacepolicy.html */
+function replacePolicyOf(node: YamlNode): "Delete" | "Retain" {
+  const n = entry(node, "UpdateReplacePolicy"), v = plain(n);
+  if (n && v !== "Delete" && v !== "Retain" && v !== "Snapshot") throw new TemplateError("An UpdateReplacePolicy is Delete, Retain or Snapshot.", n.line);
+  return v === "Retain" ? "Retain" : "Delete";
+}
+const at = (e: TemplateError) => invalid(`Line ${e.line}: ${e.message}`);
+
+/** What's sent to CreateStack, UpdateStack and CreateChangeSet alike. */
+export interface TemplateInput {
+  template: string;
+  parameters?: Record<string, string>;
+  /** "I acknowledge that this template may create IAM resources". */
+  acknowledgeIam?: boolean;
+}
+export interface ReadInput { template: Template; policies: Map<string, Policy>; /** UpdateReplacePolicy. */ replacePolicies: Map<string, "Delete" | "Retain">; values: Record<string, string>; secret: Set<string> }
+
+/** The template and its parameters, or what's wrong with them. `previous`: the values that a stack has, for the parameters that aren't given. */
+export function readInput(t: AwsTopology, input: TemplateInput, previous: Record<string, string> = {}): ReadInput | { error: AwsError } {
+  if (bytes(input.template) > STACK_LIMITS.templateBytes) return invalid(`The template is ${bytes(input.template)} bytes. One that's passed in the request can be ${STACK_LIMITS.templateBytes} at most: on AWS a bigger one goes into an S3 bucket first.`);
+    let template: Template;
+  const policies = new Map<string, Policy>(), replacePolicies: ReadInput["replacePolicies"] = new Map(), values: Record<string, string> = {}, secret = new Set<string>();
+  try {
+    template = readTemplate(input.template);
+    // What PacketWalk's own export says in comments is for the import: here it's a template like any other.
+    template = { ...template, ours: false, resources: template.resources.map((r) => ({ ...r, comment: "" })) };
+    for (const r of template.resources) { policies.set(r.id, policyOf(r.type, r.node)); replacePolicies.set(r.id, replacePolicyOf(r.node)); }
+  } catch (e) { if (e instanceof TemplateError) return at(e); throw e; }
+  const outputs = template.outputs?.kind === "map" ? template.outputs.entries : [];
+  for (const [what, n, most] of [["resources", template.resources.length, STACK_LIMITS.resources], ["parameters", template.parameters.size, STACK_LIMITS.parameters], ["outputs", outputs.length, STACK_LIMITS.outputs]] as const) if (n > most) return invalid(`A template can have at most ${most} ${what}. This one has ${n}.`);
+  if (!template.resources.length) return invalid("The template has no resources. At least one has to be declared.");
+
+  const given = input.parameters ?? {}, strange = Object.keys(given).filter((k) => !template.parameters.has(k));
+  if (strange.length) return invalid(`The template has no parameters called ${strange.join(", ")}.`);
+  for (const p of template.parameters.values()) { const v = given[p.id] ?? previous[p.id] ?? plain(p.default); if (v !== undefined) values[p.id] = v; if (constraint(p, "NoEcho")?.toLowerCase() === "true") secret.add(p.id); }
+  const empty = [...template.parameters.keys()].filter((k) => values[k] === undefined);
+  // The page's own words: "Parameters: [KeyName] must have values".
+  if (empty.length) return invalid(`Parameters: [${empty.join(", ")}] must have values`);
+  for (const p of template.parameters.values()) { const problem = parameterProblem(t, p, values[p.id]); if (problem) return invalid(problem); }
+
+  const iam = template.resources.filter((r) => IAM_TYPES.test(r.type));
+  if (iam.length && !input.acknowledgeIam) return refuse("InsufficientCapabilities", `The template contains resources with capabilities that weren't specified in the Capabilities parameter: ${iam.map((r) => r.id).join(", ")}. IAM resources can change who may do what in your account, so you have to acknowledge them first.`);
+  return { template, policies, replacePolicies, values, secret };
+}
+
 // ---- Deleting what a stack has
 
-interface Removal { topology: AwsTopology; resources: StackResource[]; events: StackEvent[]; /** Why something is still there, or nothing. */ problem?: string }
+export interface Removal { topology: AwsTopology; resources: StackResource[]; events: StackEvent[]; /** Why something is still there, or nothing. */ problem?: string }
 /**
  * Deletes a stack's resources. "if the properties of resource A use a !Ref to resource B [...] Resource A is deleted before resource B": https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-dependson.html.
  * What's refused is tried again once something else is gone, because a template needn't say everything that depends on something else.
  * `keep`: what stays, as DELETE_SKIPPED. `force`: "retains all resources that failed to delete, and retains dependencies of those resources" (cfn-console-delete-stack.html).
  */
-function remove(start: AwsTopology, all: StackResource[], keep: (r: StackResource) => boolean, force = false): Removal {
+export function remove(start: AwsTopology, all: StackResource[], keep: (r: StackResource) => boolean, force = false): Removal {
   let t = start;
   const events: StackEvent[] = [], after = new Map(all.map((r) => [r.logicalId, r])), why = new Map<string, string>();
   const event = (r: StackResource, status: string, reason?: string) => events.push({ logicalId: r.logicalId, type: r.type, physicalId: r.physicalId, status, ...(reason ? { reason } : {}) });
   const settle = (r: StackResource, status: StackResource["status"], reason?: string) => { const { reason: _was, ...rest } = r; after.set(r.logicalId, { ...rest, status, ...(reason ? { reason } : {}) }); };
-  let left = all.filter((r) => r.status === "CREATE_COMPLETE" || r.status === "DELETE_FAILED").reverse();
+  let left = all.filter((r) => r.status === "CREATE_COMPLETE" || r.status === "UPDATE_COMPLETE" || r.status === "DELETE_FAILED").reverse();
   for (const r of left.filter(keep)) { settle(r, "DELETE_SKIPPED"); event(r, "DELETE_SKIPPED"); }
   left = left.filter((r) => !keep(r));
   for (let again = true; again;) {
@@ -149,15 +195,64 @@ function remove(start: AwsTopology, all: StackResource[], keep: (r: StackResourc
 
 // ---- Creating
 
-export interface CreateStackInput {
+export interface CreateStackInput extends TemplateInput {
   name: string;
-  template: string;
-  parameters?: Record<string, string>;
-  /** "I acknowledge that this template may create IAM resources". */
-  acknowledgeIam?: boolean;
   /** "Preserve successfully provisioned resources" instead of "Roll back all stack resources". */
   preserve?: boolean;
   terminationProtection?: boolean;
+}
+
+/** Where a stack's resources are made: on top of the network that's there, with whoever is signed in checked for each. */
+export function workOn(t: AwsTopology, name: string, id: string, parameters: Record<string, string>): { s: Stack; settings: StackSettings } {
+  const s = new Stack("a template", (p, key, r, most) => p.text(key) ?? generated(r, most, name)), account = currentAccountId(t);
+  Object.assign(s, { t, live: true, account, byArn: idsByArn(t) });
+  const made = (before: AwsTopology) => {
+    const error = authorize(before, s.t);
+    if (error) throw new Refused(`${error.code}: ${error.message}`);
+    // In a member account: what's new gets its number, as `ownerId`.
+    if (s.t.whole) s.t = accountView(mergeAccount(s.t.whole, s.t), account);
+  };
+  return { s, settings: { parameters, made, pseudo: pseudoOf(name, id, account) } };
+}
+export const pseudoOf = (name: string, id: string, account: string): Record<string, string> => ({ "AWS::StackName": name, "AWS::StackId": `arn:aws:cloudformation:${REGION.code}:${account}:stack/${name}/${id}`, "AWS::AccountId": account });
+export type Deployed = ReturnType<typeof deploy>;
+/** Half a stack would teach the wrong thing. */
+export function cannotMake({ order, leftOut }: Deployed, errors: ImportIssue[]): { error: AwsError } | undefined {
+  const absent = order.filter((x) => !canDelete(x.item.type)).map((x) => x.item.type);
+  if (!errors.length && leftOut.length) return invalid(`PacketWalk can't make this stack, because it doesn't simulate everything in it. ${leftOut.join(" ")}`);
+  return absent.length ? invalid(`PacketWalk can't make stacks with ${absent.join(", ")}.`) : undefined;
+}
+/** What a stack keeps about something that was made. */
+export const madeAs = (s: Stack, m: Made): Pick<StackResource, "physicalId" | "id" | "attributes"> => ({ physicalId: s.here(m.ref), ...(m.id ? { id: m.id } : {}), attributes: Object.fromEntries(Object.entries(attributesNow(m)).map(([k, v]) => [k, typeof v === "string" ? s.here(v) : v])) });
+/** The properties, without what can't be worked out: that was left out with a note already. */
+export const settledProperties = (n: YamlNode | undefined, evaluate: Deployed["evaluate"]): Record<string, unknown> => (n?.kind !== "map" ? {} : Object.fromEntries(n.entries.flatMap((e) => { try { const v = evaluate(e.value); return v ? [[e.key, toJson(v)]] : []; } catch { return []; } })));
+/** What a stack keeps about a resource of its template. */
+export function describer({ policies }: ReadInput, { evaluate }: Deployed, ids: Set<string>) {
+  const policy = (logicalId: string) => { const p = policies.get(logicalId)!; return p === "Delete" ? {} : { deletionPolicy: p }; };
+  return (r: { id: string; type: string; needs: string[]; waits: string[]; properties?: YamlNode }) => ({ logicalId: r.id, type: r.type, needs: [...new Set([...r.needs, ...r.waits])].filter((x) => ids.has(x) && x !== r.id), properties: settledProperties(r.properties, evaluate), ...policy(r.id) });
+}
+/** outputs-section-structure.html */
+export function outputsOf(s: Stack, template: Template, { evaluate, condition }: Deployed, errors: ImportIssue[]): CfnStack["outputs"] {
+  const outputs = template.outputs?.kind === "map" ? template.outputs.entries : [];
+  const written: CfnStack["outputs"] = [];
+  for (const o of outputs) {
+    try {
+      // outputs-section-structure.html: a logical ID, a Value, and maybe a Description, a Condition and the name of an Export.
+      if (!/^[A-Za-z0-9]+$/.test(o.key)) throw new TemplateError(`The name of the output ${o.key} can only have letters and digits.`, o.line);
+      const when = plain(entry(o.value, "Condition"));
+      if (when !== undefined && !condition(when, o.line)) continue;
+      const value = entry(o.value, "Value"), v = value && evaluate(value), name = entry(entry(o.value, "Export"), "Name"), exported = name && evaluate(name), description = plain(entry(o.value, "Description"));
+      if (!value || (v && isEmpty(v))) throw new TemplateError(`The output ${o.key} has no Value.`, o.line);
+      if (v?.kind !== "scalar") throw new TemplateError(`The Value of the output ${o.key} has to be a single value.`, o.line);
+      if (exported?.kind === "scalar") s.notes.add(`The output ${o.key} is exported as ${exported.value}. Importing it in another stack (Fn::ImportValue) isn't simulated.`);
+      written.push({ key: o.key, value: v.value, ...(description ? { description } : {}), ...(exported?.kind === "scalar" ? { exportName: exported.value } : {}) });
+    } catch (e) {
+      if (e instanceof TemplateError) errors.push({ line: e.line, message: e.message });
+      else if (e instanceof LeftOut) s.notes.add(`The output ${o.key} is left out. Not here: ${e.message}.`);
+      else if (!(e instanceof Waiting)) throw e;
+    }
+  }
+  return written;
 }
 
 /** "A stack name can contain only alphanumeric characters (case sensitive) and hyphens. It must start with an alphabetical character and can't be longer than 128 characters" (API_CreateStack.html). */
@@ -176,77 +271,27 @@ export function createStack(t: AwsTopology, input: CreateStackInput): Result {
   const no = mayI(t, "cloudformation:CreateStack", name, "*");
   if (no) return { error: no };
   if (t.stacks.some((s) => s.name === name && !isDeleted(s))) return refuse("AlreadyExists", `The resource with the name requested already exists: there's a stack called ${name}. A stack whose creation was rolled back has to be deleted before its name can be used again.`);
-  if (bytes(input.template) > STACK_LIMITS.templateBytes) return invalid(`The template is ${bytes(input.template)} bytes. One that's passed in the request can be ${STACK_LIMITS.templateBytes} at most: on AWS a bigger one goes into an S3 bucket first.`);
+  const read = readInput(t, input);
+  if ("error" in read) return read;
+  const { template, policies, values, secret } = read, errors: ImportIssue[] = [];
 
-  const errors: ImportIssue[] = [], at = (e: TemplateError) => invalid(`Line ${e.line}: ${e.message}`);
-  let template: Template;
-  const policies = new Map<string, Policy>(), values: Record<string, string> = {}, secret = new Set<string>();
-  try {
-    template = readTemplate(input.template);
-    // What PacketWalk's own export says in comments is for the import: here it's a template like any other.
-    template = { ...template, ours: false, resources: template.resources.map((r) => ({ ...r, comment: "" })) };
-    for (const r of template.resources) policies.set(r.id, policyOf(r.type, r.node));
-  } catch (e) { if (e instanceof TemplateError) return at(e); throw e; }
-  const outputs = template.outputs?.kind === "map" ? template.outputs.entries : [];
-  for (const [what, n, most] of [["resources", template.resources.length, STACK_LIMITS.resources], ["parameters", template.parameters.size, STACK_LIMITS.parameters], ["outputs", outputs.length, STACK_LIMITS.outputs]] as const) if (n > most) return invalid(`A template can have at most ${most} ${what}. This one has ${n}.`);
-  if (!template.resources.length) return invalid("The template has no resources. At least one has to be declared.");
-
-  const given = input.parameters ?? {}, strange = Object.keys(given).filter((k) => !template.parameters.has(k));
-  if (strange.length) return invalid(`The template has no parameters called ${strange.join(", ")}.`);
-  for (const p of template.parameters.values()) { const v = given[p.id] ?? plain(p.default); if (v !== undefined) values[p.id] = v; if (constraint(p, "NoEcho")?.toLowerCase() === "true") secret.add(p.id); }
-  const empty = [...template.parameters.keys()].filter((k) => values[k] === undefined);
-  // The page's own words: "Parameters: [KeyName] must have values".
-  if (empty.length) return invalid(`Parameters: [${empty.join(", ")}] must have values`);
-  for (const p of template.parameters.values()) { const problem = parameterProblem(t, p, values[p.id]); if (problem) return invalid(problem); }
-
-  const iam = template.resources.filter((r) => IAM_TYPES.test(r.type));
-  if (iam.length && !input.acknowledgeIam) return refuse("InsufficientCapabilities", `The template contains resources with capabilities that weren't specified in the Capabilities parameter: ${iam.map((r) => r.id).join(", ")}. IAM resources can change who may do what in your account, so you have to acknowledge them first.`);
-
-  const s = new Stack("a template", (p, key, r, most) => p.text(key) ?? generated(r, most, name));
-  Object.assign(s, { t, live: true, account, byArn: idsByArn(t) });
-  const made = (before: AwsTopology) => {
-    const error = authorize(before, s.t);
-    if (error) throw new Refused(`${error.code}: ${error.message}`);
-    // In a member account: what's new gets its number, as `ownerId`.
-    if (s.t.whole) s.t = accountView(mergeAccount(s.t.whole, s.t), account);
-  };
+  const { s, settings } = workOn(t, name, id, values);
   let result: ReturnType<typeof deploy>;
   try {
-    result = deploy(s, template, false, (line, message, refused) => { if (!refused) errors.push({ line, message }); }, { parameters: values, made, pseudo: { "AWS::StackName": name, "AWS::StackId": `arn:aws:cloudformation:${REGION.code}:${account}:stack/${name}/${id}`, "AWS::AccountId": account } });
+    result = deploy(s, template, false, (line, message, refused) => { if (!refused) errors.push({ line, message }); }, settings);
   } catch (e) { if (e instanceof TemplateError) return at(e); throw e; }
-  const { order, refused, leftOut, evaluate, condition } = result;
-  const absent = order.filter((x) => !canDelete(x.item.type)).map((x) => x.item.type);
-  if (!errors.length && leftOut.length) return invalid(`PacketWalk can't make this stack, because it doesn't simulate everything in it. ${leftOut.join(" ")}`);
-  if (absent.length) return invalid(`PacketWalk can't make stacks with ${absent.join(", ")}.`);
+  const { order, refused } = result;
+  const unable = cannotMake(result, errors);
+  if (unable) return unable;
 
   const failed = [...refused.keys()], ids = new Set(template.resources.map((r) => r.id));
-  const written: CfnStack["outputs"] = [];
-  if (!failed.length) for (const o of outputs) {
-    try {
-      // outputs-section-structure.html: a logical ID, a Value, and maybe a Description, a Condition and the name of an Export.
-      if (!/^[A-Za-z0-9]+$/.test(o.key)) throw new TemplateError(`The name of the output ${o.key} can only have letters and digits.`, o.line);
-      const when = plain(entry(o.value, "Condition"));
-      if (when !== undefined && !condition(when, o.line)) continue;
-      const value = entry(o.value, "Value"), v = value && evaluate(value), name = entry(entry(o.value, "Export"), "Name"), exported = name && evaluate(name), description = plain(entry(o.value, "Description"));
-      if (!value || (v && isEmpty(v))) throw new TemplateError(`The output ${o.key} has no Value.`, o.line);
-      if (v?.kind !== "scalar") throw new TemplateError(`The Value of the output ${o.key} has to be a single value.`, o.line);
-      if (exported?.kind === "scalar") s.notes.add(`The output ${o.key} is exported as ${exported.value}. Importing it in another stack (Fn::ImportValue) isn't simulated.`);
-      written.push({ key: o.key, value: v.value, ...(description ? { description } : {}), ...(exported?.kind === "scalar" ? { exportName: exported.value } : {}) });
-    } catch (e) {
-      if (e instanceof TemplateError) errors.push({ line: e.line, message: e.message });
-      else if (e instanceof LeftOut) s.notes.add(`The output ${o.key} is left out. Not here: ${e.message}.`);
-      else if (!(e instanceof Waiting)) throw e;
-    }
-  }
+  const written = failed.length ? [] : outputsOf(s, template, result, errors);
   if (!errors.length) { const known = new Set(validate(t).map((e) => e.message)); for (const e of validate(s.t)) if (!known.has(e.message)) return { error: e }; }
   if (errors.length) return invalid(errors.sort((a, b) => a.line - b.line).map((e) => `Line ${e.line}: ${e.message}`).join(" "));
 
-  const policy = (logicalId: string) => { const p = policies.get(logicalId)!; return p === "Delete" ? {} : { deletionPolicy: p }; };
-  /** The properties, without what can't be worked out: that was left out with a note already. */
-  const properties = (n: YamlNode | undefined): Record<string, unknown> => (n?.kind !== "map" ? {} : Object.fromEntries(n.entries.flatMap((e) => { try { const v = evaluate(e.value); return v ? [[e.key, toJson(v)]] : []; } catch { return []; } })));
-  const base = (r: { id: string; type: string; needs: string[]; waits: string[]; properties?: YamlNode }) => ({ logicalId: r.id, type: r.type, needs: [...new Set([...r.needs, ...r.waits])].filter((x) => ids.has(x) && x !== r.id), properties: properties(r.properties), ...policy(r.id) });
+  const base = describer(read, result, ids);
   let resources: StackResource[] = [
-    ...order.map(({ item, made: m }): StackResource => ({ ...base(item), physicalId: s.here(m.ref), ...(m.id ? { id: m.id } : {}), status: "CREATE_COMPLETE" })),
+    ...order.map(({ item, made: m }): StackResource => ({ ...base(item), ...madeAs(s, m), status: "CREATE_COMPLETE" })),
     ...template.resources.filter((r) => refused.has(r.id)).map((r): StackResource => ({ ...base({ ...r, needs: [], waits: [] }), physicalId: "", status: "CREATE_FAILED", reason: refused.get(r.id)! })),
   ];
   const own = (status: string, reason?: string): StackEvent => ({ logicalId: name, type: "AWS::CloudFormation::Stack", physicalId: `arn:aws:cloudformation:${REGION.code}:${account}:stack/${name}/${id}`, status, ...(reason ? { reason } : {}) });
@@ -292,7 +337,8 @@ export function deleteStack(t: AwsTopology, id: string, { retain = [], force = f
   const own = (status: string, reason?: string): StackEvent => ({ logicalId: s.name, type: "AWS::CloudFormation::Stack", physicalId: stackId(s, currentAccountId(t)), status, ...(reason ? { reason } : {}) });
   const done = remove(t, s.resources, (r) => !!r.deletionPolicy || retain.includes(r.logicalId), force);
   const reason = done.problem, status = reason ? "DELETE_FAILED" as const : "DELETE_COMPLETE" as const;
-  const { reason: _was, ...rest } = s;
+  // Its change sets are for a stack that's there.
+  const { reason: _was, changeSets: _gone, ...rest } = s;
   const stacks = done.topology.stacks.map((x) => (x.id === id ? { ...rest, status, ...(reason ? { reason } : {}), resources: done.resources, events: [...s.events, own("DELETE_IN_PROGRESS"), ...done.events, own(status, reason)] } : x));
   // The one that was deleted last is kept longest.
   const deleted = [...stacks.filter((x) => isDeleted(x) && x.id !== id), ...stacks.filter((x) => isDeleted(x) && x.id === id)].map((x) => x.id), drop = new Set(deleted.slice(0, Math.max(0, deleted.length - DELETED_KEPT)));

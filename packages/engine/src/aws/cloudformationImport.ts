@@ -34,6 +34,7 @@ import { createResourceShare, enableOrganizationSharing } from "./resourceShares
 import { createRoute, type TargetInput } from "./routeActions";
 import { addSecurityGroupRule, createSecurityGroup, type SecurityGroupRuleInput } from "./securityGroups";
 import { AWS_PREFIX_LISTS, AWS_SERVICES, INTERFACE_SERVICES, serviceOf } from "./services";
+import type { YamlNode } from "../shared/yaml";
 import { emptyTopology, newId, REGION, type AwsTopology, type CacheBehavior, type DistributionOrigin, type EndpointPolicy, type HealthCheck, type InterfaceService, type ListenerAction, type OperatingSystem, type Resource, type StatefulRule, type StatelessRule, type Tag, type WafAction, type WafComponent, type WafRule, type WafStatement } from "./topology";
 import { associateTgwRouteTable, createTgwRoute, createTgwRouteTable, createTransitGateway, createVpcAttachment, setTgwPropagation } from "./transitGateways";
 import { associateRouteTable, associateVpcCidr, createRouteTable, createSubnet, createVpc, setAutoAssignPublicIp, setTags, validate } from "./vpc";
@@ -830,7 +831,11 @@ export const IMPORTED_TYPES: string[] = Object.entries({ ...SERVICES, WAFv2: waf
 const picksAddress = (r: TemplateResource): boolean => /PrivateIpAddress|PrivateIPv4Address|\bIp\b/.test(JSON.stringify(r.properties ?? ""));
 
 /** For a stack: what `Ref` gives for its parameters and pseudo parameters, and what has to happen after each resource, such as the check that whoever makes the stack may make it. */
-export interface StackSettings { parameters: Record<string, string>; pseudo: Record<string, string>; made(before: AwsTopology): void }
+export interface StackSettings {
+  parameters: Record<string, string>; pseudo: Record<string, string>; made(before: AwsTopology): void;
+  /** For an update: what becomes of a resource that the stack has already. Undefined when it has to be made. */
+  existing?(r: TemplateResource, handler: Handler, evaluate: (n: YamlNode) => YamlNode | undefined): { made: Made; unread: string[] } | undefined;
+}
 
 /** Make everything in a template, on top of what's in `s`. */
 export function deploy(s: Stack, template: Template, edge: boolean, issue: (line: number, message: string, refused?: true) => void, stack?: StackSettings) {
@@ -878,7 +883,9 @@ export function deploy(s: Stack, template: Template, edge: boolean, issue: (line
       if (r.condition !== undefined && !condition(r.condition, r.line)) return undefined;
       const [, service, name] = r.type.split("::"), handler = handlersOf(service, edge)?.[name];
       if (!handler) throw new LeftOut(edge && SERVICES[service]?.[name] ? `${r.type} in us-east-1: PacketWalk simulates ${REGION.code}` : `the type ${r.type}`, r.line);
-      const before = s.t, p = new Properties(nodeSource(r.properties, evaluate), r.line), done = handler(s, p, r);
+      const before = s.t, kept = stack?.existing?.(r, handler, evaluate);
+      if (kept) { stack!.made(before); return kept; }
+      const p = new Properties(nodeSource(r.properties, evaluate), r.line), done = handler(s, p, r);
       stack?.made(before);
       return { made: done, unread: p.unread() };
     },

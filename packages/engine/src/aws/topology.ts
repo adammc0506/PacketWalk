@@ -706,12 +706,47 @@ export interface StackResource {
   id?: string;
   /** Its properties as they were when it was made, with the functions worked out. */
   properties: Record<string, unknown>;
+  /** What `Fn::GetAtt` gives, by attribute. Absent on one that was made before PacketWalk had updates. */
+  attributes?: Record<string, string | string[]>;
   /** The logical ids of what it refers to or depends on: those are deleted after it. */
   needs: string[];
   /** Absent: Delete. */
   deletionPolicy?: "Retain" | "RetainExceptOnCreate";
-  status: "CREATE_COMPLETE" | "CREATE_FAILED" | "DELETE_COMPLETE" | "DELETE_FAILED" | "DELETE_SKIPPED";
+  status: "CREATE_COMPLETE" | "CREATE_FAILED" | "UPDATE_COMPLETE" | "DELETE_COMPLETE" | "DELETE_FAILED" | "DELETE_SKIPPED";
   reason?: string;
+}
+/** One reason why a change set changes a resource: https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_ResourceChangeDetail.html and API_ResourceTargetDefinition.html, same reference. */
+export interface ChangeDetail {
+  target: { attribute: "Properties" | "Tags" | "Metadata"; /** The property, only when `attribute` is Properties. */ name?: string; requiresRecreation: "Never" | "Conditionally" | "Always"; /** As JSON. Absent: there's none, or for `after`, it can't be known yet. */ before?: string; after?: string };
+  evaluation: "Static" | "Dynamic";
+  changeSource: "DirectModification" | "ParameterReference" | "ResourceReference" | "ResourceAttribute";
+  /** The parameter, the resource, or the resource and its attribute. */
+  causingEntity?: string;
+}
+/** What a change set does to one resource: https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_ResourceChange.html */
+export interface ResourceChange {
+  action: "Add" | "Modify" | "Remove";
+  logicalId: string;
+  type: string;
+  physicalId?: string;
+  /** Only for Modify. */
+  replacement?: "True" | "False" | "Conditional";
+  scope: ("Properties" | "Tags" | "Metadata")[];
+  details: ChangeDetail[];
+  policyAction?: "Delete" | "Retain" | "ReplaceAndDelete" | "ReplaceAndRetain";
+}
+/** Rules: changeSets.ts. */
+export interface ChangeSet {
+  id: string;
+  name: string;
+  description?: string;
+  /** FAILED: there was nothing to change. */
+  status: "CREATE_COMPLETE" | "FAILED";
+  reason?: string;
+  executionStatus: "AVAILABLE" | "UNAVAILABLE";
+  template: string;
+  parameters: Record<string, string>;
+  changes: ResourceChange[];
 }
 /** What happened, oldest first. Without a time: PacketWalk does everything at once. */
 export interface StackEvent { logicalId: string; type: string; physicalId?: string; status: string; reason?: string }
@@ -725,12 +760,14 @@ export interface CfnStack extends Resource {
   /** `noEcho`: not to be shown. */
   parameters: { key: string; value: string; noEcho?: true }[];
   outputs: { key: string; value: string; description?: string; exportName?: string }[];
-  status: "CREATE_COMPLETE" | "CREATE_FAILED" | "ROLLBACK_COMPLETE" | "ROLLBACK_FAILED" | "DELETE_FAILED" | "DELETE_COMPLETE";
+  status: "CREATE_COMPLETE" | "CREATE_FAILED" | "ROLLBACK_COMPLETE" | "ROLLBACK_FAILED" | "UPDATE_COMPLETE" | "UPDATE_ROLLBACK_COMPLETE" | "DELETE_FAILED" | "DELETE_COMPLETE";
   reason?: string;
   /** In the order they were made. */
   resources: StackResource[];
   events: StackEvent[];
   terminationProtection?: true;
+  /** Absent: none. */
+  changeSets?: ChangeSet[];
   /** What PacketWalk left out, or what may go differently on AWS. */
   notes: string[];
 }
