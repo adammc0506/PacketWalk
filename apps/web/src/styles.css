@@ -38,7 +38,7 @@ body { margin: 0; }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
 /* Links inside running text are underlined so they are not told apart by colour alone (WCAG 1.4.1). */
-:where(p, dd, .crumbs, .hint, .empty, .steps li) a:not(.btn):not(.cmd) { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
+:where(p, dd, .crumbs, .hint, .empty, .steps li, .banner li, .aws-steps li, .panel > :is(ol, ul) li) a:not(.btn):not(.cmd), a.in-text { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
 a:focus-visible, button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 h1, h2, h3 { font-weight: 600; margin: 0; }
 .mono { font-family: var(--mono); font-size: 13px; }
@@ -195,8 +195,8 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
   .search-results { position: fixed; top: 40px; left: 8px; right: 8px; }
   /* Little room for the search box: it covers the bar while it's in use. */
   .search:focus-within { position: absolute; inset: 0 8px; z-index: 1; display: flex; align-items: center; background: var(--topbar); }
-  .sidenav { position: fixed; top: 40px; bottom: 0; left: 0; height: auto; align-self: auto; z-index: 9; transform: translateX(-100%); transition: transform 0.15s; -webkit-overflow-scrolling: touch; }
-  .sidenav.open { transform: none; box-shadow: 4px 0 16px rgba(0,0,0,0.2); }
+  .sidenav { position: fixed; top: 40px; bottom: 0; left: 0; height: auto; align-self: auto; z-index: 9; transform: translateX(-100%); visibility: hidden; transition: transform 0.15s, visibility 0.15s; -webkit-overflow-scrolling: touch; }
+  .sidenav.open { transform: none; visibility: visible; box-shadow: 4px 0 16px rgba(0,0,0,0.2); }
   .blade { padding: 10px 12px 32px; }
   .blade-body.with-menu { grid-template-columns: 1fr; }
   .res-menu { display: flex; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); padding: 0; margin-bottom: 12px; }
@@ -570,7 +570,7 @@ label.check input { width: auto; }
 /* Keyboard access: a skip link that appears on focus (a button, since #ids are routes here), and focus rings on map shapes. */
 .skip-link { position: absolute; left: 8px; top: -60px; z-index: 100; background: var(--accent); color: var(--on-accent); border: 0; border-radius: 4px; padding: 8px 14px; font: inherit; font-weight: 600; cursor: pointer; }
 .skip-link:focus { top: 8px; }
-.main:focus { outline: none; }
+.main:focus, .main h1:focus { outline: none; }
 .topo svg a:focus { outline: none; }
 .topo svg a:focus-visible > rect:first-of-type { stroke: var(--accent); stroke-width: 3; }
 .topo-list { margin-top: 8px; }
@@ -694,7 +694,7 @@ label.check input { width: auto; }
   .lz-area > .lz-node { width: auto; }
   .lz-split:not(.net) .lz-detail { top: auto; bottom: 8px; max-height: 34vh; overflow: auto; border: 1px solid var(--line-strong); box-shadow: 0 -4px 18px rgba(0,0,0,0.16); }
 }
-@media (max-width: 360px) { .account select { max-width: 76px; } }
+@media (max-width: 360px) { .account select { max-width: 76px; } .region { flex: 0 1 auto; min-width: 48px; overflow: hidden; text-overflow: ellipsis; } }
 
 /* Compare page: Azure and AWS side by side; stacked on a phone. */
 .i-compare { background: #37546d; } .i-compare::before { content: "≍"; font-size: 1.3em; }
@@ -717,7 +717,7 @@ label.check input { width: auto; }
 .lp-clouds button:focus-visible { outline: 2px solid var(--lp-cyan); outline-offset: 3px; }
 .lp-plan { list-style: none; margin: 12px 0 0; padding: 0; font-size: 15px; }
 .lp-plan li { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; }
-.lp-plan span { font-size: 12px; color: var(--lp-text-2); white-space: nowrap; }
+.lp-plan a { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
 
 /* AWS side */
 .i-subnet { background: #2d6f9e; } .i-subnet::before { content: "⊟"; font-size: 1.2em; }
@@ -764,3 +764,14 @@ label.check input { width: auto; }
 .grid td.aws-long { overflow-wrap: anywhere; min-width: 200px; white-space: normal; }
 /* What a stack's parameter is for, under its field. */
 .stack-param small { font-weight: 400; margin: 4px 0 0; }
+/* A long name without spaces, such as a role's, wraps. */
+.blade-head > div { min-width: 0; } .blade-head h1, .blade-head .subtitle { overflow-wrap: anywhere; }
+/* Touch: iPhones zoom the page in when a field with text under 16px gets focus, and small targets are hard to hit (WCAG 2.5.8 asks for 24px). */
+@media (max-width: 760px) {
+  :is(input, select, textarea):is(input, select, textarea):not([type="checkbox"]):not([type="radio"]) { font-size: 16px; }
+  .main select { max-width: 100%; }
+  /* A table without a box of its own scrolls in the page's content, not with the whole page. Landing zones has a part that sticks to the screen, which this would stop. */
+  .blade-content:not(:has(.lz-detail)) { overflow-x: auto; padding: 3px; margin: -3px; }
+  button.link { min-width: 24px; min-height: 24px; }
+  .aws-check { width: 24px; height: 24px; flex: none; }
+}

@@ -73,7 +73,7 @@ export function RoutesView({ table, onRemove }: { table: aws.RouteTable; /** Wit
           <thead><tr><th>Destination</th><th>Target</th><th>Status</th><th>Propagated</th>{onRemove && <th><span className="sr-only">Actions</span></th>}</tr></thead>
           <tbody>{routes.map((r) => (
             <tr key={`${aws.destinationLabel(r)}${r.propagated ? " propagated" : ""}`} aria-selected={r === hit}>
-              <td className="mono">{r.prefixListId ? <><a href={awsHref("prefixlists", r.prefixListId)}>{r.prefixListId}</a> ({r.destination})</> : r.destination}</td>
+              <td className="mono">{r.prefixListId ? <><a className="in-text" href={awsHref("prefixlists", r.prefixListId)}>{r.prefixListId}</a> ({r.destination})</> : r.destination}</td>
               <td><RouteTargetLink route={r} /></td>
               <td>{stateOf(r) === "active" ? "Active" : "Blackhole"}</td>
               <td>{r.propagated ? "Yes" : "No"}</td>

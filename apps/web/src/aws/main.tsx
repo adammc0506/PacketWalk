@@ -2,7 +2,6 @@
 import { useEffect } from "react";
 import { aws } from "@packetwalk/engine";
 import { SearchBox } from "../shared/searchBox";
-import { useTitle } from "../shared/ui";
 import { AwsNotFoundPage, ConsoleHomePage } from "./pages/home";
 import { AwsGuideBar } from "./guide";
 import { awsSearch } from "./search";
@@ -117,6 +116,5 @@ export function AwsMain({ route }: { route: string[] }) {
   const at = route.join("/");
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { if (at) markVisited(at); }, [at]);
-  useTitle("PacketWalk: learn AWS networking hands-on");
   return <><AwsGuideBar onHome={route.length === 0} /><AwsPage route={route} /></>;
 }

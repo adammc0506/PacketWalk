@@ -204,7 +204,7 @@ function ActionText({ action: a }: { action: aws.ListenerAction }) {
   const { topology: t } = useAwsStore();
   if (a.type === "fixed-response") return <>Return fixed response {a.statusCode}</>;
   const g = t.targetGroups.find((x) => x.id === a.targetGroupId);
-  return <>Forward to {g ? <a href={awsHref("targetgroups", g.id, "targets")}>{g.name}</a> : a.targetGroupId}</>;
+  return <>Forward to {g ? <a className="in-text" href={awsHref("targetgroups", g.id, "targets")}>{g.name}</a> : a.targetGroupId}</>;
 }
 
 function Listeners({ balancer: l }: { balancer: aws.LoadBalancer }) {

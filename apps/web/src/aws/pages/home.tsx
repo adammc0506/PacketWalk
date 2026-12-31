@@ -27,7 +27,7 @@ export function ConsoleHomePage() {
         ["Route tables", <a href={awsHref("routetables")}>{count(t.routeTables.length, "route table")}</a>],
         ["Instances", <a href={awsHref("instances")}>{count(t.instances.length, "instance")}</a>],
       ]} />
-      <p className="hint aws-after">PacketWalk simulates this one Region. The AWS side is still being built: what's in the menu works, and more pages and labs appear when they're ready. Know Azure already? <a href={sharedHref("compare")}>Compare Azure and AWS</a>.</p>
+      <p className="hint aws-after">PacketWalk simulates this one Region (CloudFront and its web ACLs are global). Know Azure already? <a href={sharedHref("compare")}>Compare Azure and AWS</a>.</p>
     </BladeLayout>
   );
 }
@@ -35,7 +35,7 @@ export function ConsoleHomePage() {
 export function AwsNotFoundPage() {
   return (
     <BladeLayout home={awsHref()} crumbs={[]} title="Not found" type="No page at this address" icon="i-home">
-      <p>This page doesn't exist, or isn't built yet. <a href={awsHref()}>Go to Console Home</a></p>
+      <p>This page doesn't exist. <a href={awsHref()}>Go to Console Home</a></p>
     </BladeLayout>
   );
 }

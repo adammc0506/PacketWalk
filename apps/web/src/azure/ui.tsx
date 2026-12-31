@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { readDeniedMessage, RESOURCE_TYPES, resourceScope, type ResourceKind } from "@packetwalk/engine";
-import { BladeLayout, Breadcrumbs, Cmd, Empty, type Crumb, type MenuItem } from "../shared/ui";
+import { BladeLayout, Breadcrumbs, Cmd, Empty, pageTitle, useTitle, type Crumb, type MenuItem } from "../shared/ui";
 import { href, useStore } from "./store";
 import { IamPanel } from "./pages/iam";
 import { TagsPanel } from "./pages/policy";
@@ -69,6 +69,7 @@ export function failTitle(errors: string[]): string {
 
 /** A resource page whose id no longer exists (stale link, deleted resource): breadcrumb, heading and message. */
 export function NotFound({ children }: { children: ReactNode }) {
+  useTitle(pageTitle("Not found"));
   return (
     <div className="blade">
       <Breadcrumbs home={href()} items={[]} />

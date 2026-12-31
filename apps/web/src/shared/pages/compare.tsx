@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CROSSWALK, pageHref, stateOf, type CrossRow } from "../crosswalk";
 import { CLOUD_NAMES, CLOUDS, type Cloud } from "../nav";
-import { BladeLayout, Empty, useTitle } from "../ui";
+import { BladeLayout, Empty } from "../ui";
 
 function Side({ row, cloud }: { row: CrossRow; cloud: Cloud }) {
   const to = pageHref(row, cloud);
@@ -20,7 +20,6 @@ function Side({ row, cloud }: { row: CrossRow; cloud: Cloud }) {
 const sourceName = (url: string) => url.split("/").pop()!.replace(/\.html$/, "");
 
 export function ComparePage({ home, row }: { home: string; /** The row an "Equivalent in ..." link asked for. */ row?: string }) {
-  useTitle("PacketWalk: Azure and AWS networking compared");
   const [q, setQ] = useState("");
   const asked = useRef<HTMLElement>(null);
   useEffect(() => { asked.current?.focus(); asked.current?.scrollIntoView({ block: "center" }); }, [row]);
@@ -30,7 +29,7 @@ export function ComparePage({ home, row }: { home: string; /** The row an "Equiv
   })).filter((t) => t.rows.length);
   return (
     <BladeLayout home={home} crumbs={[{ label: "Compare Azure and AWS" }]} title="Compare Azure and AWS" type="The same job in each cloud, and the difference that matters" icon="i-compare">
-      <p>Know one cloud? Find what you know, and see what it's called in the other and what will surprise you. AWS pages marked "Coming" aren't built in PacketWalk yet.</p>
+      <p>Know one cloud? Find what you know, and see what it's called in the other and what will surprise you.</p>
       <div className="labs-filter" role="search">
         <input type="search" aria-label="Search the comparison" placeholder="Search, e.g. NAT or firewall" value={q} onChange={(e) => setQ(e.target.value)} />
       </div>

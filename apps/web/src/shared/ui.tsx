@@ -33,6 +33,8 @@ export function BladeLayout(props: {
   tabHref?: (tab: string) => string;
   children: ReactNode;
 }) {
+  const tab = props.menu?.find((m) => m.key === props.active)?.label;
+  useTitle(pageTitle(props.title, tab));
   const groups = [...new Set((props.menu ?? []).map((m) => m.group ?? ""))];
   return (
     <div className="blade">
@@ -51,7 +53,7 @@ export function BladeLayout(props: {
               <div key={g}>
                 {g && <div className="menu-group">{g}</div>}
                 {props.menu!.filter((m) => (m.group ?? "") === g).map((m) => (
-                  <a key={m.key} href={props.tabHref!(m.key)} className={m.key === props.active ? "active" : ""}>{m.label}</a>
+                  <a key={m.key} href={props.tabHref!(m.key)} className={m.key === props.active ? "active" : ""} aria-current={m.key === props.active ? "page" : undefined}>{m.label}</a>
                 ))}
               </div>
             ))}
@@ -99,6 +101,9 @@ export function Toggle({ checked, onChange, label, ariaLabel }: { checked: boole
 export function Cmd({ onClick, children, primary }: { onClick: () => void; children: ReactNode; primary?: boolean }) {
   return <button type="button" className={primary ? "cmd primary" : "cmd"} onClick={onClick}>{children}</button>;
 }
+
+/** A page's title in the browser tab, in history and as a screen reader says it: what the page is first (WCAG 2.4.2). */
+export const pageTitle = (title: string, tab?: string): string => [title + (tab ? ` | ${tab}` : ""), ...(title.includes("PacketWalk") ? [] : ["PacketWalk"])].join(" - ");
 
 /** The browser tab's title while a page is open; the one before it comes back afterwards. */
 export function useTitle(title: string) {

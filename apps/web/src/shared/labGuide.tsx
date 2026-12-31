@@ -64,7 +64,7 @@ export function LabCard({ lab: LAB, progress: p, guided, setGuided, next, test }
       )}
       {guided && (
         <>
-          <div className="progress" aria-label={`${p.count} of ${LAB.steps.length} steps done`}>
+          <div className="progress" role="progressbar" aria-label="Steps done" aria-valuemin={0} aria-valuemax={LAB.steps.length} aria-valuenow={p.count} aria-valuetext={`${p.count} of ${LAB.steps.length} steps done`}>
             <div className="bar" style={{ width: `${(p.count / LAB.steps.length) * 100}%` }} />
           </div>
           <ol className="steps">

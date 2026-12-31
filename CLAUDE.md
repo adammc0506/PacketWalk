@@ -1,7 +1,6 @@
 # PacketWalk: working notes for whoever builds next
 
-PacketWalk is a free, open-source, browser-only simulator for learning Azure networking,
-and (being built now) AWS networking.
+PacketWalk is a free, open-source, browser-only simulator for learning Azure and AWS networking.
 Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static assets; every push to
 `main` deploys via Workers Builds in about two minutes). The full requirements live in the
 "Azure networking lab platform — requirements" doc; this file is the short version.
@@ -40,12 +39,11 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
 ## Done
 
 - Azure: finished 2026-12-24. Notes per feature: `docs/azure-notes.md` (long; search it, don't read it all).
-- AWS: progress is tracked in `docs/aws-build.md`.
+- AWS: finished 2026-12-31. Rules, decisions and notes per step: `docs/aws-build.md` (long; search it).
 
 ## Next, in order
 
-Build the AWS side. `docs/aws-build.md` holds the working rules, the claim line that stops two runs colliding, and
-every step in order with a "done when". Take the first unticked step. No new scope beyond that file.
+Nothing planned. The checks and working rules in `docs/aws-build.md` still apply to every change.
 
 ## Needs a human
 

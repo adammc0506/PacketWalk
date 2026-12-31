@@ -5,7 +5,7 @@ Adam approved this on 2026-12-24. Design and reasons: "PacketWalk for AWS: roadm
 
 ## Working now
 
-Claim: 9.1 by 823629 at 2026-12-31T00:12Z
+Claim: none
 
 ## Claiming a step
 
@@ -252,7 +252,7 @@ Vendor docs, for every step:
 
 ### Finish
 
-- [ ] **9.1 Final pass.** Keyboard, screen-reader and iPhone checks on every AWS page; play every AWS lab on the live site; README and
+- [x] **9.1 Final pass.** Keyboard, screen-reader and iPhone checks on every AWS page; play every AWS lab on the live site; README and
   welcome text; smoke checks cover both clouds. Then record the build as finished here and in CLAUDE.md, tell Adam, and turn off the
   scheduled tasks named "PacketWalk AWS build (A)" and "PacketWalk AWS build (B)".
 
@@ -1059,3 +1059,13 @@ In `walk.ts`: `overLink`, `overVif`, `vifDown`, `knownBy`, `oneSite`, and `devic
   CodePipeline pipelines-create, pipelines-edit, how-to-custom-role, pipelines-create-service-role. WAF web-acl-rule-group-settings, web-acl-rule-group-override-options, waf-rule-statement-transformation. Network Firewall stream-exception-policy, stateful-rule-groups-domain-names. Route 53 resolver-rules-managing, API_ChangeResourceRecordSets. EC2 API_CreateNetworkAcl, API_DisassociateNatGatewayAddress, managing-users, finding-an-ami-parameter-store; DeleteInternetGateway in Boto3's documentation. S3 bucketnamingrules, BucketRestrictions, troubleshoot-403-errors, API_ListObjectsV2. SQS sqs-sending-messages-from-vpc.
   Organizations orgs_manage_ous_best_practices; Control Tower how-control-tower-works, aws-multi-account-landing-zone; whitepaper recommended-ous-and-accounts; prescriptive guidance restrict-changes-vpc-configurations, security-reference-architecture account-structure and network. The Terraform arguments: the schema in @cdktf/provider-aws 21.22.1, only read. From stored copies, up to three months old. This run used about 90 web calls.
 - **Still open** (nothing known to be wrong; not compared again since the step that used them): the properties of the other resource types, among them load balancers, target groups, listeners, firewalls, Resolver, Direct Connect, IAM and hosted zones; CreateBucket and S3's ErrorResponses (its table didn't come through); EC2's IpRange; resolver-forwarding-outbound-queries-managing (not found; resolver-rules-managing has the rules); IAM's policy-eval-denyallow for 4.2a; aws-properties-codepipeline-pipeline-artifactstore; the other whitepaper and Organizations pages of 7.3; TransparentFilteringNatScope of a firewall.
+
+**9.1 Final pass (2026-12-31).** The build is finished. Web only: no engine rule, no saved state and no new page changed. New: `shared/pageFocus.ts` (tested in `pageFocus.test.ts`), checks for both clouds in `smoke-live.cjs`.
+- How it was checked: a script (not kept) opened all 15 gallery networks, every kind of AWS page and tab in them, and the forms behind their buttons: 1,891 page views and 332 forms, with axe-core 4.10.3, at 1280px light and dark, 390px and 320px. It ends without findings. The regression script plays all 11 AWS labs. This is Chromium with an iPhone's size and touch: no real iPhone, Safari, VoiceOver or NVDA was used.
+- Fixed, screen readers: the phone's closed menu could still be read and tabbed into; every AWS page had the same title in the browser tab; focus was lost when a link went away with its page, and now goes to the new page's heading; the current tab of a page has `aria-current`; the lab's progress is a progressbar.
+- Fixed, keyboard: Escape closes the phone's menu. Boxes that scroll with nothing in them to focus are a Tab stop while they overflow (Safari needs it).
+- Fixed, phones: form text is 16px, because iPhones zoom in on smaller fields; small text buttons and check boxes are 24px; a role's long name and an account's name in the top bar no longer widen the page.
+- Fixed, links in lists and in two tables were told apart by colour alone.
+- These are shared parts, so Azure has them too. Azure pages with wide tables (access control, peerings) made the whole page scroll sideways on a phone; now the content scrolls: 227 of 2,187 page views before, 17 after, none wider than before. The 17 were left.
+- Welcome page, Console Home, Compare, the site's description and README no longer say that AWS is being built, and README describes both clouds.
+- A new page gets its title from `BladeLayout`; `usePageFocus` needs an `h1` in it.

@@ -2,7 +2,7 @@
 // PacketWalk's own branding only: no Microsoft or AWS logos, or claims of affiliation.
 
 import { useState } from "react";
-import { CROSSWALK, pageHref, stateOf } from "../crosswalk";
+import { CROSSWALK, isBuilt, pageHref } from "../crosswalk";
 import type { LabSource } from "../labSource";
 import { awsHref, CLOUD_NAMES, CLOUDS, href, sharedHref, type Cloud } from "../nav";
 import { useReducedMotion, useTitle } from "../ui";
@@ -103,21 +103,18 @@ function Icon({ d }: { d: string }) {
   );
 }
 
-/** What the AWS side has and will have, from the same list as the Compare page, so it stays true as pages ship. */
-function AwsPlan() {
+/** What the AWS side has, from the same list as the Compare page. */
+function AwsPages() {
   return (
     <section className="lp-section" id="lp-aws">
       <h2>What's on the AWS side</h2>
-      <p className="lp-section-lede">The same engine that explains itself, checked against the AWS documentation. Pages appear in the menu as they're finished.</p>
+      <p className="lp-section-lede">The rules follow the AWS documentation, and a refused change or a dropped packet comes with the reason. Pick anything to open its page.</p>
       <div className="lp-grid">
         {CROSSWALK.map((t) => (
           <article key={t.id} className="lp-card lp-feature">
             <h3>{t.title}</h3>
             <ul className="lp-plan">
-              {t.rows.filter((r) => stateOf(r, "aws") !== "none").map((r) => {
-                const to = pageHref(r, "aws");
-                return <li key={r.id}>{to ? <a href={to} onClick={markWelcomed}>{r.aws.name}</a> : r.aws.name}<span>{to ? "Ready" : "Coming"}</span></li>;
-              })}
+              {t.rows.filter((r) => isBuilt(r, "aws")).map((r) => <li key={r.id}><a href={pageHref(r, "aws")} onClick={markWelcomed}>{r.aws.name}</a></li>)}
             </ul>
           </article>
         ))}
@@ -141,7 +138,7 @@ export function LandingPage({ first, labs, onEnter }: { /** The cloud picked to 
   const labList = (
     <section className="lp-section" id="lp-labs">
       <h2>The labs</h2>
-      <p className="lp-section-lede">{aws ? "A few to begin with. More arrive as the AWS side grows." : "From your first peering to a landing zone. Take a topic in order or jump in anywhere."}</p>
+      <p className="lp-section-lede">{aws ? "From a private subnet's first way out to a change set that would replace the VPC. Take a topic in order or jump in anywhere." : "From your first peering to a landing zone. Take a topic in order or jump in anywhere."}</p>
       <div className="lp-lab-groups">
         {mine.groups.map((g) => (
           <section key={g.id} className="lp-lab-group">
@@ -193,8 +190,8 @@ export function LandingPage({ first, labs, onEnter }: { /** The cloud picked to 
           </div>
           {aws ? <>
           <p className="lp-lede">
-            Build VPCs with subnets, routes, internet and NAT gateways, peering and transit gateways, instances and firewall rules, then test connections and see exactly what stopped them.
-            The AWS side is still being built, one page at a time. Know Azure? <a href={sharedHref("compare")} onClick={markWelcomed}>See what each thing is called in AWS</a> and what works differently.
+            PacketWalk is a hands-on simulator for AWS networks. Build VPCs with gateways, load balancers, firewalls, VPN and Direct Connect, connect them with peering
+            or a transit gateway, then test connections from a terminal or Reachability Analyzer and see exactly what stopped them. Know Azure? <a href={sharedHref("compare")} onClick={markWelcomed}>See what each thing is called in AWS</a> and what works differently.
           </p>
           <div className="lp-cta">
             <button type="button" className="lp-btn" onClick={startFirstLab}>Start the first lab <span aria-hidden>→</span></button>
@@ -229,7 +226,7 @@ export function LandingPage({ first, labs, onEnter }: { /** The cloud picked to 
         </div>}
       </section>
 
-      {aws ? <>{labList}<AwsPlan /></> : <>
+      {aws ? <>{labList}<AwsPages /></> : <>
       <section className="lp-strip" aria-label="What's inside">
         <div><strong>{cloudLabs.length}</strong><span>guided labs</span></div>
         <div><strong>100%</strong><span>in your browser</span></div>
