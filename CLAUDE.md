@@ -39,7 +39,7 @@ Live at https://packetwalk.adammc0506.workers.dev (Cloudflare Workers static ass
 ## Done
 
 - Azure: finished 2026-12-24. Notes per feature: `docs/azure-notes.md` (long; search it, don't read it all).
-- AWS: finished 2026-12-31. Rules, decisions and notes per step: `docs/aws-build.md` (long; search it).
+- AWS: finished 2026-12-31. Both build tasks (A and B) are turned off. Rules, decisions and notes per step: `docs/aws-build.md` (long; search it).
 
 ## Next, in order
 
@@ -48,4 +48,3 @@ Nothing planned. The checks and working rules in `docs/aws-build.md` still apply
 ## Needs a human
 
 - Buying a domain. Real-Azure and real-AWS validation of exported templates. Anything auto mode blocks.
-- Turning off the scheduled task "PacketWalk AWS build (B)": the build is finished, and a scheduled run isn't allowed to do it (2026-12-31). (A) is off.
