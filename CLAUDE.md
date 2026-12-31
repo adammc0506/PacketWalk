@@ -48,3 +48,4 @@ Nothing planned. The checks and working rules in `docs/aws-build.md` still apply
 ## Needs a human
 
 - Buying a domain. Real-Azure and real-AWS validation of exported templates. Anything auto mode blocks.
+- Turning off the scheduled task "PacketWalk AWS build (B)": the build is finished, and a scheduled run isn't allowed to do it (2026-12-31). (A) is off.
